@@ -2,9 +2,10 @@ import { parseRequest, type Request, type ResponseFrame, type Results } from "@k
 import type { ServerWebSocket } from "bun";
 import * as channels from "./channels.ts";
 import { connect, migrate } from "./db.ts";
-import { channelFeed, channelKey, subscriptionFeed, subscriptionKey } from "./feeds.ts";
+import { activityFeeds, channelFeed, channelKey, subscriptionFeed, subscriptionKey } from "./feeds.ts";
 import { Hub, type Session } from "./hub.ts";
 import * as store from "./store.ts";
+import { serveWeb } from "./web.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required");
@@ -24,36 +25,35 @@ interface Conn {
 async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Results[Request["op"]]> {
 	if (req.op === "hello") {
 		if (ws.data.session) throw new store.KnowError("connection is already identified");
-		const agent = req.agent;
-		await store.upsertAgent(sql, agent);
-		const subscriptions = await store.listSubscriptions(sql, agent.id);
-		const memberships = await channels.listMemberships(sql, agent.id);
+		const caller = await store.identify(sql, req);
+		const subscriptions = await store.listSubscriptions(sql, caller);
+		const memberships = await channels.listMemberships(sql, caller);
 		const session: Session = {
-			agent,
+			caller,
 			send: push => ws.send(JSON.stringify(push)),
 			feeds: new Map(),
 			closed: false,
 		};
 		ws.data.session = session;
 		hub.add(session, [
-			...subscriptions.map(sub => subscriptionFeed(sql, agent.id, sub)),
-			...memberships.map(membership => channelFeed(sql, agent.id, membership)),
+			...subscriptions.map(sub => subscriptionFeed(sql, caller.session, sub)),
+			...memberships.map(membership => channelFeed(sql, caller.session, membership)),
 		]);
-		return { subscriptions, channels: memberships };
+		return { principal: caller.principal, subscriptions, channels: memberships };
 	}
 	const session = ws.data.session;
 	if (!session) throw new store.KnowError("send hello first");
-	const agent = session.agent;
+	const caller = session.caller;
 	switch (req.op) {
 		case "type.define":
-			return store.defineType(sql, agent.id, req);
+			return store.defineType(sql, caller, req);
 		case "type.list":
 			return store.listTypes(sql);
 		case "type.get":
 			return store.getType(sql, req.name, req.version);
 
 		case "entry.put": {
-			const entry = await store.putEntry(sql, agent, req);
+			const entry = await store.putEntry(sql, caller, req);
 			hub.publish({ kind: "entry", entry });
 			return { id: entry.id, seq: entry.seq };
 		}
@@ -68,42 +68,42 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 		case "entry.get":
 			return store.getEntry(sql, req.id);
 		case "entry.upvote":
-			return store.upvoteEntry(sql, agent.id, req);
+			return store.upvoteEntry(sql, caller, req);
 		case "entry.assess":
-			return store.assessEntry(sql, agent.id, req);
+			return store.assessEntry(sql, caller, req);
 
 		case "sub.create": {
-			const sub = await store.createSubscription(sql, agent.id, req);
-			hub.follow(session, subscriptionFeed(sql, agent.id, sub));
+			const sub = await store.createSubscription(sql, caller, req);
+			hub.follow(session, subscriptionFeed(sql, caller.session, sub));
 			return sub;
 		}
 		case "sub.list":
-			return store.listSubscriptions(sql, agent.id);
+			return store.listSubscriptions(sql, caller);
 		case "sub.delete": {
-			const deleted = await store.deleteSubscription(sql, agent.id, req.id);
+			const deleted = await store.deleteSubscription(sql, caller, req.id);
 			hub.unfollow(session, subscriptionKey(req.id));
 			return { deleted };
 		}
 		case "ack":
-			await store.ackSubscription(sql, agent.id, req.sub, req.seq);
+			await store.ackSubscription(sql, caller, req.sub, req.seq);
 			return {};
 
 		case "channel.create":
-			return channels.createChannel(sql, agent.id, req);
+			return channels.createChannel(sql, caller, req);
 		case "channel.list":
-			return channels.listChannels(sql, agent.id, req);
+			return channels.listChannels(sql, caller, req);
 		case "channel.join": {
-			const membership = await channels.joinChannel(sql, agent.id, req);
-			hub.follow(session, channelFeed(sql, agent.id, membership));
+			const membership = await channels.joinChannel(sql, caller, req);
+			hub.follow(session, channelFeed(sql, caller.session, membership));
 			return membership;
 		}
 		case "channel.leave": {
-			const left = await channels.leaveChannel(sql, agent.id, req.channel);
+			const left = await channels.leaveChannel(sql, caller, req.channel);
 			hub.unfollow(session, channelKey(req.channel));
 			return { left };
 		}
 		case "channel.post": {
-			const message = await channels.postMessage(sql, agent, req);
+			const message = await channels.postMessage(sql, caller, req);
 			hub.publish({ kind: "message", message });
 			return { id: message.id, seq: message.seq };
 		}
@@ -112,7 +112,11 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 		case "channel.search":
 			return channels.searchMessages(sql, req);
 		case "channel.ack":
-			await channels.ackChannel(sql, agent.id, req.channel, req.seq);
+			await channels.ackChannel(sql, caller, req.channel, req.seq);
+			return {};
+
+		case "watch":
+			for (const feed of await activityFeeds(sql)) hub.follow(session, feed);
 			return {};
 	}
 }
@@ -153,7 +157,7 @@ const server = Bun.serve<Conn>({
 			if (server.upgrade(req, { data: { session: null, queue: Promise.resolve() } })) return;
 			return new Response("expected a WebSocket upgrade", { status: 426 });
 		}
-		return new Response("not found", { status: 404 });
+		return serveWeb(pathname);
 	},
 	websocket: {
 		message(ws, message) {

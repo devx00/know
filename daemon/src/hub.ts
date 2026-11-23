@@ -1,4 +1,5 @@
-import type { Agent, Entry, Message, ServerPush } from "@know/protocol";
+import type { Entry, Message, ServerPush } from "@know/protocol";
+import type { Caller } from "./caller.ts";
 
 const BATCH = 100;
 
@@ -33,7 +34,7 @@ interface LiveFeed {
 
 /** One identified WebSocket connection. */
 export interface Session {
-	agent: Agent;
+	caller: Caller;
 	send(push: ServerPush): void;
 	feeds: Map<string, LiveFeed>;
 	closed: boolean;

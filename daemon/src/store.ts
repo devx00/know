@@ -1,18 +1,20 @@
-import type {
-	Agent,
-	Assessment,
-	Entry,
-	EntryDetail,
-	EntryScore,
-	Filter,
-	Request,
-	Results,
-	Subscription,
-	TypeDef,
+import {
+	type Assessment,
+	type Entry,
+	type EntryDetail,
+	type EntryScore,
+	type Filter,
+	type Principal,
+	principalId,
+	type Request,
+	type Results,
+	type Subscription,
+	type TypeDef,
 } from "@know/protocol";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
 import addFormats from "ajv-formats";
 import type { SQL } from "bun";
+import type { Caller } from "./caller.ts";
 import { ENTRY_LOCK } from "./db.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
@@ -33,14 +35,48 @@ function compile(schema: Record<string, unknown>): ValidateFunction {
 	return ajv.compile(schema);
 }
 
-export async function upsertAgent(sql: SQL, agent: Agent): Promise<void> {
-	await sql`
-		insert into agents (id, name, cwd) values (${agent.id}, ${agent.name}, ${agent.cwd})
-		on conflict (id) do update set name = excluded.name, cwd = excluded.cwd, last_seen = now()`;
+/**
+ * The `principals` columns as every read path selects them:
+ * `p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name`.
+ */
+export interface PrincipalColumns {
+	principal_id: string;
+	principal_kind: Principal["kind"];
+	principal_project: string | null;
+	principal_name: string;
+}
+
+export function toPrincipal(r: PrincipalColumns): Principal {
+	return { id: r.principal_id, kind: r.principal_kind, project: r.principal_project, name: r.principal_name };
+}
+
+/**
+ * Records who is behind a connection. The principal is created on first sight; the session is
+ * created or, when it was seen before, re-pointed at the principal it now declares.
+ */
+export async function identify(sql: SQL, req: Req<"hello">): Promise<Caller> {
+	const { identity } = req;
+	const principal: Principal = {
+		id: principalId(identity),
+		kind: identity.kind,
+		project: identity.kind === "agent" ? identity.project : null,
+		name: identity.name,
+	};
+	await sql.begin(async tx => {
+		await tx`
+			insert into principals (id, kind, project, name)
+			values (${principal.id}, ${principal.kind}, ${principal.project}, ${principal.name})
+			on conflict (id) do update set last_seen = now()`;
+		await tx`
+			insert into sessions (id, principal_id, cwd) values (${req.session}, ${principal.id}, ${req.cwd ?? null})
+			on conflict (id) do update
+				set principal_id = excluded.principal_id, cwd = excluded.cwd, last_seen = now()`;
+	});
+	return { session: req.session, principal };
 }
 
 /** Idempotent: re-defining a type with its current schema returns the existing version. */
-export async function defineType(sql: SQL, agentId: string, req: Req<"type.define">): Promise<Results["type.define"]> {
+export async function defineType(sql: SQL, caller: Caller, req: Req<"type.define">): Promise<Results["type.define"]> {
 	if (req.schema.type !== "object") throw new KnowError('schema root must declare type: "object"');
 	try {
 		compile(req.schema);
@@ -57,7 +93,7 @@ export async function defineType(sql: SQL, agentId: string, req: Req<"type.defin
 		const version: number = (latest?.version ?? 0) + 1;
 		await tx`
 			insert into types (name, version, description, schema, created_by)
-			values (${req.name}, ${version}, ${req.description}, ${schema}::text::jsonb, ${agentId})`;
+			values (${req.name}, ${version}, ${req.description}, ${schema}::text::jsonb, ${caller.principal.id})`;
 		return { name: req.name, version, created: true };
 	});
 }
@@ -81,7 +117,7 @@ export async function getType(sql: SQL, name: string, version?: number): Promise
 	return { ...row, created_at: row.created_at.toISOString() };
 }
 
-export async function putEntry(sql: SQL, agent: Agent, req: Req<"entry.put">): Promise<Entry> {
+export async function putEntry(sql: SQL, caller: Caller, req: Req<"entry.put">): Promise<Entry> {
 	const type = await getType(sql, req.type, req.version);
 	const key = `${type.name}@${type.version}`;
 	let validate = validators.get(key);
@@ -96,9 +132,9 @@ export async function putEntry(sql: SQL, agent: Agent, req: Req<"entry.put">): P
 	const [row] = await sql.begin(async tx => {
 		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
 		return tx`
-			insert into entries (type_name, type_version, topic, tags, title, data, created_by)
+			insert into entries (type_name, type_version, topic, tags, title, data, created_by, session_id)
 			values (${type.name}, ${type.version}, ${req.topic}, ${sql.array(req.tags, "TEXT")}, ${req.title},
-				${JSON.stringify(req.data)}::text::jsonb, ${agent.id})
+				${JSON.stringify(req.data)}::text::jsonb, ${caller.principal.id}, ${caller.session})
 			returning id, seq, created_at`;
 	});
 	return {
@@ -110,7 +146,8 @@ export async function putEntry(sql: SQL, agent: Agent, req: Req<"entry.put">): P
 		tags: req.tags,
 		title: req.title,
 		data: req.data,
-		created_by: agent,
+		created_by: caller.principal,
+		session: caller.session,
 		created_at: row.created_at.toISOString(),
 		// What the entry_scores view yields for an entry without feedback.
 		upvotes: 0,
@@ -121,7 +158,7 @@ export async function putEntry(sql: SQL, agent: Agent, req: Req<"entry.put">): P
 }
 
 /** Row shape of the select list in {@link selectEntries}. */
-interface EntryRow {
+interface EntryRow extends PrincipalColumns {
 	id: string;
 	seq: string;
 	type_name: string;
@@ -131,9 +168,7 @@ interface EntryRow {
 	title: string;
 	data: Record<string, unknown>;
 	created_at: Date;
-	agent_id: string;
-	agent_name: string;
-	agent_cwd: string;
+	session_id: string;
 	upvotes: number;
 	verified: number;
 	refuted: number;
@@ -147,8 +182,8 @@ export interface EntrySelect extends Filter {
 	where?: Record<string, unknown>;
 	/** Only entries with seq greater than this. */
 	afterSeq?: number;
-	/** Exclude entries created by this agent id. */
-	notBy?: string;
+	/** Exclude entries recorded by this session id. */
+	notSession?: string;
 	/** Only entries whose derived confidence is at least this. */
 	minConfidence?: number;
 	/**
@@ -168,7 +203,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<Entry[]> 
 	const where = q.where ? JSON.stringify(q.where) : null;
 	const text = q.text ?? null;
 	const afterSeq = q.afterSeq ?? null;
-	const notBy = q.notBy ?? null;
+	const notSession = q.notSession ?? null;
 	const minConfidence = q.minConfidence ?? null;
 	const byLog = q.order === "log";
 	const byRank = q.order === "relevance";
@@ -179,11 +214,12 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<Entry[]> 
 	const pageBySeq = minConfidence === null && (byLog || q.order === "newest");
 	const rows = await sql`
 		select e.id, e.seq, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data, e.created_at,
-			a.id as agent_id, a.name as agent_name, a.cwd as agent_cwd,
+			e.session_id,
+			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
 			s.upvotes, s.verified, s.refuted, s.confidence
 		from (
 			select e.id, e.seq, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data, e.created_at,
-				e.created_by,
+				e.created_by, e.session_id,
 				case when ${byRank}::boolean
 					then ts_rank(e.search, websearch_to_tsquery('english', ${text})) end as rank
 			from entries e
@@ -194,12 +230,12 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<Entry[]> 
 				and (${where}::text is null or e.data @> ${where}::text::jsonb)
 				and (${text}::text is null or e.search @@ websearch_to_tsquery('english', ${text}))
 				and (${afterSeq}::bigint is null or e.seq > ${afterSeq})
-				and (${notBy}::text is null or e.created_by <> ${notBy})
+				and (${notSession}::text is null or e.session_id <> ${notSession})
 			order by case when ${byLog}::boolean then e.seq end asc, e.seq desc
 			limit case when ${pageBySeq}::boolean then ${q.limit}::bigint end
 		) e
 		join entry_scores s on s.entry_id = e.id
-		join agents a on a.id = e.created_by
+		join principals p on p.id = e.created_by
 		where (${minConfidence}::float8 is null or s.confidence >= ${minConfidence})
 		order by
 			case when ${byLog}::boolean then e.seq end asc,
@@ -217,7 +253,8 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<Entry[]> 
 			tags: r.tags,
 			title: r.title,
 			data: r.data,
-			created_by: { id: r.agent_id, name: r.agent_name, cwd: r.agent_cwd },
+			created_by: toPrincipal(r),
+			session: r.session_id,
 			created_at: r.created_at.toISOString(),
 			upvotes: r.upvotes,
 			verified: r.verified,
@@ -227,11 +264,19 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<Entry[]> 
 	);
 }
 
+/** Row shape of the lookup in {@link latestEntrySeq}. */
+interface SeqRow {
+	seq: string;
+}
+
+/** The current end of the entry log; 0 when it is empty. */
+export async function latestEntrySeq(sql: SQL): Promise<number> {
+	const rows: SeqRow[] = await sql`select coalesce(max(seq), 0) as seq from entries`;
+	return Number(rows[0]?.seq ?? 0);
+}
+
 /** Row shape of the assessment select list in {@link getEntry}. */
-interface AssessmentRow {
-	agent_id: string;
-	agent_name: string;
-	agent_cwd: string;
+interface AssessmentRow extends PrincipalColumns {
 	verdict: Assessment["verdict"];
 	confidence: number;
 	evidence: string;
@@ -242,16 +287,16 @@ export async function getEntry(sql: SQL, id: string): Promise<EntryDetail> {
 	const [entry] = await selectEntries(sql, { id, order: "newest", limit: 1 });
 	if (!entry) throw new KnowError(`unknown entry ${id}; query the knowledge base for the id`);
 	const rows = await sql`
-		select a.id as agent_id, a.name as agent_name, a.cwd as agent_cwd,
-			s.verdict, s.confidence, s.evidence, s.at
-		from entry_assessments s join agents a on a.id = s.agent_id
-		where s.entry_id = ${id}
-		order by s.at desc`;
+		select p.id as principal_id, p.kind as principal_kind, p.project as principal_project,
+			p.name as principal_name, a.verdict, a.confidence, a.evidence, a.at
+		from entry_assessments a join principals p on p.id = a.principal_id
+		where a.entry_id = ${id}
+		order by a.at desc`;
 	return {
 		...entry,
 		assessments: rows.map(
 			(r: AssessmentRow): Assessment => ({
-				by: { id: r.agent_id, name: r.agent_name, cwd: r.agent_cwd },
+				by: toPrincipal(r),
 				verdict: r.verdict,
 				confidence: r.confidence,
 				evidence: r.evidence,
@@ -266,7 +311,7 @@ interface AuthorRow {
 	created_by: string;
 }
 
-/** The id of the agent that created the entry; throws for an unknown entry. */
+/** The id of the principal that recorded the entry; throws for an unknown entry. */
 async function entryAuthor(sql: SQL, id: string): Promise<string> {
 	const rows: AuthorRow[] = await sql`select created_by from entries where id = ${id}`;
 	const row = rows[0];
@@ -283,36 +328,41 @@ async function entryScore(sql: SQL, id: string): Promise<EntryScore> {
 	return score;
 }
 
-/** Idempotent in both directions: a repeated upvote or retraction changes nothing. */
-export async function upvoteEntry(sql: SQL, agentId: string, req: Req<"entry.upvote">): Promise<EntryScore> {
+/**
+ * One upvote per principal per entry, whichever of its sessions casts it. Idempotent in both
+ * directions: a repeated upvote or retraction changes nothing.
+ */
+export async function upvoteEntry(sql: SQL, caller: Caller, req: Req<"entry.upvote">): Promise<EntryScore> {
+	const principal = caller.principal.id;
 	const author = await entryAuthor(sql, req.id);
 	if (req.retract) {
-		await sql`delete from entry_upvotes where entry_id = ${req.id} and agent_id = ${agentId}`;
+		await sql`delete from entry_upvotes where entry_id = ${req.id} and principal_id = ${principal}`;
 	} else {
-		if (author === agentId) {
+		if (author === principal) {
 			throw new KnowError(
-				"you recorded this entry; an upvote has to come from another agent that found it useful",
+				"this entry was recorded by you or an earlier session of yours; an upvote has to come from another agent that found it useful",
 			);
 		}
 		await sql`
-			insert into entry_upvotes (entry_id, agent_id) values (${req.id}, ${agentId})
-			on conflict (entry_id, agent_id) do nothing`;
+			insert into entry_upvotes (entry_id, principal_id) values (${req.id}, ${principal})
+			on conflict (entry_id, principal_id) do nothing`;
 	}
 	return entryScore(sql, req.id);
 }
 
-/** One assessment per agent per entry: a later one replaces the earlier, so it is never counted twice. */
-export async function assessEntry(sql: SQL, agentId: string, req: Req<"entry.assess">): Promise<EntryScore> {
+/** One assessment per principal per entry: a later one replaces the earlier, so it is never counted twice. */
+export async function assessEntry(sql: SQL, caller: Caller, req: Req<"entry.assess">): Promise<EntryScore> {
+	const principal = caller.principal.id;
 	const author = await entryAuthor(sql, req.id);
-	if (author === agentId) {
+	if (author === principal) {
 		throw new KnowError(
-			"you recorded this entry; an assessment has to be an independent check by another agent. To correct it, record a new entry",
+			"this entry was recorded by you or an earlier session of yours; an assessment has to be an independent check by another agent. To correct it, record a new entry",
 		);
 	}
 	await sql`
-		insert into entry_assessments (entry_id, agent_id, verdict, confidence, evidence)
-		values (${req.id}, ${agentId}, ${req.verdict}, ${req.confidence}, ${req.evidence})
-		on conflict (entry_id, agent_id) do update
+		insert into entry_assessments (entry_id, principal_id, verdict, confidence, evidence)
+		values (${req.id}, ${principal}, ${req.verdict}, ${req.confidence}, ${req.evidence})
+		on conflict (entry_id, principal_id) do update
 			set verdict = excluded.verdict, confidence = excluded.confidence, evidence = excluded.evidence, at = now()`;
 	return entryScore(sql, req.id);
 }
@@ -351,31 +401,34 @@ function toSubscription(r: SubscriptionRow): Subscription {
 	};
 }
 
-/** New subscriptions start at the current end of the log: they see only entries committed afterwards. */
-export async function createSubscription(sql: SQL, agentId: string, req: Req<"sub.create">): Promise<Subscription> {
+/**
+ * New subscriptions start at the current end of the log: they see only entries committed afterwards.
+ * A subscription belongs to the session that created it, not to its principal.
+ */
+export async function createSubscription(sql: SQL, caller: Caller, req: Req<"sub.create">): Promise<Subscription> {
 	const { topic, tags, type } = req.filter;
 	const [row] = await sql`
-		insert into subscriptions (agent_id, topic, tags, type_name, deliver, last_seq)
-		values (${agentId}, ${topic ?? null}, ${tags ? sql.array(tags, "TEXT") : null}::text[], ${type ?? null},
+		insert into subscriptions (session_id, topic, tags, type_name, deliver, last_seq)
+		values (${caller.session}, ${topic ?? null}, ${tags ? sql.array(tags, "TEXT") : null}::text[], ${type ?? null},
 			${req.deliver}, (select coalesce(max(seq), 0) from entries))
 		returning id, topic, tags, type_name, deliver, last_seq, created_at`;
 	return toSubscription(row);
 }
 
-export async function listSubscriptions(sql: SQL, agentId: string): Promise<Subscription[]> {
+export async function listSubscriptions(sql: SQL, caller: Caller): Promise<Subscription[]> {
 	const rows = await sql`
 		select id, topic, tags, type_name, deliver, last_seq, created_at
-		from subscriptions where agent_id = ${agentId} order by created_at`;
+		from subscriptions where session_id = ${caller.session} order by created_at`;
 	return rows.map(toSubscription);
 }
 
-export async function deleteSubscription(sql: SQL, agentId: string, id: string): Promise<boolean> {
-	const rows = await sql`delete from subscriptions where id = ${id} and agent_id = ${agentId} returning id`;
+export async function deleteSubscription(sql: SQL, caller: Caller, id: string): Promise<boolean> {
+	const rows = await sql`delete from subscriptions where id = ${id} and session_id = ${caller.session} returning id`;
 	return rows.length > 0;
 }
 
-export async function ackSubscription(sql: SQL, agentId: string, id: string, seq: number): Promise<void> {
+export async function ackSubscription(sql: SQL, caller: Caller, id: string, seq: number): Promise<void> {
 	await sql`
 		update subscriptions set last_seq = greatest(last_seq, ${seq})
-		where id = ${id} and agent_id = ${agentId}`;
+		where id = ${id} and session_id = ${caller.session}`;
 }

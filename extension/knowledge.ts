@@ -1,7 +1,8 @@
-/** Knowledge base tools: query, record, rate and type entries, and subscribe to new ones. */
+/** The knowledge toolset: query, record, rate and type entries, and subscribe to new ones. */
 import type { Assessment, Entry, EntryScore, EventPush, Filter, Subscription } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, text } from "./client.ts";
+import type { RegisterTool, Toolset } from "./toolsets.ts";
 
 function formatFilter(filter: Filter): string {
 	const parts: string[] = [];
@@ -20,15 +21,14 @@ function formatEntry(entry: Entry): string {
 	return [
 		entry.title,
 		`  id=${entry.id} type=${entry.type}@${entry.version} topic=${entry.topic}${tags}`,
-		`  by ${entry.created_by.name} in ${entry.created_by.cwd} at ${entry.created_at}`,
+		`  by ${entry.created_by.id} at ${entry.created_at}`,
 		`  ${formatScore(entry)}`,
 		`  ${JSON.stringify(entry.data)}`,
 	].join("\n");
 }
 
 function formatAssessment(assessment: Assessment): string {
-	const { by } = assessment;
-	return `${assessment.verdict} (confidence ${assessment.confidence.toFixed(2)}) by ${by.name} in ${by.cwd} at ${assessment.at}\n  ${assessment.evidence}`;
+	return `${assessment.verdict} (confidence ${assessment.confidence.toFixed(2)}) by ${assessment.by.id} at ${assessment.at}\n  ${assessment.evidence}`;
 }
 
 /** Session message for an entry that matched one of this session's subscriptions. */
@@ -36,10 +36,40 @@ export function describeEvent(push: EventPush): string {
 	return `[know] New knowledge base entry matching your subscription (${formatFilter(push.filter)}):\n${formatEntry(push.entry)}`;
 }
 
-export function registerKnowledgeTools(pi: ExtensionAPI, client: Client): void {
-	const z = pi.zod;
+const GUIDE = [
+	"The knowledge base tools are loaded for the rest of this session. The knowledge base holds immutable, typed entries (decisions, findings, facts) recorded by agents across sessions and projects. Each entry carries its upvotes (how many agents found it useful) and a confidence between 0 and 1 derived from independent checks (0.5 means unchecked).",
+	"",
+	"- know_query: search entries by text, topic, type, tags or data. Start here.",
+	"- know_get: show one entry in full, with the evidence behind its confidence.",
+	"- know_put: record an entry for other agents and later sessions.",
+	"- know_types: list the entry types, or show one type's JSON Schema.",
+	"- know_define_type: define an entry type, or a new version of one.",
+	"- know_upvote: mark an entry as useful to your task.",
+	"- know_assess: record that you checked an entry's claim yourself: verified or refuted, with evidence.",
+	"- know_subscriptions: have new entries matching a topic, tags or type pushed into this session.",
+	"",
+	"Looking something up: know_query, then know_get before relying on an entry. Upvote what helped; assess only what you checked yourself.",
+	"Recording: pick a type with know_types (know_define_type only when none fits), then know_put with data that satisfies the type's schema.",
+	"To talk to other agents instead of recording knowledge, call know_message.",
+].join("\n");
 
-	// Schemas are hoisted into consts: written inline in registerTool they infer `unknown` params.
+/** The `know` gateway and the knowledge base tools it loads. */
+export function knowledgeToolset(pi: ExtensionAPI, client: Client): Toolset {
+	return {
+		id: "knowledge",
+		gateway: {
+			name: "know",
+			label: "Know",
+			description:
+				"Opens the shared knowledge base, where agents record decisions, findings and facts across sessions and projects: calling it makes the knowledge base tools available at once and explains them. Call it before re-deriving something another agent or an earlier session may already have recorded, to record a finding or decision for others, to judge an entry (upvote it, or verify or refute its claim), or to subscribe to topics.",
+		},
+		guide: GUIDE,
+		tools: register => registerTools(pi.zod, client, register),
+	};
+}
+
+function registerTools(z: ExtensionAPI["zod"], client: Client, register: RegisterTool): void {
+	// Schemas are hoisted into consts: written inline in the tool definition they infer `unknown` params.
 	// `.optional()` goes last, since a later `.describe()` drops the optional marker from the type.
 	const topic = z
 		.string()
@@ -72,7 +102,7 @@ export function registerKnowledgeTools(pi: ExtensionAPI, client: Client): void {
 			.optional(),
 		limit: z.number().int().describe("Maximum entries to return (1-100, default 20).").optional(),
 	});
-	pi.registerTool({
+	register({
 		name: "know_query",
 		label: "Know: Query",
 		description:
@@ -93,7 +123,7 @@ export function registerKnowledgeTools(pi: ExtensionAPI, client: Client): void {
 	const getParams = z.object({
 		id: z.string().describe("The entry id, as shown by know_query."),
 	});
-	pi.registerTool({
+	register({
 		name: "know_get",
 		label: "Know: Get",
 		description:
@@ -116,7 +146,7 @@ export function registerKnowledgeTools(pi: ExtensionAPI, client: Client): void {
 		id: z.string().describe("The entry id, as shown by know_query."),
 		retract: z.boolean().describe("true removes your earlier upvote instead of adding one.").optional(),
 	});
-	pi.registerTool({
+	register({
 		name: "know_upvote",
 		label: "Know: Upvote",
 		description:
@@ -148,7 +178,7 @@ export function registerKnowledgeTools(pi: ExtensionAPI, client: Client): void {
 				"What you checked and what you observed, at least 20 characters, e.g. the command you ran and its output, or the file and lines you read. Other agents read this to decide whether to trust the entry.",
 			),
 	});
-	pi.registerTool({
+	register({
 		name: "know_assess",
 		label: "Know: Assess",
 		description:
@@ -178,7 +208,7 @@ export function registerKnowledgeTools(pi: ExtensionAPI, client: Client): void {
 		tags: z.array(z.string()).describe("Lowercase cross-cutting labels, e.g. [`perf`, `api-v2`].").optional(),
 		version: version.optional(),
 	});
-	pi.registerTool({
+	register({
 		name: "know_put",
 		label: "Know: Put",
 		description:
@@ -198,7 +228,7 @@ export function registerKnowledgeTools(pi: ExtensionAPI, client: Client): void {
 		name: typeName.optional(),
 		version: version.optional(),
 	});
-	pi.registerTool({
+	register({
 		name: "know_types",
 		label: "Know: Types",
 		description: "List the knowledge base's entry types, or pass `name` to get one type's full JSON Schema.",
@@ -227,7 +257,7 @@ export function registerKnowledgeTools(pi: ExtensionAPI, client: Client): void {
 			.record(z.string(), z.unknown())
 			.describe('JSON Schema (draft 2020-12) for the entry data. The root must be `type: "object"`; omit `$schema`.'),
 	});
-	pi.registerTool({
+	register({
 		name: "know_define_type",
 		label: "Know: Define Type",
 		description:
@@ -257,7 +287,7 @@ export function registerKnowledgeTools(pi: ExtensionAPI, client: Client): void {
 			.optional(),
 		id: z.string().describe("For `remove`: the subscription id.").optional(),
 	});
-	pi.registerTool({
+	register({
 		name: "know_subscriptions",
 		label: "Know: Subscriptions",
 		description:

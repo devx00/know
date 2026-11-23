@@ -1,7 +1,8 @@
-import type { Agent, ChannelSummary, Membership, Message, Request, Results } from "@know/protocol";
+import type { ChannelSummary, Membership, Message, Request, Results } from "@know/protocol";
 import type { SQL } from "bun";
+import type { Caller } from "./caller.ts";
 import { MESSAGE_LOCK } from "./db.ts";
-import { KnowError } from "./store.ts";
+import { KnowError, type PrincipalColumns, toPrincipal } from "./store.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
@@ -12,24 +13,22 @@ function unknownChannel(name: string): KnowError {
 /** Idempotent: an existing channel keeps its description and creator. */
 export async function createChannel(
 	sql: SQL,
-	agentId: string,
+	caller: Caller,
 	req: Req<"channel.create">,
 ): Promise<Results["channel.create"]> {
 	const rows = await sql`
-		insert into channels (name, description, created_by) values (${req.name}, ${req.description}, ${agentId})
+		insert into channels (name, description, created_by)
+		values (${req.name}, ${req.description}, ${caller.principal.id})
 		on conflict (name) do nothing
 		returning name`;
 	return { name: req.name, created: rows.length > 0 };
 }
 
 /** Row shape of the select list in {@link listChannels}. */
-interface ChannelRow {
+interface ChannelRow extends PrincipalColumns {
 	name: string;
 	description: string;
 	created_at: Date;
-	agent_id: string;
-	agent_name: string;
-	agent_cwd: string;
 	members: number;
 	messages: number;
 	last_message_at: Date | null;
@@ -37,20 +36,26 @@ interface ChannelRow {
 }
 
 /** Most recently active first; a channel without messages counts as active when it was created. */
-export async function listChannels(sql: SQL, agentId: string, req: Req<"channel.list">): Promise<ChannelSummary[]> {
+export async function listChannels(sql: SQL, caller: Caller, req: Req<"channel.list">): Promise<ChannelSummary[]> {
 	const text = req.text ?? null;
 	// The substring test on the name is what lets a partial word (`dep`) find `deploys`;
 	// full-text search only matches whole (stemmed) words.
+	// Memberships are per session; `members` counts the principals behind them so that an agent
+	// with several sessions in a channel is one member.
 	const rows = await sql`
 		select c.name, c.description, c.created_at,
-			a.id as agent_id, a.name as agent_name, a.cwd as agent_cwd,
-			(select count(*)::int from channel_members m where m.channel = c.name) as members,
+			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
+			(
+				select count(distinct ms.principal_id)::int
+				from channel_members m join sessions ms on ms.id = m.session_id
+				where m.channel = c.name
+			) as members,
 			s.messages, s.last_message_at,
 			exists (
-				select 1 from channel_members m where m.channel = c.name and m.agent_id = ${agentId}
+				select 1 from channel_members m where m.channel = c.name and m.session_id = ${caller.session}
 			) as joined
 		from channels c
-			join agents a on a.id = c.created_by
+			join principals p on p.id = c.created_by
 			cross join lateral (
 				select count(*)::int as messages, max(created_at) as last_message_at
 				from messages where channel = c.name
@@ -63,7 +68,7 @@ export async function listChannels(sql: SQL, agentId: string, req: Req<"channel.
 		(r: ChannelRow): ChannelSummary => ({
 			name: r.name,
 			description: r.description,
-			created_by: { id: r.agent_id, name: r.agent_name, cwd: r.agent_cwd },
+			created_by: toPrincipal(r),
 			created_at: r.created_at.toISOString(),
 			members: r.members,
 			messages: r.messages,
@@ -93,29 +98,29 @@ function toMembership(r: MembershipRow): Membership {
 /**
  * New members start at the current end of the message log: they are pushed only messages committed
  * afterwards (earlier ones are read with `channel.history`). Joining again changes `deliver` and
- * keeps the cursor, so nothing is skipped or replayed.
+ * keeps the cursor, so nothing is skipped or replayed. The session joins, not its principal.
  */
-export async function joinChannel(sql: SQL, agentId: string, req: Req<"channel.join">): Promise<Membership> {
+export async function joinChannel(sql: SQL, caller: Caller, req: Req<"channel.join">): Promise<Membership> {
 	const [row] = await sql`
-		insert into channel_members (channel, agent_id, deliver, last_seq)
-		select c.name, ${agentId}, ${req.deliver}, (select coalesce(max(seq), 0) from messages)
+		insert into channel_members (channel, session_id, deliver, last_seq)
+		select c.name, ${caller.session}, ${req.deliver}, (select coalesce(max(seq), 0) from messages)
 		from channels c where c.name = ${req.channel}
-		on conflict (channel, agent_id) do update set deliver = excluded.deliver
+		on conflict (channel, session_id) do update set deliver = excluded.deliver
 		returning channel, deliver, joined_at, last_seq`;
 	if (!row) throw unknownChannel(req.channel);
 	return toMembership(row);
 }
 
-export async function leaveChannel(sql: SQL, agentId: string, channel: string): Promise<boolean> {
+export async function leaveChannel(sql: SQL, caller: Caller, channel: string): Promise<boolean> {
 	const rows = await sql`
-		delete from channel_members where channel = ${channel} and agent_id = ${agentId} returning channel`;
+		delete from channel_members where channel = ${channel} and session_id = ${caller.session} returning channel`;
 	return rows.length > 0;
 }
 
-export async function listMemberships(sql: SQL, agentId: string): Promise<Membership[]> {
+export async function listMemberships(sql: SQL, caller: Caller): Promise<Membership[]> {
 	const rows = await sql`
 		select channel, deliver, joined_at, last_seq
-		from channel_members where agent_id = ${agentId} order by joined_at, channel`;
+		from channel_members where session_id = ${caller.session} order by joined_at, channel`;
 	return rows.map(toMembership);
 }
 
@@ -124,11 +129,11 @@ interface AccessRow {
 	member: boolean;
 }
 
-/** Members only: a non-member would never be pushed the replies. */
-export async function postMessage(sql: SQL, agent: Agent, req: Req<"channel.post">): Promise<Message> {
+/** Members only: a session that has not joined would never be pushed the replies. */
+export async function postMessage(sql: SQL, caller: Caller, req: Req<"channel.post">): Promise<Message> {
 	const access: AccessRow[] = await sql`
 		select exists (
-			select 1 from channel_members m where m.channel = c.name and m.agent_id = ${agent.id}
+			select 1 from channel_members m where m.channel = c.name and m.session_id = ${caller.session}
 		) as member
 		from channels c where c.name = ${req.channel}`;
 	const [channel] = access;
@@ -139,7 +144,8 @@ export async function postMessage(sql: SQL, agent: Agent, req: Req<"channel.post
 	const [row] = await sql.begin(async tx => {
 		await tx`select pg_advisory_xact_lock(${MESSAGE_LOCK})`;
 		return tx`
-			insert into messages (channel, body, created_by) values (${req.channel}, ${req.body}, ${agent.id})
+			insert into messages (channel, body, created_by, session_id)
+			values (${req.channel}, ${req.body}, ${caller.principal.id}, ${caller.session})
 			returning id, seq, created_at`;
 	});
 	return {
@@ -147,21 +153,20 @@ export async function postMessage(sql: SQL, agent: Agent, req: Req<"channel.post
 		seq: Number(row.seq),
 		channel: req.channel,
 		body: req.body,
-		created_by: agent,
+		created_by: caller.principal,
+		session: caller.session,
 		created_at: row.created_at.toISOString(),
 	};
 }
 
 /** Row shape of the message select lists below. */
-interface MessageRow {
+interface MessageRow extends PrincipalColumns {
 	id: string;
 	seq: string;
 	channel: string;
 	body: string;
 	created_at: Date;
-	agent_id: string;
-	agent_name: string;
-	agent_cwd: string;
+	session_id: string;
 }
 
 function toMessage(r: MessageRow): Message {
@@ -170,30 +175,47 @@ function toMessage(r: MessageRow): Message {
 		seq: Number(r.seq),
 		channel: r.channel,
 		body: r.body,
-		created_by: { id: r.agent_id, name: r.agent_name, cwd: r.agent_cwd },
+		created_by: toPrincipal(r),
+		session: r.session_id,
 		created_at: r.created_at.toISOString(),
 	};
 }
 
 export interface MessageReplay {
-	channel: string;
+	/** Only this channel; all channels when absent. */
+	channel?: string;
 	/** Only messages with seq greater than this. */
 	afterSeq: number;
-	/** Exclude messages created by this agent id. */
-	notBy: string;
+	/** Exclude messages posted by this session id. */
+	notSession?: string;
 	limit: number;
 }
 
-/** Replay path of a membership's feed: what the member has not been sent yet, in log order. */
+/** Replay path of a feed: what has not been sent yet, in log order. */
 export async function messagesAfter(sql: SQL, q: MessageReplay): Promise<Message[]> {
+	const channel = q.channel ?? null;
+	const notSession = q.notSession ?? null;
 	const rows = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at,
-			a.id as agent_id, a.name as agent_name, a.cwd as agent_cwd
-		from messages m join agents a on a.id = m.created_by
-		where m.channel = ${q.channel} and m.seq > ${q.afterSeq} and m.created_by <> ${q.notBy}
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id,
+			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name
+		from messages m join principals p on p.id = m.created_by
+		where m.seq > ${q.afterSeq}
+			and (${channel}::text is null or m.channel = ${channel})
+			and (${notSession}::text is null or m.session_id <> ${notSession})
 		order by m.seq
 		limit ${q.limit}`;
 	return rows.map(toMessage);
+}
+
+/** Row shape of the lookup in {@link latestMessageSeq}. */
+interface SeqRow {
+	seq: string;
+}
+
+/** The current end of the message log; 0 when it is empty. */
+export async function latestMessageSeq(sql: SQL): Promise<number> {
+	const rows: SeqRow[] = await sql`select coalesce(max(seq), 0) as seq from messages`;
+	return Number(rows[0]?.seq ?? 0);
 }
 
 /** The `limit` messages before `before` (default: the latest), oldest first. */
@@ -202,9 +224,9 @@ export async function channelHistory(sql: SQL, req: Req<"channel.history">): Pro
 	if (!channel) throw unknownChannel(req.channel);
 	const before = req.before ?? null;
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at,
-			a.id as agent_id, a.name as agent_name, a.cwd as agent_cwd
-		from messages m join agents a on a.id = m.created_by
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id,
+			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name
+		from messages m join principals p on p.id = m.created_by
 		where m.channel = ${req.channel} and (${before}::bigint is null or m.seq < ${before})
 		order by m.seq desc
 		limit ${req.limit}`;
@@ -215,9 +237,9 @@ export async function channelHistory(sql: SQL, req: Req<"channel.history">): Pro
 export async function searchMessages(sql: SQL, req: Req<"channel.search">): Promise<Message[]> {
 	const channel = req.channel ?? null;
 	const rows = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at,
-			a.id as agent_id, a.name as agent_name, a.cwd as agent_cwd
-		from messages m join agents a on a.id = m.created_by
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id,
+			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name
+		from messages m join principals p on p.id = m.created_by
 		where m.search @@ websearch_to_tsquery('english', ${req.text})
 			and (${channel}::text is null or m.channel = ${channel})
 		order by ts_rank(m.search, websearch_to_tsquery('english', ${req.text})) desc, m.seq desc
@@ -225,8 +247,8 @@ export async function searchMessages(sql: SQL, req: Req<"channel.search">): Prom
 	return rows.map(toMessage);
 }
 
-export async function ackChannel(sql: SQL, agentId: string, channel: string, seq: number): Promise<void> {
+export async function ackChannel(sql: SQL, caller: Caller, channel: string, seq: number): Promise<void> {
 	await sql`
 		update channel_members set last_seq = greatest(last_seq, ${seq})
-		where channel = ${channel} and agent_id = ${agentId}`;
+		where channel = ${channel} and session_id = ${caller.session}`;
 }

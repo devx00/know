@@ -4,9 +4,10 @@
  * Transport: one JSON object per WebSocket text frame.
  *   client -> server  { id, req: { op, ...params } } (RequestFrame)
  *   server -> client  { id, ok, result | error }     (ResponseFrame)
- *   server -> client  { push: "event" | "message", ... } (ServerPush)
+ *   server -> client  { push: "event" | "message" | "activity", ... } (ServerPush)
  *
- * `hello` must be the first request on a connection; it binds the connection to an agent.
+ * `hello` must be the first request on a connection; it binds the connection to a session and
+ * its principal.
  */
 import { z } from "zod";
 
@@ -30,13 +31,45 @@ export const ChannelName = z
 const JsonObject = z.record(z.string(), z.unknown());
 const Seq = z.number().int().nonnegative();
 
-export const Agent = z.object({
-	/** Stable per agent session; subscriptions, memberships, votes and assessments are keyed by it. */
-	id: z.string().min(1).max(200),
-	name: z.string().min(1).max(200),
-	cwd: z.string().max(1000),
-});
-export type Agent = z.infer<typeof Agent>;
+/** One path segment of a principal id. */
+export const Slug = z
+	.string()
+	.max(80)
+	.regex(/^[a-z0-9][a-z0-9._-]*$/, "expected lowercase letters, digits, `.`, `_` or `-`, e.g. know or code-reviewer");
+
+/**
+ * Who a session acts as. Stable across sessions: every session of the same agent in the same
+ * project is the same principal, and so is a person however often they reload the web UI.
+ */
+export const Identity = z.discriminatedUnion("kind", [
+	z.object({
+		kind: z.literal("agent"),
+		/** The project the agent works in, e.g. the repository name. `user` is reserved. */
+		project: Slug.refine(p => p !== "user", { message: "`user` is reserved for people" }),
+		/** The agent's role in that project, e.g. `main` or `explore`. */
+		name: Slug,
+	}),
+	z.object({ kind: z.literal("user"), name: Slug }),
+]);
+export type Identity = z.infer<typeof Identity>;
+
+/** `<project>/<name>` for agents, `user/<name>` for people. */
+export function principalId(identity: Identity): string {
+	return identity.kind === "agent" ? `${identity.project}/${identity.name}` : `user/${identity.name}`;
+}
+
+/**
+ * The stable author of entries, messages, upvotes and assessments. "One per agent" and "not on
+ * your own" rules compare principals, so a new session of the same agent does not get a second vote.
+ */
+export interface Principal {
+	/** See {@link principalId}. */
+	id: string;
+	kind: Identity["kind"];
+	/** Null for people. */
+	project: string | null;
+	name: string;
+}
 
 /**
  * Subscription filter. Conditions are ANDed and at least one is required.
@@ -65,7 +98,18 @@ export const Verdict = z.enum(["verified", "refuted"]);
 export type Verdict = z.infer<typeof Verdict>;
 
 export const Request = z.discriminatedUnion("op", [
-	z.object({ op: z.literal("hello"), agent: Agent }),
+	z.object({
+		op: z.literal("hello"),
+		/**
+		 * One run of a client (an omp session id, a browser profile). Subscriptions, channel
+		 * memberships and their cursors belong to the session, not the principal: pushes go to the
+		 * session that asked for them.
+		 */
+		session: z.string().min(1).max(200),
+		identity: Identity,
+		/** Where the session runs; provenance only. */
+		cwd: z.string().max(1000).optional(),
+	}),
 
 	z.object({
 		op: z.literal("type.define"),
@@ -154,6 +198,13 @@ export const Request = z.discriminatedUnion("op", [
 	}),
 	/** Advances the membership's durable cursor; messages up to `seq` are not redelivered. */
 	z.object({ op: z.literal("channel.ack"), channel: ChannelName, seq: Seq }),
+
+	/**
+	 * Pushes every entry and channel message committed from now on to this connection, the
+	 * session's own included. Live only: nothing is replayed and there is no cursor; it ends with
+	 * the connection. For observers such as the web UI.
+	 */
+	z.object({ op: z.literal("watch") }),
 ]);
 /** Request as the daemon sees it (defaults applied). */
 export type Request = z.infer<typeof Request>;
@@ -194,9 +245,9 @@ export interface TypeDef extends TypeSummary {
 
 /** What other agents made of an entry. */
 export interface EntryScore {
-	/** Distinct agents that marked the entry useful. */
+	/** Distinct principals that marked the entry useful. */
 	upvotes: number;
-	/** Agents whose current assessment is `verified` / `refuted`. */
+	/** Principals whose current assessment is `verified` / `refuted`. */
 	verified: number;
 	refuted: number;
 	/**
@@ -221,12 +272,14 @@ export interface Entry extends EntryScore {
 	tags: string[];
 	title: string;
 	data: Record<string, unknown>;
-	created_by: Agent;
+	created_by: Principal;
+	/** The session that recorded it; a session is not pushed its own entries. */
+	session: string;
 	created_at: string;
 }
 
 export interface Assessment {
-	by: Agent;
+	by: Principal;
 	verdict: Verdict;
 	confidence: number;
 	evidence: string;
@@ -251,8 +304,9 @@ export interface Subscription {
 export interface ChannelSummary {
 	name: string;
 	description: string;
-	created_by: Agent;
+	created_by: Principal;
 	created_at: string;
+	/** Distinct principals with a session that has joined. */
 	members: number;
 	messages: number;
 	last_message_at: string | null;
@@ -275,12 +329,14 @@ export interface Message {
 	seq: number;
 	channel: string;
 	body: string;
-	created_by: Agent;
+	created_by: Principal;
+	/** The session that posted it; a session is not pushed its own messages. */
+	session: string;
 	created_at: string;
 }
 
 export interface Results {
-	hello: { subscriptions: Subscription[]; channels: Membership[] };
+	hello: { principal: Principal; subscriptions: Subscription[]; channels: Membership[] };
 	"type.define": { name: string; version: number; created: boolean };
 	"type.list": TypeSummary[];
 	"type.get": TypeDef;
@@ -302,6 +358,7 @@ export interface Results {
 	"channel.history": Message[];
 	"channel.search": Message[];
 	"channel.ack": Record<string, never>;
+	watch: Record<string, never>;
 }
 
 export type ResponseFrame = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string };
@@ -325,5 +382,10 @@ export interface MessagePush {
 	message: Message;
 }
 
-export type ServerPush = EventPush | MessagePush;
+/** Something was committed while the receiver is watching (see the `watch` request). */
+export type ActivityPush =
+	| { push: "activity"; kind: "entry"; entry: Entry }
+	| { push: "activity"; kind: "message"; message: Message };
+
+export type ServerPush = EventPush | MessagePush | ActivityPush;
 export type ServerFrame = ResponseFrame | ServerPush;
