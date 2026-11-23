@@ -1,15 +1,13 @@
 import type { ChannelSummary } from "@know/protocol";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useChannels, useHistory, useMessageSearch } from "../data.ts";
+import { useMemo, useState } from "react";
+import { conversation, useChannelRescoped, useChannels, useHistory, useMessageSearch } from "../data.ts";
 import { count } from "../format.ts";
-import { useLiveActivity } from "../knowd.tsx";
+import { useKnowd, useLiveActivity } from "../knowd.tsx";
 import { HOME, href, navigate, type Route } from "../route.ts";
-import { QueryNote, Time } from "../ui.tsx";
+import { isPublic, ScopeChips, ScopeEditor } from "../scope.tsx";
+import { MessageLog, QueryNote, Time } from "../ui.tsx";
 
 type ChannelsRoute = Extract<Route, { view: "channels" }>;
-
-/** How close to the end of a conversation still counts as following it. */
-const PINNED_WITHIN_PX = 24;
 
 export function Channels({ route }: { route: ChannelsRoute }) {
 	const { channel, search, here } = route;
@@ -39,6 +37,8 @@ export function Channels({ route }: { route: ChannelsRoute }) {
 								<span className="row-meta">
 									<span>{count(summary.members, "member")}</span>
 									<span>{count(summary.messages, "message")}</span>
+									{!isPublic(summary.scope) && <ScopeChips scope={summary.scope} />}
+									{summary.restricted && <span>outside your scope</span>}
 								</span>
 							</a>
 						</li>
@@ -127,71 +127,59 @@ function SearchResults({ text, channel }: { text: string; channel: string | null
 }
 
 function Conversation({ name, summary }: { name: string; summary: ChannelSummary | undefined }) {
-	const history = useHistory(name);
-	const live = useLiveActivity();
-	const messages = useMemo(() => {
-		if (!history.data) return [];
-		// Pages run latest first; each is oldest first.
-		const loaded = [...history.data.pages].reverse().flatMap(page => page.messages);
-		const latest = loaded.at(-1)?.seq ?? -1;
-		// A message pushed while a fetch was in flight can be missing from its answer, which then
-		// replaces the copy that was appended to the cache. The live buffer still has it.
-		const raced = live
-			.flatMap(item => (item.kind === "message" && item.message.channel === name && item.message.seq > latest ? [item.message] : []))
-			.reverse();
-		return [...loaded, ...raced];
-	}, [history.data, live, name]);
-
-	const scroller = useRef<HTMLDivElement>(null);
-	const pinned = useRef(true);
-	const shown = useRef<{ first: string | undefined; height: number }>({ first: undefined, height: 0 });
-	useLayoutEffect(() => {
-		const element = scroller.current;
-		if (!element) return;
-		const first = messages[0]?.id;
-		// Following the conversation: stay on the newest message. Reading further up: when older
-		// messages are added above, keep the ones being read where they are.
-		if (pinned.current) element.scrollTop = element.scrollHeight;
-		else if (first !== shown.current.first) element.scrollTop += element.scrollHeight - shown.current.height;
-		shown.current = { first, height: element.scrollHeight };
-	}, [messages]);
-
+	const { connection } = useKnowd();
+	const rescoped = useChannelRescoped();
 	return (
 		<>
 			<header className="chat-head">
 				<h2>#{name}</h2>
 				{summary && (
-					<p className="hint">
-						{summary.description} Created by {summary.created_by.id}.
-					</p>
+					<>
+						<p className="hint">
+							{summary.description} Created by {summary.created_by.id}.
+						</p>
+						<p className="hint scope-line">
+							Who may join, read and search it: <ScopeChips scope={summary.scope} />
+						</p>
+						<ScopeEditor
+							scope={summary.scope}
+							save={async scope => rescoped(await connection.request({ op: "channel.scope", channel: name, scope }))}
+						/>
+					</>
 				)}
 			</header>
-			<div
-				className="scroll"
-				ref={scroller}
-				onScroll={event => {
-					const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-					pinned.current = scrollHeight - scrollTop - clientHeight < PINNED_WITHIN_PX;
-				}}
-			>
-				{history.hasNextPage && (
-					<button type="button" className="older" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>
-						{history.isFetchingNextPage ? "Loading." : "Load older messages"}
-					</button>
-				)}
-				<QueryNote query={history} empty={messages.length === 0 && "No messages in this channel yet."} />
-				<ol className="messages">
-					{messages.map(message => (
-						<li key={message.id}>
-							<div className="byline">
-								<span className="who">{message.created_by.id}</span>
-								<Time at={message.created_at} />
-							</div>
-							<p className="prose">{message.body}</p>
-						</li>
-					))}
-				</ol>
-			</div>
+			{summary?.restricted ? (
+				// People are in every scope, so this shows only if the page is somehow not acting as one.
+				<p className="note">This channel is outside your scope: its messages cannot be read.</p>
+			) : (
+				<Messages name={name} />
+			)}
 		</>
+	);
+}
+
+function Messages({ name }: { name: string }) {
+	const history = useHistory(name);
+	const live = useLiveActivity();
+	const messages = useMemo(
+		() =>
+			conversation(
+				history.data,
+				live.flatMap(item => (item.kind === "message" && item.message.channel === name ? [item.message] : [])),
+			),
+		[history.data, live, name],
+	);
+	return (
+		<MessageLog history={history} messages={messages} empty="No messages in this channel yet.">
+			{message => (
+				<>
+					<div className="byline">
+						<span className="who">{message.created_by.id}</span>
+						<Time at={message.created_at} />
+					</div>
+					<p className="prose">{message.body}</p>
+				</>
+			)}
+		</MessageLog>
 	);
 }

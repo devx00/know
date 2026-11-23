@@ -31,6 +31,33 @@ export type Route =
 			here: boolean;
 	  }
 	| {
+			view: "dms";
+			/** Thread id. */
+			thread: string | null;
+			/** Message search text; empty when not searching. */
+			search: string;
+			/** Principal id: list only the threads it takes part in. */
+			involving: string | null;
+	  }
+	| {
+			view: "agents";
+			/** Filter on the principal id; empty for the whole directory. */
+			text: string;
+	  }
+	| {
+			view: "access";
+			/** Resolved requests too, not only the pending ones. */
+			all: boolean;
+			/** The request to point out, e.g. the one a direct message is about. */
+			request: string | null;
+	  }
+	| {
+			view: "groups";
+			group: string | null;
+			/** The form for a new group is open. */
+			create: boolean;
+	  }
+	| {
 			view: "types";
 			type: string | null;
 			/** Null for the latest. */
@@ -43,6 +70,10 @@ export const HOME: Record<View, Route> = {
 	knowledge: { view: "knowledge", filter: NO_FILTER, entry: null },
 	activity: { view: "activity" },
 	channels: { view: "channels", channel: null, search: "", here: false },
+	dms: { view: "dms", thread: null, search: "", involving: null },
+	agents: { view: "agents", text: "" },
+	access: { view: "access", all: false, request: null },
+	groups: { view: "groups", group: null, create: false },
 	types: { view: "types", type: null, version: null },
 };
 
@@ -70,6 +101,14 @@ export function parseRoute(hash: string): Route {
 				search: params.get("q") ?? "",
 				here: selected !== null && params.get("in") === "channel",
 			};
+		case "dms":
+			return { view: "dms", thread: selected, search: params.get("q") ?? "", involving: params.get("with") };
+		case "agents":
+			return { view: "agents", text: params.get("q") ?? "" };
+		case "access":
+			return { view: "access", all: params.get("show") === "all", request: selected };
+		case "groups":
+			return { view: "groups", group: selected, create: selected === null && params.has("new") };
 		case "types": {
 			const version = Number(params.get("v"));
 			return {
@@ -117,6 +156,22 @@ export function href(route: Route): string {
 			if (route.channel !== null) path += `/${encodeURIComponent(route.channel)}`;
 			if (route.search !== "") params.set("q", route.search);
 			if (route.here && route.channel !== null) params.set("in", "channel");
+			break;
+		case "dms":
+			if (route.thread !== null) path += `/${encodeURIComponent(route.thread)}`;
+			if (route.search !== "") params.set("q", route.search);
+			if (route.involving !== null) params.set("with", route.involving);
+			break;
+		case "agents":
+			if (route.text !== "") params.set("q", route.text);
+			break;
+		case "access":
+			if (route.request !== null) path += `/${encodeURIComponent(route.request)}`;
+			if (route.all) params.set("show", "all");
+			break;
+		case "groups":
+			if (route.group !== null) path += `/${encodeURIComponent(route.group)}`;
+			else if (route.create) params.set("new", "1");
 			break;
 		case "types":
 			if (route.type !== null) {

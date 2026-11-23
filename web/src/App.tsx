@@ -1,16 +1,26 @@
 import { useEffect, useState } from "react";
+import { useAccessRequests } from "./data.ts";
 import { nameProblem, SLUG_MAX, sessionId, storedName, storeName } from "./identity.ts";
 import { useConnectionState, useKnowd } from "./knowd.tsx";
 import { HOME, href, type Route, useRoute, type View } from "./route.ts";
+import { Access } from "./views/Access.tsx";
 import { Activity } from "./views/Activity.tsx";
+import { Agents } from "./views/Agents.tsx";
 import { Channels } from "./views/Channels.tsx";
+import { Direct } from "./views/Direct.tsx";
+import { Groups } from "./views/Groups.tsx";
 import { Knowledge } from "./views/Knowledge.tsx";
 import { Types } from "./views/Types.tsx";
 
-const VIEWS: { view: View; label: string }[] = [
+/** `title`: what a label too short to explain itself stands for. */
+const VIEWS: { view: View; label: string; title?: string }[] = [
 	{ view: "knowledge", label: "Knowledge" },
 	{ view: "activity", label: "Activity" },
 	{ view: "channels", label: "Channels" },
+	{ view: "dms", label: "DMs", title: "Direct messages" },
+	{ view: "agents", label: "Agents" },
+	{ view: "access", label: "Access", title: "Access requests" },
+	{ view: "groups", label: "Groups" },
 	{ view: "types", label: "Types" },
 ];
 
@@ -56,6 +66,14 @@ function CurrentView({ route }: { route: Route }) {
 			return <Activity />;
 		case "channels":
 			return <Channels route={route} />;
+		case "dms":
+			return <Direct route={route} />;
+		case "agents":
+			return <Agents route={route} />;
+		case "access":
+			return <Access route={route} />;
+		case "groups":
+			return <Groups route={route} />;
 		case "types":
 			return <Types route={route} />;
 	}
@@ -64,13 +82,19 @@ function CurrentView({ route }: { route: Route }) {
 function Header({ name, view, onRename }: { name: string; view: View; onRename(name: string): void }) {
 	const { status, principal, error } = useConnectionState();
 	const [renaming, setRenaming] = useState(false);
+	const pending = useAccessRequests("pending").data?.length ?? 0;
 	return (
 		<header className="top">
 			<span className="brand">Know</span>
 			<nav>
 				{VIEWS.map(tab => (
-					<a key={tab.view} href={href(HOME[tab.view])} aria-current={tab.view === view ? "page" : undefined}>
+					<a key={tab.view} href={href(HOME[tab.view])} title={tab.title} aria-current={tab.view === view ? "page" : undefined}>
 						{tab.label}
+						{tab.view === "access" && pending > 0 && (
+							<span className="badge" title={`${pending} waiting for an answer`}>
+								{pending}
+							</span>
+						)}
 					</a>
 				))}
 			</nav>

@@ -1,7 +1,11 @@
 /** Small pieces shared by the views. */
 import type { EntryScore } from "@know/protocol";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { count, fullTime, shortTime } from "./format.ts";
 import { useConnectionState } from "./knowd.tsx";
+
+/** How close to the end of a conversation still counts as following it. */
+const PINNED_WITHIN_PX = 24;
 
 export function Time({ at }: { at: string }) {
 	return (
@@ -40,5 +44,65 @@ export function Score({ score, terse = false }: { score: EntryScore; terse?: boo
 			{(!terse || score.verified > 0) && <span className="verified">{score.verified} verified</span>}
 			{(!terse || score.refuted > 0) && <span className="refuted">{score.refuted} refuted</span>}
 		</span>
+	);
+}
+
+/** The part of a paged history query that the log needs. */
+interface PagedQuery {
+	isPending: boolean;
+	error: Error | null;
+	hasNextPage: boolean;
+	isFetchingNextPage: boolean;
+	fetchNextPage(): unknown;
+}
+
+/** A conversation, oldest message first, that stays on its newest message while it is being followed. */
+export function MessageLog<M extends { id: string }>({
+	history,
+	messages,
+	empty,
+	children,
+}: {
+	history: PagedQuery;
+	messages: M[];
+	/** What to say when there are no messages. */
+	empty: string;
+	children(message: M): ReactNode;
+}) {
+	const scroller = useRef<HTMLDivElement>(null);
+	const pinned = useRef(true);
+	const shown = useRef<{ first: string | undefined; height: number }>({ first: undefined, height: 0 });
+	useLayoutEffect(() => {
+		const element = scroller.current;
+		if (!element) return;
+		const first = messages[0]?.id;
+		// Following the conversation: stay on the newest message. Reading further up: when older
+		// messages are added above, keep the ones being read where they are.
+		if (pinned.current) element.scrollTop = element.scrollHeight;
+		else if (first !== shown.current.first) element.scrollTop += element.scrollHeight - shown.current.height;
+		shown.current = { first, height: element.scrollHeight };
+	}, [messages]);
+
+	return (
+		<div
+			className="scroll"
+			ref={scroller}
+			onScroll={event => {
+				const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+				pinned.current = scrollHeight - scrollTop - clientHeight < PINNED_WITHIN_PX;
+			}}
+		>
+			{history.hasNextPage && (
+				<button type="button" className="older" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>
+					{history.isFetchingNextPage ? "Loading." : "Load older messages"}
+				</button>
+			)}
+			<QueryNote query={history} empty={messages.length === 0 && empty} />
+			<ol className="messages">
+				{messages.map(message => (
+					<li key={message.id}>{children(message)}</li>
+				))}
+			</ol>
+		</div>
 	);
 }

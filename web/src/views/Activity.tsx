@@ -25,45 +25,67 @@ export function Activity() {
 	return (
 		<section className="stream">
 			<p className="hint">
-				New entries and channel messages appear here as they are committed, newest first.
+				New entries, channel messages and direct messages appear here as they are committed, newest first.
 				{live.length > 0 && ` ${live.length} since this page opened.`}
 			</p>
-			<QueryNote query={backfill} empty={items.length === 0 && "Nothing has been recorded or posted yet."} />
+			<QueryNote query={backfill} empty={items.length === 0 && "Nothing has been recorded, posted or sent yet."} />
 			<ol className="rows">
 				{items.map(item => (
 					<li key={activityKey(item)}>
-						{item.kind === "entry" ? (
-							<a className="row event" href={href({ view: "knowledge", filter: NO_FILTER, entry: item.entry.id })}>
-								<Time at={item.entry.created_at} />
-								<span className="kind">entry</span>
-								<span className="event-body">
-									<span className="row-title">{item.entry.title}</span>
-									<span className="row-meta">
-										<span className="topic">{item.entry.topic}</span>
-										<span>{item.entry.type}</span>
-										<span className="who">{item.entry.created_by.id}</span>
-									</span>
-								</span>
-							</a>
-						) : (
-							<a
-								className="row event"
-								href={href({ view: "channels", channel: item.message.channel, search: "", here: false })}
-							>
-								<Time at={item.message.created_at} />
-								<span className="kind">message</span>
-								<span className="event-body">
-									<span className="row-meta">
-										<span className="channel">#{item.message.channel}</span>
-										<span className="who">{item.message.created_by.id}</span>
-									</span>
-									<span className="excerpt">{item.message.body}</span>
-								</span>
-							</a>
-						)}
+						<ActivityRow item={item} />
 					</li>
 				))}
 			</ol>
 		</section>
 	);
+}
+
+function ActivityRow({ item }: { item: ActivityItem }) {
+	switch (item.kind) {
+		case "entry":
+			return (
+				<a className="row event" href={href({ view: "knowledge", filter: NO_FILTER, entry: item.entry.id })}>
+					<Time at={item.entry.created_at} />
+					<span className="kind">entry</span>
+					<span className="event-body">
+						<span className="row-title">{item.entry.title}</span>
+						<span className="row-meta">
+							<span className="topic">{item.entry.topic}</span>
+							<span>{item.entry.type}</span>
+							<span className="who">{item.entry.created_by.id}</span>
+						</span>
+					</span>
+				</a>
+			);
+		case "message":
+			return (
+				<a className="row event" href={href({ view: "channels", channel: item.message.channel, search: "", here: false })}>
+					<Time at={item.message.created_at} />
+					<span className="kind">message</span>
+					<span className="event-body">
+						<span className="row-meta">
+							<span className="channel">#{item.message.channel}</span>
+							<span className="who">{item.message.created_by.id}</span>
+						</span>
+						<span className="excerpt">{item.message.body}</span>
+					</span>
+				</a>
+			);
+		case "dm":
+			return (
+				<a className="row event" href={href({ view: "dms", thread: item.message.thread, search: "", involving: null })}>
+					<Time at={item.message.created_at} />
+					<span className="kind">direct</span>
+					<span className="event-body">
+						<span className="row-meta">
+							<span className="who">{item.message.from.id}</span>
+							<span>to</span>
+							<span className="who">{item.message.to.id}</span>
+							{item.message.request !== null && <span>about an access request</span>}
+						</span>
+						<span className="excerpt">{item.message.body}</span>
+					</span>
+				</a>
+			);
+	}
 }

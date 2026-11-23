@@ -1,5 +1,18 @@
 /** What the views read from knowd, and how pushes and the user's own actions keep it current. */
-import type { Entry, EntryDetail, EntryScore, Message, RequestInput, TypeSummary } from "@know/protocol";
+import type {
+	ChannelSummary,
+	DirectMessage,
+	Entry,
+	EntryDetail,
+	EntryHead,
+	EntryResult,
+	EntryScore,
+	EntryStub,
+	Group,
+	Message,
+	RequestInput,
+	TypeSummary,
+} from "@know/protocol";
 import {
 	type InfiniteData,
 	keepPreviousData,
@@ -19,31 +32,48 @@ import type { KnowledgeFilter } from "./route.ts";
 type EntryQuery = Extract<RequestInput, { op: "entry.query" }>;
 type HistoryRequest = Extract<RequestInput, { op: "channel.history" }>;
 type SearchRequest = Extract<RequestInput, { op: "channel.search" }>;
+type DmHistoryRequest = Extract<RequestInput, { op: "dm.history" }>;
+type DmSearchRequest = Extract<RequestInput, { op: "dm.search" }>;
+type PrincipalsRequest = Extract<RequestInput, { op: "principal.list" }>;
+export type AccessStatus = "pending" | "all";
 
 const HISTORY_PAGE = 50;
 const SEARCH_LIMIT = 50;
 const BACKFILL_ENTRIES = 30;
 const BACKFILL_CHANNELS = 5;
+const BACKFILL_THREADS = 5;
 const BACKFILL_MESSAGES = 10;
+/** Coming online and going offline are not pushed, so the directory is asked again this often while it is on screen. */
+const DIRECTORY_REFRESH_MS = 15_000;
 
-/** One `channel.history` answer, oldest message first. */
-export interface HistoryPage {
-	messages: Message[];
-	/** `before` for the page of older messages; null once the channel's start is reached. */
+/** One `channel.history` or `dm.history` answer, oldest message first. */
+export interface HistoryPage<M> {
+	messages: M[];
+	/** `before` for the page of older messages; null once the conversation's start is reached. */
 	older: number | null;
 }
 
-type History = InfiniteData<HistoryPage, number | null>;
+/** A conversation as far as it is loaded: pages run latest first. */
+export type History<M> = InfiniteData<HistoryPage<M>, number | null>;
 
 const keys = {
 	types: ["types"],
 	type: (name: string, version: number | null) => ["type", name, version],
 	/** Prefix of every `entry.query` result list. */
 	entries: ["entries"],
+	/** Prefix of every `entry.get` result. */
+	entryDetails: ["entry"],
 	entry: (id: string) => ["entry", id],
 	channels: ["channels"],
 	history: (channel: string) => ["history", channel],
 	search: (req: SearchRequest) => ["search", req],
+	threads: ["threads"],
+	dmHistory: (thread: string) => ["dm-history", thread],
+	dmSearch: (req: DmSearchRequest) => ["dm-search", req],
+	principals: (text: string) => ["principals", text],
+	groups: ["groups"],
+	/** Prefix of both `access.list` results. */
+	access: ["access"],
 	backfill: ["backfill"],
 } satisfies Record<string, QueryKey | ((...args: never[]) => QueryKey)>;
 
@@ -115,21 +145,49 @@ export function useChannels() {
 	});
 }
 
-/** A channel's messages, latest page first; `fetchNextPage` loads the page before the oldest loaded. */
-export function useHistory(channel: string) {
-	const { connection } = useKnowd();
-	return useInfiniteQuery<HistoryPage, Error, History, QueryKey, number | null>({
-		queryKey: keys.history(channel),
+/** A conversation's messages, latest page first; `fetchNextPage` loads the page before the oldest loaded. */
+function useHistoryPages<M extends { seq: number }>(queryKey: QueryKey, fetch: (before: number | null) => Promise<M[]>) {
+	return useInfiniteQuery<HistoryPage<M>, Error, History<M>, QueryKey, number | null>({
+		queryKey,
 		queryFn: async ({ pageParam }) => {
-			const req: HistoryRequest = { op: "channel.history", channel, limit: HISTORY_PAGE };
-			if (pageParam !== null) req.before = pageParam;
-			const messages = await connection.request(req);
+			const messages = await fetch(pageParam);
 			return { messages, older: messages.length === HISTORY_PAGE ? (messages[0]?.seq ?? null) : null };
 		},
 		initialPageParam: null,
 		getNextPageParam: oldest => oldest.older,
 		enabled: useOnline(),
 	});
+}
+
+export function useHistory(channel: string) {
+	const { connection } = useKnowd();
+	return useHistoryPages<Message>(keys.history(channel), before => {
+		const req: HistoryRequest = { op: "channel.history", channel, limit: HISTORY_PAGE };
+		if (before !== null) req.before = before;
+		return connection.request(req);
+	});
+}
+
+/** `thread`: a thread id. */
+export function useDmHistory(thread: string) {
+	const { connection } = useKnowd();
+	return useHistoryPages<DirectMessage>(keys.dmHistory(thread), before => {
+		const req: DmHistoryRequest = { op: "dm.history", thread, limit: HISTORY_PAGE };
+		if (before !== null) req.before = before;
+		return connection.request(req);
+	});
+}
+
+/**
+ * A conversation oldest first: what is loaded, then what was pushed after it (`pushed` runs newest
+ * first). A message pushed while a fetch was in flight can be missing from its answer, which then
+ * replaces the copy that was appended to the cache; the live buffer still has it.
+ */
+export function conversation<M extends { seq: number }>(history: History<M> | undefined, pushed: readonly M[]): M[] {
+	if (!history) return [];
+	const loaded = [...history.pages].reverse().flatMap(page => page.messages);
+	const latest = loaded.at(-1)?.seq ?? -1;
+	return [...loaded, ...pushed.filter(message => message.seq > latest).reverse()];
 }
 
 /** Full-text search over message bodies; `channel` null searches every channel. Idle while `text` is empty. */
@@ -145,19 +203,86 @@ export function useMessageSearch(text: string, channel: string | null) {
 	});
 }
 
+/** Every direct-message thread (the page acts as a person), most recently active first. */
+export function useThreads() {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: keys.threads,
+		queryFn: () => connection.request({ op: "dm.threads" }),
+		enabled: useOnline(),
+	});
+}
+
+/** Full-text search over every direct message. Idle while `text` is empty. */
+export function useDmSearch(text: string) {
+	const { connection } = useKnowd();
+	const req: DmSearchRequest = { op: "dm.search", text: text.trim(), limit: SEARCH_LIMIT };
+	const online = useOnline();
+	return useQuery({
+		queryKey: keys.dmSearch(req),
+		queryFn: () => connection.request(req),
+		enabled: online && req.text !== "",
+	});
+}
+
+/** The directory, or the principals whose id matches `text`. Refetched on an interval while it is in use. */
+export function usePrincipals(text: string) {
+	const { connection } = useKnowd();
+	const req: PrincipalsRequest = { op: "principal.list" };
+	const filter = text.trim();
+	if (filter !== "") req.text = filter;
+	return useQuery({
+		queryKey: keys.principals(filter),
+		queryFn: () => connection.request(req),
+		enabled: useOnline(),
+		refetchInterval: DIRECTORY_REFRESH_MS,
+		placeholderData: keepPreviousData,
+	});
+}
+
+export function useGroups() {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: keys.groups,
+		queryFn: () => connection.request({ op: "group.list" }),
+		enabled: useOnline(),
+	});
+}
+
+/** Access requests, newest first: the pending ones, or all of them. */
+export function useAccessRequests(status: AccessStatus) {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: [...keys.access, status],
+		queryFn: () => connection.request({ op: "access.list", status }),
+		enabled: useOnline(),
+		placeholderData: keepPreviousData,
+	});
+}
+
 async function backfill(connection: Connection): Promise<ActivityItem[]> {
-	const [entries, channels] = await Promise.all([
+	const [entries, channels, threads] = await Promise.all([
 		connection.request({ op: "entry.query", order: "newest", limit: BACKFILL_ENTRIES }),
 		connection.request({ op: "channel.list" }),
+		connection.request({ op: "dm.threads" }),
 	]);
 	// `channel.list` is ordered by activity, with never-used channels ranked by when they were created.
-	const active = channels.filter(channel => channel.last_message_at !== null).slice(0, BACKFILL_CHANNELS);
-	const histories = await Promise.all(
-		active.map(channel => connection.request({ op: "channel.history", channel: channel.name, limit: BACKFILL_MESSAGES })),
-	);
+	const active = channels.filter(channel => !channel.restricted && channel.last_message_at !== null).slice(0, BACKFILL_CHANNELS);
+	const [histories, directs] = await Promise.all([
+		Promise.all(
+			active.map(channel => connection.request({ op: "channel.history", channel: channel.name, limit: BACKFILL_MESSAGES })),
+		),
+		Promise.all(
+			threads
+				.filter(thread => thread.last_message_at !== null)
+				.slice(0, BACKFILL_THREADS)
+				.map(thread => connection.request({ op: "dm.history", thread: thread.id, limit: BACKFILL_MESSAGES })),
+		),
+	]);
 	return [
-		...entries.map((entry): ActivityItem => ({ kind: "entry", entry })),
+		...entries.flatMap((entry): ActivityItem[] => (entry.restricted ? [] : [{ kind: "entry", entry }])),
 		...histories.flat().map((message): ActivityItem => ({ kind: "message", message })),
+		...directs.flat().map((message): ActivityItem => ({ kind: "dm", message })),
 	];
 }
 
@@ -180,9 +305,9 @@ export function useScored(): (id: string, score: EntryScore) => void {
 	const queryClient = useQueryClient();
 	return useCallback(
 		(id: string, score: EntryScore) => {
-			const rescore = <E extends Entry>(entry: E): E => (entry.id === id ? { ...entry, ...score } : entry);
-			queryClient.setQueriesData<Entry[]>({ queryKey: keys.entries }, list => list?.map(rescore));
-			queryClient.setQueryData<EntryDetail>(keys.entry(id), detail => detail && rescore(detail));
+			const rescore = <E extends EntryHead>(entry: E): E => (entry.id === id ? { ...entry, ...score } : entry);
+			queryClient.setQueriesData<EntryResult[]>({ queryKey: keys.entries }, list => list?.map(rescore));
+			queryClient.setQueryData<EntryDetail | EntryStub>(keys.entry(id), detail => detail && rescore(detail));
 			void queryClient.invalidateQueries({ queryKey: keys.entries });
 			void queryClient.invalidateQueries({ queryKey: keys.entry(id) });
 		},
@@ -190,9 +315,67 @@ export function useScored(): (id: string, score: EntryScore) => void {
 	);
 }
 
-/** Adds a pushed message to its channel's loaded history. */
-function appendMessage(queryClient: QueryClient, message: Message): void {
-	queryClient.setQueryData<History>(keys.history(message.channel), history => {
+/** Reports `entry.scope`'s answer: the entry as it is now stored, with its scope normalized. */
+export function useEntryRescoped(): (entry: Entry) => void {
+	const queryClient = useQueryClient();
+	return useCallback(
+		({ id, scope }: Entry) => {
+			const rescope = <E extends EntryHead>(entry: E): E => (entry.id === id ? { ...entry, scope } : entry);
+			queryClient.setQueriesData<EntryResult[]>({ queryKey: keys.entries }, list => list?.map(rescope));
+			queryClient.setQueryData<EntryDetail | EntryStub>(keys.entry(id), detail => detail && rescope(detail));
+			void queryClient.invalidateQueries({ queryKey: keys.entries });
+			void queryClient.invalidateQueries({ queryKey: keys.entry(id) });
+		},
+		[queryClient],
+	);
+}
+
+/** Reports `channel.scope`'s answer. */
+export function useChannelRescoped(): (channel: ChannelSummary) => void {
+	const queryClient = useQueryClient();
+	return useCallback(
+		(channel: ChannelSummary) => {
+			queryClient.setQueryData<ChannelSummary[]>(keys.channels, list =>
+				list?.map(known => (known.name === channel.name ? channel : known)),
+			);
+			void queryClient.invalidateQueries({ queryKey: keys.channels });
+		},
+		[queryClient],
+	);
+}
+
+/** Reports that groups were created, replaced or deleted; `saved` is `group.put`'s answer. */
+export function useGroupsChanged(): (saved?: Group) => void {
+	const queryClient = useQueryClient();
+	return useCallback(
+		(saved?: Group) => {
+			if (saved) {
+				queryClient.setQueryData<Group[]>(keys.groups, list =>
+					list && (list.some(group => group.name === saved.name) ? list.map(group => (group.name === saved.name ? saved : group)) : [...list, saved]),
+				);
+			}
+			void queryClient.invalidateQueries({ queryKey: keys.groups });
+		},
+		[queryClient],
+	);
+}
+
+/** An access request was made or answered: the lists changed, and a grant changed the entry's scope. */
+function accessChanged(queryClient: QueryClient): void {
+	void queryClient.invalidateQueries({ queryKey: keys.access });
+	void queryClient.invalidateQueries({ queryKey: keys.entries });
+	void queryClient.invalidateQueries({ queryKey: keys.entryDetails });
+}
+
+/** Reports the user's own `access.resolve`. */
+export function useAccessResolved(): () => void {
+	const queryClient = useQueryClient();
+	return useCallback(() => accessChanged(queryClient), [queryClient]);
+}
+
+/** Adds a pushed message to its conversation's loaded history. */
+function appendMessage<M extends { id: string }>(queryClient: QueryClient, key: QueryKey, message: M): void {
+	queryClient.setQueryData<History<M>>(key, history => {
 		const [latest, ...older] = history?.pages ?? [];
 		if (!history || !latest || latest.messages.some(m => m.id === message.id)) return history;
 		return { ...history, pages: [{ ...latest, messages: [...latest.messages, message] }, ...older] };
@@ -211,18 +394,28 @@ export function followDaemon(connection: Connection, live: LiveFeed, queryClient
 	});
 	connection.onActivity(push => {
 		live.add(push);
-		if (push.kind === "message") {
-			appendMessage(queryClient, push.message);
-			void queryClient.invalidateQueries({ queryKey: keys.channels });
-			return;
-		}
-		const { type, version } = push.entry;
-		// Whether the new entry belongs in a result list, and where, is the daemon's call.
-		void queryClient.invalidateQueries({ queryKey: keys.entries });
-		const types = queryClient.getQueryData<TypeSummary[]>(keys.types);
-		// Defining a type is not pushed; an entry of an unknown type or version is how the page learns of it.
-		if (types && !types.some(known => known.name === type && known.version >= version)) {
-			void queryClient.invalidateQueries({ queryKey: keys.types });
+		switch (push.kind) {
+			case "message":
+				appendMessage(queryClient, keys.history(push.message.channel), push.message);
+				void queryClient.invalidateQueries({ queryKey: keys.channels });
+				return;
+			case "dm":
+				appendMessage(queryClient, keys.dmHistory(push.message.thread), push.message);
+				void queryClient.invalidateQueries({ queryKey: keys.threads });
+				// Access requests are not pushed themselves; the message announcing or answering one is.
+				if (push.message.request !== null) accessChanged(queryClient);
+				return;
+			case "entry": {
+				const { type, version } = push.entry;
+				// Whether the new entry belongs in a result list, and where, is the daemon's call.
+				void queryClient.invalidateQueries({ queryKey: keys.entries });
+				const types = queryClient.getQueryData<TypeSummary[]>(keys.types);
+				// Defining a type is not pushed; an entry of an unknown type or version is how the page learns of it.
+				if (types && !types.some(known => known.name === type && known.version >= version)) {
+					void queryClient.invalidateQueries({ queryKey: keys.types });
+				}
+				return;
+			}
 		}
 	});
 }

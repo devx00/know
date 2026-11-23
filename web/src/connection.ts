@@ -47,7 +47,7 @@ export class Connection {
 
 	readonly getState = (): ConnectionState => this.#state;
 
-	/** Every entry and channel message committed while the page is online. */
+	/** Every entry, channel message and direct message committed while the page is online. */
 	onActivity(listener: (push: ActivityPush) => void): () => void {
 		this.#activityListeners.add(listener);
 		return () => this.#activityListeners.delete(listener);
@@ -146,8 +146,11 @@ export class Connection {
 
 	#onFrame(frame: ServerFrame): void {
 		if ("push" in frame) {
-			// The page has no subscriptions or memberships, so `watch` is the only source of pushes.
+			// The page has no subscriptions or memberships. `watch` already carries every direct message,
+			// so one addressed to this person is only acknowledged: otherwise knowd would keep it as
+			// undelivered and send the whole backlog again after each reconnect.
 			if (frame.push === "activity") for (const listener of this.#activityListeners) listener(frame);
+			else if (frame.push === "dm") this.#send({ op: "dm.ack", seq: frame.message.seq }).catch(() => {});
 			return;
 		}
 		const pending = this.#pending.get(frame.id);

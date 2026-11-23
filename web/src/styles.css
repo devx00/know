@@ -96,30 +96,59 @@ h3 {
 	min-height: 0;
 }
 
+/* One line down to about 760px: the connection status gives way first, then the views get a line of their own. */
 .top {
 	display: flex;
-	flex-wrap: wrap;
 	align-items: center;
-	gap: 4px 16px;
+	gap: 4px 12px;
 	padding: 6px 12px;
 	border-bottom: 1px solid var(--line);
 	background: var(--panel);
 }
 
 .brand {
+	flex: none;
 	font-weight: 700;
 	letter-spacing: 0.02em;
 }
 
 .top nav {
 	display: flex;
+	flex: none;
 	gap: 2px;
 }
 
 .top nav a {
-	padding: 3px 9px;
+	padding: 3px 8px;
 	border-radius: 4px;
 	color: var(--text);
+	white-space: nowrap;
+}
+
+.badge {
+	display: inline-block;
+	min-width: 1.5em;
+	margin-left: 5px;
+	padding: 0 4px;
+	border-radius: 8px;
+	background: var(--accent);
+	color: var(--on-accent);
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 1.5;
+	text-align: center;
+}
+
+@media (max-width: 760px) {
+	.top {
+		flex-wrap: wrap;
+	}
+
+	.top nav {
+		order: 1;
+		flex: 1 0 100%;
+		overflow-x: auto;
+	}
 }
 
 .top nav a:hover {
@@ -133,6 +162,8 @@ h3 {
 }
 
 .link {
+	flex: 0 1 auto;
+	min-width: 0;
 	max-width: 44ch;
 	margin-left: auto;
 	overflow: hidden;
@@ -165,6 +196,7 @@ h3 {
 }
 
 .identity {
+	flex: none;
 	position: relative;
 }
 
@@ -481,14 +513,16 @@ button:hover:not(:disabled) {
 	background: var(--hover);
 }
 
-button[type="submit"] {
+button[type="submit"],
+button.primary {
 	border-color: var(--accent);
 	background: var(--accent);
 	color: var(--on-accent);
 	font-weight: 600;
 }
 
-button[type="submit"]:hover:not(:disabled) {
+button[type="submit"]:hover:not(:disabled),
+button.primary:hover:not(:disabled) {
 	background: var(--accent);
 	filter: brightness(1.08);
 }
@@ -654,4 +688,173 @@ legend {
 .messages li {
 	padding: 6px 12px;
 	border-bottom: 1px solid var(--line);
+}
+
+/* Scopes */
+
+code {
+	font-family: var(--mono);
+	font-size: 0.93em;
+}
+
+.scope {
+	display: inline-flex;
+	flex-wrap: wrap;
+	gap: 2px 6px;
+}
+
+.summary {
+	margin-top: 4px;
+	color: var(--muted);
+}
+
+.scope-edit summary {
+	width: max-content;
+	color: var(--accent);
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.scope-form,
+.group-form {
+	display: grid;
+	gap: 8px;
+	max-width: 640px;
+}
+
+.scope-form {
+	padding: 8px 0;
+}
+
+.scope-form textarea,
+.group-form textarea {
+	font-family: var(--mono);
+}
+
+.entry > .scope-edit {
+	margin-bottom: 10px;
+}
+
+/* Agents, access requests and groups */
+
+.toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 12px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--line);
+}
+
+.tabs {
+	display: flex;
+	gap: 2px;
+}
+
+.tabs a {
+	padding: 3px 9px;
+	border-radius: 4px;
+	color: var(--text);
+}
+
+.tabs a:hover {
+	background: var(--hover);
+	text-decoration: none;
+}
+
+.tabs a[aria-current] {
+	background: var(--accent-soft);
+	font-weight: 600;
+}
+
+.row.agent {
+	grid-template-columns: 8ch minmax(0, 1fr) 7ch max-content;
+	align-items: baseline;
+	gap: 10px;
+}
+
+.presence {
+	color: var(--muted);
+	font-size: 12px;
+	white-space: nowrap;
+}
+
+.presence::before {
+	content: "";
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	margin-right: 6px;
+	border: 1px solid var(--muted);
+	border-radius: 50%;
+}
+
+.presence.online {
+	color: var(--good);
+}
+
+.presence.online::before {
+	border-color: var(--good);
+	background: var(--good);
+}
+
+.cards {
+	display: grid;
+	gap: 8px;
+	max-width: 900px;
+	margin: 0;
+	padding: 4px 12px 16px;
+	list-style: none;
+}
+
+.cards.stale {
+	opacity: 0.55;
+}
+
+.card {
+	display: grid;
+	gap: 6px;
+	padding: 9px 12px;
+	border: 1px solid var(--line);
+	border-radius: 4px;
+	background: var(--bg);
+}
+
+.card.current {
+	border-color: var(--accent);
+	box-shadow: inset 3px 0 var(--accent);
+}
+
+.card-entry {
+	display: grid;
+	gap: 2px;
+	padding-left: 10px;
+	border-left: 2px solid var(--line);
+	overflow-wrap: anywhere;
+}
+
+.status {
+	font-weight: 600;
+}
+
+.status.granted {
+	color: var(--good);
+}
+
+.status.denied {
+	color: var(--bad);
+}
+
+.danger {
+	display: grid;
+	gap: 8px;
+	max-width: 640px;
+	margin-top: 18px;
+	border-top: 1px solid var(--line);
+}
+
+button.destructive {
+	border-color: var(--bad);
+	color: var(--bad);
+	font-weight: 600;
 }

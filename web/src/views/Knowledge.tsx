@@ -1,10 +1,11 @@
-import type { Assessment, Entry, EntryDetail, Verdict } from "@know/protocol";
+import type { Assessment, EntryDetail, EntryHead, EntryResult, EntryStub, Verdict } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { useEntries, useEntry, useScored, useTypes } from "../data.ts";
+import { useEntries, useEntry, useEntryRescoped, useScored, useTypes } from "../data.ts";
 import { count, fullTime } from "../format.ts";
 import { useConnectionState, useKnowd } from "../knowd.tsx";
 import { href, type KnowledgeFilter, LIMITS, NO_FILTER, navigate, type Order, type Route } from "../route.ts";
+import { isPublic, ScopeChips, ScopeEditor } from "../scope.tsx";
 import { Problem, QueryNote, Score, Time } from "../ui.tsx";
 
 const EVIDENCE_MIN = 20;
@@ -165,13 +166,14 @@ function FilterForm({
 	);
 }
 
-function EntryRow({ entry, selected, to }: { entry: Entry; selected: boolean; to: string }) {
+function EntryRow({ entry, selected, to }: { entry: EntryResult; selected: boolean; to: string }) {
 	return (
 		<a className={selected ? "row current" : "row"} href={to} aria-current={selected || undefined}>
 			<span className="row-head">
-				<span className="row-title">{entry.title}</span>
+				<span className="row-title">{entry.restricted ? "Restricted entry" : entry.title}</span>
 				<Time at={entry.created_at} />
 			</span>
+			{entry.summary !== null && <span className="excerpt">{entry.summary}</span>}
 			<span className="row-meta">
 				<span className="topic">{entry.topic}</span>
 				<span>{entry.type}</span>
@@ -183,6 +185,7 @@ function EntryRow({ entry, selected, to }: { entry: Entry; selected: boolean; to
 			</span>
 			<span className="row-meta">
 				<span className="who">{entry.created_by.id}</span>
+				{!isPublic(entry.scope) && <ScopeChips scope={entry.scope} />}
 				<Score score={entry} terse />
 			</span>
 		</a>
@@ -197,17 +200,18 @@ function EntryPane({ id, filter }: { id: string; filter: KnowledgeFilter }) {
 				Back to results
 			</a>
 			<QueryNote query={detail} />
-			{detail.data && <EntryBody entry={detail.data} />}
+			{detail.data && (detail.data.restricted ? <StubBody entry={detail.data} /> : <EntryBody entry={detail.data} />)}
 		</article>
 	);
 }
 
-function EntryBody({ entry }: { entry: EntryDetail }) {
-	const me = useConnectionState().principal?.id;
-	const mine = entry.assessments.find(assessment => assessment.by.id === me);
+/** What every reader may know about an entry, and who may read the rest. */
+function EntryFacts({ entry }: { entry: EntryHead }) {
+	const { connection } = useKnowd();
+	const rescoped = useEntryRescoped();
 	return (
 		<>
-			<h2>{entry.title}</h2>
+			{entry.summary !== null && <p className="prose summary">{entry.summary}</p>}
 			<dl className="facts">
 				<dt>Topic</dt>
 				<dd>
@@ -235,9 +239,39 @@ function EntryBody({ entry }: { entry: EntryDetail }) {
 				<dd>{entry.created_by.id}</dd>
 				<dt>Recorded</dt>
 				<dd>{fullTime(entry.created_at)}</dd>
+				<dt>Scope</dt>
+				<dd>
+					<ScopeChips scope={entry.scope} />
+				</dd>
 				<dt>Id</dt>
 				<dd className="mono">{entry.id}</dd>
 			</dl>
+			<ScopeEditor
+				scope={entry.scope}
+				save={async scope => rescoped(await connection.request({ op: "entry.scope", id: entry.id, scope }))}
+			/>
+		</>
+	);
+}
+
+/** People are in every scope, so this shows only if the page is somehow not acting as one. */
+function StubBody({ entry }: { entry: EntryStub }) {
+	return (
+		<>
+			<h2>Restricted entry</h2>
+			<EntryFacts entry={entry} />
+			<p className="note">The title and data of this entry are outside your scope.</p>
+		</>
+	);
+}
+
+function EntryBody({ entry }: { entry: EntryDetail }) {
+	const me = useConnectionState().principal?.id;
+	const mine = entry.assessments.find(assessment => assessment.by.id === me);
+	return (
+		<>
+			<h2>{entry.title}</h2>
+			<EntryFacts entry={entry} />
 			<div className="standing">
 				<Score score={entry} />
 				<Vote id={entry.id} />
