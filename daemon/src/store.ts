@@ -1,4 +1,15 @@
-import type { Agent, Entry, Filter, Request, Results, Subscription, TypeDef } from "@know/protocol";
+import type {
+	Agent,
+	Assessment,
+	Entry,
+	EntryDetail,
+	EntryScore,
+	Filter,
+	Request,
+	Results,
+	Subscription,
+	TypeDef,
+} from "@know/protocol";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
 import addFormats from "ajv-formats";
 import type { SQL } from "bun";
@@ -101,6 +112,11 @@ export async function putEntry(sql: SQL, agent: Agent, req: Req<"entry.put">): P
 		data: req.data,
 		created_by: agent,
 		created_at: row.created_at.toISOString(),
+		// What the entry_scores view yields for an entry without feedback.
+		upvotes: 0,
+		verified: 0,
+		refuted: 0,
+		confidence: 0.5,
 	};
 }
 
@@ -118,22 +134,34 @@ interface EntryRow {
 	agent_id: string;
 	agent_name: string;
 	agent_cwd: string;
+	upvotes: number;
+	verified: number;
+	refuted: number;
+	confidence: number;
 }
 
 export interface EntrySelect extends Filter {
+	/** Only this entry. */
+	id?: string;
 	text?: string;
 	where?: Record<string, unknown>;
 	/** Only entries with seq greater than this. */
 	afterSeq?: number;
 	/** Exclude entries created by this agent id. */
 	notBy?: string;
-	/** true: seq ascending (log replay). false: best text match first, then newest. */
-	oldestFirst: boolean;
+	/** Only entries whose derived confidence is at least this. */
+	minConfidence?: number;
+	/**
+	 * log: seq ascending (subscription replay). relevance: text rank scaled by weight, then newest.
+	 * newest: seq descending. top: weight descending, then newest.
+	 */
+	order: "log" | "relevance" | "newest" | "top";
 	limit: number;
 }
 
 /** The one entry filter, shared by ad-hoc queries and subscription replay so both match identically. */
 export async function selectEntries(sql: SQL, q: EntrySelect): Promise<Entry[]> {
+	const id = q.id ?? null;
 	const type = q.type ?? null;
 	const topic = q.topic ?? null;
 	const tags = q.tags ? sql.array(q.tags, "TEXT") : null;
@@ -141,21 +169,42 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<Entry[]> 
 	const text = q.text ?? null;
 	const afterSeq = q.afterSeq ?? null;
 	const notBy = q.notBy ?? null;
+	const minConfidence = q.minConfidence ?? null;
+	const byLog = q.order === "log";
+	const byRank = q.order === "relevance";
+	const byWeight = q.order === "top";
+	// When neither the order nor a filter depends on the score, the page is cut by seq inside the
+	// subquery, so replay and newest-first score only the rows they return. Otherwise the inner
+	// limit is null (none) and every match is scored before the outer sort.
+	const pageBySeq = minConfidence === null && (byLog || q.order === "newest");
 	const rows = await sql`
 		select e.id, e.seq, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data, e.created_at,
-			a.id as agent_id, a.name as agent_name, a.cwd as agent_cwd
-		from entries e join agents a on a.id = e.created_by
-		where (${type}::text is null or e.type_name = ${type})
-			and (${topic}::text is null or e.topic = ${topic} or starts_with(e.topic, ${topic} || '.'))
-			and (${tags}::text[] is null or e.tags @> ${tags})
-			and (${where}::text is null or e.data @> ${where}::text::jsonb)
-			and (${text}::text is null or e.search @@ websearch_to_tsquery('english', ${text}))
-			and (${afterSeq}::bigint is null or e.seq > ${afterSeq})
-			and (${notBy}::text is null or e.created_by <> ${notBy})
+			a.id as agent_id, a.name as agent_name, a.cwd as agent_cwd,
+			s.upvotes, s.verified, s.refuted, s.confidence
+		from (
+			select e.id, e.seq, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data, e.created_at,
+				e.created_by,
+				case when ${byRank}::boolean
+					then ts_rank(e.search, websearch_to_tsquery('english', ${text})) end as rank
+			from entries e
+			where (${id}::uuid is null or e.id = ${id})
+				and (${type}::text is null or e.type_name = ${type})
+				and (${topic}::text is null or e.topic = ${topic} or starts_with(e.topic, ${topic} || '.'))
+				and (${tags}::text[] is null or e.tags @> ${tags})
+				and (${where}::text is null or e.data @> ${where}::text::jsonb)
+				and (${text}::text is null or e.search @@ websearch_to_tsquery('english', ${text}))
+				and (${afterSeq}::bigint is null or e.seq > ${afterSeq})
+				and (${notBy}::text is null or e.created_by <> ${notBy})
+			order by case when ${byLog}::boolean then e.seq end asc, e.seq desc
+			limit case when ${pageBySeq}::boolean then ${q.limit}::bigint end
+		) e
+		join entry_scores s on s.entry_id = e.id
+		join agents a on a.id = e.created_by
+		where (${minConfidence}::float8 is null or s.confidence >= ${minConfidence})
 		order by
-			case when ${q.oldestFirst} then e.seq end asc,
-			case when ${text}::text is not null
-				then ts_rank(e.search, websearch_to_tsquery('english', ${text})) end desc nulls last,
+			case when ${byLog}::boolean then e.seq end asc,
+			case when ${byRank}::boolean then e.rank * s.weight when ${byWeight}::boolean then s.weight end
+				desc nulls last,
 			e.seq desc
 		limit ${q.limit}`;
 	return rows.map(
@@ -170,8 +219,102 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<Entry[]> 
 			data: r.data,
 			created_by: { id: r.agent_id, name: r.agent_name, cwd: r.agent_cwd },
 			created_at: r.created_at.toISOString(),
+			upvotes: r.upvotes,
+			verified: r.verified,
+			refuted: r.refuted,
+			confidence: r.confidence,
 		}),
 	);
+}
+
+/** Row shape of the assessment select list in {@link getEntry}. */
+interface AssessmentRow {
+	agent_id: string;
+	agent_name: string;
+	agent_cwd: string;
+	verdict: Assessment["verdict"];
+	confidence: number;
+	evidence: string;
+	at: Date;
+}
+
+export async function getEntry(sql: SQL, id: string): Promise<EntryDetail> {
+	const [entry] = await selectEntries(sql, { id, order: "newest", limit: 1 });
+	if (!entry) throw new KnowError(`unknown entry ${id}; query the knowledge base for the id`);
+	const rows = await sql`
+		select a.id as agent_id, a.name as agent_name, a.cwd as agent_cwd,
+			s.verdict, s.confidence, s.evidence, s.at
+		from entry_assessments s join agents a on a.id = s.agent_id
+		where s.entry_id = ${id}
+		order by s.at desc`;
+	return {
+		...entry,
+		assessments: rows.map(
+			(r: AssessmentRow): Assessment => ({
+				by: { id: r.agent_id, name: r.agent_name, cwd: r.agent_cwd },
+				verdict: r.verdict,
+				confidence: r.confidence,
+				evidence: r.evidence,
+				at: r.at.toISOString(),
+			}),
+		),
+	};
+}
+
+/** Row shape of the lookup in {@link entryAuthor}. */
+interface AuthorRow {
+	created_by: string;
+}
+
+/** The id of the agent that created the entry; throws for an unknown entry. */
+async function entryAuthor(sql: SQL, id: string): Promise<string> {
+	const rows: AuthorRow[] = await sql`select created_by from entries where id = ${id}`;
+	const row = rows[0];
+	if (!row) throw new KnowError(`unknown entry ${id}; query the knowledge base for the id`);
+	return row.created_by;
+}
+
+/** Entries are never deleted, so the view has exactly one row for an id that {@link entryAuthor} accepted. */
+async function entryScore(sql: SQL, id: string): Promise<EntryScore> {
+	const rows: EntryScore[] = await sql`
+		select upvotes, verified, refuted, confidence from entry_scores where entry_id = ${id}`;
+	const score = rows[0];
+	if (!score) throw new Error(`entry ${id} has no score row`);
+	return score;
+}
+
+/** Idempotent in both directions: a repeated upvote or retraction changes nothing. */
+export async function upvoteEntry(sql: SQL, agentId: string, req: Req<"entry.upvote">): Promise<EntryScore> {
+	const author = await entryAuthor(sql, req.id);
+	if (req.retract) {
+		await sql`delete from entry_upvotes where entry_id = ${req.id} and agent_id = ${agentId}`;
+	} else {
+		if (author === agentId) {
+			throw new KnowError(
+				"you recorded this entry; an upvote has to come from another agent that found it useful",
+			);
+		}
+		await sql`
+			insert into entry_upvotes (entry_id, agent_id) values (${req.id}, ${agentId})
+			on conflict (entry_id, agent_id) do nothing`;
+	}
+	return entryScore(sql, req.id);
+}
+
+/** One assessment per agent per entry: a later one replaces the earlier, so it is never counted twice. */
+export async function assessEntry(sql: SQL, agentId: string, req: Req<"entry.assess">): Promise<EntryScore> {
+	const author = await entryAuthor(sql, req.id);
+	if (author === agentId) {
+		throw new KnowError(
+			"you recorded this entry; an assessment has to be an independent check by another agent. To correct it, record a new entry",
+		);
+	}
+	await sql`
+		insert into entry_assessments (entry_id, agent_id, verdict, confidence, evidence)
+		values (${req.id}, ${agentId}, ${req.verdict}, ${req.confidence}, ${req.evidence})
+		on conflict (entry_id, agent_id) do update
+			set verdict = excluded.verdict, confidence = excluded.confidence, evidence = excluded.evidence, at = now()`;
+	return entryScore(sql, req.id);
 }
 
 /** In-memory twin of the filter clauses in {@link selectEntries}; used only to skip needless replay queries. */

@@ -1,45 +1,58 @@
-import type { Agent, Entry, EventPush, Subscription } from "@know/protocol";
-import type { SQL } from "bun";
-import { matches, selectEntries } from "./store.ts";
+import type { Agent, Entry, Message, ServerPush } from "@know/protocol";
 
-const REPLAY_BATCH = 100;
+const BATCH = 100;
 
-interface LiveSub {
-	sub: Subscription;
-	/** Highest seq pushed on this connection; starts at the acknowledged cursor. */
+/** Something that just committed and may belong to live feeds. */
+export type Committed = { kind: "entry"; entry: Entry } | { kind: "message"; message: Message };
+
+export interface FeedItem {
+	seq: number;
+	push: ServerPush;
+}
+
+/** A durable, ordered stream one session follows: a subscription or a channel membership. */
+export interface Feed {
+	/** Unique within a session. */
+	key: string;
+	/** Highest acknowledged seq; delivery starts after it. */
+	cursor: number;
+	/** Cheap pre-check that `committed` belongs to this feed; `fetch` is authoritative. */
+	wants(committed: Committed): boolean;
+	/** The feed's items after `afterSeq`, ascending by seq, at most `limit`. */
+	fetch(afterSeq: number, limit: number): Promise<FeedItem[]>;
+}
+
+interface LiveFeed {
+	feed: Feed;
+	/** Highest seq pushed on this connection. */
 	sentSeq: number;
 	draining: boolean;
-	/** An entry matched while a drain was running; run another pass. */
+	/** Something matched while a drain was running; run another pass. */
 	dirty: boolean;
 }
 
 /** One identified WebSocket connection. */
 export interface Session {
 	agent: Agent;
-	send(frame: EventPush): void;
-	subs: Map<string, LiveSub>;
+	send(push: ServerPush): void;
+	feeds: Map<string, LiveFeed>;
 	closed: boolean;
 }
 
 /**
- * Live subscription delivery.
+ * Live delivery of feeds.
  *
- * Every push comes from one path: {@link Hub.drain} reads the log after the subscription's
- * `sentSeq`. Connecting, subscribing and a new entry all just trigger a drain, so replay after
- * a disconnect and live delivery cannot diverge or race each other. Delivery is at-least-once:
- * a client that disconnects before acknowledging sees the entry again on reconnect.
+ * Every push comes from one path: {@link Hub.drain} reads the feed after its `sentSeq`.
+ * Connecting, following and a new commit all just trigger a drain, so replay after a disconnect
+ * and live delivery cannot diverge or race each other. Delivery is at-least-once: a client that
+ * disconnects before acknowledging sees the item again on reconnect.
  */
 export class Hub {
-	readonly #sql: SQL;
 	readonly #sessions = new Set<Session>();
 
-	constructor(sql: SQL) {
-		this.#sql = sql;
-	}
-
-	add(session: Session, subs: Subscription[]): void {
+	add(session: Session, feeds: Feed[]): void {
 		this.#sessions.add(session);
-		for (const sub of subs) this.subscribe(session, sub);
+		for (const feed of feeds) this.follow(session, feed);
 	}
 
 	remove(session: Session): void {
@@ -47,57 +60,51 @@ export class Hub {
 		this.#sessions.delete(session);
 	}
 
-	subscribe(session: Session, sub: Subscription): void {
-		const live: LiveSub = { sub, sentSeq: sub.last_seq, draining: false, dirty: false };
-		session.subs.set(sub.id, live);
+	/** Starts delivering `feed`, replacing any feed with the same key. */
+	follow(session: Session, feed: Feed): void {
+		const live: LiveFeed = { feed, sentSeq: feed.cursor, draining: false, dirty: false };
+		session.feeds.set(feed.key, live);
 		this.#drain(session, live);
 	}
 
-	unsubscribe(session: Session, id: string): void {
-		session.subs.delete(id);
+	unfollow(session: Session, key: string): void {
+		session.feeds.delete(key);
 	}
 
-	/** Call after an entry commits. */
-	publish(entry: Entry): void {
+	/** Call after an entry or message commits. */
+	publish(committed: Committed): void {
 		for (const session of this.#sessions) {
-			if (session.agent.id === entry.created_by.id) continue;
-			for (const live of session.subs.values()) {
-				if (matches(live.sub.filter, entry)) this.#drain(session, live);
+			for (const live of session.feeds.values()) {
+				if (live.feed.wants(committed)) this.#drain(session, live);
 			}
 		}
 	}
 
-	#drain(session: Session, live: LiveSub): void {
+	#drain(session: Session, live: LiveFeed): void {
 		if (live.draining) {
 			live.dirty = true;
 			return;
 		}
 		live.draining = true;
 		this.#drainLoop(session, live)
-			.catch(err => console.error(`drain failed for subscription ${live.sub.id}:`, err))
+			.catch(err => console.error(`drain failed for feed ${live.feed.key}:`, err))
 			.finally(() => {
 				live.draining = false;
 			});
 	}
 
-	async #drainLoop(session: Session, live: LiveSub): Promise<void> {
+	async #drainLoop(session: Session, live: LiveFeed): Promise<void> {
 		do {
 			live.dirty = false;
 			for (;;) {
-				const entries = await selectEntries(this.#sql, {
-					...live.sub.filter,
-					afterSeq: live.sentSeq,
-					notBy: session.agent.id,
-					oldestFirst: true,
-					limit: REPLAY_BATCH,
-				});
-				for (const entry of entries) {
-					if (session.closed || !session.subs.has(live.sub.id)) return;
-					const { id: sub, filter, deliver } = live.sub;
-					session.send({ push: "event", sub, filter, deliver, entry });
-					live.sentSeq = entry.seq;
+				const items = await live.feed.fetch(live.sentSeq, BATCH);
+				for (const item of items) {
+					// Stop if the connection closed or the feed was unfollowed or replaced meanwhile.
+					if (session.closed || session.feeds.get(live.feed.key) !== live) return;
+					session.send(item.push);
+					live.sentSeq = item.seq;
 				}
-				if (entries.length < REPLAY_BATCH) break;
+				if (items.length < BATCH) break;
 			}
 		} while (live.dirty);
 	}

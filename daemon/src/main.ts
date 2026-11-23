@@ -1,6 +1,8 @@
 import { parseRequest, type Request, type ResponseFrame, type Results } from "@know/protocol";
 import type { ServerWebSocket } from "bun";
+import * as channels from "./channels.ts";
 import { connect, migrate } from "./db.ts";
+import { channelFeed, channelKey, subscriptionFeed, subscriptionKey } from "./feeds.ts";
 import { Hub, type Session } from "./hub.ts";
 import * as store from "./store.ts";
 
@@ -10,7 +12,7 @@ const port = Number(process.env.PORT ?? 7575);
 
 const sql = connect(databaseUrl);
 await migrate(sql);
-const hub = new Hub(sql);
+const hub = new Hub();
 
 interface Conn {
 	/** Set by `hello`. */
@@ -22,17 +24,22 @@ interface Conn {
 async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Results[Request["op"]]> {
 	if (req.op === "hello") {
 		if (ws.data.session) throw new store.KnowError("connection is already identified");
-		await store.upsertAgent(sql, req.agent);
-		const subs = await store.listSubscriptions(sql, req.agent.id);
+		const agent = req.agent;
+		await store.upsertAgent(sql, agent);
+		const subscriptions = await store.listSubscriptions(sql, agent.id);
+		const memberships = await channels.listMemberships(sql, agent.id);
 		const session: Session = {
-			agent: req.agent,
-			send: frame => ws.send(JSON.stringify(frame)),
-			subs: new Map(),
+			agent,
+			send: push => ws.send(JSON.stringify(push)),
+			feeds: new Map(),
 			closed: false,
 		};
 		ws.data.session = session;
-		hub.add(session, subs);
-		return { subscriptions: subs };
+		hub.add(session, [
+			...subscriptions.map(sub => subscriptionFeed(sql, agent.id, sub)),
+			...memberships.map(membership => channelFeed(sql, agent.id, membership)),
+		]);
+		return { subscriptions, channels: memberships };
 	}
 	const session = ws.data.session;
 	if (!session) throw new store.KnowError("send hello first");
@@ -44,29 +51,68 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 			return store.listTypes(sql);
 		case "type.get":
 			return store.getType(sql, req.name, req.version);
+
 		case "entry.put": {
 			const entry = await store.putEntry(sql, agent, req);
-			hub.publish(entry);
+			hub.publish({ kind: "entry", entry });
 			return { id: entry.id, seq: entry.seq };
 		}
 		case "entry.query": {
-			const { op: _op, ...filter } = req;
-			return store.selectEntries(sql, { ...filter, oldestFirst: false });
+			const { op: _op, min_confidence: minConfidence, order, ...filter } = req;
+			return store.selectEntries(sql, {
+				...filter,
+				minConfidence,
+				order: order ?? (filter.text === undefined ? "newest" : "relevance"),
+			});
 		}
+		case "entry.get":
+			return store.getEntry(sql, req.id);
+		case "entry.upvote":
+			return store.upvoteEntry(sql, agent.id, req);
+		case "entry.assess":
+			return store.assessEntry(sql, agent.id, req);
+
 		case "sub.create": {
 			const sub = await store.createSubscription(sql, agent.id, req);
-			hub.subscribe(session, sub);
+			hub.follow(session, subscriptionFeed(sql, agent.id, sub));
 			return sub;
 		}
 		case "sub.list":
 			return store.listSubscriptions(sql, agent.id);
 		case "sub.delete": {
 			const deleted = await store.deleteSubscription(sql, agent.id, req.id);
-			hub.unsubscribe(session, req.id);
+			hub.unfollow(session, subscriptionKey(req.id));
 			return { deleted };
 		}
 		case "ack":
 			await store.ackSubscription(sql, agent.id, req.sub, req.seq);
+			return {};
+
+		case "channel.create":
+			return channels.createChannel(sql, agent.id, req);
+		case "channel.list":
+			return channels.listChannels(sql, agent.id, req);
+		case "channel.join": {
+			const membership = await channels.joinChannel(sql, agent.id, req);
+			hub.follow(session, channelFeed(sql, agent.id, membership));
+			return membership;
+		}
+		case "channel.leave": {
+			const left = await channels.leaveChannel(sql, agent.id, req.channel);
+			hub.unfollow(session, channelKey(req.channel));
+			return { left };
+		}
+		case "channel.post": {
+			const message = await channels.postMessage(sql, agent, req);
+			hub.publish({ kind: "message", message });
+			return { id: message.id, seq: message.seq };
+		}
+		case "channel.history":
+			return channels.channelHistory(sql, req);
+		case "channel.search":
+			return channels.searchMessages(sql, req);
+		case "channel.ack":
+			await channels.ackChannel(sql, agent.id, req.channel, req.seq);
 			return {};
 	}
 }

@@ -7,6 +7,8 @@ const MIGRATIONS_DIR = new URL("../migrations/", import.meta.url).pathname;
 const MIGRATION_LOCK = 75750001;
 /** Serializes entry inserts so `entries.seq` order equals commit order. */
 export const ENTRY_LOCK = 75750002;
+/** Serializes channel message inserts so `messages.seq` order equals commit order. */
+export const MESSAGE_LOCK = 75750003;
 
 export function connect(url: string): SQL {
 	return new SQL(url);
