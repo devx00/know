@@ -2,7 +2,10 @@ import {
 	type Assessment,
 	type Entry,
 	type EntryDetail,
+	type EntryHead,
+	type EntryResult,
 	type EntryScore,
+	type EntryStub,
 	type Filter,
 	type Principal,
 	principalId,
@@ -16,6 +19,7 @@ import addFormats from "ajv-formats";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { ENTRY_LOCK } from "./db.ts";
+import { normalizeScope } from "./scopes.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
@@ -129,12 +133,15 @@ export async function putEntry(sql: SQL, caller: Caller, req: Req<"entry.put">):
 		const problems = (validate.errors ?? []).map(e => `${e.instancePath || "/"} ${e.message}`).join("; ");
 		throw new KnowError(`data does not match ${key}: ${problems}`);
 	}
+	const scope = await normalizeScope(sql, req.scope);
+	const summary = req.summary ?? null;
 	const [row] = await sql.begin(async tx => {
 		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
 		return tx`
-			insert into entries (type_name, type_version, topic, tags, title, data, created_by, session_id)
+			insert into entries (type_name, type_version, topic, tags, title, data, scope, summary, created_by, session_id)
 			values (${type.name}, ${type.version}, ${req.topic}, ${sql.array(req.tags, "TEXT")}, ${req.title},
-				${JSON.stringify(req.data)}::text::jsonb, ${caller.principal.id}, ${caller.session})
+				${JSON.stringify(req.data)}::text::jsonb, ${sql.array(scope, "TEXT")}, ${summary},
+				${caller.principal.id}, ${caller.session})
 			returning id, seq, created_at`;
 	});
 	return {
@@ -144,6 +151,10 @@ export async function putEntry(sql: SQL, caller: Caller, req: Req<"entry.put">):
 		version: type.version,
 		topic: req.topic,
 		tags: req.tags,
+		scope,
+		summary,
+		// The creator is in every scope of its own entry.
+		restricted: false,
 		title: req.title,
 		data: req.data,
 		created_by: caller.principal,
@@ -157,22 +168,54 @@ export async function putEntry(sql: SQL, caller: Caller, req: Req<"entry.put">):
 	};
 }
 
-/** Row shape of the select list in {@link selectEntries}. */
-interface EntryRow extends PrincipalColumns {
+/**
+ * The columns behind an {@link EntryHead}, as every read path selects them: the entry's own, its
+ * `entry_scores` row and its creator's {@link PrincipalColumns}.
+ */
+export interface EntryHeadRow extends PrincipalColumns {
 	id: string;
 	seq: string;
 	type_name: string;
 	type_version: number;
 	topic: string;
 	tags: string[];
-	title: string;
-	data: Record<string, unknown>;
 	created_at: Date;
 	session_id: string;
+	scope: string[];
+	summary: string | null;
 	upvotes: number;
 	verified: number;
 	refuted: number;
 	confidence: number;
+}
+
+export function toEntryHead(r: EntryHeadRow): EntryHead {
+	return {
+		id: r.id,
+		seq: Number(r.seq),
+		type: r.type_name,
+		version: r.type_version,
+		topic: r.topic,
+		tags: r.tags,
+		created_by: toPrincipal(r),
+		session: r.session_id,
+		created_at: r.created_at.toISOString(),
+		scope: r.scope,
+		summary: r.summary,
+		upvotes: r.upvotes,
+		verified: r.verified,
+		refuted: r.refuted,
+		confidence: r.confidence,
+	};
+}
+
+/** Row shape of the select list in {@link selectEntries}: title and data are null unless `readable`. */
+type EntryRow = EntryHeadRow &
+	({ readable: true; title: string; data: Record<string, unknown> } | { readable: false; title: null; data: null });
+
+function toEntryResult(r: EntryRow): EntryResult {
+	const head = toEntryHead(r);
+	return r.readable ? { ...head, restricted: false, title: r.title, data: r.data } : { ...head, restricted: true };
 }
 
 export interface EntrySelect extends Filter {
@@ -186,6 +229,8 @@ export interface EntrySelect extends Filter {
 	notSession?: string;
 	/** Only entries whose derived confidence is at least this. */
 	minConfidence?: number;
+	/** Whose view this is: entries outside this principal's scope come back as stubs. */
+	reader: Principal;
 	/**
 	 * log: seq ascending (subscription replay). relevance: text rank scaled by weight, then newest.
 	 * newest: seq descending. top: weight descending, then newest.
@@ -194,8 +239,13 @@ export interface EntrySelect extends Filter {
 	limit: number;
 }
 
-/** The one entry filter, shared by ad-hoc queries and subscription replay so both match identically. */
-export async function selectEntries(sql: SQL, q: EntrySelect): Promise<Entry[]> {
+/**
+ * The one entry filter, shared by ad-hoc queries and subscription replay so both match identically.
+ * Scope does not filter: every condition applies to all entries, so a reader can discover what it
+ * may not read. Scope decides only what is returned for each match, and it is decided in the
+ * database, after the page is cut: title and data of an unreadable entry are never selected.
+ */
+export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResult[]> {
 	const id = q.id ?? null;
 	const type = q.type ?? null;
 	const topic = q.topic ?? null;
@@ -212,56 +262,47 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<Entry[]> 
 	// subquery, so replay and newest-first score only the rows they return. Otherwise the inner
 	// limit is null (none) and every match is scored before the outer sort.
 	const pageBySeq = minConfidence === null && (byLog || q.order === "newest");
-	const rows = await sql`
-		select e.id, e.seq, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data, e.created_at,
-			e.session_id,
-			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
-			s.upvotes, s.verified, s.refuted, s.confidence
+	const rows: EntryRow[] = await sql`
+		select m.id, m.seq, m.type_name, m.type_version, m.topic, m.tags, m.created_at, m.session_id,
+			m.scope, m.summary,
+			m.principal_id, m.principal_kind, m.principal_project, m.principal_name,
+			m.upvotes, m.verified, m.refuted, m.confidence,
+			m.readable,
+			case when m.readable then m.title end as title,
+			case when m.readable then m.data end as data
 		from (
-			select e.id, e.seq, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data, e.created_at,
-				e.created_by, e.session_id,
-				case when ${byRank}::boolean
-					then ts_rank(e.search, websearch_to_tsquery('english', ${text})) end as rank
-			from entries e
-			where (${id}::uuid is null or e.id = ${id})
-				and (${type}::text is null or e.type_name = ${type})
-				and (${topic}::text is null or e.topic = ${topic} or starts_with(e.topic, ${topic} || '.'))
-				and (${tags}::text[] is null or e.tags @> ${tags})
-				and (${where}::text is null or e.data @> ${where}::text::jsonb)
-				and (${text}::text is null or e.search @@ websearch_to_tsquery('english', ${text}))
-				and (${afterSeq}::bigint is null or e.seq > ${afterSeq})
-				and (${notSession}::text is null or e.session_id <> ${notSession})
-			order by case when ${byLog}::boolean then e.seq end asc, e.seq desc
-			limit case when ${pageBySeq}::boolean then ${q.limit}::bigint end
-		) e
-		join entry_scores s on s.entry_id = e.id
-		join principals p on p.id = e.created_by
-		where (${minConfidence}::float8 is null or s.confidence >= ${minConfidence})
-		order by
-			case when ${byLog}::boolean then e.seq end asc,
-			case when ${byRank}::boolean then e.rank * s.weight when ${byWeight}::boolean then s.weight end
-				desc nulls last,
-			e.seq desc
-		limit ${q.limit}`;
-	return rows.map(
-		(r: EntryRow): Entry => ({
-			id: r.id,
-			seq: Number(r.seq),
-			type: r.type_name,
-			version: r.type_version,
-			topic: r.topic,
-			tags: r.tags,
-			title: r.title,
-			data: r.data,
-			created_by: toPrincipal(r),
-			session: r.session_id,
-			created_at: r.created_at.toISOString(),
-			upvotes: r.upvotes,
-			verified: r.verified,
-			refuted: r.refuted,
-			confidence: r.confidence,
-		}),
-	);
+			select e.*,
+				p.id as principal_id, p.kind as principal_kind, p.project as principal_project,
+				p.name as principal_name,
+				s.upvotes, s.verified, s.refuted, s.confidence,
+				case when ${byRank}::boolean then e.rank * s.weight when ${byWeight}::boolean then s.weight end
+					as score,
+				know_can_read(e.scope, e.created_by, ${q.reader.id}) as readable
+			from (
+				select e.id, e.seq, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data, e.created_at,
+					e.created_by, e.session_id, e.scope, e.summary,
+					case when ${byRank}::boolean
+						then ts_rank(e.search, websearch_to_tsquery('english', ${text})) end as rank
+				from entries e
+				where (${id}::uuid is null or e.id = ${id})
+					and (${type}::text is null or e.type_name = ${type})
+					and (${topic}::text is null or e.topic = ${topic} or starts_with(e.topic, ${topic} || '.'))
+					and (${tags}::text[] is null or e.tags @> ${tags})
+					and (${where}::text is null or e.data @> ${where}::text::jsonb)
+					and (${text}::text is null or e.search @@ websearch_to_tsquery('english', ${text}))
+					and (${afterSeq}::bigint is null or e.seq > ${afterSeq})
+					and (${notSession}::text is null or e.session_id <> ${notSession})
+				order by case when ${byLog}::boolean then e.seq end asc, e.seq desc
+				limit case when ${pageBySeq}::boolean then ${q.limit}::bigint end
+			) e
+			join entry_scores s on s.entry_id = e.id
+			join principals p on p.id = e.created_by
+			where (${minConfidence}::float8 is null or s.confidence >= ${minConfidence})
+			order by case when ${byLog}::boolean then e.seq end asc, score desc nulls last, e.seq desc
+			limit ${q.limit}
+		) m
+		order by case when ${byLog}::boolean then m.seq end asc, m.score desc nulls last, m.seq desc`;
+	return rows.map(toEntryResult);
 }
 
 /** Row shape of the lookup in {@link latestEntrySeq}. */
@@ -283,9 +324,11 @@ interface AssessmentRow extends PrincipalColumns {
 	at: Date;
 }
 
-export async function getEntry(sql: SQL, id: string): Promise<EntryDetail> {
-	const [entry] = await selectEntries(sql, { id, order: "newest", limit: 1 });
-	if (!entry) throw new KnowError(`unknown entry ${id}; query the knowledge base for the id`);
+/** The entry with its assessments, or its stub when the caller is outside its scope. */
+export async function getEntry(sql: SQL, caller: Caller, id: string): Promise<EntryDetail | EntryStub> {
+	const [entry] = await selectEntries(sql, { id, reader: caller.principal, order: "newest", limit: 1 });
+	if (!entry) throw unknownEntry(id);
+	if (entry.restricted) return entry;
 	const rows = await sql`
 		select p.id as principal_id, p.kind as principal_kind, p.project as principal_project,
 			p.name as principal_name, a.verdict, a.confidence, a.evidence, a.at
@@ -306,20 +349,48 @@ export async function getEntry(sql: SQL, id: string): Promise<EntryDetail> {
 	};
 }
 
-/** Row shape of the lookup in {@link entryAuthor}. */
-interface AuthorRow {
+export function unknownEntry(id: string): KnowError {
+	return new KnowError(`unknown entry ${id}; query the knowledge base for the id`);
+}
+
+/** Row shape of the lookup in {@link entryAccess}. */
+interface AccessRow {
 	created_by: string;
+	readable: boolean;
 }
 
-/** The id of the principal that recorded the entry; throws for an unknown entry. */
-async function entryAuthor(sql: SQL, id: string): Promise<string> {
-	const rows: AuthorRow[] = await sql`select created_by from entries where id = ${id}`;
+/** Who recorded the entry and whether `reader` is in its scope; throws for an unknown entry. */
+export async function entryAccess(sql: SQL, id: string, reader: Principal): Promise<AccessRow> {
+	const rows: AccessRow[] = await sql`
+		select created_by, know_can_read(scope, created_by, ${reader.id}) as readable
+		from entries where id = ${id}`;
 	const row = rows[0];
-	if (!row) throw new KnowError(`unknown entry ${id}; query the knowledge base for the id`);
-	return row.created_by;
+	if (!row) throw unknownEntry(id);
+	return row;
 }
 
-/** Entries are never deleted, so the view has exactly one row for an id that {@link entryAuthor} accepted. */
+function outsideScope(id: string, action: string): KnowError {
+	return new KnowError(
+		`entry ${id} is outside your scope, and ${action} needs its content; request access to it and wait for the answer`,
+	);
+}
+
+/** Replaces who may read the entry. Only the principal that recorded it or a person may. */
+export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.scope">): Promise<Entry> {
+	const { created_by: author } = await entryAccess(sql, req.id, caller.principal);
+	if (caller.principal.kind !== "user" && author !== caller.principal.id) {
+		throw new KnowError(
+			`entry ${req.id} was recorded by ${author}; only ${author} or a person can change its scope, so send ${author} a direct message to ask`,
+		);
+	}
+	const scope = await normalizeScope(sql, req.scope);
+	await sql`update entries set scope = ${sql.array(scope, "TEXT")} where id = ${req.id}`;
+	const [entry] = await selectEntries(sql, { id: req.id, reader: caller.principal, order: "newest", limit: 1 });
+	if (!entry || entry.restricted) throw new Error(`entry ${req.id} is not readable by ${caller.principal.id}`);
+	return entry;
+}
+
+/** Entries are never deleted, so the view has exactly one row for an id that {@link entryAccess} accepted. */
 async function entryScore(sql: SQL, id: string): Promise<EntryScore> {
 	const rows: EntryScore[] = await sql`
 		select upvotes, verified, refuted, confidence from entry_scores where entry_id = ${id}`;
@@ -334,10 +405,12 @@ async function entryScore(sql: SQL, id: string): Promise<EntryScore> {
  */
 export async function upvoteEntry(sql: SQL, caller: Caller, req: Req<"entry.upvote">): Promise<EntryScore> {
 	const principal = caller.principal.id;
-	const author = await entryAuthor(sql, req.id);
+	const { created_by: author, readable } = await entryAccess(sql, req.id, caller.principal);
 	if (req.retract) {
+		// Allowed outside the scope too: an upvote cast before the scope narrowed can still be taken back.
 		await sql`delete from entry_upvotes where entry_id = ${req.id} and principal_id = ${principal}`;
 	} else {
+		if (!readable) throw outsideScope(req.id, "an upvote");
 		if (author === principal) {
 			throw new KnowError(
 				"this entry was recorded by you or an earlier session of yours; an upvote has to come from another agent that found it useful",
@@ -353,7 +426,8 @@ export async function upvoteEntry(sql: SQL, caller: Caller, req: Req<"entry.upvo
 /** One assessment per principal per entry: a later one replaces the earlier, so it is never counted twice. */
 export async function assessEntry(sql: SQL, caller: Caller, req: Req<"entry.assess">): Promise<EntryScore> {
 	const principal = caller.principal.id;
-	const author = await entryAuthor(sql, req.id);
+	const { created_by: author, readable } = await entryAccess(sql, req.id, caller.principal);
+	if (!readable) throw outsideScope(req.id, "an assessment");
 	if (author === principal) {
 		throw new KnowError(
 			"this entry was recorded by you or an earlier session of yours; an assessment has to be an independent check by another agent. To correct it, record a new entry",

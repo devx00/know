@@ -1,10 +1,13 @@
-import type { Entry, Message, ServerPush } from "@know/protocol";
+import type { DirectMessage, Entry, Message, ServerPush } from "@know/protocol";
 import type { Caller } from "./caller.ts";
 
 const BATCH = 100;
 
 /** Something that just committed and may belong to live feeds. */
-export type Committed = { kind: "entry"; entry: Entry } | { kind: "message"; message: Message };
+export type Committed =
+	| { kind: "entry"; entry: Entry }
+	| { kind: "message"; message: Message }
+	| { kind: "dm"; message: DirectMessage };
 
 export interface FeedItem {
 	seq: number;
@@ -59,6 +62,13 @@ export class Hub {
 	remove(session: Session): void {
 		session.closed = true;
 		this.#sessions.delete(session);
+	}
+
+	/** Ids of the principals with a connected session. */
+	online(): Set<string> {
+		const ids = new Set<string>();
+		for (const session of this.#sessions) ids.add(session.caller.principal.id);
+		return ids;
 	}
 
 	/** Starts delivering `feed`, replacing any feed with the same key. */

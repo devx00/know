@@ -1,9 +1,11 @@
 /** One omp session's connection to knowd: requests, reconnects, and push delivery into the session. */
 import { basename, dirname } from "node:path";
 import type {
+	DmPush,
 	EventPush,
 	Identity,
 	MessagePush,
+	Principal,
 	RequestInput,
 	ResponseFrame,
 	Results,
@@ -17,19 +19,38 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 
-/** How the session reacts to a pushed entry or channel message. */
+/** The pushes that are injected into the session: all but the activity pushes of `watch`. */
+export type SessionPush = EventPush | MessagePush | DmPush;
+
+/** How the session reacts to a pushed entry, channel message or direct message. */
 export interface PushHandlers {
 	/** Runs before the push is injected, e.g. to load the tools the agent needs to act on it. */
-	prepare(push: EventPush | MessagePush): Promise<void>;
+	prepare(push: SessionPush): Promise<void>;
 	/** Text shown to the agent. */
 	event(push: EventPush): string;
 	message(push: MessagePush): string;
+	/** Async: a message about an access request is explained from that request's current state. */
+	dm(push: DmPush): Promise<string>;
 }
 
 /** A tool result holding one text block. */
 export function text(value: string): { content: [{ type: "text"; text: string }] } {
 	return { content: [{ type: "text", text: value }] };
 }
+
+/** A scope that admits everyone; it is the default and is not worth showing. */
+export function isPublic(scope: readonly string[]): boolean {
+	return scope.includes("*");
+}
+
+/** Who a scope admits, as a phrase for tool results. */
+export function readers(scope: readonly string[]): string {
+	return isPublic(scope) ? "everyone" : `${scope.join(", ")} (and its creator and people)`;
+}
+
+/** The selector forms of a scope, for tool parameter descriptions. */
+export const SCOPE_SELECTORS =
+	"`*` (everyone), `<project>/*` (every agent of a project, e.g. `billing/*`), `<project>/<name>` (one agent, by the principal id know_agents shows, e.g. `billing/main`), `@<group>` (a named group; know_access op=groups lists them)";
 
 interface Pending {
 	resolve(result: unknown): void;
@@ -44,7 +65,8 @@ interface Delivery {
 	seq: number;
 	/** `customType` of the injected session message. */
 	customType: string;
-	content: string;
+	/** Text of the injected session message; only asked for when the push is not a redelivery. */
+	content(): string | Promise<string>;
 	ack: RequestInput;
 }
 
@@ -91,6 +113,8 @@ export class Client {
 	readonly #delivered = new Map<string, number>();
 	/** Pushes are injected one at a time, in arrival order. */
 	#deliveries: Promise<void> = Promise.resolve();
+	/** Who knowd says this session acts as; known once a request has been answered. */
+	#principal: Principal | null = null;
 
 	constructor(pi: ExtensionAPI, handlers: PushHandlers) {
 		this.#pi = pi;
@@ -162,6 +186,11 @@ export class Client {
 		this.#reset("the session shut down");
 	}
 
+	/** This session's own principal, or null before its first answered request. */
+	get principal(): Principal | null {
+		return this.#principal;
+	}
+
 	async request<R extends RequestInput>(req: R): Promise<Results[R["op"]]> {
 		await this.#connect();
 		return this.#send(req);
@@ -196,6 +225,7 @@ export class Client {
 			this.#guard(() => {
 				this.#hello(ws, session).then(
 					hello => {
+						this.#principal = hello.principal;
 						this.#retryMs = RECONNECT_MIN_MS;
 						if (hello.subscriptions.length > 0 || hello.channels.length > 0) this.#persistent = true;
 						resolve();
@@ -261,34 +291,44 @@ export class Client {
 		else pending.reject(new Error(response.error));
 	}
 
-	#delivery(push: EventPush | MessagePush): Delivery {
+	#delivery(push: SessionPush): Delivery {
 		if (push.push === "event") {
 			const seq = push.entry.seq;
 			return {
 				feed: `sub:${push.sub}`,
 				seq,
 				customType: "know.event",
-				content: this.#handlers.event(push),
+				content: () => this.#handlers.event(push),
 				ack: { op: "ack", sub: push.sub, seq },
 			};
 		}
 		const seq = push.message.seq;
+		if (push.push === "dm") {
+			return {
+				// One inbox per principal: every direct message to it shares a cursor.
+				feed: "dm",
+				seq,
+				customType: "know.dm",
+				content: () => this.#handlers.dm(push),
+				ack: { op: "dm.ack", seq },
+			};
+		}
 		return {
 			feed: `channel:${push.channel}`,
 			seq,
 			customType: "know.message",
-			content: this.#handlers.message(push),
+			content: () => this.#handlers.message(push),
 			ack: { op: "channel.ack", channel: push.channel, seq },
 		};
 	}
 
-	/** Injects a pushed entry or channel message into the session, then advances its feed's durable cursor. */
-	async #deliver(push: EventPush | MessagePush): Promise<void> {
+	/** Injects a pushed entry or message into the session, then advances its feed's durable cursor. */
+	async #deliver(push: SessionPush): Promise<void> {
 		const { feed, seq, customType, content, ack } = this.#delivery(push);
 		if ((this.#delivered.get(feed) ?? 0) < seq) {
 			await this.#handlers.prepare(push);
 			this.#pi.sendMessage(
-				{ customType, content, display: true, details: push, attribution: "agent" },
+				{ customType, content: await content(), display: true, details: push, attribution: "agent" },
 				push.deliver === "nextTurn" ? { deliverAs: "nextTurn" } : { deliverAs: push.deliver, triggerTurn: true },
 			);
 			this.#delivered.set(feed, seq);

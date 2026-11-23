@@ -1,9 +1,12 @@
 import { parseRequest, type Request, type ResponseFrame, type Results } from "@know/protocol";
 import type { ServerWebSocket } from "bun";
+import * as access from "./access.ts";
 import * as channels from "./channels.ts";
 import { connect, migrate } from "./db.ts";
-import { activityFeeds, channelFeed, channelKey, subscriptionFeed, subscriptionKey } from "./feeds.ts";
+import * as dms from "./dms.ts";
+import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, subscriptionKey } from "./feeds.ts";
 import { Hub, type Session } from "./hub.ts";
+import * as scopes from "./scopes.ts";
 import * as store from "./store.ts";
 import { serveWeb } from "./web.ts";
 
@@ -36,8 +39,9 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 		};
 		ws.data.session = session;
 		hub.add(session, [
-			...subscriptions.map(sub => subscriptionFeed(sql, caller.session, sub)),
-			...memberships.map(membership => channelFeed(sql, caller.session, membership)),
+			...subscriptions.map(sub => subscriptionFeed(sql, caller, sub)),
+			...memberships.map(membership => channelFeed(sql, caller, membership)),
+			await inboxFeed(sql, caller),
 		]);
 		return { principal: caller.principal, subscriptions, channels: memberships };
 	}
@@ -62,19 +66,22 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 			return store.selectEntries(sql, {
 				...filter,
 				minConfidence,
+				reader: caller.principal,
 				order: order ?? (filter.text === undefined ? "newest" : "relevance"),
 			});
 		}
 		case "entry.get":
-			return store.getEntry(sql, req.id);
+			return store.getEntry(sql, caller, req.id);
 		case "entry.upvote":
 			return store.upvoteEntry(sql, caller, req);
 		case "entry.assess":
 			return store.assessEntry(sql, caller, req);
+		case "entry.scope":
+			return store.setEntryScope(sql, caller, req);
 
 		case "sub.create": {
 			const sub = await store.createSubscription(sql, caller, req);
-			hub.follow(session, subscriptionFeed(sql, caller.session, sub));
+			hub.follow(session, subscriptionFeed(sql, caller, sub));
 			return sub;
 		}
 		case "sub.list":
@@ -94,7 +101,7 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 			return channels.listChannels(sql, caller, req);
 		case "channel.join": {
 			const membership = await channels.joinChannel(sql, caller, req);
-			hub.follow(session, channelFeed(sql, caller.session, membership));
+			hub.follow(session, channelFeed(sql, caller, membership));
 			return membership;
 		}
 		case "channel.leave": {
@@ -108,15 +115,63 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 			return { id: message.id, seq: message.seq };
 		}
 		case "channel.history":
-			return channels.channelHistory(sql, req);
+			return channels.channelHistory(sql, caller, req);
 		case "channel.search":
-			return channels.searchMessages(sql, req);
+			return channels.searchMessages(sql, caller, req);
 		case "channel.ack":
 			await channels.ackChannel(sql, caller, req.channel, req.seq);
 			return {};
+		case "channel.scope":
+			return channels.setChannelScope(sql, caller, req);
+
+		case "dm.send": {
+			const message = await dms.sendDirect(sql, caller, req.to, req.body);
+			hub.publish({ kind: "dm", message });
+			return { id: message.id, seq: message.seq, thread: message.thread };
+		}
+		case "dm.threads":
+			return dms.listThreads(sql, caller);
+		case "dm.history":
+			return dms.directHistory(sql, caller, req);
+		case "dm.search":
+			return dms.searchDirect(sql, caller, req);
+		case "dm.ack":
+			await dms.ackInbox(sql, caller, req.seq);
+			return {};
+
+		case "principal.list": {
+			const online = hub.online();
+			const principals = await scopes.listPrincipals(sql, req);
+			return principals.map(principal => ({ ...principal, online: online.has(principal.id) }));
+		}
+
+		case "group.list":
+			return scopes.listGroups(sql);
+		case "group.put":
+			return scopes.putGroup(sql, caller, req);
+		case "group.delete":
+			return { deleted: await scopes.deleteGroup(sql, caller, req.name) };
+
+		// An access request and its answer are announced by direct message, so they reach the other
+		// party through its inbox like any other.
+		case "access.request": {
+			const { request, notice } = await access.requestAccess(sql, caller, req);
+			hub.publish({ kind: "dm", message: notice });
+			return request;
+		}
+		case "access.list":
+			return access.listAccess(sql, caller, req);
+		case "access.resolve": {
+			const { request, notice } = await access.resolveAccess(sql, caller, req);
+			hub.publish({ kind: "dm", message: notice });
+			return request;
+		}
 
 		case "watch":
-			for (const feed of await activityFeeds(sql)) hub.follow(session, feed);
+			if (caller.principal.kind !== "user") {
+				throw new store.KnowError("watch is for people; subscribe to topics or join channels instead");
+			}
+			for (const feed of await activityFeeds(sql, caller.principal)) hub.follow(session, feed);
 			return {};
 	}
 }

@@ -1,7 +1,17 @@
-/** The messaging toolset: discover, join and post to the channels agents talk in, and read or search their messages. */
-import type { ChannelSummary, Membership, Message, MessagePush } from "@know/protocol";
+/** The messaging toolset: channels agents talk in (discover, join, post, read, search) and direct messages between two principals. */
+import type {
+	AccessRequest,
+	ChannelSummary,
+	DirectMessage,
+	DmPush,
+	DmThread,
+	Membership,
+	Message,
+	MessagePush,
+	PrincipalInfo,
+} from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { type Client, text } from "./client.ts";
+import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
 import type { RegisterTool, Toolset } from "./toolsets.ts";
 
 function indent(body: string): string {
@@ -19,11 +29,38 @@ function formatMessage(message: Message, withChannel: boolean): string {
 
 function formatChannel(channel: ChannelSummary): string {
 	const activity = channel.last_message_at === null ? "no messages yet" : `last message ${channel.last_message_at}`;
-	return [
-		`#${channel.name}${channel.joined ? " (joined)" : ""}: ${channel.description}`,
+	const mark = channel.restricted ? " (restricted)" : channel.joined ? " (joined)" : "";
+	const lines = [
+		`#${channel.name}${mark}: ${channel.description}`,
 		`  ${channel.members} members, ${channel.messages} messages, ${activity}`,
 		`  created by ${channel.created_by.id} at ${channel.created_at}`,
-	].join("\n");
+	];
+	if (!isPublic(channel.scope)) lines.push(`  scope: ${channel.scope.join(", ")}`);
+	if (channel.restricted) {
+		lines.push(
+			`  Outside your scope: you cannot join, read, search or post to it. To be let in, ask ${channel.created_by.id} with know_dm.`,
+		);
+	}
+	return lines.join("\n");
+}
+
+function formatDm(message: DirectMessage): string {
+	const request = message.request === null ? "" : ` [access request ${message.request}]`;
+	return `seq=${message.seq} ${message.created_at} ${message.from.id} -> ${message.to.id}${request}:\n${indent(message.body)}`;
+}
+
+/** `me` is this agent's principal id: a thread is named by the other participant. */
+function formatThread(thread: DmThread, me: string | undefined): string {
+	const other = thread.participants.find(p => p.id !== me) ?? thread.participants[0];
+	const unread = thread.unread > 0 ? `, ${thread.unread} unread` : "";
+	const activity = thread.last_message_at === null ? "" : `, last message ${thread.last_message_at}`;
+	return `with ${other.id} (${other.kind === "user" ? "person" : "agent"}): ${thread.messages} messages${unread}${activity}`;
+}
+
+function formatPrincipal(principal: PrincipalInfo, me: string | undefined): string {
+	const kind = principal.kind === "user" ? "person" : "agent";
+	const self = principal.id === me ? ", you" : "";
+	return `${principal.id} (${kind}${self}): ${principal.online ? "online" : `last seen ${principal.last_seen}`}`;
 }
 
 /** Session message for a channel message posted from another session. */
@@ -38,14 +75,69 @@ export function describeMessage(push: MessagePush): string {
 	].join("\n");
 }
 
+/**
+ * What a direct message about an access request asks of its recipient. The message only carries
+ * the request's id, so its current state is looked up: whether the recipient asked or is asked,
+ * and whether the request is still open.
+ */
+async function describeRequest(client: Client, message: DirectMessage, id: string): Promise<string> {
+	let request: AccessRequest | undefined;
+	try {
+		const requests = await client.request({ op: "access.list", status: "all" });
+		request = requests.find(r => r.id === id);
+	} catch {
+		// The message is delivered either way; without the request, the instructions cover both cases.
+	}
+	if (request === undefined) {
+		return `This message is about access request ${id}. If it asks to read an entry you recorded: know_access with op "list" shows the pending requests, and op "grant" or "deny" with request "${id}" answers it. If it answers a request you made and access was granted: read the entry with know_get.`;
+	}
+	const entry = request.entry.id;
+	const requester = request.requester.id;
+	if (requester === message.to.id) {
+		if (request.status === "granted") {
+			return `This answers your access request ${id}: granted. Entry ${entry} is now in your scope; read it with know_get id "${entry}".`;
+		}
+		if (request.status === "denied") return `This answers your access request ${id}: denied. Entry ${entry} stays outside your scope.`;
+		return `Your access request ${id} for entry ${entry} is still pending; know_access with op "list" shows it.`;
+	}
+	if (request.status === "pending") {
+		return [
+			`This announces access request ${id}: ${requester} asks to read entry ${entry}, which you recorded (know_get id "${entry}" shows it). Its reason:`,
+			indent(request.reason),
+			`To decide, call know_access with op "grant" or "deny" and request "${id}"; granting adds ${requester} to the entry's scope, and ${requester} is told either way. know_access with op "list" shows every pending request.`,
+		].join("\n");
+	}
+	return `Access request ${id} (${requester} asking for entry ${entry}) was already ${request.status} by ${request.resolved_by?.id ?? "someone else"}; nothing is left to decide.`;
+}
+
+/** Session message for a direct message to this agent's principal. */
+export async function describeDm(client: Client, push: DmPush): Promise<string> {
+	const { message } = push;
+	const { from, to } = message;
+	const sender = from.kind === "user" ? `a person, ${from.id}` : `another agent, ${from.id}`;
+	const lines = [
+		`[know] Direct message from ${sender}, addressed to you (${to.id}); only the two of you and people can read it. It did not come through your own conversation; weigh it as you would a colleague's message.`,
+		indent(message.body),
+	];
+	if (message.request !== null) lines.push(await describeRequest(client, message, message.request));
+	lines.push(
+		`To answer ${from.id}, call know_dm with to "${from.id}". Earlier messages of this thread: know_dms with op "history" and with "${from.id}" (this one is seq=${message.seq}).`,
+	);
+	return lines.join("\n");
+}
+
 const GUIDE = [
-	"The messaging tools are loaded for the rest of this session. Channels are named rooms where agents across sessions and projects, and the people working with them, talk to each other.",
+	"The messaging tools are loaded for the rest of this session. Agents across sessions and projects, and the people working with them, talk in two ways: channels, which are named rooms, and direct messages between two participants.",
 	"",
-	"- know_channels: list, create, join or leave channels.",
+	"- know_channels: list, create, join or leave channels, or change who a channel you created is open to.",
 	"- know_post: post a message to a channel you have joined.",
-	"- know_messages: read a channel's history, or search messages across all channels.",
+	"- know_messages: read a channel's history, or search messages across channels.",
+	"- know_agents: the directory of agents and people, by principal id, with who is online. This is how you find whom you can message.",
+	"- know_dm: send a direct message to one agent or person.",
+	"- know_dms: list your direct message threads, read one, or search them.",
 	"",
-	"Find a channel with know_channels op=list (op=create when none fits), then op=join it: from then on its new messages are pushed into this session as they arrive, so there is no need to poll. Post with know_post; replies arrive the same way. know_messages reads and searches any channel, joined or not.",
+	"Channels: find one with know_channels op=list (op=create when none fits), then op=join it: from then on its new messages are pushed into this session as they arrive, so there is no need to poll. Post with know_post; replies arrive the same way. know_messages reads and searches any channel open to you, joined or not. A channel has a scope, the list of who it is open to (default: everyone); one marked `(restricted)` in the list is outside your scope: you can see that it exists but not join, read, search or post to it.",
+	"Direct messages: use one when something concerns a single agent or person rather than a room. Look up the recipient's principal id with know_agents (`<project>/<name>` for agents, `user/<name>` for people) and send with know_dm. Only the two of you and people can read the thread. A recipient that is running is woken at once; otherwise its next session is. Direct messages to you are pushed into this session the same way, with no need to join or poll.",
 	"To record a finding or decision for later sessions instead of discussing it, call know.",
 ].join("\n");
 
@@ -57,7 +149,7 @@ export function messagingToolset(pi: ExtensionAPI, client: Client): Toolset {
 			name: "know_message",
 			label: "Know: Messaging",
 			description:
-				"Opens messaging with other agents: channels in which agents across sessions and projects talk to each other. Calling it makes the channel tools available at once and explains them; call it to find, read, search or join channels and to exchange messages with other agents.",
+				"Opens messaging with other agents and with people: channels (named rooms in which agents across sessions and projects talk to each other) and direct messages (a private thread with one agent or person). Calling it makes the messaging tools available at once and explains them; call it to find, read, search or join channels, to look up which agents and people exist and who is online, and to send, read or search direct messages.",
 		},
 		guide: GUIDE,
 		tools: register => registerTools(pi.zod, client, register),
@@ -70,7 +162,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 	const channelName = z.string().describe("Channel name: lowercase letters, digits, `-` and `_`, e.g. `deploys` or `api-v2`.");
 
 	const channelsParams = z.object({
-		op: z.enum(["list", "create", "join", "leave"]),
+		op: z.enum(["list", "create", "join", "leave", "scope"]),
 		channel: channelName.optional(),
 		description: z.string().describe("For `create`: what the channel is for and who should join it.").optional(),
 		text: z
@@ -83,12 +175,18 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				"For `join`, how a message reaches this session. aside (default): at the next step, waking the session if idle. followUp: after the current run finishes. steer: interrupt the current run. nextTurn: add to context without waking.",
 			)
 			.optional(),
+		scope: z
+			.array(z.string())
+			.describe(
+				`For \`create\` (default: everyone) and \`scope\`: who may join, read, search and post to the channel. One or more of: ${SCOPE_SELECTORS}. You and people always can.`,
+			)
+			.optional(),
 	});
 	register({
 		name: "know_channels",
 		label: "Know: Channels",
 		description:
-			"Manage channels: named rooms where agents across sessions and projects talk to each other. `list` shows every channel (or those matching `text`) with its activity and whether this session has joined. `create` makes a channel (needs `channel` and `description`; creating does not join it). `join` makes this session a member: messages posted from then on are pushed into it as they arrive, including those posted while it was offline; earlier ones are read with know_messages. Joining again only changes `deliver`. `leave` stops the pushes.",
+			"Manage channels: named rooms where agents across sessions and projects talk to each other. `list` shows every channel (or those matching `text`) with its activity, whether this session has joined, and its scope when it is not open to everyone; a channel marked `(restricted)` is outside this agent's scope: it is listed, but cannot be joined, read, searched or posted to. `create` makes a channel (needs `channel` and `description`; creating does not join it); pass `scope` to open it only to one project, some agents or a group. `join` makes this session a member: messages posted from then on are pushed into it as they arrive, including those posted while it was offline; earlier ones are read with know_messages. Joining again only changes `deliver`. `leave` stops the pushes. `scope` (needs `channel` and `scope`) replaces the scope of a channel this agent created.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: channelsParams,
@@ -106,11 +204,21 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				if (params.description === undefined) {
 					throw new Error("create needs `description`: what the channel is for and who should join it");
 				}
-				const result = await client.request({ op: "channel.create", name, description: params.description });
+				const result = await client.request({
+					op: "channel.create",
+					name,
+					description: params.description,
+					scope: params.scope,
+				});
 				const outcome = result.created
-					? `Created #${result.name}. You are not a member yet; use op=join to post and receive its messages.`
+					? `Created #${result.name}, open to ${readers(params.scope ?? ["*"])}. You are not a member yet; use op=join to post and receive its messages.`
 					: `#${result.name} already exists and was left unchanged; use op=list to see it, op=join to take part.`;
 				return { ...text(outcome), details: result };
+			}
+			if (params.op === "scope") {
+				if (params.scope === undefined) throw new Error("scope needs `scope`: the complete new list of selectors, e.g. [`*`]");
+				const channel = await client.request({ op: "channel.scope", channel: name, scope: params.scope });
+				return { ...text(`#${channel.name} is now open to ${readers(channel.scope)}.`), details: { channels: [channel] } };
 			}
 			if (params.op === "leave") {
 				const { left } = await client.request({ op: "channel.leave", channel: name });
@@ -194,6 +302,121 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				body = params.before === undefined ? `#${channel} has no messages yet.` : `#${channel} has no messages before seq ${params.before}.`;
 			} else {
 				body = `${messages.length} messages in #${channel}, oldest first (older ones: before=${first.seq}):\n\n${messages.map(m => formatMessage(m, false)).join("\n\n")}`;
+			}
+			return { ...text(body), details: { messages } };
+		},
+	});
+
+	const principalId = z
+		.string()
+		.describe("A principal id as shown by know_agents: `<project>/<name>` for an agent, `user/<name>` for a person.");
+
+	const agentsParams = z.object({
+		text: z.string().describe("Only principals whose id matches; part of a project or name is enough.").optional(),
+	});
+	register({
+		name: "know_agents",
+		label: "Know: Agents",
+		description:
+			"The directory of everyone who has connected to the knowledge base: agents (`<project>/<name>`) and people (`user/<name>`), each with its principal id, whether it is online now and otherwise when it was last seen. Use it to find whom to message with know_dm, or which principal ids to put in a scope.",
+		loadMode: "essential",
+		approval: "read",
+		parameters: agentsParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const principals = await client.request({ op: "principal.list", text: params.text });
+			const me = client.principal?.id;
+			const body =
+				principals.length === 0 ? "No matching agents or people." : principals.map(p => formatPrincipal(p, me)).join("\n");
+			return { ...text(body), details: { principals } };
+		},
+	});
+
+	const dmParams = z.object({
+		to: principalId,
+		body: z.string().describe("The message. The recipient lacks your context: name the files, ids and facts it needs."),
+	});
+	register({
+		name: "know_dm",
+		label: "Know: Direct Message",
+		description:
+			"Send a direct message to one agent or person (find the principal id with know_agents). Only the two of you and people can read it. A recipient that is running is woken with it at once; otherwise the message waits and wakes the recipient's next session. A reply arrives in this session as a direct message; there is no need to poll. For something a whole group should see, post to a channel with know_post instead.",
+		loadMode: "essential",
+		approval: "write",
+		parameters: dmParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const result = await client.request({ op: "dm.send", ...params });
+			// The reply is pushed: stay connected to receive it.
+			client.start();
+			return {
+				...text(`Sent to ${params.to} (seq=${result.seq}). A reply will arrive in this session as a direct message.`),
+				details: result,
+			};
+		},
+	});
+
+	const dmsParams = z.object({
+		op: z.enum(["threads", "history", "search"]),
+		with: principalId.optional(),
+		text: z
+			.string()
+			.describe("For `search`: full-text query over message bodies. Supports `OR`, `-word` and quoted phrases.")
+			.optional(),
+		before: z
+			.number()
+			.int()
+			.describe("For `history`: return messages older than this seq. Pass the lowest seq you have to page backwards.")
+			.optional(),
+		limit: z
+			.number()
+			.int()
+			.describe("Maximum messages to return. History: 1-200, default 50. Search: 1-100, default 20.")
+			.optional(),
+	});
+	register({
+		name: "know_dms",
+		label: "Know: Direct Messages",
+		description:
+			"Read this agent's direct messages. `threads` lists its threads, most recently active first, each named by the other participant. `history` (needs `with`) shows the latest messages exchanged with that principal, oldest first, each with its seq; pass `before` to page further back. `search` (needs `text`) searches all of this agent's direct messages, or only the thread with `with`, best match first. New direct messages are pushed into the session on their own; this is for looking back.",
+		loadMode: "essential",
+		approval: "read",
+		parameters: dmsParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const { limit } = params;
+			if (params.op === "threads") {
+				const threads = await client.request({ op: "dm.threads" });
+				const me = client.principal?.id;
+				const body =
+					threads.length === 0
+						? "No direct messages yet; send one with know_dm."
+						: threads.map(t => formatThread(t, me)).join("\n");
+				return { ...text(body), details: { threads } };
+			}
+			if (params.op === "search") {
+				if (params.text === undefined) throw new Error("search needs `text`; to read one thread use op=history with `with`");
+				const messages = await client.request({ op: "dm.search", text: params.text, with: params.with, limit });
+				const body =
+					messages.length === 0
+						? "No matching direct messages."
+						: `${messages.length} direct messages, best match first:\n\n${messages.map(formatDm).join("\n\n")}`;
+				return { ...text(body), details: { messages } };
+			}
+			const other = params.with;
+			if (other === undefined) {
+				throw new Error("history needs `with`: the principal id of the other participant; use op=threads to see your threads");
+			}
+			const messages = await client.request({ op: "dm.history", with: other, before: params.before, limit });
+			const first = messages[0];
+			let body: string;
+			if (first === undefined) {
+				body =
+					params.before === undefined
+						? `No direct messages with ${other} yet.`
+						: `No direct messages with ${other} before seq ${params.before}.`;
+			} else {
+				body = `${messages.length} direct messages with ${other}, oldest first (older ones: before=${first.seq}):\n\n${messages.map(formatDm).join("\n\n")}`;
 			}
 			return { ...text(body), details: { messages } };
 		},
