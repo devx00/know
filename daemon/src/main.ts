@@ -4,8 +4,10 @@ import * as access from "./access.ts";
 import * as channels from "./channels.ts";
 import { connect, migrate } from "./db.ts";
 import * as dms from "./dms.ts";
+import { startEmbedding } from "./embed.ts";
 import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, subscriptionKey } from "./feeds.ts";
 import { Hub, type Session } from "./hub.ts";
+import { handleMcp } from "./mcp.ts";
 import * as scopes from "./scopes.ts";
 import * as store from "./store.ts";
 import * as tasks from "./tasks.ts";
@@ -18,6 +20,7 @@ const port = Number(process.env.PORT ?? 7575);
 const sql = connect(databaseUrl);
 await migrate(sql);
 const hub = new Hub();
+startEmbedding(sql);
 
 interface Conn {
 	/** Set by `hello`. */
@@ -25,6 +28,9 @@ interface Conn {
 	/** Requests on one connection run strictly in arrival order. */
 	queue: Promise<void>;
 }
+
+/** A request from an identified client. */
+type SessionRequest = Exclude<Request, { op: "hello" }>;
 
 async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Results[Request["op"]]> {
 	if (req.op === "hello") {
@@ -49,6 +55,19 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 	}
 	const session = ws.data.session;
 	if (!session) throw new store.KnowError("send hello first");
+	return execute(session, req);
+}
+
+/**
+ * One request of an MCP client. MCP is request/response only, so its session is never registered
+ * with the hub: it receives no pushes, and whatever it follows is simply not delivered.
+ */
+async function executeDetached(hello: Extract<Request, { op: "hello" }>, req: SessionRequest): Promise<unknown> {
+	const caller = await store.identify(sql, hello);
+	return execute({ caller, send: () => {}, feeds: new Map(), closed: true, watching: false }, req);
+}
+
+async function execute(session: Session, req: SessionRequest): Promise<Results[SessionRequest["op"]]> {
 	const caller = session.caller;
 	switch (req.op) {
 		case "type.define":
@@ -65,11 +84,12 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 		}
 		case "entry.query": {
 			const { op: _op, min_confidence: minConfidence, order, ...filter } = req;
+			const ranked = filter.semantic !== undefined || filter.text !== undefined;
 			return store.selectEntries(sql, {
 				...filter,
 				minConfidence,
 				reader: caller.principal,
-				order: order ?? (filter.text === undefined ? "newest" : "relevance"),
+				order: order ?? (ranked ? "relevance" : "newest"),
 			});
 		}
 		case "entry.get":
@@ -239,6 +259,7 @@ const server = Bun.serve<Conn>({
 	fetch(req, server) {
 		const { pathname } = new URL(req.url);
 		if (pathname === "/healthz") return new Response("ok");
+		if (pathname === "/mcp") return handleMcp(req, executeDetached);
 		if (pathname === "/ws") {
 			if (server.upgrade(req, { data: { session: null, queue: Promise.resolve() } })) return;
 			return new Response("expected a WebSocket upgrade", { status: 426 });

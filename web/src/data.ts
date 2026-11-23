@@ -89,9 +89,11 @@ const keys = {
 export function entryQuery(filter: KnowledgeFilter): EntryQuery {
 	const req: EntryQuery = { op: "entry.query", limit: filter.limit };
 	const text = filter.text.trim();
+	const semantic = filter.semantic.trim();
 	const topic = filter.topic.trim();
 	const tags = splitTags(filter.tags);
 	if (text !== "") req.text = text;
+	if (semantic !== "") req.semantic = semantic;
 	if (topic !== "") req.topic = topic;
 	if (filter.type !== "") req.type = filter.type;
 	if (tags.length > 0) req.tags = tags;

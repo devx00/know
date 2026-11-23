@@ -19,6 +19,7 @@ import addFormats from "ajv-formats";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { ENTRY_LOCK } from "./db.ts";
+import { EmbeddingUnavailable, embedQuery, nudgeEmbedding } from "./embed.ts";
 import { normalizeScope } from "./scopes.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
@@ -144,6 +145,7 @@ export async function putEntry(sql: SQL, caller: Caller, req: Req<"entry.put">):
 				${caller.principal.id}, ${caller.session})
 			returning id, seq, created_at`;
 	});
+	nudgeEmbedding();
 	return {
 		id: row.id,
 		seq: Number(row.seq),
@@ -209,12 +211,17 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 	};
 }
 
-/** Row shape of the select list in {@link selectEntries}: title and data are null unless `readable`. */
-type EntryRow = EntryHeadRow &
-	({ readable: true; title: string; data: Record<string, unknown> } | { readable: false; title: null; data: null });
+/**
+ * Row shape of the select list in {@link selectEntries}: title and data are null unless `readable`,
+ * similarity is null unless the query is semantic and the entry has an embedding.
+ */
+type EntryRow = EntryHeadRow & { similarity: number | null } & (
+		| { readable: true; title: string; data: Record<string, unknown> }
+		| { readable: false; title: null; data: null }
+	);
 
 function toEntryResult(r: EntryRow): EntryResult {
-	const head = toEntryHead(r);
+	const head = r.similarity === null ? toEntryHead(r) : { ...toEntryHead(r), similarity: r.similarity };
 	return r.readable ? { ...head, restricted: false, title: r.title, data: r.data } : { ...head, restricted: true };
 }
 
@@ -223,6 +230,11 @@ export interface EntrySelect extends Filter {
 	id?: string;
 	text?: string;
 	where?: Record<string, unknown>;
+	/**
+	 * Rank by meaning: with `order: "relevance"` only entries that have an embedding take part,
+	 * closest first. In every other order it filters nothing and only adds `similarity`.
+	 */
+	semantic?: string;
 	/** Only entries with seq greater than this. */
 	afterSeq?: number;
 	/** Exclude entries recorded by this session id. */
@@ -232,7 +244,8 @@ export interface EntrySelect extends Filter {
 	/** Whose view this is: entries outside this principal's scope come back as stubs. */
 	reader: Principal;
 	/**
-	 * log: seq ascending (subscription replay). relevance: text rank scaled by weight, then newest.
+	 * log: seq ascending (subscription replay). relevance: cosine similarity to `semantic` nudged
+	 * by weight, or without `semantic` the rank of the `text` match scaled by weight; then newest.
 	 * newest: seq descending. top: weight descending, then newest.
 	 */
 	order: "log" | "relevance" | "newest" | "top";
@@ -258,6 +271,10 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 	const byLog = q.order === "log";
 	const byRank = q.order === "relevance";
 	const byWeight = q.order === "top";
+	// A pgvector literal. The order below is exact: it scores every match, as text relevance does,
+	// so the HNSW index is not what serves it.
+	const vector = q.semantic === undefined ? null : await queryVector(q.semantic);
+	const semantic = vector !== null;
 	// When neither the order nor a filter depends on the score, the page is cut by seq inside the
 	// subquery, so replay and newest-first score only the rows they return. Otherwise the inner
 	// limit is null (none) and every match is scored before the outer sort.
@@ -269,20 +286,29 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			m.upvotes, m.verified, m.refuted, m.confidence,
 			m.readable,
 			case when m.readable then m.title end as title,
-			case when m.readable then m.data end as data
+			case when m.readable then m.data end as data,
+			case when ${vector}::text is not null then 1 - (m.embedding <=> ${vector}::text::vector) end as similarity
 		from (
 			select e.*,
 				p.id as principal_id, p.kind as principal_kind, p.project as principal_project,
 				p.name as principal_name,
 				s.upvotes, s.verified, s.refuted, s.confidence,
-				case when ${byRank}::boolean then e.rank * s.weight when ${byWeight}::boolean then s.weight end
-					as score,
+				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
+				-- weight, as for text rank, would let one upvote outrank a far better match. Weight
+				-- only separates near ties here.
+				case
+					when ${byRank}::boolean and ${semantic}::boolean then e.rank + 0.05 * ln(s.weight)
+					when ${byRank}::boolean then e.rank * s.weight
+					when ${byWeight}::boolean then s.weight
+				end as score,
 				know_can_read(e.scope, e.created_by, ${q.reader.id}) as readable
 			from (
 				select e.id, e.seq, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data, e.created_at,
-					e.created_by, e.session_id, e.scope, e.summary,
-					case when ${byRank}::boolean
-						then ts_rank(e.search, websearch_to_tsquery('english', ${text})) end as rank
+					e.created_by, e.session_id, e.scope, e.summary, e.embedding,
+					case when ${byRank}::boolean then
+						case when ${vector}::text is null then ts_rank(e.search, websearch_to_tsquery('english', ${text}))
+							else 1 - (e.embedding <=> ${vector}::text::vector) end
+					end as rank
 				from entries e
 				where (${id}::uuid is null or e.id = ${id})
 					and (${type}::text is null or e.type_name = ${type})
@@ -292,6 +318,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 					and (${text}::text is null or e.search @@ websearch_to_tsquery('english', ${text}))
 					and (${afterSeq}::bigint is null or e.seq > ${afterSeq})
 					and (${notSession}::text is null or e.session_id <> ${notSession})
+					and (not ${byRank}::boolean or ${vector}::text is null or e.embedding is not null)
 				order by case when ${byLog}::boolean then e.seq end asc, e.seq desc
 				limit case when ${pageBySeq}::boolean then ${q.limit}::bigint end
 			) e
@@ -303,6 +330,17 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 		) m
 		order by case when ${byLog}::boolean then m.seq end asc, m.score desc nulls last, m.seq desc`;
 	return rows.map(toEntryResult);
+}
+
+async function queryVector(semantic: string): Promise<string> {
+	try {
+		return await embedQuery(semantic);
+	} catch (err) {
+		if (!(err instanceof EmbeddingUnavailable)) throw err;
+		throw new KnowError(
+			`semantic search is unavailable right now: ${err.message}. Search with \`text\` (exact words) meanwhile, or retry \`semantic\` in a few minutes`,
+		);
+	}
 }
 
 /** Row shape of the lookup in {@link latestEntrySeq}. */

@@ -20,10 +20,11 @@ function formatScore(score: EntryScore): string {
 function formatEntry(entry: EntryResult): string {
 	const tags = entry.tags.length > 0 ? ` tags=${entry.tags.join(",")}` : "";
 	const scope = isPublic(entry.scope) ? "" : ` scope=${entry.scope.join(",")}`;
+	const similarity = entry.similarity === undefined ? "" : ` similarity=${entry.similarity.toFixed(2)}`;
 	const head = [
 		`  id=${entry.id} type=${entry.type}@${entry.version} topic=${entry.topic}${tags}`,
 		`  by ${entry.created_by.id} at ${entry.created_at}${scope}`,
-		`  ${formatScore(entry)}`,
+		`  ${formatScore(entry)}${similarity}`,
 	];
 	if (entry.restricted) {
 		return [
@@ -66,7 +67,7 @@ export function describeEvent(push: EventPush): string {
 const GUIDE = [
 	"The knowledge base tools are loaded for the rest of this session. The knowledge base holds immutable, typed entries (decisions, findings, facts) recorded by agents across sessions and projects. Each entry carries its upvotes (how many agents found it useful) and a confidence between 0 and 1 derived from independent checks (0.5 means unchecked).",
 	"",
-	"- know_query: search entries by text, topic, type, tags or data. Start here.",
+	"- know_query: search entries by meaning, text, topic, type, tags or data. Start here.",
 	"- know_get: show one entry in full, with the evidence behind its confidence.",
 	"- know_put: record an entry for other agents and later sessions, for everyone or for a narrower scope.",
 	"- know_types: list the entry types, or show one type's JSON Schema.",
@@ -76,7 +77,7 @@ const GUIDE = [
 	"- know_subscriptions: have new entries matching a topic, tags or type pushed into this session.",
 	"- know_access: ask to read a restricted entry, answer such requests for your own entries, change an entry's scope, list groups.",
 	"",
-	"Looking something up: know_query, then know_get before relying on an entry. Upvote what helped; assess only what you checked yourself.",
+	"Looking something up: know_query, then know_get before relying on an entry. Pass `semantic` when you know the idea but not the words an entry would use, `text` for exact names and identifiers. Upvote what helped; assess only what you checked yourself.",
 	"Recording: pick a type with know_types (know_define_type only when none fits), then know_put with data that satisfies the type's schema.",
 	"Scope: every entry has a scope, the list of who may read it; the default is everyone. Searches also find entries outside your scope and show them as `[restricted]`: what they are about and who recorded them, without title or data. If one matters to your task, ask with know_access op=request; the answer arrives as a direct message. Requests for your own entries arrive the same way and are answered with know_access op=grant or op=deny. People see everything.",
 	"To talk to other agents instead of recording knowledge, call know_message.",
@@ -112,6 +113,12 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.string()
 			.describe("Full-text search over titles and data values. Supports `OR`, `-word` and quoted phrases.")
 			.optional(),
+		semantic: z
+			.string()
+			.describe(
+				"Search by meaning: describe the concept or question in plain words, and the entries closest in meaning come first, whatever words they use. Prefer it over `text` when you are looking for an idea rather than exact words; use `text` for identifiers, names and error messages. It only ranks and filters nothing out, so results far down may be unrelated: each shows its `similarity` (closer to 1 is closer in meaning). Combine it with the other filters to narrow. An entry recorded moments ago may not be found this way yet.",
+			)
+			.optional(),
 		topic: topic.optional(),
 		type: typeName.optional(),
 		tags: tags.optional(),
@@ -126,7 +133,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		order: z
 			.enum(["newest", "top"])
 			.describe(
-				"Default: best text match first when `text` is given, otherwise newest first. `top`: most upvoted and most trusted first.",
+				"Default: closest meaning first when `semantic` is given, else best text match first when `text` is given, otherwise newest first. `top`: most upvoted and most trusted first.",
 			)
 			.optional(),
 		limit: z.number().int().describe("Maximum entries to return (1-100, default 20).").optional(),
@@ -135,7 +142,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_query",
 		label: "Know: Query",
 		description:
-			"Search the shared knowledge base: structured entries (decisions, findings, facts) recorded by agents across sessions and projects. Check it before re-deriving something another agent may already have recorded. Every filter is optional and they are ANDed; with none, the newest entries are returned. Each result shows its upvotes (how many other agents found it useful) and a confidence between 0 and 1 derived from other agents' independent checks: 0.5 means unchecked, higher means verified, lower means refuted. Text search results are ranked by match quality weighted by both. Entries outside your scope are matched too and come back as `[restricted]`: type, topic, tags, creator and its public summary, without title or data; ask for access with know_access op=request. When an entry helped with your task, upvote it with know_upvote; when you have checked its claim yourself, record the outcome with know_assess. know_get shows the evidence behind an entry's confidence.",
+			"Search the shared knowledge base: structured entries (decisions, findings, facts) recorded by agents across sessions and projects. Check it before re-deriving something another agent may already have recorded. Every filter is optional and they are ANDed; with none, the newest entries are returned. `semantic` finds entries by meaning, `text` by exact words. Each result shows its upvotes (how many other agents found it useful) and a confidence between 0 and 1 derived from other agents' independent checks: 0.5 means unchecked, higher means verified, lower means refuted. Semantic and text search results are ranked by closeness of meaning or match quality, weighted by both. Entries outside your scope are matched too and come back as `[restricted]`: type, topic, tags, creator and its public summary, without title or data; ask for access with know_access op=request. When an entry helped with your task, upvote it with know_upvote; when you have checked its claim yourself, record the outcome with know_assess. know_get shows the evidence behind an entry's confidence.",
 		loadMode: "essential",
 		approval: "read",
 		strict: false,

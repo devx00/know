@@ -1,0 +1,230 @@
+/**
+ * Entry embeddings for semantic search, computed by a local Ollama so restricted content never
+ * leaves the machine. Entries are stored without an embedding; a background worker fills it in.
+ */
+import type { SQL } from "bun";
+
+const EMBED_URL = (process.env.EMBED_URL ?? "http://127.0.0.1:11434").replace(/\/+$/, "");
+const EMBED_MODEL = process.env.EMBED_MODEL ?? "nomic-embed-text";
+/** Of `entries.embedding` (migration 008). */
+const DIMENSIONS = 768;
+/** nomic-embed-text is trained with task prefixes: stored text and queries must each carry theirs. */
+const DOCUMENT_PREFIX = "search_document: ";
+const QUERY_PREFIX = "search_query: ";
+const BATCH = 16;
+/** Bounds the work one entry can cause; the model would cut it off at its context window anyway. */
+const MAX_TEXT_CHARS = 8000;
+const RETRY_MIN_MS = 2_000;
+const RETRY_MAX_MS = 5 * 60_000;
+/**
+ * Long enough for Ollama to load the model into memory on the first query after it was idle, and
+ * below the clients' request timeout (10s in the extension) so that an unreachable service is
+ * reported as such instead of as a daemon that did not answer.
+ */
+const QUERY_TIMEOUT_MS = 8_000;
+const BATCH_TIMEOUT_MS = 120_000;
+const PROBE_TIMEOUT_MS = 10_000;
+
+/** The query could not be embedded; `message` completes "semantic search is unavailable: ...". */
+export class EmbeddingUnavailable extends Error {}
+
+/** The service answered, but not with embeddings. */
+class ServiceError extends Error {
+	constructor(
+		readonly status: number,
+		detail: string,
+	) {
+		super(`${EMBED_URL} answered ${status}: ${detail}`);
+	}
+}
+
+let downloading = false;
+let wake = Promise.withResolvers<void>();
+
+/** Tells the worker that an entry was just recorded. */
+export function nudgeEmbedding(): void {
+	wake.resolve();
+}
+
+async function post(path: string, body: Record<string, unknown>, timeoutMs?: number): Promise<Response> {
+	const res = await fetch(EMBED_URL + path, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+		signal: timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs),
+	});
+	if (!res.ok) throw new ServiceError(res.status, (await res.text()).slice(0, 300));
+	return res;
+}
+
+/** The vectors for `inputs`, in order, as pgvector literals. */
+async function embed(inputs: string[], timeoutMs: number): Promise<string[]> {
+	const res = await post("/api/embed", { model: EMBED_MODEL, input: inputs }, timeoutMs);
+	const { embeddings } = (await res.json()) as { embeddings?: number[][] };
+	if (embeddings?.length !== inputs.length) throw new Error(`${EMBED_URL} returned no embedding for some inputs`);
+	return embeddings.map(vector => {
+		if (vector.length !== DIMENSIONS) {
+			throw new Error(
+				`${EMBED_MODEL} produces ${vector.length} dimensions, entries.embedding holds ${DIMENSIONS}; set EMBED_MODEL to a ${DIMENSIONS}-dimension model`,
+			);
+		}
+		return `[${vector.join(",")}]`;
+	});
+}
+
+/**
+ * The pgvector literal for a search query. Throws {@link EmbeddingUnavailable} rather than waiting
+ * for a service that is down or a model that is still being downloaded.
+ */
+export async function embedQuery(query: string): Promise<string> {
+	if (downloading) throw new EmbeddingUnavailable(`the embedding model ${EMBED_MODEL} is still being downloaded`);
+	try {
+		const [vector] = await embed([QUERY_PREFIX + query], QUERY_TIMEOUT_MS);
+		if (vector === undefined) throw new Error("no embedding returned");
+		return vector;
+	} catch (err) {
+		if (err instanceof ServiceError && err.status === 404) {
+			throw new EmbeddingUnavailable(`the embedding model ${EMBED_MODEL} is not downloaded yet`);
+		}
+		if (err instanceof ServiceError) throw new EmbeddingUnavailable(`the embedding service answered ${err.status}`);
+		throw new EmbeddingUnavailable("the embedding service is not reachable");
+	}
+}
+
+/** Downloads the model through Ollama unless it is already there. */
+async function ensureModel(): Promise<void> {
+	try {
+		await post("/api/show", { model: EMBED_MODEL }, PROBE_TIMEOUT_MS);
+		return;
+	} catch (err) {
+		if (!(err instanceof ServiceError) || err.status !== 404) throw err;
+	}
+	console.log(`embedding: downloading ${EMBED_MODEL}`);
+	downloading = true;
+	try {
+		// Streamed, and without a deadline of ours: a failed download is reported as a line, not as
+		// a status, and an interrupted one is resumed by Ollama on the next attempt.
+		const res = await post("/api/pull", { model: EMBED_MODEL });
+		let done = false;
+		for (const line of (await res.text()).split("\n")) {
+			if (line.trim() === "") continue;
+			const progress = JSON.parse(line) as { status?: string; error?: string };
+			if (progress.error !== undefined) throw new Error(`downloading ${EMBED_MODEL} failed: ${progress.error}`);
+			if (progress.status === "success") done = true;
+		}
+		if (!done) throw new Error(`downloading ${EMBED_MODEL} ended early`);
+	} finally {
+		downloading = false;
+	}
+	console.log(`embedding: ${EMBED_MODEL} downloaded`);
+}
+
+/** Row shape of the backlog select in {@link embedBacklog}. */
+interface PendingRow {
+	id: string;
+	title: string;
+	summary: string | null;
+	topic: string;
+	tags: string[];
+	data: Record<string, unknown>;
+}
+
+/** The string and number values in `value`, at any depth, in document order. */
+function collectValues(value: unknown, into: string[]): void {
+	if (typeof value === "string") into.push(value);
+	else if (typeof value === "number") into.push(String(value));
+	else if (Array.isArray(value)) for (const item of value) collectValues(item, into);
+	else if (typeof value === "object" && value !== null) for (const item of Object.values(value)) collectValues(item, into);
+}
+
+/** What stands for an entry in the embedding space. */
+function entryText(row: PendingRow): string {
+	const parts = [row.title];
+	if (row.summary !== null) parts.push(row.summary);
+	parts.push(`topic: ${row.topic}`);
+	if (row.tags.length > 0) parts.push(`tags: ${row.tags.join(", ")}`);
+	collectValues(row.data, parts);
+	return (DOCUMENT_PREFIX + parts.join("\n")).slice(0, MAX_TEXT_CHARS);
+}
+
+/**
+ * Embeds up to {@link BATCH} of the entries without an embedding, newest first so a fresh entry
+ * does not wait behind a backlog; returns how many it found. Entries in `rejected` are left out.
+ */
+async function embedBacklog(sql: SQL, rejected: Set<string>): Promise<number> {
+	const rows: PendingRow[] = await sql`
+		select id, title, summary, topic, tags, data from entries
+		where embedding is null and id <> all(${sql.array([...rejected], "TEXT")}::uuid[])
+		order by seq desc
+		limit ${BATCH}`;
+	if (rows.length === 0) return 0;
+	const embedRows = async (batch: PendingRow[]): Promise<void> => {
+		const vectors = await embed(batch.map(entryText), BATCH_TIMEOUT_MS);
+		const embedded = batch.map((row, i) => ({ id: row.id, embedding: vectors[i] }));
+		await sql`
+			update entries e set embedding = v.embedding::vector
+			from jsonb_to_recordset(${JSON.stringify(embedded)}::text::jsonb) as v (id uuid, embedding text)
+			where e.id = v.id`;
+	};
+	try {
+		await embedRows(rows);
+		return rows.length;
+	} catch (err) {
+		// 404: the model is gone; the worker downloads it again.
+		if (!(err instanceof ServiceError) || err.status === 404) throw err;
+	}
+	// The service refused the batch. One at a time tells an input it cannot embed, which would
+	// otherwise block everything behind it, from a service that embeds nothing right now.
+	const refused: { id: string; err: ServiceError }[] = [];
+	for (const row of rows) {
+		try {
+			await embedRows([row]);
+		} catch (err) {
+			if (!(err instanceof ServiceError)) throw err;
+			refused.push({ id: row.id, err });
+		}
+	}
+	const [first] = refused;
+	if (first !== undefined && refused.length === rows.length && first.err.status !== 400) throw first.err;
+	for (const { id, err } of refused) {
+		rejected.add(id);
+		console.error(`embedding: entry ${id} cannot be embedded and stays out of semantic search until knowd restarts:`, err);
+	}
+	return rows.length;
+}
+
+async function work(sql: SQL): Promise<never> {
+	// Entries the service refuses on their own. Kept in memory only: a restart tries them again.
+	const rejected = new Set<string>();
+	let retryMs = RETRY_MIN_MS;
+	let failing = false;
+	for (;;) {
+		try {
+			await ensureModel();
+			for (;;) {
+				// Renewed before the scan: a nudge that arrives during it must cause another one.
+				wake = Promise.withResolvers<void>();
+				const found = await embedBacklog(sql, rejected);
+				if (failing) console.log("embedding: working again");
+				failing = false;
+				retryMs = RETRY_MIN_MS;
+				if (found < BATCH) await wake.promise;
+			}
+		} catch (err) {
+			// Once per outage; the retries that follow are silent.
+			if (!failing) console.error("embedding: paused, retrying in the background:", err);
+			failing = true;
+			await Bun.sleep(retryMs);
+			retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
+		}
+	}
+}
+
+/**
+ * Starts the worker that gives every entry its embedding: those recorded from now on (see
+ * {@link nudgeEmbedding}) and those left without one by earlier runs or failures. It never stops,
+ * and retries with backoff for as long as the embedding service or the database is unavailable.
+ */
+export function startEmbedding(sql: SQL): void {
+	void work(sql);
+}

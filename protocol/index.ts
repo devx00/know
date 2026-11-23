@@ -182,10 +182,17 @@ export const Request = z.discriminatedUnion("op", [
 		text: z.string().min(1).max(500).optional(),
 		/** JSON containment: entries whose data contains this object. */
 		where: JsonObject.optional(),
+		/**
+		 * Meaning-based search: entries are ranked by how close their content is to this text, whatever
+		 * words they use. Unlike the other fields it filters nothing out; combine it with them to narrow.
+		 * Entries recorded moments ago may not be searchable this way yet.
+		 */
+		semantic: z.string().min(1).max(1000).optional(),
 		/** Only entries whose derived confidence is at least this. */
 		min_confidence: z.number().min(0).max(1).optional(),
 		/**
-		 * Default: with `text`, best match first, scaled by the entry's weight; otherwise newest first.
+		 * Default: with `semantic`, closest meaning first, with the entry's weight separating near
+		 * ties; else with `text`, best match first, scaled by weight. Otherwise newest first.
 		 * `top`: highest weight first. Weight is `(1 + ln(1 + upvotes)) * (0.5 + confidence)`.
 		 */
 		order: z.enum(["newest", "top"]).optional(),
@@ -427,6 +434,8 @@ export interface EntryHead extends EntryScore {
 	scope: string[];
 	/** The creator's public description of the entry, if it gave one. */
 	summary: string | null;
+	/** Cosine similarity to the query's `semantic` text, in [-1, 1]; only on such queries. */
+	similarity?: number;
 }
 
 /** An entry the reader is in scope for. */

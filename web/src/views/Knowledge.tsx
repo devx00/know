@@ -12,7 +12,7 @@ const EVIDENCE_MIN = 20;
 const EVIDENCE_MAX = 4000;
 const VERDICTS: Verdict[] = ["verified", "refuted"];
 const ORDERS: Record<Order, string> = {
-	default: "Best match with text, else newest",
+	default: "Closest meaning or best text match, else newest",
 	newest: "Newest first",
 	top: "Highest weight first",
 };
@@ -91,6 +91,16 @@ function FilterForm({
 					onChange={event => set({ text: event.target.value })}
 					placeholder="Words in the title or data"
 					maxLength={500}
+				/>
+			</label>
+			<label className="wide">
+				Meaning
+				<input
+					type="search"
+					value={draft.semantic}
+					onChange={event => set({ semantic: event.target.value })}
+					placeholder="An idea or question, in any words"
+					maxLength={1000}
 				/>
 			</label>
 			<label>
@@ -186,6 +196,11 @@ function EntryRow({ entry, selected, to }: { entry: EntryResult; selected: boole
 			<span className="row-meta">
 				<span className="who">{entry.created_by.id}</span>
 				{!isPublic(entry.scope) && <ScopeChips scope={entry.scope} />}
+				{entry.similarity !== undefined && (
+					<span title="How close the entry is in meaning to what was asked for: 1 is the same, 0 unrelated">
+						similarity {entry.similarity.toFixed(2)}
+					</span>
+				)}
 				<Score score={entry} terse />
 			</span>
 		</a>

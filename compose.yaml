@@ -16,6 +16,14 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # Computes entry embeddings for semantic search, locally: entry content never leaves the machine.
+  # Reachable only from the other services. knowd downloads the model into the volume on first use.
+  ollama:
+    image: ollama/ollama
+    volumes:
+      - ollama:/root/.ollama
+    restart: unless-stopped
+
   knowd:
     build:
       context: .
@@ -23,6 +31,9 @@ services:
     environment:
       DATABASE_URL: postgres://know:know@db:5432/know
       PORT: "7575"
+      # knowd does not wait for ollama: without it everything but semantic search works.
+      EMBED_URL: http://ollama:11434
+      EMBED_MODEL: nomic-embed-text
     ports:
       - "127.0.0.1:7575:7575"
     depends_on:
@@ -32,3 +43,4 @@ services:
 
 volumes:
   db:
+  ollama:

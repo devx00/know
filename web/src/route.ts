@@ -6,6 +6,8 @@ export type Order = "default" | "newest" | "top";
 /** The Knowledge query form, as typed. */
 export interface KnowledgeFilter {
 	text: string;
+	/** Meaning-based search; empty for none. */
+	semantic: string;
 	topic: string;
 	type: string;
 	/** Separated by commas or spaces. */
@@ -17,7 +19,7 @@ export interface KnowledgeFilter {
 }
 
 export const LIMITS = [20, 50, 100];
-export const NO_FILTER: KnowledgeFilter = { text: "", topic: "", type: "", tags: "", min: "", order: "default", limit: 50 };
+export const NO_FILTER: KnowledgeFilter = { text: "", semantic: "", topic: "", type: "", tags: "", min: "", order: "default", limit: 50 };
 
 /** What `task.list` can be asked for; `active` is open and claimed. */
 export const TASK_STATUSES = ["active", "open", "claimed", "done", "cancelled", "all"] as const;
@@ -157,6 +159,7 @@ export function parseRoute(hash: string): Route {
 				view: "knowledge",
 				filter: {
 					text: params.get("text") ?? "",
+					semantic: params.get("semantic") ?? "",
 					topic: params.get("topic") ?? "",
 					type: params.get("type") ?? "",
 					tags: params.get("tags") ?? "",
@@ -177,7 +180,7 @@ export function href(route: Route): string {
 	switch (route.view) {
 		case "knowledge": {
 			const { filter } = route;
-			for (const key of ["text", "topic", "type", "tags", "min"] as const) {
+			for (const key of ["text", "semantic", "topic", "type", "tags", "min"] as const) {
 				if (filter[key] !== "") params.set(key, filter[key]);
 			}
 			if (filter.order !== "default") params.set("order", filter.order);
