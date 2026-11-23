@@ -1,9 +1,10 @@
 {
   "name": "know",
   "private": true,
-  "workspaces": ["protocol", "daemon", "extension"],
+  "workspaces": ["protocol", "daemon", "extension", "web"],
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "build:web": "bun run --cwd web build"
   },
   "devDependencies": {
     "@oh-my-pi/pi-coding-agent": "19.1.1",

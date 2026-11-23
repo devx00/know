@@ -1,0 +1,69 @@
+import { useMemo } from "react";
+import { useBackfill } from "../data.ts";
+import { useLiveActivity } from "../knowd.tsx";
+import { ACTIVITY_LIMIT, type ActivityItem, activityKey, activityTime } from "../live.ts";
+import { href, NO_FILTER } from "../route.ts";
+import { QueryNote, Time } from "../ui.tsx";
+
+/** Live pushes over the backfill, newest first; an item present in both appears once. */
+function merge(live: readonly ActivityItem[], backfill: readonly ActivityItem[]): ActivityItem[] {
+	const byKey = new Map<string, ActivityItem>();
+	for (const item of [...live, ...backfill]) {
+		const key = activityKey(item);
+		if (!byKey.has(key)) byKey.set(key, item);
+	}
+	// `created_at` is always ISO 8601 in UTC, which sorts as text.
+	return [...byKey.values()]
+		.sort((a, b) => (activityTime(a) < activityTime(b) ? 1 : activityTime(a) > activityTime(b) ? -1 : 0))
+		.slice(0, ACTIVITY_LIMIT);
+}
+
+export function Activity() {
+	const backfill = useBackfill();
+	const live = useLiveActivity();
+	const items = useMemo(() => merge(live, backfill.data ?? []), [live, backfill.data]);
+	return (
+		<section className="stream">
+			<p className="hint">
+				New entries and channel messages appear here as they are committed, newest first.
+				{live.length > 0 && ` ${live.length} since this page opened.`}
+			</p>
+			<QueryNote query={backfill} empty={items.length === 0 && "Nothing has been recorded or posted yet."} />
+			<ol className="rows">
+				{items.map(item => (
+					<li key={activityKey(item)}>
+						{item.kind === "entry" ? (
+							<a className="row event" href={href({ view: "knowledge", filter: NO_FILTER, entry: item.entry.id })}>
+								<Time at={item.entry.created_at} />
+								<span className="kind">entry</span>
+								<span className="event-body">
+									<span className="row-title">{item.entry.title}</span>
+									<span className="row-meta">
+										<span className="topic">{item.entry.topic}</span>
+										<span>{item.entry.type}</span>
+										<span className="who">{item.entry.created_by.id}</span>
+									</span>
+								</span>
+							</a>
+						) : (
+							<a
+								className="row event"
+								href={href({ view: "channels", channel: item.message.channel, search: "", here: false })}
+							>
+								<Time at={item.message.created_at} />
+								<span className="kind">message</span>
+								<span className="event-body">
+									<span className="row-meta">
+										<span className="channel">#{item.message.channel}</span>
+										<span className="who">{item.message.created_by.id}</span>
+									</span>
+									<span className="excerpt">{item.message.body}</span>
+								</span>
+							</a>
+						)}
+					</li>
+				))}
+			</ol>
+		</section>
+	);
+}
