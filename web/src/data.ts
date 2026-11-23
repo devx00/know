@@ -11,6 +11,8 @@ import type {
 	Group,
 	Message,
 	RequestInput,
+	Task,
+	TaskDetail,
 	TypeSummary,
 } from "@know/protocol";
 import {
@@ -27,7 +29,7 @@ import type { Connection } from "./connection.ts";
 import { splitTags } from "./format.ts";
 import { useConnectionState, useKnowd } from "./knowd.tsx";
 import type { ActivityItem, LiveFeed } from "./live.ts";
-import type { KnowledgeFilter } from "./route.ts";
+import type { KnowledgeFilter, TaskFilter } from "./route.ts";
 
 type EntryQuery = Extract<RequestInput, { op: "entry.query" }>;
 type HistoryRequest = Extract<RequestInput, { op: "channel.history" }>;
@@ -35,6 +37,7 @@ type SearchRequest = Extract<RequestInput, { op: "channel.search" }>;
 type DmHistoryRequest = Extract<RequestInput, { op: "dm.history" }>;
 type DmSearchRequest = Extract<RequestInput, { op: "dm.search" }>;
 type PrincipalsRequest = Extract<RequestInput, { op: "principal.list" }>;
+type TaskListRequest = Extract<RequestInput, { op: "task.list" }>;
 export type AccessStatus = "pending" | "all";
 
 const HISTORY_PAGE = 50;
@@ -43,6 +46,9 @@ const BACKFILL_ENTRIES = 30;
 const BACKFILL_CHANNELS = 5;
 const BACKFILL_THREADS = 5;
 const BACKFILL_MESSAGES = 10;
+const BACKFILL_TASKS = 30;
+/** The most `task.list` returns. */
+export const TASK_LIMIT = 200;
 /** Coming online and going offline are not pushed, so the directory is asked again this often while it is on screen. */
 const DIRECTORY_REFRESH_MS = 15_000;
 
@@ -74,6 +80,9 @@ const keys = {
 	groups: ["groups"],
 	/** Prefix of both `access.list` results. */
 	access: ["access"],
+	/** Prefix of every `task.list` result. */
+	tasks: ["tasks"],
+	task: (id: string) => ["task", id],
 	backfill: ["backfill"],
 } satisfies Record<string, QueryKey | ((...args: never[]) => QueryKey)>;
 
@@ -260,11 +269,37 @@ export function useAccessRequests(status: AccessStatus) {
 	});
 }
 
+/** Tasks matching the filter, most recently updated first. */
+export function useTasks(filter: TaskFilter) {
+	const { connection } = useKnowd();
+	const req: TaskListRequest = { op: "task.list", status: filter.status, limit: TASK_LIMIT };
+	const text = filter.text.trim();
+	if (filter.assignee !== null) req.assignee = filter.assignee;
+	if (text !== "") req.text = text;
+	return useQuery({
+		queryKey: [...keys.tasks, req],
+		queryFn: () => connection.request(req),
+		enabled: useOnline(),
+		placeholderData: keepPreviousData,
+	});
+}
+
+/** One task with its history. */
+export function useTask(id: string) {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: keys.task(id),
+		queryFn: () => connection.request({ op: "task.get", id }),
+		enabled: useOnline(),
+	});
+}
+
 async function backfill(connection: Connection): Promise<ActivityItem[]> {
-	const [entries, channels, threads] = await Promise.all([
+	const [entries, channels, threads, tasks] = await Promise.all([
 		connection.request({ op: "entry.query", order: "newest", limit: BACKFILL_ENTRIES }),
 		connection.request({ op: "channel.list" }),
 		connection.request({ op: "dm.threads" }),
+		connection.request({ op: "task.list", status: "all", limit: BACKFILL_TASKS }),
 	]);
 	// `channel.list` is ordered by activity, with never-used channels ranked by when they were created.
 	const active = channels.filter(channel => !channel.restricted && channel.last_message_at !== null).slice(0, BACKFILL_CHANNELS);
@@ -283,6 +318,7 @@ async function backfill(connection: Connection): Promise<ActivityItem[]> {
 		...entries.flatMap((entry): ActivityItem[] => (entry.restricted ? [] : [{ kind: "entry", entry }])),
 		...histories.flat().map((message): ActivityItem => ({ kind: "message", message })),
 		...directs.flat().map((message): ActivityItem => ({ kind: "dm", message })),
+		...tasks.map((task): ActivityItem => ({ kind: "task", task })),
 	];
 }
 
@@ -360,6 +396,23 @@ export function useGroupsChanged(): (saved?: Group) => void {
 	);
 }
 
+/**
+ * A task as it now is: patched in at once wherever it is cached, then refetched, because the change
+ * can also move it into, out of or within a list and adds to its history.
+ */
+function taskChanged(queryClient: QueryClient, task: Task): void {
+	queryClient.setQueriesData<Task[]>({ queryKey: keys.tasks }, list => list?.map(known => (known.id === task.id ? task : known)));
+	queryClient.setQueryData<TaskDetail>(keys.task(task.id), detail => detail && { ...detail, ...task });
+	void queryClient.invalidateQueries({ queryKey: keys.tasks });
+	void queryClient.invalidateQueries({ queryKey: keys.task(task.id) });
+}
+
+/** Reports the answer to the user's own change to a task, or to creating one. */
+export function useTaskChanged(): (task: Task) => void {
+	const queryClient = useQueryClient();
+	return useCallback((task: Task) => taskChanged(queryClient, task), [queryClient]);
+}
+
 /** An access request was made or answered: the lists changed, and a grant changed the entry's scope. */
 function accessChanged(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: keys.access });
@@ -416,6 +469,9 @@ export function followDaemon(connection: Connection, live: LiveFeed, queryClient
 				}
 				return;
 			}
+			case "task":
+				taskChanged(queryClient, push.task);
+				return;
 		}
 	});
 }

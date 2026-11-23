@@ -1,4 +1,4 @@
-/** Who may read an entry or a channel: how a scope is shown, checked and edited. */
+/** Who may read an entry or a channel, or see a task: how a scope is shown, checked and edited. */
 import type { Group } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
@@ -76,28 +76,18 @@ export function ScopeEditor({ scope, save }: { scope: readonly string[]; save(sc
 	);
 }
 
-function ScopeForm({ scope, save }: { scope: readonly string[]; save(scope: string[]): Promise<unknown> }) {
-	const groups = useGroups();
-	const [text, setText] = useState(scope.join("\n"));
+/** The scope as typed, one selector per line, with the shortcuts for filling it in. Goes inside a form. */
+export function ScopeField({ text, onChange, groups }: { text: string; onChange(text: string): void; groups: Group[] | undefined }) {
 	const selectors = splitLines(text);
-	const problem = scopeProblem(selectors, groups.data);
-	const changed = selectors.join("\n") !== scope.join("\n");
-	const change = useMutation({ mutationFn: () => save(selectors) });
-	const unused = groups.data?.filter(group => !selectors.includes(`@${group.name}`)) ?? [];
+	const unused = groups?.filter(group => !selectors.includes(`@${group.name}`)) ?? [];
 	return (
-		<form
-			className="scope-form"
-			onSubmit={event => {
-				event.preventDefault();
-				if (problem === null && changed) change.mutate();
-			}}
-		>
+		<>
 			<label>
 				Readers, one selector per line
 				<textarea
 					rows={Math.min(Math.max(selectors.length + 1, 3), 8)}
 					value={text}
-					onChange={event => setText(event.target.value)}
+					onChange={event => onChange(event.target.value)}
 					spellCheck={false}
 					autoCapitalize="off"
 				/>
@@ -109,7 +99,7 @@ function ScopeForm({ scope, save }: { scope: readonly string[]; save(scope: stri
 			</p>
 			<div className="actions">
 				{!selectors.includes("*") && (
-					<button type="button" onClick={() => setText("*")}>
+					<button type="button" onClick={() => onChange("*")}>
 						Everyone
 					</button>
 				)}
@@ -118,12 +108,32 @@ function ScopeForm({ scope, save }: { scope: readonly string[]; save(scope: stri
 						key={group.name}
 						type="button"
 						title={group.description}
-						onClick={() => setText([...selectors.filter(selector => selector !== "*"), `@${group.name}`].join("\n"))}
+						onClick={() => onChange([...selectors.filter(selector => selector !== "*"), `@${group.name}`].join("\n"))}
 					>
 						Add @{group.name}
 					</button>
 				))}
 			</div>
+		</>
+	);
+}
+
+function ScopeForm({ scope, save }: { scope: readonly string[]; save(scope: string[]): Promise<unknown> }) {
+	const groups = useGroups();
+	const [text, setText] = useState(scope.join("\n"));
+	const selectors = splitLines(text);
+	const problem = scopeProblem(selectors, groups.data);
+	const changed = selectors.join("\n") !== scope.join("\n");
+	const change = useMutation({ mutationFn: () => save(selectors) });
+	return (
+		<form
+			className="scope-form"
+			onSubmit={event => {
+				event.preventDefault();
+				if (problem === null && changed) change.mutate();
+			}}
+		>
+			<ScopeField text={text} onChange={setText} groups={groups.data} />
 			<div className="actions">
 				<button type="submit" disabled={problem !== null || !changed || change.isPending}>
 					Save scope

@@ -1,21 +1,38 @@
 /** What `watch` has pushed since the page loaded, newest first. */
-import type { ActivityPush, DirectMessage, Entry, Message } from "@know/protocol";
+import type { ActivityPush, DirectMessage, Entry, Message, Task } from "@know/protocol";
 
-/** One thing that happened: an entry was recorded, a channel message was posted or a direct message was sent. */
+/** One thing that happened: an entry was recorded, a channel or direct message was sent, or a task changed. */
 export type ActivityItem =
 	| { kind: "entry"; entry: Entry }
 	| { kind: "message"; message: Message }
-	| { kind: "dm"; message: DirectMessage };
+	| { kind: "dm"; message: DirectMessage }
+	/** The task as the change left it. */
+	| { kind: "task"; task: Task };
 
 /** How much activity is kept and shown. Past it the oldest items go, so the stream ends early rather than getting a hole. */
 export const ACTIVITY_LIMIT = 500;
 
 export function activityKey(item: ActivityItem): string {
-	return item.kind === "entry" ? `entry:${item.entry.id}` : `${item.kind}:${item.message.id}`;
+	switch (item.kind) {
+		case "entry":
+			return `entry:${item.entry.id}`;
+		case "task":
+			// Each change to a task is an item of its own.
+			return `task:${item.task.id}:${item.task.updated_at}`;
+		default:
+			return `${item.kind}:${item.message.id}`;
+	}
 }
 
 export function activityTime(item: ActivityItem): string {
-	return item.kind === "entry" ? item.entry.created_at : item.message.created_at;
+	switch (item.kind) {
+		case "entry":
+			return item.entry.created_at;
+		case "task":
+			return item.task.updated_at;
+		default:
+			return item.message.created_at;
+	}
 }
 
 function activityItem(push: ActivityPush): ActivityItem {
@@ -26,6 +43,8 @@ function activityItem(push: ActivityPush): ActivityItem {
 			return { kind: "message", message: push.message };
 		case "dm":
 			return { kind: "dm", message: push.message };
+		case "task":
+			return { kind: "task", task: push.task };
 	}
 }
 

@@ -10,11 +10,13 @@ import { Channels } from "./views/Channels.tsx";
 import { Direct } from "./views/Direct.tsx";
 import { Groups } from "./views/Groups.tsx";
 import { Knowledge } from "./views/Knowledge.tsx";
+import { Tasks } from "./views/Tasks.tsx";
 import { Types } from "./views/Types.tsx";
 
 /** `title`: what a label too short to explain itself stands for. */
 const VIEWS: { view: View; label: string; title?: string }[] = [
 	{ view: "knowledge", label: "Knowledge" },
+	{ view: "tasks", label: "Tasks" },
 	{ view: "activity", label: "Activity" },
 	{ view: "channels", label: "Channels" },
 	{ view: "dms", label: "DMs", title: "Direct messages" },
@@ -62,6 +64,8 @@ function CurrentView({ route }: { route: Route }) {
 	switch (route.view) {
 		case "knowledge":
 			return <Knowledge route={route} />;
+		case "tasks":
+			return <Tasks route={route} />;
 		case "activity":
 			return <Activity />;
 		case "channels":

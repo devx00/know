@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useBackfill } from "../data.ts";
 import { useLiveActivity } from "../knowd.tsx";
 import { ACTIVITY_LIMIT, type ActivityItem, activityKey, activityTime } from "../live.ts";
-import { href, NO_FILTER } from "../route.ts";
+import { href, NO_FILTER, taskHref } from "../route.ts";
 import { QueryNote, Time } from "../ui.tsx";
 
 /** Live pushes over the backfill, newest first; an item present in both appears once. */
@@ -25,7 +25,7 @@ export function Activity() {
 	return (
 		<section className="stream">
 			<p className="hint">
-				New entries, channel messages and direct messages appear here as they are committed, newest first.
+				New entries, channel messages, direct messages and task changes appear here as they are committed, newest first.
 				{live.length > 0 && ` ${live.length} since this page opened.`}
 			</p>
 			<QueryNote query={backfill} empty={items.length === 0 && "Nothing has been recorded, posted or sent yet."} />
@@ -82,8 +82,32 @@ function ActivityRow({ item }: { item: ActivityItem }) {
 							<span>to</span>
 							<span className="who">{item.message.to.id}</span>
 							{item.message.request !== null && <span>about an access request</span>}
+							{item.message.task !== null && <span>about a task</span>}
 						</span>
 						<span className="excerpt">{item.message.body}</span>
+					</span>
+				</a>
+			);
+		case "task":
+			return (
+				<a className="row event" href={taskHref(item.task.id)}>
+					<Time at={item.task.updated_at} />
+					<span className="kind">task</span>
+					<span className="event-body">
+						<span className="row-title">{item.task.title}</span>
+						<span className="row-meta">
+							<span className={`status ${item.task.status}`}>{item.task.status}</span>
+							{item.task.assignee ? (
+								<span>
+									assigned to <span className="who">{item.task.assignee.id}</span>
+								</span>
+							) : (
+								<span>unassigned</span>
+							)}
+							<span>
+								by <span className="who">{item.task.created_by.id}</span>
+							</span>
+						</span>
 					</span>
 				</a>
 			);

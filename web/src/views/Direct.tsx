@@ -3,12 +3,14 @@ import { useMemo, useState } from "react";
 import { conversation, useDmHistory, useDmSearch, useThreads } from "../data.ts";
 import { count } from "../format.ts";
 import { useLiveActivity } from "../knowd.tsx";
-import { href, navigate, type Route } from "../route.ts";
+import { href, navigate, type Route, taskHref } from "../route.ts";
 import { MessageLog, QueryNote, Time } from "../ui.tsx";
 
 type DmsRoute = Extract<Route, { view: "dms" }>;
 
-function RequestLink({ message }: { message: DirectMessage }) {
+/** What a message sent by knowd is about: the access request or the task. */
+function SubjectLink({ message }: { message: DirectMessage }) {
+	if (message.task !== null) return <a href={taskHref(message.task)}>Task</a>;
 	if (message.request === null) return null;
 	// Resolved requests are only in the full list, and this one may have been answered since.
 	return <a href={href({ view: "access", all: true, request: message.request })}>Access request</a>;
@@ -120,7 +122,7 @@ function SearchResults({ text, route }: { text: string; route: DmsRoute }) {
 							<span className="who">{message.to.id}</span>
 							<Time at={message.created_at} />
 							<a href={href({ ...route, thread: message.thread, search: "" })}>Open thread</a>
-							<RequestLink message={message} />
+							<SubjectLink message={message} />
 						</div>
 						<p className="prose">{message.body}</p>
 					</li>
@@ -156,7 +158,7 @@ function Thread({ id, summary }: { id: string; summary: DmThread | undefined }) 
 						<div className="byline">
 							<span className="who">{message.from.id}</span>
 							<Time at={message.created_at} />
-							<RequestLink message={message} />
+							<SubjectLink message={message} />
 						</div>
 						<p className="prose">{message.body}</p>
 					</>

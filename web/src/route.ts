@@ -19,8 +19,29 @@ export interface KnowledgeFilter {
 export const LIMITS = [20, 50, 100];
 export const NO_FILTER: KnowledgeFilter = { text: "", topic: "", type: "", tags: "", min: "", order: "default", limit: 50 };
 
+/** What `task.list` can be asked for; `active` is open and claimed. */
+export const TASK_STATUSES = ["active", "open", "claimed", "done", "cancelled", "all"] as const;
+export type TaskStatusFilter = (typeof TASK_STATUSES)[number];
+
+export interface TaskFilter {
+	status: TaskStatusFilter;
+	/** Principal id: only the tasks assigned to it. */
+	assignee: string | null;
+	/** Search text; empty for none. */
+	text: string;
+}
+
+export const NO_TASK_FILTER: TaskFilter = { status: "active", assignee: null, text: "" };
+
 export type Route =
 	| { view: "knowledge"; filter: KnowledgeFilter; entry: string | null }
+	| {
+			view: "tasks";
+			filter: TaskFilter;
+			task: string | null;
+			/** The form for a new task is open. */
+			create: boolean;
+	  }
 	| { view: "activity" }
 	| {
 			view: "channels";
@@ -68,6 +89,7 @@ export type View = Route["view"];
 
 export const HOME: Record<View, Route> = {
 	knowledge: { view: "knowledge", filter: NO_FILTER, entry: null },
+	tasks: { view: "tasks", filter: NO_TASK_FILTER, task: null, create: false },
 	activity: { view: "activity" },
 	channels: { view: "channels", channel: null, search: "", here: false },
 	dms: { view: "dms", thread: null, search: "", involving: null },
@@ -92,6 +114,17 @@ export function parseRoute(hash: string): Route {
 	const params = new URLSearchParams(query);
 	const selected = decode(segment);
 	switch (view) {
+		case "tasks":
+			return {
+				view: "tasks",
+				filter: {
+					status: TASK_STATUSES.find(status => status === params.get("status")) ?? NO_TASK_FILTER.status,
+					assignee: params.get("assignee"),
+					text: params.get("q") ?? "",
+				},
+				task: selected,
+				create: selected === null && params.has("new"),
+			};
 		case "activity":
 			return HOME.activity;
 		case "channels":
@@ -179,11 +212,23 @@ export function href(route: Route): string {
 				if (route.version !== null) params.set("v", String(route.version));
 			}
 			break;
+		case "tasks":
+			if (route.task !== null) path += `/${encodeURIComponent(route.task)}`;
+			else if (route.create) params.set("new", "1");
+			if (route.filter.status !== NO_TASK_FILTER.status) params.set("status", route.filter.status);
+			if (route.filter.assignee !== null) params.set("assignee", route.filter.assignee);
+			if (route.filter.text !== "") params.set("q", route.filter.text);
+			break;
 		case "activity":
 			break;
 	}
 	const query = params.toString();
 	return `#/${path}${query && `?${query}`}`;
+}
+
+/** The link to one task. Every status is listed, so the task is in the list beside it whatever became of it. */
+export function taskHref(id: string): string {
+	return href({ view: "tasks", filter: { ...NO_TASK_FILTER, status: "all" }, task: id, create: false });
 }
 
 export function navigate(route: Route): void {
