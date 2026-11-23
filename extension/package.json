@@ -1,0 +1,11 @@
+{
+  "name": "@know/extension",
+  "private": true,
+  "type": "module",
+  "omp": {
+    "extensions": ["./index.ts"]
+  },
+  "devDependencies": {
+    "@know/protocol": "workspace:*"
+  }
+}
