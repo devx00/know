@@ -26,7 +26,7 @@ function formatState(task: Task, me: Principal | null): string {
 }
 
 /** One line of a task list. */
-function formatLine(task: Task, me: Principal | null): string {
+export function formatTaskLine(task: Task, me: Principal | null): string {
 	const scope = isDefaultScope(task.scope, me) ? "" : ` (scope: ${task.scope.join(", ")})`;
 	return `${task.id} [${formatState(task, me)}] ${task.title}${scope}, updated ${task.updated_at}`;
 }
@@ -38,7 +38,7 @@ function formatEvent(event: TaskEvent): string {
 	return `${head}:\n${indent(event.body)}`;
 }
 
-function formatDetail(task: TaskDetail, me: Principal | null): string {
+export function formatTaskDetail(task: TaskDetail, me: Principal | null): string {
 	return [
 		`Task ${task.id}: ${task.title}`,
 		`  status: ${formatState(task, me)}`,
@@ -154,7 +154,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			const body =
 				tasks.length === 0
 					? "No matching tasks in your scope."
-					: `${tasks.length} tasks, most recently updated first:\n${tasks.map(task => formatLine(task, me)).join("\n")}`;
+					: `${tasks.length} tasks, most recently updated first:\n${tasks.map(task => formatTaskLine(task, me)).join("\n")}`;
 			return { ...text(body), details: { tasks } };
 		},
 	});
@@ -171,7 +171,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
 			const task = await client.request({ op: "task.get", id: params.id });
-			return { ...text(formatDetail(task, client.principal)), details: { task } };
+			return { ...text(formatTaskDetail(task, client.principal)), details: { task } };
 		},
 	});
 

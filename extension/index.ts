@@ -11,12 +11,16 @@
  * - Turns pushed entries, channel messages and direct messages into session messages via
  *   `pi.sendMessage`, which can wake an idle agent or steer a running one, depending on the feed's
  *   `deliver` mode. The toolsets needed to act on a push are loaded before the push is injected.
+ * - Gives the person driving the session the `/know` command (`commands.ts`) to steer all of this
+ *   without asking the agent: who the session acts as, the scope of what it creates, what it
+ *   follows, and reading, messaging and tasks. It adds no tools.
  *
  * Imports from `@know/protocol` are type-only: omp loads these files as-is, with no dependencies.
  */
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { describeDm, describeMessage, messagingToolset } from "./channels.ts";
 import { Client } from "./client.ts";
+import { registerCommands } from "./commands.ts";
 import { describeEvent, knowledgeToolset } from "./knowledge.ts";
 import { tasksToolset } from "./tasks.ts";
 import { Toolsets } from "./toolsets.ts";
@@ -44,6 +48,8 @@ export default function know(pi: ExtensionAPI): void {
 	const tasks = tasksToolset(pi, client);
 	// Created before `attach` is registered: a session's loaded toolsets are restored before it connects.
 	const toolsets = new Toolsets(pi, [knowledge, messaging, tasks]);
+	// Likewise registered before `attach`: the identity the user gave a session is restored before it connects.
+	registerCommands(pi, { client, toolsets, knowledge, messaging });
 
 	const attach = (_event: unknown, ctx: ExtensionContext): void => {
 		client.bind(ctx);

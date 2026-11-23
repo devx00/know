@@ -1,5 +1,16 @@
 /** The knowledge toolset: query, record, rate and type entries, subscribe to new ones, and manage who may read them. */
-import type { AccessRequest, Assessment, EntryResult, EntryScore, EventPush, Filter, Group, Subscription } from "@know/protocol";
+import type {
+	AccessRequest,
+	Assessment,
+	EntryDetail,
+	EntryResult,
+	EntryScore,
+	EntryStub,
+	EventPush,
+	Filter,
+	Group,
+	Subscription,
+} from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
 import type { RegisterTool, Toolset } from "./toolsets.ts";
@@ -17,7 +28,7 @@ function formatScore(score: EntryScore): string {
 }
 
 /** An entry outside this agent's scope is a stub: what it is about and who to ask, never its content. */
-function formatEntry(entry: EntryResult): string {
+export function formatEntry(entry: EntryResult): string {
 	const tags = entry.tags.length > 0 ? ` tags=${entry.tags.join(",")}` : "";
 	const scope = isPublic(entry.scope) ? "" : ` scope=${entry.scope.join(",")}`;
 	const similarity = entry.similarity === undefined ? "" : ` similarity=${entry.similarity.toFixed(2)}`;
@@ -36,6 +47,15 @@ function formatEntry(entry: EntryResult): string {
 	return [entry.title, ...head, `  ${JSON.stringify(entry.data)}`].join("\n");
 }
 
+/** What a pending access request asks, without what its reader can do about it. */
+export function formatRequestAsk(request: AccessRequest): string {
+	const { entry } = request;
+	return [
+		`request=${request.id} at ${request.created_at}: ${request.requester.id} asks to read entry ${entry.id} (${entry.type}, topic ${entry.topic}, by ${entry.created_by.id})`,
+		`  reason: ${request.reason}`,
+	].join("\n");
+}
+
 /** A pending access request, with what this agent (`me`, its principal id) can do about it. */
 function formatRequest(request: AccessRequest, me: string | undefined): string {
 	const { entry } = request;
@@ -43,11 +63,7 @@ function formatRequest(request: AccessRequest, me: string | undefined): string {
 		request.requester.id === me
 			? `yours: waiting for ${entry.created_by.id} or a person; the answer arrives as a direct message`
 			: `yours to answer: know_access op=grant or op=deny with request "${request.id}" (know_get id "${entry.id}" shows the entry)`;
-	return [
-		`request=${request.id} at ${request.created_at}: ${request.requester.id} asks to read entry ${entry.id} (${entry.type}, topic ${entry.topic}, by ${entry.created_by.id})`,
-		`  reason: ${request.reason}`,
-		`  ${next}`,
-	].join("\n");
+	return `${formatRequestAsk(request)}\n  ${next}`;
 }
 
 function formatGroup(group: Group): string {
@@ -57,6 +73,20 @@ function formatGroup(group: Group): string {
 
 function formatAssessment(assessment: Assessment): string {
 	return `${assessment.verdict} (confidence ${assessment.confidence.toFixed(2)}) by ${assessment.by.id} at ${assessment.at}\n  ${assessment.evidence}`;
+}
+
+/** One entry in full: its content and every assessment, or its stub when it is outside the reader's scope. */
+export function formatEntryDetail(entry: EntryDetail | EntryStub): string {
+	if (entry.restricted) return formatEntry(entry);
+	const assessments =
+		entry.assessments.length === 0
+			? "No assessments yet."
+			: `${entry.assessments.length} assessments, newest first:\n\n${entry.assessments.map(formatAssessment).join("\n\n")}`;
+	return `${formatEntry(entry)}\n\n${assessments}`;
+}
+
+export function formatSubscription(subscription: Subscription): string {
+	return `${subscription.id} ${formatFilter(subscription.filter)} deliver=${subscription.deliver}`;
 }
 
 /** Session message for an entry that matched one of this session's subscriptions. */
@@ -170,12 +200,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
 			const entry = await client.request({ op: "entry.get", id: params.id });
-			if (entry.restricted) return { ...text(formatEntry(entry)), details: { entry } };
-			const assessments =
-				entry.assessments.length === 0
-					? "No assessments yet."
-					: `${entry.assessments.length} assessments, newest first:\n\n${entry.assessments.map(formatAssessment).join("\n\n")}`;
-			return { ...text(`${formatEntry(entry)}\n\n${assessments}`), details: { entry } };
+			return { ...text(formatEntryDetail(entry)), details: { entry } };
 		},
 	});
 
@@ -269,7 +294,9 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
 			const result = await client.request({ op: "entry.put", ...params });
-			return { ...text(`Recorded entry ${result.id}, readable by ${readers(params.scope ?? ["*"])}.`), details: result };
+			// Without a scope of its own the entry got the session default scope, if the user set one.
+			const scope = params.scope ?? client.defaultScope ?? ["*"];
+			return { ...text(`Recorded entry ${result.id}, readable by ${readers(scope)}.`), details: result };
 		},
 	});
 
@@ -346,10 +373,9 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		parameters: subscriptionsParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			const describe = (s: Subscription) => `${s.id} ${formatFilter(s.filter)} deliver=${s.deliver}`;
 			if (params.op === "list") {
 				const subscriptions = await client.request({ op: "sub.list" });
-				const lines = subscriptions.map(describe);
+				const lines = subscriptions.map(formatSubscription);
 				return { ...text(lines.length > 0 ? lines.join("\n") : "No subscriptions."), details: { subscriptions } };
 			}
 			if (params.op === "remove") {
@@ -365,7 +391,10 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			const subscription = await client.request({ op: "sub.create", filter, deliver: params.deliver });
 			// A session with subscriptions must stay connected to receive pushes.
 			client.start();
-			return { ...text(`Subscribed: ${describe(subscription)}`), details: { subscriptions: [subscription] } };
+			return {
+				...text(`Subscribed: ${formatSubscription(subscription)}`),
+				details: { subscriptions: [subscription] },
+			};
 		},
 	});
 

@@ -83,6 +83,11 @@ export class Toolsets {
 		});
 	}
 
+	/** Every toolset's id with whether the session's current branch has loaded it. */
+	state(): { id: string; loaded: boolean }[] {
+		return [...this.#members.keys()].map(id => ({ id, loaded: this.#loaded.has(id) }));
+	}
+
 	/** Re-reads what the session's current branch has loaded and makes the active tools match it. */
 	#restore(ctx: ExtensionContext): Promise<void> {
 		return this.#change(() => {

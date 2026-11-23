@@ -15,7 +15,7 @@ import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.
 import { describeTask } from "./tasks.ts";
 import type { RegisterTool, Toolset } from "./toolsets.ts";
 
-function indent(body: string): string {
+export function indent(body: string): string {
 	return body
 		.split("\n")
 		.map(line => `  ${line}`)
@@ -28,7 +28,7 @@ function formatMessage(message: Message, withChannel: boolean): string {
 	return `seq=${message.seq}${where} ${message.created_at} ${message.created_by.id}:\n${indent(message.body)}`;
 }
 
-function formatChannel(channel: ChannelSummary): string {
+export function formatChannel(channel: ChannelSummary): string {
 	const activity = channel.last_message_at === null ? "no messages yet" : `last message ${channel.last_message_at}`;
 	const mark = channel.restricted ? " (restricted)" : channel.joined ? " (joined)" : "";
 	const lines = [
@@ -45,20 +45,20 @@ function formatChannel(channel: ChannelSummary): string {
 	return lines.join("\n");
 }
 
-function formatDm(message: DirectMessage): string {
+export function formatDm(message: DirectMessage): string {
 	const request = message.request === null ? "" : ` [access request ${message.request}]`;
 	return `seq=${message.seq} ${message.created_at} ${message.from.id} -> ${message.to.id}${request}:\n${indent(message.body)}`;
 }
 
 /** `me` is this agent's principal id: a thread is named by the other participant. */
-function formatThread(thread: DmThread, me: string | undefined): string {
+export function formatThread(thread: DmThread, me: string | undefined): string {
 	const other = thread.participants.find(p => p.id !== me) ?? thread.participants[0];
 	const unread = thread.unread > 0 ? `, ${thread.unread} unread` : "";
 	const activity = thread.last_message_at === null ? "" : `, last message ${thread.last_message_at}`;
 	return `with ${other.id} (${other.kind === "user" ? "person" : "agent"}): ${thread.messages} messages${unread}${activity}`;
 }
 
-function formatPrincipal(principal: PrincipalInfo, me: string | undefined): string {
+export function formatPrincipal(principal: PrincipalInfo, me: string | undefined): string {
 	const kind = principal.kind === "user" ? "person" : "agent";
 	const self = principal.id === me ? ", you" : "";
 	return `${principal.id} (${kind}${self}): ${principal.online ? "online" : `last seen ${principal.last_seen}`}`;
@@ -213,7 +213,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 					scope: params.scope,
 				});
 				const outcome = result.created
-					? `Created #${result.name}, open to ${readers(params.scope ?? ["*"])}. You are not a member yet; use op=join to post and receive its messages.`
+					? `Created #${result.name}, open to ${readers(params.scope ?? client.defaultScope ?? ["*"])}. You are not a member yet; use op=join to post and receive its messages.`
 					: `#${result.name} already exists and was left unchanged; use op=list to see it, op=join to take part.`;
 				return { ...text(outcome), details: result };
 			}
