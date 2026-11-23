@@ -1,10 +1,10 @@
 /**
  * omp extension: connects each agent session to knowd.
  *
- * - Keeps two gateway tools in every session: `know` (the knowledge base, `knowledge.ts`) and
- *   `know_message` (channels and direct messages, `channels.ts`). Calling one loads that toolset's
- *   `know_*` tools into the session (`toolsets.ts`), so a session that never uses Know carries two
- *   tool schemas, not all.
+ * - Keeps three gateway tools in every session: `know` (the knowledge base, `knowledge.ts`),
+ *   `know_message` (channels and direct messages, `channels.ts`) and `know_tasks` (task tracking,
+ *   `tasks.ts`). Calling one loads that toolset's `know_*` tools into the session (`toolsets.ts`),
+ *   so a session that never uses Know carries three tool schemas, not all.
  * - Holds one WebSocket per session (`client.ts`), identified by the session id, so subscriptions,
  *   channel memberships and their cursors survive restarts and resumes. Direct messages are
  *   addressed to the session's principal and reach whichever of its sessions are connected.
@@ -18,6 +18,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { describeDm, describeMessage, messagingToolset } from "./channels.ts";
 import { Client } from "./client.ts";
 import { describeEvent, knowledgeToolset } from "./knowledge.ts";
+import { tasksToolset } from "./tasks.ts";
 import { Toolsets } from "./toolsets.ts";
 
 // omp runs this factory once per session, subagent sessions included, all in one process: what a
@@ -31,6 +32,8 @@ export default function know(pi: ExtensionAPI): void {
 			await toolsets.load(messaging);
 			// Access requests are answered and their entries read with the knowledge tools.
 			if (push.push === "dm" && push.message.request !== null) await toolsets.load(knowledge);
+			// A message about a task is acted on with the task tools.
+			if (push.push === "dm" && push.message.task !== null) await toolsets.load(tasks);
 		},
 		event: describeEvent,
 		message: describeMessage,
@@ -38,8 +41,9 @@ export default function know(pi: ExtensionAPI): void {
 	});
 	const knowledge = knowledgeToolset(pi, client);
 	const messaging = messagingToolset(pi, client);
+	const tasks = tasksToolset(pi, client);
 	// Created before `attach` is registered: a session's loaded toolsets are restored before it connects.
-	const toolsets = new Toolsets(pi, [knowledge, messaging]);
+	const toolsets = new Toolsets(pi, [knowledge, messaging, tasks]);
 
 	const attach = (_event: unknown, ctx: ExtensionContext): void => {
 		client.bind(ctx);

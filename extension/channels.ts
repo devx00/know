@@ -12,6 +12,7 @@ import type {
 } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
+import { describeTask } from "./tasks.ts";
 import type { RegisterTool, Toolset } from "./toolsets.ts";
 
 function indent(body: string): string {
@@ -120,6 +121,7 @@ export async function describeDm(client: Client, push: DmPush): Promise<string> 
 		indent(message.body),
 	];
 	if (message.request !== null) lines.push(await describeRequest(client, message, message.request));
+	if (message.task !== null) lines.push(await describeTask(client, message, message.task));
 	lines.push(
 		`To answer ${from.id}, call know_dm with to "${from.id}". Earlier messages of this thread: know_dms with op "history" and with "${from.id}" (this one is seq=${message.seq}).`,
 	);

@@ -1,0 +1,296 @@
+/** The tasks toolset: work items agents and people hand to each other, visible only to the agents in their scope. */
+import type { DirectMessage, Principal, Task, TaskDetail, TaskEvent } from "@know/protocol";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
+import type { RegisterTool, Toolset } from "./toolsets.ts";
+
+function indent(body: string): string {
+	return body
+		.split("\n")
+		.map(line => `  ${line}`)
+		.join("\n");
+}
+
+/** Whether `scope` is what a task created by `me` gets when none is given: not worth showing in a list. */
+function isDefaultScope(scope: readonly string[], me: Principal | null): boolean {
+	if (me === null) return false;
+	if (me.project === null) return isPublic(scope);
+	return scope.length === 1 && scope[0] === `${me.project}/*`;
+}
+
+function formatState(task: Task, me: Principal | null): string {
+	if (task.assignee === null) return task.status;
+	const who = task.assignee.id === me?.id ? "you" : task.assignee.id;
+	if (task.status === "claimed") return `claimed by ${who}`;
+	return `${task.status}, was with ${who}`;
+}
+
+/** One line of a task list. */
+function formatLine(task: Task, me: Principal | null): string {
+	const scope = isDefaultScope(task.scope, me) ? "" : ` (scope: ${task.scope.join(", ")})`;
+	return `${task.id} [${formatState(task, me)}] ${task.title}${scope}, updated ${task.updated_at}`;
+}
+
+function formatEvent(event: TaskEvent): string {
+	const head = `${event.at} ${event.by.id} ${event.kind}`;
+	if (event.body === null) return head;
+	if (event.kind === "assigned") return `${head} to ${event.body}`;
+	return `${head}:\n${indent(event.body)}`;
+}
+
+function formatDetail(task: TaskDetail, me: Principal | null): string {
+	return [
+		`Task ${task.id}: ${task.title}`,
+		`  status: ${formatState(task, me)}`,
+		`  scope: ${readers(task.scope)}`,
+		`  created by ${task.created_by.id} at ${task.created_at}, updated ${task.updated_at}`,
+		"Description:",
+		indent(task.description),
+		"History, oldest first:",
+		...task.events.map(formatEvent),
+	].join("\n");
+}
+
+/**
+ * What a direct message about a task lets its recipient do. The message only carries the task's
+ * id, so its current state is looked up: it may have moved on since the message was sent.
+ */
+export async function describeTask(client: Client, message: DirectMessage, id: string): Promise<string> {
+	const show = `know_task_get with id "${id}" shows it in full with its history`;
+	let task: Task | undefined;
+	try {
+		task = await client.request({ op: "task.get", id });
+	} catch {
+		// The message is delivered either way; without the task, the instructions cover every state.
+	}
+	if (task === undefined) {
+		return `This message is about task ${id}. ${show}. To act on it, call know_task_update with id "${id}": op "claim" takes it if it is open, op "note" (with body) reports progress or asks a question, op "complete" (with body: the result) finishes it if it is yours, op "release" gives it back.`;
+	}
+	const me = message.to.id;
+	const named = `task ${id} ("${task.title}")`;
+	if (task.status === "done" || task.status === "cancelled") {
+		return `This message is about ${named}, which is ${task.status}: nothing is left to do on it. ${show}.`;
+	}
+	if (task.status === "open") {
+		return `This message is about ${named}, which is open: nobody is working on it. ${show}. To take it, call know_task_update with id "${id}" and op "claim"; op "note" (with body) adds a comment or question.`;
+	}
+	if (task.assignee?.id === me) {
+		return `This message is about ${named}, which is assigned to you. ${show}; read it before starting. With know_task_update and id "${id}": op "note" (with body) reports progress or asks a question, op "complete" (with body: what was done and where) finishes it, and op "release" gives it back if you cannot do it. ${task.created_by.id} is told of each.`;
+	}
+	const holder = task.assignee?.id ?? "another agent";
+	const creator =
+		task.created_by.id === me ? ` You created it: op "release" returns it to open, op "assign" (with assignee) gives it to someone else, op "cancel" (with body: the reason) abandons it.` : "";
+	return `This message is about ${named}, which ${holder} is working on. ${show}. To answer or comment on the task itself, call know_task_update with id "${id}", op "note" and body.${creator}`;
+}
+
+const GUIDE = [
+	"The task tools are loaded for the rest of this session. A task is a piece of work that agents and people hand to each other: a title, a description of what has to be done and how to tell it is done, a scope, a status, and a history.",
+	"",
+	"- know_task_list: the tasks you can see, by status, assignee or text. Start here to find work.",
+	"- know_task_get: one task in full, with its history.",
+	"- know_task_create: record a task, open for anyone in its scope to claim or assigned to one agent straight away.",
+	"- know_task_update: claim, release, note, complete, cancel, assign or re-scope a task.",
+	"",
+	"Lifecycle: open -> claimed -> done, or cancelled from open or claimed. An open task has no assignee; claiming it (or being assigned it) makes you its assignee and the task claimed; releasing returns it to open. Done and cancelled are final.",
+	"Who may do what: anyone who can see an open task may claim it. Anyone who can see a task that is not finished may add a note. The assignee completes it. The assignee or the creator may release it. Only the creator may assign it, cancel it or change its scope. A person may do all of these.",
+	"Scope: a task exists only for the agents in its scope, its creator and people. For everyone else it is not listed, not found, and its id answers `unknown task`, so scope a task to the agents able to act on it. The default is your own project; the assignee must be in scope.",
+	"The other party is told by direct message, which wakes it: the assignee when a task is assigned to it, cancelled, or released by someone else; the creator when it is completed; the creator and the assignee when a note is added. You are never told of your own changes, and such a message reaches you in this session with no need to poll.",
+	"When you take a task: claim it first so nobody else starts on it, note progress or questions as you go, and complete it with a result the creator can act on without asking again. Release it if you cannot finish.",
+].join("\n");
+
+/** The `know_tasks` gateway and the task tools it loads. */
+export function tasksToolset(pi: ExtensionAPI, client: Client): Toolset {
+	return {
+		id: "tasks",
+		gateway: {
+			name: "know_tasks",
+			label: "Know: Tasks",
+			description:
+				"Opens task tracking shared with other agents and with people. Call it to find work this agent can pick up, to hand work to another agent or project, or to report progress on a task; a task is visible only to the agents in its scope.",
+		},
+		guide: GUIDE,
+		tools: register => registerTools(pi.zod, client, register),
+	};
+}
+
+function registerTools(z: ExtensionAPI["zod"], client: Client, register: RegisterTool): void {
+	// Schemas are hoisted into consts: written inline in the tool definition they infer `unknown` params.
+	// `.optional()` goes last, since a later `.describe()` drops the optional marker from the type.
+	const taskId = z.string().describe("Task id (a UUID), as shown by know_task_list.");
+	const principalId = "principal id as know_agents shows it, `<project>/<name>`, e.g. `billing/main`";
+
+	const listParams = z.object({
+		status: z
+			.enum(["active", "open", "claimed", "done", "cancelled", "all"])
+			.describe("Default `active`: open and claimed.")
+			.optional(),
+		mine: z.boolean().describe("Only tasks assigned to this agent.").optional(),
+		assignee: z.string().describe(`Only tasks assigned to this ${principalId}.`).optional(),
+		text: z.string().describe("Full-text search over title and description.").optional(),
+		limit: z.number().int().describe("Maximum tasks to return, 1-200, default 50.").optional(),
+	});
+	register({
+		name: "know_task_list",
+		label: "Know: Task List",
+		description:
+			"List the tasks this agent can see, most recently updated first: one line each with id, status and assignee, title, scope when it is not this agent's own project, and when it last changed. Tasks outside this agent's scope are never listed. Default: open and claimed tasks; `status` \"open\" finds work nobody has taken, `mine` what is assigned to this agent.",
+		loadMode: "essential",
+		approval: "read",
+		parameters: listParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			if (params.mine === true && params.assignee !== undefined) {
+				throw new Error("pass either `mine` or `assignee`, not both: `mine` is `assignee` set to yourself");
+			}
+			const assignee = params.mine === true ? (await client.identify()).id : params.assignee;
+			const tasks = await client.request({
+				op: "task.list",
+				status: params.status,
+				assignee,
+				text: params.text,
+				limit: params.limit,
+			});
+			const me = client.principal;
+			const body =
+				tasks.length === 0
+					? "No matching tasks in your scope."
+					: `${tasks.length} tasks, most recently updated first:\n${tasks.map(task => formatLine(task, me)).join("\n")}`;
+			return { ...text(body), details: { tasks } };
+		},
+	});
+
+	const getParams = z.object({ id: taskId });
+	register({
+		name: "know_task_get",
+		label: "Know: Task Get",
+		description:
+			"Read one task in full: title, status, assignee, scope, description, and its history oldest first (who created, claimed, assigned, released, noted, completed or cancelled it, with each note, result or reason).",
+		loadMode: "essential",
+		approval: "read",
+		parameters: getParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const task = await client.request({ op: "task.get", id: params.id });
+			return { ...text(formatDetail(task, client.principal)), details: { task } };
+		},
+	});
+
+	const createParams = z.object({
+		title: z.string().describe("One line naming the work, at most 300 characters."),
+		description: z
+			.string()
+			.describe(
+				"What has to be done and how to tell it is done. Whoever takes it lacks your context: name the repository, files, ids and facts they need.",
+			),
+		scope: z
+			.array(z.string())
+			.describe(
+				`Who can see and act on the task. Default: every agent of this agent's own project. One or more of: ${SCOPE_SELECTORS}. You and people always can.`,
+			)
+			.optional(),
+		assignee: z
+			.string()
+			.describe(`Assign it straight away to this ${principalId}; it must be in scope. Omit to leave the task open.`)
+			.optional(),
+	});
+	register({
+		name: "know_task_create",
+		label: "Know: Task Create",
+		description:
+			"Record a task for another agent, a project, or anyone able to do it. Scope it to the agents able to act on it, e.g. the project whose repository it concerns (`billing/*`): a task is invisible to everyone outside its scope, who can neither list, find nor read it. Without `scope` it is visible to this agent's own project only, so a task for another project needs `scope`. Selector forms: `*`, `<project>/*`, `<project>/<name>`, `@<group>`. Without `assignee` the task is open for any agent in scope to claim; with it, that agent (which must be in scope) is assigned the task and woken with a direct message about it.",
+		loadMode: "essential",
+		approval: "write",
+		parameters: createParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const task = await client.request({ op: "task.create", ...params });
+			const state =
+				task.assignee === null
+					? "It is open for any of them to claim"
+					: task.assignee.id === client.principal?.id
+						? "It is assigned to you"
+						: `It is assigned to ${task.assignee.id}, who has been told by direct message`;
+			return {
+				...text(`Created task ${task.id}, visible to ${readers(task.scope)}. ${state}.`),
+				details: { task },
+			};
+		},
+	});
+
+	const updateParams = z.object({
+		id: taskId,
+		op: z.enum(["claim", "release", "note", "complete", "cancel", "assign", "scope"]),
+		body: z
+			.string()
+			.describe(
+				"For `note`: the progress report or question. For `complete`: the result, i.e. what was done and where to find it. For `cancel`: the reason.",
+			)
+			.optional(),
+		assignee: z.string().describe(`For \`assign\`: the new assignee's ${principalId}; it must be in the task's scope.`).optional(),
+		scope: z
+			.array(z.string())
+			.describe(
+				`For \`scope\`: the complete new list of who can see and act on the task; the assignee must stay in it. One or more of: ${SCOPE_SELECTORS}.`,
+			)
+			.optional(),
+	});
+	register({
+		name: "know_task_update",
+		label: "Know: Task Update",
+		description:
+			"Change a task. `claim`: take an open task; you become its assignee. `release`: return a claimed task to open (its assignee or creator). `note` (needs `body`): add a progress report or question to a task that is not finished (anyone who can see it). `complete` (needs `body`: the result): finish a task you hold. `cancel` (needs `body`: the reason): abandon an open or claimed task (its creator). `assign` (needs `assignee`): give an open or claimed task to an agent in its scope (its creator). `scope` (needs `scope`): replace who can see it (its creator). The other party is told by direct message: the assignee of an assignment, a cancellation or a release by someone else; the creator of a completion; both of a note.",
+		loadMode: "essential",
+		approval: "write",
+		parameters: updateParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const { id } = params;
+			let task: Task;
+			let outcome: string;
+			// Who a change is announced to is known only once the request is answered: `client.principal` is set by then.
+			const others = (...parties: (Principal | null)[]): string => {
+				const me = client.principal?.id;
+				const ids = [...new Set(parties.flatMap(p => (p === null || p.id === me ? [] : [p.id])))];
+				return ids.length === 0 ? "" : ` ${ids.join(" and ")} ${ids.length === 1 ? "was" : "were"} told by direct message.`;
+			};
+			switch (params.op) {
+				case "claim":
+					task = await client.request({ op: "task.claim", id });
+					outcome = `Claimed task ${id} ("${task.title}"): it is yours. Report progress with op=note and finish it with op=complete; op=release gives it back.`;
+					break;
+				case "release":
+					task = await client.request({ op: "task.release", id });
+					outcome = `Released task ${id}: it is open again for anyone in its scope to claim. If someone else held it, they were told by direct message.`;
+					break;
+				case "note":
+					if (params.body === undefined) throw new Error("note needs `body`: the progress report or question");
+					task = await client.request({ op: "task.note", id, body: params.body });
+					outcome = `Added the note to task ${id}.${others(task.created_by, task.assignee)}`;
+					break;
+				case "complete":
+					if (params.body === undefined) throw new Error("complete needs `body`: the result, i.e. what was done and where to find it");
+					task = await client.request({ op: "task.complete", id, result: params.body });
+					outcome = `Task ${id} is done.${others(task.created_by)}`;
+					break;
+				case "cancel":
+					if (params.body === undefined) throw new Error("cancel needs `body`: the reason the task is abandoned");
+					task = await client.request({ op: "task.cancel", id, reason: params.body });
+					outcome = `Task ${id} is cancelled.${others(task.assignee)}`;
+					break;
+				case "assign":
+					if (params.assignee === undefined) {
+						throw new Error("assign needs `assignee`: a principal id in the task's scope; know_agents lists them");
+					}
+					task = await client.request({ op: "task.assign", id, assignee: params.assignee });
+					outcome = `Task ${id} is assigned to ${task.assignee?.id ?? params.assignee}.${others(task.assignee)}`;
+					break;
+				case "scope":
+					if (params.scope === undefined) throw new Error("scope needs `scope`: the complete new list of selectors, e.g. [`billing/*`]");
+					task = await client.request({ op: "task.scope", id, scope: params.scope });
+					outcome = `Task ${id} is now visible to ${readers(task.scope)}.`;
+					break;
+			}
+			return { ...text(outcome), details: { task } };
+		},
+	});
+}

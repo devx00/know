@@ -191,6 +191,14 @@ export class Client {
 		return this.#principal;
 	}
 
+	/** This session's own principal, connecting first when no request has been answered yet. */
+	async identify(): Promise<Principal> {
+		await this.#connect();
+		const principal = this.#principal;
+		if (principal === null) throw new Error(`knowd at ${KNOWD_URL} did not say who this session is`);
+		return principal;
+	}
+
 	async request<R extends RequestInput>(req: R): Promise<Results[R["op"]]> {
 		await this.#connect();
 		return this.#send(req);

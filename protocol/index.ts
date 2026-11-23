@@ -307,8 +307,50 @@ export const Request = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("access.resolve"), id: z.uuid(), grant: z.boolean() }),
 
 	/**
-	 * Pushes every entry, channel message and direct message committed from now on to this
-	 * connection, the session's own included. Live only: nothing is replayed and there is no
+	 * Tasks. A task is visible only to readers in its scope (plus its creator and people); to
+	 * everyone else it does not exist: no stub, no listing, and every task request answers
+	 * "unknown task". Assignment, completion, cancellation and notes are announced to the other
+	 * party by direct message.
+	 */
+	z.object({
+		op: z.literal("task.create"),
+		title: z.string().min(1).max(300),
+		/** What has to be done and how to tell it is done. */
+		description: z.string().min(1).max(8000),
+		/** Who can see and act on it. Default: the creator's project for an agent, everyone for a person. */
+		scope: Scope.optional(),
+		/** Assign it straight away; the assignee must be in scope. Otherwise it is open for anyone in scope to claim. */
+		assignee: PrincipalId.optional(),
+	}),
+	/** Tasks in the caller's scope. `active` is open and claimed. Most recently updated first. */
+	z.object({
+		op: z.literal("task.list"),
+		status: z.enum(["active", "open", "claimed", "done", "cancelled", "all"]).default("active"),
+		assignee: PrincipalId.optional(),
+		/** Full-text query over title and description. */
+		text: z.string().min(1).max(500).optional(),
+		limit: z.number().int().min(1).max(200).default(50),
+	}),
+	/** One task with its history. */
+	z.object({ op: z.literal("task.get"), id: z.uuid() }),
+	/** Takes an open task: the caller becomes its assignee. */
+	z.object({ op: z.literal("task.claim"), id: z.uuid() }),
+	/** Returns a claimed task to open. Its assignee, its creator or a person may. */
+	z.object({ op: z.literal("task.release"), id: z.uuid() }),
+	/** Gives an open or claimed task to a principal in its scope. Its creator or a person may. */
+	z.object({ op: z.literal("task.assign"), id: z.uuid(), assignee: PrincipalId }),
+	/** Adds a progress note or question to a task that is not finished. Anyone who can see it may. */
+	z.object({ op: z.literal("task.note"), id: z.uuid(), body: z.string().min(1).max(8000) }),
+	/** Finishes a claimed task. Its assignee or a person may. */
+	z.object({ op: z.literal("task.complete"), id: z.uuid(), result: z.string().min(1).max(8000) }),
+	/** Abandons an open or claimed task. Its creator or a person may. */
+	z.object({ op: z.literal("task.cancel"), id: z.uuid(), reason: z.string().min(1).max(2000) }),
+	/** Replaces a task's scope; the assignee must stay in it. Its creator or a person may. */
+	z.object({ op: z.literal("task.scope"), id: z.uuid(), scope: Scope }),
+
+	/**
+	 * Pushes every entry, channel message, direct message and task change committed from now on to
+	 * this connection, the session's own included. Live only: nothing is replayed and there is no
 	 * cursor; it ends with the connection. People only (the web UI).
 	 */
 	z.object({ op: z.literal("watch") }),
@@ -472,6 +514,8 @@ export interface DirectMessage {
 	body: string;
 	/** Id of the access request this message announces or answers; null for an ordinary message. */
 	request: string | null;
+	/** Id of the task this message is about; null for an ordinary message. */
+	task: string | null;
 	/** The session that sent it. */
 	session: string;
 	created_at: string;
@@ -514,6 +558,35 @@ export interface AccessRequest {
 	resolved_at: string | null;
 }
 
+export type TaskStatus = "open" | "claimed" | "done" | "cancelled";
+
+export interface Task {
+	id: string;
+	title: string;
+	description: string;
+	scope: string[];
+	status: TaskStatus;
+	created_by: Principal;
+	/** Who is doing it; null while open (and for a task cancelled before anyone took it). */
+	assignee: Principal | null;
+	created_at: string;
+	/** When its status, assignee, scope or notes last changed. */
+	updated_at: string;
+}
+
+export interface TaskEvent {
+	kind: "created" | "claimed" | "released" | "assigned" | "note" | "completed" | "cancelled" | "scope";
+	by: Principal;
+	/** The note, result or reason; the new assignee's id for `assigned`; null otherwise. */
+	body: string | null;
+	at: string;
+}
+
+export interface TaskDetail extends Task {
+	/** Oldest first. */
+	events: TaskEvent[];
+}
+
 export interface Results {
 	hello: { principal: Principal; subscriptions: Subscription[]; channels: Membership[] };
 	"type.define": { name: string; version: number; created: boolean };
@@ -551,6 +624,16 @@ export interface Results {
 	"access.request": AccessRequest;
 	"access.list": AccessRequest[];
 	"access.resolve": AccessRequest;
+	"task.create": Task;
+	"task.list": Task[];
+	"task.get": TaskDetail;
+	"task.claim": Task;
+	"task.release": Task;
+	"task.assign": Task;
+	"task.note": Task;
+	"task.complete": Task;
+	"task.cancel": Task;
+	"task.scope": Task;
 	watch: Record<string, never>;
 }
 
@@ -586,7 +669,8 @@ export interface DmPush {
 export type ActivityPush =
 	| { push: "activity"; kind: "entry"; entry: Entry }
 	| { push: "activity"; kind: "message"; message: Message }
-	| { push: "activity"; kind: "dm"; message: DirectMessage };
+	| { push: "activity"; kind: "dm"; message: DirectMessage }
+	| { push: "activity"; kind: "task"; task: Task };
 
 export type ServerPush = EventPush | MessagePush | DmPush | ActivityPush;
 export type ServerFrame = ResponseFrame | ServerPush;

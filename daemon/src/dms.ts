@@ -15,6 +15,7 @@ interface DirectRow {
 	thread: string;
 	body: string;
 	request: string | null;
+	task: string | null;
 	session_id: string;
 	created_at: Date;
 	from_id: string;
@@ -36,6 +37,7 @@ function toDirect(r: DirectRow): DirectMessage {
 		to: { id: r.to_id, kind: r.to_kind, project: r.to_project, name: r.to_name },
 		body: r.body,
 		request: r.request,
+		task: r.task,
 		session: r.session_id,
 		created_at: r.created_at.toISOString(),
 	};
@@ -51,16 +53,18 @@ interface SentRow {
 
 /**
  * Sends a direct message to the principal `to`, creating the thread between the two on first use.
- * `request` is the access request the message announces or answers.
+ * `about` names what the message announces or answers: an access request or a task.
  */
 export async function sendDirect(
 	sql: SQL,
 	from: Caller,
 	to: string,
 	body: string,
-	request?: string,
+	about?: { request?: string; task?: string },
 ): Promise<DirectMessage> {
 	const sender = from.principal;
+	const request = about?.request ?? null;
+	const task = about?.task ?? null;
 	if (to === sender.id) {
 		throw new KnowError(
 			`${to} is you; a direct message goes to another principal, list principals to find the right id`,
@@ -82,8 +86,8 @@ export async function sendDirect(
 			on conflict (a, b) do update set a = excluded.a
 			returning id`;
 		return tx`
-			insert into direct_messages (thread, from_principal, to_principal, session_id, body, request)
-			values (${thread.id}, ${sender.id}, ${to}, ${from.session}, ${body}, ${request ?? null}::uuid)
+			insert into direct_messages (thread, from_principal, to_principal, session_id, body, request, task)
+			values (${thread.id}, ${sender.id}, ${to}, ${from.session}, ${body}, ${request}::uuid, ${task}::uuid)
 			returning id, seq, thread, created_at`;
 	});
 	const [row] = sent;
@@ -95,7 +99,8 @@ export async function sendDirect(
 		from: sender,
 		to: recipient,
 		body,
-		request: request ?? null,
+		request,
+		task,
 		session: from.session,
 		created_at: row.created_at.toISOString(),
 	};

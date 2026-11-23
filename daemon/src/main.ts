@@ -1,4 +1,4 @@
-import { parseRequest, type Request, type ResponseFrame, type Results } from "@know/protocol";
+import { parseRequest, type Request, type ResponseFrame, type Results, type Task } from "@know/protocol";
 import type { ServerWebSocket } from "bun";
 import * as access from "./access.ts";
 import * as channels from "./channels.ts";
@@ -8,6 +8,7 @@ import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, su
 import { Hub, type Session } from "./hub.ts";
 import * as scopes from "./scopes.ts";
 import * as store from "./store.ts";
+import * as tasks from "./tasks.ts";
 import { serveWeb } from "./web.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -36,6 +37,7 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 			send: push => ws.send(JSON.stringify(push)),
 			feeds: new Map(),
 			closed: false,
+			watching: false,
 		};
 		ws.data.session = session;
 		hub.add(session, [
@@ -167,13 +169,42 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 			return request;
 		}
 
+		case "task.create":
+			return settleTask(await tasks.createTask(sql, caller, req));
+		case "task.list":
+			return tasks.listTasks(sql, caller, req);
+		case "task.get":
+			return tasks.getTask(sql, caller, req.id);
+		case "task.claim":
+			return settleTask(await tasks.claimTask(sql, caller, req.id));
+		case "task.release":
+			return settleTask(await tasks.releaseTask(sql, caller, req.id));
+		case "task.assign":
+			return settleTask(await tasks.assignTask(sql, caller, req));
+		case "task.note":
+			return settleTask(await tasks.noteTask(sql, caller, req));
+		case "task.complete":
+			return settleTask(await tasks.completeTask(sql, caller, req));
+		case "task.cancel":
+			return settleTask(await tasks.cancelTask(sql, caller, req));
+		case "task.scope":
+			return settleTask(await tasks.setTaskScope(sql, caller, req));
+
 		case "watch":
 			if (caller.principal.kind !== "user") {
 				throw new store.KnowError("watch is for people; subscribe to topics or join channels instead");
 			}
 			for (const feed of await activityFeeds(sql, caller.principal)) hub.follow(session, feed);
+			session.watching = true;
 			return {};
 	}
+}
+
+/** Delivers what a committed task change owes: its direct-message notices, and the change itself to watchers. */
+function settleTask(change: tasks.TaskChange): Task {
+	for (const message of change.notices) hub.publish({ kind: "dm", message });
+	hub.announce({ push: "activity", kind: "task", task: change.task });
+	return change.task;
 }
 
 async function handle(ws: ServerWebSocket<Conn>, text: string): Promise<void> {

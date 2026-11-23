@@ -1,4 +1,4 @@
-import type { DirectMessage, Entry, Message, ServerPush } from "@know/protocol";
+import type { ActivityPush, DirectMessage, Entry, Message, ServerPush } from "@know/protocol";
 import type { Caller } from "./caller.ts";
 
 const BATCH = 100;
@@ -41,6 +41,8 @@ export interface Session {
 	send(push: ServerPush): void;
 	feeds: Map<string, LiveFeed>;
 	closed: boolean;
+	/** Set by `watch`: the session is sent changes that have no feed of their own. */
+	watching: boolean;
 }
 
 /**
@@ -88,6 +90,13 @@ export class Hub {
 			for (const live of session.feeds.values()) {
 				if (live.feed.wants(committed)) this.#drain(session, live);
 			}
+		}
+	}
+
+	/** Sends a change that is not part of any log (so cannot be replayed) to every watching session. */
+	announce(push: ActivityPush): void {
+		for (const session of this.#sessions) {
+			if (session.watching) session.send(push);
 		}
 	}
 

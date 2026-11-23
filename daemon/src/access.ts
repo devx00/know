@@ -124,7 +124,7 @@ export async function requestAccess(sql: SQL, caller: Caller, req: Req<"access.r
 			caller,
 			author,
 			`${me} asks to read your entry ${entry.id} (type ${entry.type}, topic ${entry.topic}${summary}), which is outside its scope.\nReason: ${req.reason}\nGrant or deny access request ${request.id} to answer.`,
-			request.id,
+			{ request: request.id },
 		);
 		return { request, notice };
 	} catch (err) {
@@ -182,6 +182,6 @@ export async function resolveAccess(sql: SQL, caller: Caller, req: Req<"access.r
 	const outcome = req.grant
 		? `${me} granted access request ${request.id}: you are now in the scope of entry ${request.entry.id} and can read it.`
 		: `${me} denied access request ${request.id}: entry ${request.entry.id} stays outside your scope.`;
-	const notice = await sendDirect(sql, caller, requester, outcome, request.id);
+	const notice = await sendDirect(sql, caller, requester, outcome, { request: request.id });
 	return { request, notice };
 }
