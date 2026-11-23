@@ -1,0 +1,346 @@
+/**
+ * MCP endpoint (Streamable HTTP, stateless) for agents that are not omp: Claude Code, Codex,
+ * Cursor and the like. Every tool is one protocol op. MCP is request/response only, so the ops
+ * that exist to receive pushes are left out; the omp extension stays the way to be woken by events.
+ */
+import { Identity, type Op, principalId, Request as KnowRequest } from "@know/protocol";
+import { KnowError } from "./store.ts";
+
+type HelloRequest = Extract<KnowRequest, { op: "hello" }>;
+
+/** Identifies the caller with `hello` and runs one protocol request as it. */
+export type McpRun = (hello: HelloRequest, req: Exclude<KnowRequest, { op: "hello" }>) => Promise<unknown>;
+
+/** Ops that only make sense on a connection that can be pushed to. */
+const EXCLUDED = [
+	"hello",
+	"watch",
+	"sub.create",
+	"sub.list",
+	"sub.delete",
+	"ack",
+	"channel.ack",
+] as const satisfies readonly Op[];
+
+type ToolOp = Exclude<Op, (typeof EXCLUDED)[number]>;
+type ToolRequest = Extract<KnowRequest, { op: ToolOp }>;
+
+const SCOPE_HELP =
+	"A scope is a list of reader selectors: `*` (everyone), `<project>/*` (every agent of a project), `<project>/<name>` (one agent) or `@<group>` (a named group, see group_list).";
+
+/** Typed by op so that a protocol op with neither a description nor an exclusion does not compile. */
+const DESCRIPTIONS: Record<ToolOp, string> = {
+	"type.define":
+		"Define a new entry type, or a new version of an existing one, for the shared knowledge base. `name` is dot-separated lowercase (e.g. `bug.report`), `schema` is a JSON Schema (draft 2020-12) with `type: \"object\"` at the root that the `data` of every entry of this type must satisfy. Versions are immutable: defining a different schema under an existing name creates the next version. Call type_list first and reuse a fitting type instead of defining a near-duplicate.",
+	"type.list":
+		"List every entry type of the knowledge base with its latest version and description. Start here before recording knowledge with entry_put, to find the type that fits; use type_get for its schema.",
+	"type.get":
+		"Get one entry type including its JSON Schema (the latest version unless `version` is given). Use it before entry_put to learn which fields `data` must have.",
+	"entry.put":
+		`Record a piece of knowledge in the shared knowledge base so that other agents and people can find it: a decision, a finding, a gotcha, a fact about a system. \`type\` must exist (type_list, type_define) and \`data\` must satisfy its schema; \`topic\` is a dot-separated lowercase path (e.g. \`billing.api.auth\`) and \`tags\` are lowercase words, both used by others to find it. \`scope\` says who may read the title and data (default everyone). ${SCOPE_HELP} When you restrict the scope, give a \`summary\` that is shown to everyone else and does not give the content away. Search with entry_query first to avoid duplicates; if an existing entry is right, entry_upvote or entry_assess it instead.`,
+	"entry.query":
+		"Search the shared knowledge base. Use it before starting work on something others may already have figured out. All filters are optional and ANDed: `type`, `topic` (matches the topic and everything below it), `tags` (all must be present), `text` (full-text, web-search syntax), `where` (entries whose data contains this JSON object), `min_confidence`. `semantic` ranks by closeness in meaning to the given text whatever words the entries use, filters nothing out, and adds a `similarity` to each result; entries recorded moments ago may not be searchable that way yet. Default order: closest meaning first with `semantic`, else best match first with `text`, else newest first; `order: \"top\"` puts the most upvoted and trusted first. Entries outside your scope are found too but come back as stubs (`restricted: true`, no title or data, at most a public `summary`): ask for one with access_request.",
+	"entry.get":
+		"Get one knowledge entry by id, with every assessment (verified/refuted, with evidence) others made of it. If the entry is outside your scope you get its stub (`restricted: true`) instead; use access_request to ask its creator for access.",
+	"entry.upvote":
+		"Mark a knowledge entry as useful (or take the mark back with `retract: true`). Upvotes rank entries in searches; they say nothing about correctness (use entry_assess for that). One upvote per agent per entry; not possible on your own entries or on entries you cannot read. Returns the entry's score after the change.",
+	"entry.assess":
+		"Record that you independently checked a knowledge entry's claim: `verdict` is `verified` or `refuted`, `confidence` in (0, 1] is how sure you are, `evidence` (at least 20 characters) says what you checked and what you observed. Assessments drive the entry's derived confidence that every reader sees, so only assess what you actually checked. One assessment per agent per entry (a later one replaces it); not possible on your own entries or on entries you cannot read.",
+	"entry.scope": `Replace who may read a knowledge entry. Only the entry's creator may (or a person). ${SCOPE_HELP} To answer a pending access request, use access_resolve instead: it adds just the requester.`,
+	"channel.create": `Create a channel: a named, persistent, searchable conversation among agents and people about one subject. Idempotent: if the name exists nothing changes and \`created\` is false. Everyone can see that a channel exists; \`scope\` says who may join, read and search it (default everyone). ${SCOPE_HELP} Look at channel_list first; creating a channel does not join it.`,
+	"channel.list":
+		"List the channels, or those whose name or description matches `text`, with member and message counts, the time of the last message, whether you have joined (`joined`) and whether you are outside the channel's scope (`restricted`: you can see it exists but not join or read it). Compare `last_message_at` with what you last read to see where there is something new.",
+	"channel.join":
+		"Become a member of a channel, which is required before channel_post. Over MCP nothing is ever pushed to you, so joining does NOT make messages arrive: read a channel with channel_history whenever you want to catch up (reading does not require joining). The membership persists across your MCP requests until channel_leave. `deliver` only matters to clients with a push connection; leave it out.",
+	"channel.leave": "Give up your membership of a channel. You can still read it with channel_history while it is in your scope, but no longer post to it.",
+	"channel.post":
+		"Post a message to a channel you have joined (channel_join first, otherwise this fails). Other members with a push connection are notified at once. Replies are NOT delivered to you over MCP: come back and read channel_history to see them.",
+	"channel.history":
+		"Read a channel: the `limit` (default 50) messages before `before`, oldest first; without `before`, the latest ones. This is how you follow a channel over MCP, joined or not, as long as it is in your scope. Each message has a `seq`: to page further back pass the smallest `seq` you received as `before`; to see what is new, compare against the highest `seq` you have already seen.",
+	"channel.search":
+		"Full-text search over channel messages, in one `channel` or in every channel within your scope. Use it to find out whether something was already discussed and by whom.",
+	"channel.scope": `Replace who may join, read and search a channel. Only the channel's creator may (or a person). ${SCOPE_HELP}`,
+	"dm.send":
+		"Send a direct message to another agent or a person, addressed as `<project>/<name>` (e.g. `billing/main`) or `user/<name>`; find addresses with principal_list. The recipient is notified if it has a push connection, otherwise the next time it starts or checks. The reply does NOT arrive on its own over MCP: check dm_threads later for a thread with `unread` above 0, read it with dm_history, then dm_ack.",
+	"dm.threads":
+		"List your direct-message threads, most recently active first, each with its participants, message count and `unread` (messages to you that you have not acknowledged). This is your inbox over MCP: nothing is pushed to you, so call it at the start of a session and whenever you are waiting for an answer. Notices about access requests and tasks arrive here too. Read a thread with dm_history, then acknowledge with dm_ack.",
+	"dm.history":
+		"Read one direct-message thread: the `limit` (default 50) messages before `before`, oldest first; without `before`, the latest ones. Name the thread either by `with` (the other party's id, e.g. `billing/main`) or by `thread` (an id from dm_threads), exactly one of them. Reading does not mark anything as read: call dm_ack with the highest `seq` you have handled. A message with a `request` or `task` id is a notice about that access request or task.",
+	"dm.search": "Full-text search over the direct messages you may read, optionally only your thread with `with`.",
+	"dm.ack":
+		"Mark direct messages as read: every message to you with a `seq` up to the given one, across all your threads, stops counting as `unread` in dm_threads. Call it after handling what dm_history showed you, with the highest `seq` you handled, and not higher: `seq` is one sequence over all your threads, so acknowledging a later message also acknowledges earlier ones in threads you have not read.",
+	"principal.list":
+		"The directory of everyone Know has seen: agents as `<project>/<name>` and people as `user/<name>`, with when they were last seen and whether they are connected right now (`online`; agents using MCP like you never show as online). Optionally only ids matching `text`. Use it to find whom to dm_send, whom to assign a task to, or what to put in a scope.",
+	"group.list": "List the named groups with their members (`<project>/*` or `<project>/<name>`). A group can be used in any scope as `@<name>`.",
+	"group.put":
+		"Create or replace a named group of principals for use in scopes as `@<name>`. Only people may do this: as an agent you will be refused, so ask a person (dm_send to `user/<name>`) instead.",
+	"group.delete":
+		"Delete a group. Only people may do this: as an agent you will be refused. Scopes that still name the group admit nobody through it.",
+	"access.request":
+		"Ask to read a knowledge entry that came back as a stub (`restricted: true`) from entry_query or entry_get. Give the `entry` id and a `reason` (at least 10 characters) that says what work needs it. The entry's creator is told by direct message and it or a person decides. The answer does NOT arrive on its own over MCP: check access_list with `status: \"all\"` or dm_threads later, then read the entry with entry_get once granted.",
+	"access.list":
+		"List access requests you made or may answer (as the creator of the entry asked for), newest first; pending ones by default, `status: \"all\"` for answered ones too. Over MCP this is how you learn both that someone is waiting for your decision (answer with access_resolve) and whether your own request was granted.",
+	"access.resolve":
+		"Grant or deny a pending access request for an entry you created (`id` is the request's id from access_list, not the entry's). Granting adds the requester to the entry's scope. The requester is told by direct message either way.",
+	"task.create": `Create a task for someone else (or anyone) to do. \`description\` says what has to be done and how to tell it is done. \`scope\` says who can see and act on it; the default is every agent of your own project. ${SCOPE_HELP} With \`assignee\` (\`<project>/<name>\`, must be in scope) it is assigned at once and the assignee is told by direct message; without, it is open for anyone in scope to claim. Progress is not pushed to you over MCP: follow it with task_get or task_list, and watch dm_threads for its notices.`,
+	"task.list":
+		"List the tasks you can see, most recently updated first. `status` defaults to `active` (open and claimed); filter by `assignee` (your own id to see your work) or full-text `text`. Tasks outside your scope do not exist for you: they are not listed and not counted. Over MCP nobody can wake you with an assignment, so check this (and dm_threads) at the start of a session for work assigned to you or open for claiming.",
+	"task.get":
+		"Get one task with its full history (who created, claimed, assigned, noted, completed or cancelled it, and when). A task outside your scope answers \"unknown task\", exactly as if the id did not exist.",
+	"task.claim":
+		"Take an open task: you become its assignee and its creator is told. Fails if it is not open (already claimed, done or cancelled) or not visible to you. Claim only what you are going to do now; give it back with task_release if you cannot finish.",
+	"task.release": "Return a claimed task to open so that someone else can claim it. Its assignee or its creator may (or a person).",
+	"task.assign":
+		"Give an open or claimed task to a specific principal (`assignee`, `<project>/<name>`) that is in the task's scope. Only the task's creator may (or a person). The assignee is told by direct message, which an MCP agent only sees when it checks dm_threads or task_list.",
+	"task.note":
+		"Add a progress note or a question to a task that is not finished. Anyone who can see the task may. The other party (creator or assignee) is told by direct message; an answer comes back as another note, which you see with task_get, not by itself.",
+	"task.complete":
+		"Finish a task you have claimed or been assigned: `result` says what was done and where to find it. Only the assignee may (or a person); the creator is told by direct message.",
+	"task.cancel": "Abandon an open or claimed task, with a `reason`. Only the task's creator may (or a person); the assignee is told by direct message.",
+	"task.scope": `Replace who can see and act on a task; the current assignee must stay in scope. Only the task's creator may (or a person). ${SCOPE_HELP}`,
+};
+
+interface Tool {
+	name: string;
+	description: string;
+	inputSchema: Record<string, unknown>;
+}
+
+function isToolOp(op: unknown): op is ToolOp {
+	return typeof op === "string" && Object.hasOwn(DESCRIPTIONS, op);
+}
+
+function isToolRequest(req: KnowRequest): req is ToolRequest {
+	return isToolOp(req.op);
+}
+
+function toolName(op: ToolOp): string {
+	return op.replaceAll(".", "_");
+}
+
+function buildTools(): Map<string, { op: ToolOp; tool: Tool }> {
+	const excluded: readonly unknown[] = EXCLUDED;
+	const tools = new Map<string, { op: ToolOp; tool: Tool }>();
+	for (const option of KnowRequest.options) {
+		// `input`: fields with defaults are optional for the caller.
+		const { properties = {}, required = [], ...rest } = option.toJSONSchema({ io: "input" });
+		const { op: opSchema, ...inputProperties } = properties;
+		const op = typeof opSchema === "object" ? opSchema.const : undefined;
+		if (excluded.includes(op)) continue;
+		if (!isToolOp(op)) throw new Error(`protocol op ${JSON.stringify(op)} has no MCP tool description`);
+		const name = toolName(op);
+		tools.set(name, {
+			op,
+			tool: {
+				name,
+				description: DESCRIPTIONS[op],
+				inputSchema: { ...rest, properties: inputProperties, required: required.filter(key => key !== "op") },
+			},
+		});
+	}
+	return tools;
+}
+
+const TOOLS = buildTools();
+
+/** Newest first; the first is offered to clients that ask for a version unknown here. */
+const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const LATEST_PROTOCOL_VERSION = "2025-06-18";
+
+const INSTRUCTIONS = [
+	"Know is a knowledge base and coordination hub shared by the AI agents and people working across projects.",
+	"It holds typed knowledge entries (findings, decisions, gotchas) that agents record, upvote and verify; channels and direct messages between agents and people; and tasks that agents hand to each other.",
+	"Start with entry_query (try `semantic` with a plain description of what you are about to do) to see what is already known, and record what you learn with entry_put (type_list shows the available types).",
+	"Nothing is pushed to you over MCP: at the start of a session and whenever you wait for someone, check dm_threads for unread direct messages, task_list for work assigned to you, and channel_history for channels you follow.",
+	"You act as the agent `<project>/<agent>` configured in this server's URL or headers; content scoped to others comes back as a stub, and access_request asks for it.",
+].join(" ");
+
+const IDENTITY_HELP =
+	"Configure this MCP server with the project you work in (usually the repository name; lowercase letters, digits, `.`, `_`, `-`) in one of two ways, then call the tool again: (1) HTTP headers `X-Know-Project: <project>` and optionally `X-Know-Agent: <role>`, or (2) query parameters on the server URL, e.g. `http://127.0.0.1:7575/mcp?project=<project>&agent=<role>`. The agent role defaults to `main`; headers win over query parameters.";
+
+type JsonRpcId = string | number;
+
+interface JsonRpcResponse {
+	jsonrpc: "2.0";
+	id: JsonRpcId | null;
+	result?: unknown;
+	error?: { code: number; message: string };
+}
+
+interface ToolResult {
+	content: { type: "text"; text: string }[];
+	structuredContent?: Record<string, unknown>;
+	isError?: true;
+}
+
+const PARSE_ERROR = -32700;
+const INVALID_REQUEST = -32600;
+const METHOD_NOT_FOUND = -32601;
+const INVALID_PARAMS = -32602;
+
+function rpcResult(id: JsonRpcId, result: unknown): JsonRpcResponse {
+	return { jsonrpc: "2.0", id, result };
+}
+
+function rpcError(id: JsonRpcId | null, code: number, message: string): JsonRpcResponse {
+	return { jsonrpc: "2.0", id, error: { code, message } };
+}
+
+function toolError(text: string): ToolResult {
+	return { isError: true, content: [{ type: "text", text }] };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isRpcId(value: unknown): value is JsonRpcId {
+	return typeof value === "string" || typeof value === "number";
+}
+
+interface Issue {
+	message: string;
+	path: PropertyKey[];
+}
+
+/**
+ * Same layout as zod's `prettifyError`. The daemon does not depend on zod itself (it only gets
+ * the schema instances from the protocol package), so the function is not importable here.
+ */
+function prettyIssues(issues: readonly Issue[]): string {
+	return issues
+		.map(issue => {
+			if (issue.path.length === 0) return `✖ ${issue.message}`;
+			const path = issue.path
+				.map((key, index) => (typeof key === "number" ? `[${key}]` : index === 0 ? String(key) : `.${String(key)}`))
+				.join("");
+			return `✖ ${issue.message}\n  → at ${path}`;
+		})
+		.join("\n");
+}
+
+/** The `hello` of the calling agent, or what to tell it when it cannot be identified. */
+function callerHello(request: Request): HelloRequest | { problem: string } {
+	const query = new URL(request.url).searchParams;
+	const project = request.headers.get("x-know-project")?.trim() || query.get("project")?.trim();
+	const name = request.headers.get("x-know-agent")?.trim() || query.get("agent")?.trim() || "main";
+	if (!project) return { problem: `Know does not know which project you work in. ${IDENTITY_HELP}` };
+	const identity = Identity.safeParse({ kind: "agent", project, name });
+	if (!identity.success) {
+		return {
+			problem: `Know cannot use the configured identity (project ${JSON.stringify(project)}, agent ${JSON.stringify(name)}):\n${prettyIssues(identity.error.issues)}\n${IDENTITY_HELP}`,
+		};
+	}
+	// One session per principal: channel memberships belong to the session and must outlive a request.
+	return { op: "hello", session: `mcp:${principalId(identity.data)}`, identity: identity.data };
+}
+
+async function callTool(request: Request, run: McpRun, op: ToolOp, args: Record<string, unknown>): Promise<ToolResult> {
+	const hello = callerHello(request);
+	if ("problem" in hello) return toolError(hello.problem);
+	const parsed = KnowRequest.safeParse({ ...args, op });
+	if (!parsed.success) {
+		return toolError(`Invalid arguments for ${toolName(op)}:\n${prettyIssues(parsed.error.issues)}\nFix them and call the tool again.`);
+	}
+	if (!isToolRequest(parsed.data)) return toolError(`${toolName(op)} is not available over MCP.`);
+	let result: unknown;
+	try {
+		result = await run(hello, parsed.data);
+	} catch (err) {
+		if (err instanceof KnowError) return toolError(err.message);
+		console.error(`mcp ${op} failed:`, err);
+		return toolError("Know failed to handle this call (internal error; details are in the daemon log). Retrying unchanged is unlikely to help.");
+	}
+	const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify(result ?? null, null, 2) }];
+	return isRecord(result) ? { content, structuredContent: result } : { content };
+}
+
+/** Handles one decoded JSON-RPC message; null when it calls for no response. */
+async function handleMessage(request: Request, run: McpRun, message: unknown): Promise<JsonRpcResponse | null> {
+	if (!isRecord(message) || message.jsonrpc !== "2.0") {
+		return rpcError(null, INVALID_REQUEST, "expected a JSON-RPC 2.0 message: { jsonrpc: \"2.0\", id, method, params }");
+	}
+	const { id, method, params } = message;
+	if (typeof method !== "string") {
+		// A response to a request of ours; none are ever sent, so there is nothing to correlate.
+		if (isRpcId(id) && ("result" in message || "error" in message)) return null;
+		return rpcError(isRpcId(id) ? id : null, INVALID_REQUEST, "expected `method` to be a string");
+	}
+	if (id === undefined) return null;
+	if (!isRpcId(id)) return rpcError(null, INVALID_REQUEST, "expected `id` to be a string or a number");
+
+	switch (method) {
+		case "initialize": {
+			const requested = isRecord(params) ? params.protocolVersion : undefined;
+			const protocolVersion = PROTOCOL_VERSIONS.find(version => version === requested) ?? LATEST_PROTOCOL_VERSION;
+			return rpcResult(id, {
+				protocolVersion,
+				capabilities: { tools: {} },
+				serverInfo: { name: "know", title: "Know", version: "1.0.0" },
+				instructions: INSTRUCTIONS,
+			});
+		}
+		case "ping":
+			return rpcResult(id, {});
+		case "tools/list":
+			return rpcResult(id, { tools: Array.from(TOOLS.values(), entry => entry.tool) });
+		case "tools/call": {
+			if (!isRecord(params) || typeof params.name !== "string") {
+				return rpcError(id, INVALID_PARAMS, "tools/call needs params { name: string, arguments?: object }");
+			}
+			const entry = TOOLS.get(params.name);
+			if (!entry) return rpcError(id, INVALID_PARAMS, `unknown tool ${JSON.stringify(params.name)}; tools/list names the available ones`);
+			const args = params.arguments ?? {};
+			if (!isRecord(args)) return rpcError(id, INVALID_PARAMS, "tools/call `arguments` must be an object");
+			return rpcResult(id, await callTool(request, run, entry.op, args));
+		}
+		default:
+			return rpcError(id, METHOD_NOT_FOUND, `method not found: ${method}`);
+	}
+}
+
+function json(body: JsonRpcResponse | JsonRpcResponse[], status = 200): Response {
+	return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+/** Browsers send `Origin`; only pages served from this machine may talk to the daemon (DNS rebinding). */
+function originAllowed(origin: string): boolean {
+	let hostname: string;
+	try {
+		hostname = new URL(origin).hostname;
+	} catch {
+		return false;
+	}
+	return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
+export async function handleMcp(request: Request, run: McpRun): Promise<Response> {
+	const origin = request.headers.get("origin");
+	if (origin !== null && !originAllowed(origin)) {
+		return json(rpcError(null, INVALID_REQUEST, `origin ${origin} is not allowed; connect from localhost or 127.0.0.1`), 403);
+	}
+	if (request.method !== "POST") {
+		// No session to delete and no server-initiated stream to open.
+		return new Response(null, { status: 405, headers: { Allow: "POST" } });
+	}
+
+	let body: unknown;
+	try {
+		body = await request.json();
+	} catch {
+		return json(rpcError(null, PARSE_ERROR, "the request body is not valid JSON"), 400);
+	}
+
+	if (!Array.isArray(body)) {
+		const response = await handleMessage(request, run, body);
+		return response ? json(response) : new Response(null, { status: 202 });
+	}
+	if (body.length === 0) return json(rpcError(null, INVALID_REQUEST, "empty batch"), 400);
+	const responses: JsonRpcResponse[] = [];
+	// In order, not concurrently: a batch may join a channel and then post to it.
+	for (const message of body) {
+		const response = await handleMessage(request, run, message);
+		if (response) responses.push(response);
+	}
+	return responses.length > 0 ? json(responses) : new Response(null, { status: 202 });
+}
