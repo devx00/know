@@ -8,12 +8,17 @@
  * - Holds one WebSocket per session (`client.ts`), identified by the session id, so subscriptions,
  *   channel memberships and their cursors survive restarts and resumes. Direct messages are
  *   addressed to the session's principal and reach whichever of its sessions are connected.
+ * - Gives every top-level session a principal of its own: it asks knowd for its derived identity
+ *   exclusively, and keeps the one knowd assigns when another session holds that (`main-2`). It
+ *   also tells knowd its title, which is how other agents and people tell such sessions apart.
  * - Turns pushed entries, channel messages and direct messages into session messages via
  *   `pi.sendMessage`, which can wake an idle agent or steer a running one, depending on the feed's
  *   `deliver` mode. The toolsets needed to act on a push are loaded before the push is injected.
  * - Gives the person driving the session the `/know` command (`commands.ts`) to steer all of this
  *   without asking the agent: who the session acts as, the scope of what it creates, what it
  *   follows, and reading, messaging and tasks. It adds no tools.
+ * - Gives that person `/workqueue` and `/delegate` (`work.ts`): the first turns the session into a
+ *   worker for the tasks assigned to it, the second has its agent hand work to another agent.
  *
  * Imports from `@know/protocol` are type-only: omp loads these files as-is, with no dependencies.
  */
@@ -24,6 +29,7 @@ import { registerCommands } from "./commands.ts";
 import { describeEvent, knowledgeToolset } from "./knowledge.ts";
 import { tasksToolset } from "./tasks.ts";
 import { Toolsets } from "./toolsets.ts";
+import { registerWork, type Work } from "./work.ts";
 
 // omp runs this factory once per session, subagent sessions included, all in one process: what a
 // session has connected to or loaded lives in this closure, never at module level.
@@ -41,15 +47,18 @@ export default function know(pi: ExtensionAPI): void {
 		},
 		event: describeEvent,
 		message: describeMessage,
-		dm: push => describeDm(client, push),
+		// A message about a task this session's work queue or delegations cover carries what they say.
+		dm: async push => work.annotate(push, await describeDm(client, push)),
 	});
 	const knowledge = knowledgeToolset(pi, client);
 	const messaging = messagingToolset(pi, client);
 	const tasks = tasksToolset(pi, client);
 	// Created before `attach` is registered: a session's loaded toolsets are restored before it connects.
 	const toolsets = new Toolsets(pi, [knowledge, messaging, tasks]);
-	// Likewise registered before `attach`: the identity the user gave a session is restored before it connects.
-	registerCommands(pi, { client, toolsets, knowledge, messaging });
+	// Likewise registered before `attach`: what the user set up for a session (its identity, default
+	// scope, work queue) is restored before it connects.
+	const work: Work = registerWork(pi, { client, toolsets, tasks });
+	registerCommands(pi, { client, toolsets, knowledge, messaging, work });
 
 	const attach = (_event: unknown, ctx: ExtensionContext): void => {
 		client.bind(ctx);
@@ -60,4 +69,8 @@ export default function know(pi: ExtensionAPI): void {
 	pi.on("session_switch", attach);
 	pi.on("session_branch", attach);
 	pi.on("session_shutdown", () => client.shutdown());
+	// omp titles a session some time after its first exchange, and may retitle it, without an
+	// event: knowd is told whenever a turn ends and the title is not the one it has.
+	pi.on("turn_end", () => client.syncTitle());
+	pi.on("agent_end", () => client.syncTitle());
 }

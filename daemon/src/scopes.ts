@@ -38,18 +38,37 @@ interface PrincipalRow {
 	project: string | null;
 	name: string;
 	last_seen: Date;
+	last_title: string | null;
 }
 
-/** The directory, most recently seen first. Whether a principal is connected is the hub's to say. */
-export async function listPrincipals(sql: SQL, req: Req<"principal.list">): Promise<Omit<PrincipalInfo, "online">[]> {
-	// Ids are lowercase.
+/**
+ * The directory, most recently seen first; `text` matches a principal's id or what any of its
+ * sessions was working on. Which sessions are connected is the hub's to say.
+ */
+export async function listPrincipals(
+	sql: SQL,
+	req: Req<"principal.list">,
+): Promise<Omit<PrincipalInfo, "online" | "sessions">[]> {
 	const text = req.text?.toLowerCase() ?? null;
 	const rows: PrincipalRow[] = await sql`
-		select id, kind, project, name, last_seen
-		from principals
-		where (${text}::text is null or position(${text} in id) > 0)
-		order by last_seen desc, id`;
+		select p.id, p.kind, p.project, p.name, p.last_seen,
+			(select s.title from sessions s
+				where s.principal_id = p.id and s.title is not null
+				order by s.last_seen desc limit 1) as last_title
+		from principals p
+		where ${text}::text is null
+			or position(${text} in p.id) > 0
+			or exists (
+				select 1 from sessions s
+				where s.principal_id = p.id and position(${text} in lower(s.title)) > 0
+			)
+		order by p.last_seen desc, p.id`;
 	return rows.map(row => ({ ...row, last_seen: row.last_seen.toISOString() }));
+}
+
+/** Records what a session says it is working on; null clears it. */
+export async function setSessionTitle(sql: SQL, session: string, title: string | null): Promise<void> {
+	await sql`update sessions set title = ${title} where id = ${session}`;
 }
 
 /** Row shape of the group select/returning lists below. */

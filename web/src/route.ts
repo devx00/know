@@ -16,10 +16,22 @@ export interface KnowledgeFilter {
 	min: string;
 	order: Order;
 	limit: number;
+	/** Retired entries too. */
+	retired: boolean;
 }
 
 export const LIMITS = [20, 50, 100];
-export const NO_FILTER: KnowledgeFilter = { text: "", semantic: "", topic: "", type: "", tags: "", min: "", order: "default", limit: 50 };
+export const NO_FILTER: KnowledgeFilter = {
+	text: "",
+	semantic: "",
+	topic: "",
+	type: "",
+	tags: "",
+	min: "",
+	order: "default",
+	limit: 50,
+	retired: false,
+};
 
 /** What `task.list` can be asked for; `active` is open and claimed. */
 export const TASK_STATUSES = ["active", "open", "claimed", "done", "cancelled", "all"] as const;
@@ -36,7 +48,13 @@ export interface TaskFilter {
 export const NO_TASK_FILTER: TaskFilter = { status: "active", assignee: null, text: "" };
 
 export type Route =
-	| { view: "knowledge"; filter: KnowledgeFilter; entry: string | null }
+	| {
+			view: "knowledge";
+			filter: KnowledgeFilter;
+			entry: string | null;
+			/** Which revision of the entry to show; null for the current one. */
+			revision: number | null;
+	  }
 	| {
 			view: "tasks";
 			filter: TaskFilter;
@@ -90,7 +108,7 @@ export type Route =
 export type View = Route["view"];
 
 export const HOME: Record<View, Route> = {
-	knowledge: { view: "knowledge", filter: NO_FILTER, entry: null },
+	knowledge: { view: "knowledge", filter: NO_FILTER, entry: null, revision: null },
 	tasks: { view: "tasks", filter: NO_TASK_FILTER, task: null, create: false },
 	activity: { view: "activity" },
 	channels: { view: "channels", channel: null, search: "", here: false },
@@ -155,6 +173,8 @@ export function parseRoute(hash: string): Route {
 		default: {
 			const order = params.get("order");
 			const limit = Number(params.get("limit"));
+			const entry = params.get("entry");
+			const revision = Number(params.get("rev"));
 			return {
 				view: "knowledge",
 				filter: {
@@ -166,8 +186,10 @@ export function parseRoute(hash: string): Route {
 					min: params.get("min") ?? "",
 					order: order === "newest" || order === "top" ? order : "default",
 					limit: LIMITS.includes(limit) ? limit : NO_FILTER.limit,
+					retired: params.get("retired") === "1",
 				},
-				entry: params.get("entry"),
+				entry,
+				revision: entry !== null && Number.isInteger(revision) && revision > 0 ? revision : null,
 			};
 		}
 	}
@@ -185,7 +207,11 @@ export function href(route: Route): string {
 			}
 			if (filter.order !== "default") params.set("order", filter.order);
 			if (filter.limit !== NO_FILTER.limit) params.set("limit", String(filter.limit));
-			if (route.entry !== null) params.set("entry", route.entry);
+			if (filter.retired) params.set("retired", "1");
+			if (route.entry !== null) {
+				params.set("entry", route.entry);
+				if (route.revision !== null) params.set("rev", String(route.revision));
+			}
 			break;
 		}
 		case "channels":
@@ -232,6 +258,11 @@ export function href(route: Route): string {
 /** The link to one task. Every status is listed, so the task is in the list beside it whatever became of it. */
 export function taskHref(id: string): string {
 	return href({ view: "tasks", filter: { ...NO_TASK_FILTER, status: "all" }, task: id, create: false });
+}
+
+/** The link to one entry, at one of its revisions or (null) the current one. */
+export function entryHref(id: string, revision: number | null = null): string {
+	return href({ view: "knowledge", filter: NO_FILTER, entry: id, revision });
 }
 
 export function navigate(route: Route): void {

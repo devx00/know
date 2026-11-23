@@ -1,15 +1,20 @@
-/** The knowledge toolset: query, record, rate and type entries, subscribe to new ones, and manage who may read them. */
+/** The knowledge toolset: query, record, revise, link, rate and type entries, subscribe to new ones, and manage who may read them. */
 import type {
 	AccessRequest,
 	Assessment,
 	EntryDetail,
+	EntryHead,
+	EntryLink,
 	EntryResult,
+	EntryRevision,
 	EntryScore,
 	EntryStub,
 	EventPush,
 	Filter,
 	Group,
+	LinkedEntry,
 	Subscription,
+	TypeDef,
 } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
@@ -23,8 +28,19 @@ function formatFilter(filter: Filter): string {
 	return parts.join(" ");
 }
 
+function formatChecks(score: EntryScore): string {
+	return `confidence=${score.confidence.toFixed(2)} (${score.verified} verified, ${score.refuted} refuted)`;
+}
+
 function formatScore(score: EntryScore): string {
-	return `upvotes=${score.upvotes} confidence=${score.confidence.toFixed(2)} (${score.verified} verified, ${score.refuted} refuted)`;
+	return `upvotes=${score.upvotes} ${formatChecks(score)}`;
+}
+
+/** Who made the shown revision; nothing for an entry that was never revised, whose creator line says it all. */
+function formatRevised(entry: EntryHead): string {
+	if (entry.revision === 1 && !entry.retired) return "";
+	const what = entry.retired ? `retired in revision ${entry.revision}` : `revision ${entry.revision}`;
+	return `; ${what} by ${entry.revised_by.id} at ${entry.revised_at}`;
 }
 
 /** An entry outside this agent's scope is a stub: what it is about and who to ask, never its content. */
@@ -32,19 +48,20 @@ export function formatEntry(entry: EntryResult): string {
 	const tags = entry.tags.length > 0 ? ` tags=${entry.tags.join(",")}` : "";
 	const scope = isPublic(entry.scope) ? "" : ` scope=${entry.scope.join(",")}`;
 	const similarity = entry.similarity === undefined ? "" : ` similarity=${entry.similarity.toFixed(2)}`;
+	const retired = entry.retired ? "[retired] " : "";
 	const head = [
 		`  id=${entry.id} type=${entry.type}@${entry.version} topic=${entry.topic}${tags}`,
-		`  by ${entry.created_by.id} at ${entry.created_at}${scope}`,
+		`  by ${entry.created_by.id} at ${entry.created_at}${formatRevised(entry)}${scope}`,
 		`  ${formatScore(entry)}${similarity}`,
 	];
 	if (entry.restricted) {
 		return [
-			`[restricted] ${entry.summary ?? "(its creator gave no summary)"}`,
+			`${retired}[restricted] ${entry.summary ?? "(its creator gave no summary)"}`,
 			...head,
 			`  Outside your scope: the title and data are withheld. To ask for access, call know_access with op "request", entry "${entry.id}" and a reason; ${entry.created_by.id} or a person decides.`,
 		].join("\n");
 	}
-	return [entry.title, ...head, `  ${JSON.stringify(entry.data)}`].join("\n");
+	return [`${retired}${entry.title}`, ...head, `  ${JSON.stringify(entry.data)}`].join("\n");
 }
 
 /** What a pending access request asks, without what its reader can do about it. */
@@ -75,40 +92,106 @@ function formatAssessment(assessment: Assessment): string {
 	return `${assessment.verdict} (confidence ${assessment.confidence.toFixed(2)}) by ${assessment.by.id} at ${assessment.at}\n  ${assessment.evidence}`;
 }
 
-/** One entry in full: its content and every assessment, or its stub when it is outside the reader's scope. */
+function formatLink(link: EntryLink): string {
+	return `  ${link.via} -> ${link.id} (${link.type})`;
+}
+
+/**
+ * One entry in full: its content, whether the shown revision is the current one, what it references
+ * and the assessments of that revision; or its stub when it is outside the reader's scope.
+ */
 export function formatEntryDetail(entry: EntryDetail | EntryStub): string {
 	if (entry.restricted) return formatEntry(entry);
+	const current =
+		entry.revision === entry.latest_revision
+			? entry.latest_revision === 1
+				? "This is the only revision."
+				: `This is the current revision (${entry.revision}); revisions 1-${entry.latest_revision - 1} are in its history.`
+			: `This is revision ${entry.revision}, NOT the current one: the entry is now at revision ${entry.latest_revision}, which may say something else.`;
+	const links =
+		entry.links.length === 0
+			? "References no other entries."
+			: `References ${entry.links.length} entries (field -> entry id (type)):\n${entry.links.map(formatLink).join("\n")}`;
 	const assessments =
 		entry.assessments.length === 0
-			? "No assessments yet."
-			: `${entry.assessments.length} assessments, newest first:\n\n${entry.assessments.map(formatAssessment).join("\n\n")}`;
-	return `${formatEntry(entry)}\n\n${assessments}`;
+			? "No assessments of this revision yet."
+			: `${entry.assessments.length} assessments of this revision, newest first:\n\n${entry.assessments.map(formatAssessment).join("\n\n")}`;
+	return [formatEntry(entry), current, links, assessments].join("\n\n");
+}
+
+function formatRevision(revision: EntryRevision): string {
+	const what = revision.retired ? " (retired)" : "";
+	const lines = [`revision ${revision.revision}${what} by ${revision.revised_by.id} at ${revision.revised_at}`];
+	if (revision.title !== null) lines.push(`  title: ${revision.title}`);
+	if (revision.change !== null) lines.push(`  change: ${revision.change}`);
+	lines.push(`  ${formatChecks(revision)}`);
+	return lines.join("\n");
+}
+
+/** Every revision of an entry, as `entry.history` returns them: newest first. */
+export function formatHistory(revisions: readonly EntryRevision[]): string {
+	return `${revisions.length} revisions, newest first:\n\n${revisions.map(formatRevision).join("\n\n")}`;
+}
+
+/** The entries one entry references (`out`) or that reference it (`in`), each with the reference field that links them. */
+export function formatLinks(id: string, direction: "out" | "in", linked: readonly LinkedEntry[]): string {
+	if (linked.length === 0) {
+		return direction === "out" ? `Entry ${id} references no other entries.` : `No entries reference entry ${id}.`;
+	}
+	const head =
+		direction === "out"
+			? `Entry ${id} references ${linked.length} entries (via: its field that holds the reference):`
+			: `${linked.length} entries reference entry ${id} (via: their field that holds the reference):`;
+	return `${head}\n\n${linked.map(link => `via ${link.via}:\n${formatEntry(link.entry)}`).join("\n\n")}`;
+}
+
+function formatType(type: TypeDef): string {
+	const key =
+		type.key === null
+			? "key: none (every put creates a separate entry)"
+			: `key: ${type.key.join(", ")} (at most one live entry per value; changing it takes know_put with update: true)`;
+	const refs =
+		type.refs.length === 0
+			? "reference fields: none"
+			: `reference fields: ${type.refs.map(ref => `${ref.field} -> ${ref.many ? "ids of" : "id of a"} ${ref.type} ${ref.many ? "entries" : "entry"}`).join("; ")}`;
+	const settings = `embed: ${type.embed ? "yes (found by semantic search)" : "no (not found by semantic search)"}; notify: ${type.notify ? "yes (pushed to subscribers)" : "no (not pushed to subscribers)"}`;
+	return [`${type.name}@${type.version}: ${type.description}`, key, refs, settings, JSON.stringify(type.schema, null, 2)].join("\n");
 }
 
 export function formatSubscription(subscription: Subscription): string {
 	return `${subscription.id} ${formatFilter(subscription.filter)} deliver=${subscription.deliver}`;
 }
 
-/** Session message for an entry that matched one of this session's subscriptions. */
+/** Session message for an entry, or a new revision of one, that matched one of this session's subscriptions. */
 export function describeEvent(push: EventPush): string {
-	return `[know] New knowledge base entry matching your subscription (${formatFilter(push.filter)}):\n${formatEntry(push.entry)}`;
+	const { entry } = push;
+	const what = entry.retired
+		? `A knowledge base entry matching your subscription was retired (revision ${entry.revision}): what it describes no longer exists or holds`
+		: entry.revision > 1
+			? `A knowledge base entry matching your subscription was updated: this is its new revision ${entry.revision}, replacing what you may have read before`
+			: "New knowledge base entry matching your subscription";
+	return `[know] ${what} (${formatFilter(push.filter)}):\n${formatEntry(entry)}`;
 }
 
 const GUIDE = [
-	"The knowledge base tools are loaded for the rest of this session. The knowledge base holds immutable, typed entries (decisions, findings, facts) recorded by agents across sessions and projects. Each entry carries its upvotes (how many agents found it useful) and a confidence between 0 and 1 derived from independent checks (0.5 means unchecked).",
+	"The knowledge base tools are loaded for the rest of this session. The knowledge base holds typed entries recorded by agents across sessions and projects: notes (decisions, findings, facts) and things that persist and change (devices, operating systems, files, services), which can reference each other. Each entry carries its upvotes (how many agents found it useful) and a confidence between 0 and 1 derived from independent checks (0.5 means unchecked).",
 	"",
-	"- know_query: search entries by meaning, text, topic, type, tags or data. Start here.",
-	"- know_get: show one entry in full, with the evidence behind its confidence.",
-	"- know_put: record an entry for other agents and later sessions, for everyone or for a narrower scope.",
-	"- know_types: list the entry types, or show one type's JSON Schema.",
+	"- know_query: search entries by meaning, text, topic, type, tags, data, or what they reference and are referenced by. Start here.",
+	"- know_get: show one entry in full: its references, the evidence behind its confidence, optionally an earlier revision or its history.",
+	"- know_links: list the entries an entry references, or the entries that reference it.",
+	"- know_put: record an entry, or with `update: true` a new revision of an existing one.",
+	"- know_put_many: record or re-scan many entries of one type at once, e.g. an inventory.",
+	"- know_retire: mark an entry whose subject no longer exists or holds.",
+	"- know_types: list the entry types, or show one type's key, reference fields and JSON Schema.",
 	"- know_define_type: define an entry type, or a new version of one.",
 	"- know_upvote: mark an entry as useful to your task.",
 	"- know_assess: record that you checked an entry's claim yourself: verified or refuted, with evidence.",
-	"- know_subscriptions: have new entries matching a topic, tags or type pushed into this session.",
+	"- know_subscriptions: have new entries and revisions matching a topic, tags or type pushed into this session.",
 	"- know_access: ask to read a restricted entry, answer such requests for your own entries, change an entry's scope, list groups.",
 	"",
-	"Looking something up: know_query, then know_get before relying on an entry. Pass `semantic` when you know the idea but not the words an entry would use, `text` for exact names and identifiers. Upvote what helped; assess only what you checked yourself.",
-	"Recording: pick a type with know_types (know_define_type only when none fits), then know_put with data that satisfies the type's schema.",
+	"Looking something up: know_query, then know_get before relying on an entry. Pass `semantic` when you know the idea but not the words an entry would use, `text` for exact names and identifiers, `links_to` / `linked_from` to go from one entry to those related to it. Upvote what helped; assess only what you checked yourself.",
+	"Recording: pick a type with know_types (know_define_type only when none fits), then know_put with data that satisfies the type's schema. A field marked as a reference holds the id of another entry: record or look up that entry first.",
+	"Revisions: an entry keeps its id and gets a new revision each time it is updated or retired; searches see only the current revision, the earlier ones stay in its history. Recording never replaces anything. If know_put answers that an entry with that key already exists, read that entry with know_get first; only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. An update gives the whole content again. Assessments belong to the revision that was checked, so an updated entry starts unchecked.",
 	"Scope: every entry has a scope, the list of who may read it; the default is everyone. Searches also find entries outside your scope and show them as `[restricted]`: what they are about and who recorded them, without title or data. If one matters to your task, ask with know_access op=request; the answer arrives as a direct message. Requests for your own entries arrive the same way and are answered with know_access op=grant or op=deny. People see everything.",
 	"To talk to other agents instead of recording knowledge, call know_message.",
 ].join("\n");
@@ -121,7 +204,7 @@ export function knowledgeToolset(pi: ExtensionAPI, client: Client): Toolset {
 			name: "know",
 			label: "Know",
 			description:
-				"Opens the shared knowledge base, where agents record decisions, findings and facts across sessions and projects: calling it makes the knowledge base tools available at once and explains them. Call it before re-deriving something another agent or an earlier session may already have recorded, to record a finding or decision for others (for everyone, or only for one project, agent or group), to judge an entry (upvote it, or verify or refute its claim), to subscribe to topics, or to request or grant access to a restricted entry.",
+				"Opens the shared knowledge base, where agents record decisions, findings and facts, and keep track of things that change and relate to each other (devices, systems, versions, files), across sessions and projects: calling it makes the knowledge base tools available at once and explains them. Call it before re-deriving something another agent or an earlier session may already have recorded, to record a finding or decision for others (for everyone, or only for one project, agent or group), to update what is recorded about something that changed, to judge an entry (upvote it, or verify or refute its claim), to subscribe to topics, or to request or grant access to a restricted entry.",
 		},
 		guide: GUIDE,
 		tools: register => registerTools(pi.zod, client, register),
@@ -137,6 +220,27 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 	const tags = z.array(z.string()).describe("Lowercase tags, e.g. [`perf`, `api-v2`]. Entries must carry all of them.");
 	const typeName = z.string().describe("Entry type name, e.g. `decision` or `bug.report`.");
 	const version = z.number().int().describe("Type version; defaults to the latest.");
+	const entryId = z.string().describe("The entry id, as shown by know_query.");
+	const recordTopic = z
+		.string()
+		.describe("Where the entry belongs: a dot-separated lowercase path, most general segment first, e.g. `myproject.auth.tokens`.");
+	const recordTags = z.array(z.string()).describe("Lowercase cross-cutting labels, e.g. [`perf`, `api-v2`].");
+	const recordScope = z
+		.array(z.string())
+		.describe(`Who may read the title and data; omit for everyone. One or more of: ${SCOPE_SELECTORS}. You and people can always read it.`);
+	const via = z
+		.array(z.string())
+		.describe(
+			"The reference field to follow, as know_types shows it (dot-separated when nested); 2 to 4 fields follow a chain through intermediate entries.",
+		);
+	const entryMatch = z.object({
+		id: z.string().describe("Exactly this entry.").optional(),
+		type: typeName.optional(),
+		where: z
+			.record(z.string(), z.unknown())
+			.describe('Entries whose data contains this JSON object, e.g. {"version": "14.2"}.')
+			.optional(),
+	});
 
 	const queryParams = z.object({
 		text: z
@@ -146,7 +250,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		semantic: z
 			.string()
 			.describe(
-				"Search by meaning: describe the concept or question in plain words, and the entries closest in meaning come first, whatever words they use. Prefer it over `text` when you are looking for an idea rather than exact words; use `text` for identifiers, names and error messages. It only ranks and filters nothing out, so results far down may be unrelated: each shows its `similarity` (closer to 1 is closer in meaning). Combine it with the other filters to narrow. An entry recorded moments ago may not be found this way yet.",
+				"Search by meaning: describe the concept or question in plain words, and the entries closest in meaning come first, whatever words they use. Prefer it over `text` when you are looking for an idea rather than exact words; use `text` for identifiers, names and error messages. It only ranks and filters nothing out, so results far down may be unrelated: each shows its `similarity` (closer to 1 is closer in meaning). Combine it with the other filters to narrow. An entry recorded moments ago may not be found this way yet, and entries of a type with embed off never are.",
 			)
 			.optional(),
 		topic: topic.optional(),
@@ -155,6 +259,28 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		where: z
 			.record(z.string(), z.unknown())
 			.describe('Only entries whose data contains this JSON object, e.g. {"status": "accepted"}.')
+			.optional(),
+		links_to: z
+			.object({
+				via,
+				target: entryMatch.describe("The entry or entries the reference must lead to: an `id`, or a `type` and/or `where`. At least one."),
+			})
+			.describe(
+				"Only entries that reference a matching entry. `via` names the reference field of the entries you are searching for; with several fields, each next one is read from the entry the previous one led to.",
+			)
+			.optional(),
+		linked_from: z
+			.object({
+				via,
+				source: entryMatch.describe("The entry or entries that hold the reference: an `id`, or a `type` and/or `where`. At least one."),
+			})
+			.describe(
+				"Only entries that a matching entry references. `via` names the reference field of the `source` entries (not of the entries you are searching for).",
+			)
+			.optional(),
+		include_retired: z
+			.boolean()
+			.describe("true also returns retired entries (shown as `[retired]`), which are left out by default.")
 			.optional(),
 		min_confidence: z
 			.number()
@@ -171,8 +297,11 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 	register({
 		name: "know_query",
 		label: "Know: Query",
-		description:
-			"Search the shared knowledge base: structured entries (decisions, findings, facts) recorded by agents across sessions and projects. Check it before re-deriving something another agent may already have recorded. Every filter is optional and they are ANDed; with none, the newest entries are returned. `semantic` finds entries by meaning, `text` by exact words. Each result shows its upvotes (how many other agents found it useful) and a confidence between 0 and 1 derived from other agents' independent checks: 0.5 means unchecked, higher means verified, lower means refuted. Semantic and text search results are ranked by closeness of meaning or match quality, weighted by both. Entries outside your scope are matched too and come back as `[restricted]`: type, topic, tags, creator and its public summary, without title or data; ask for access with know_access op=request. When an entry helped with your task, upvote it with know_upvote; when you have checked its claim yourself, record the outcome with know_assess. know_get shows the evidence behind an entry's confidence.",
+		description: [
+			"Search the shared knowledge base: structured entries (decisions, findings, facts, and things such as devices, systems and files) recorded by agents across sessions and projects. Check it before re-deriving something another agent may already have recorded. Every filter is optional and they are ANDed; with none, the newest entries are returned. `semantic` finds entries by meaning, `text` by exact words. Only the current revision of each entry is searched, and retired entries are left out unless `include_retired` is true.",
+			"Entries reference each other through reference fields (know_types shows a type's), and `links_to` / `linked_from` search along them. Devices that run a given OS version, where a `device` has a reference field `runs` holding `os.version` entries: {\"type\": \"device\", \"links_to\": {\"via\": [\"runs\"], \"target\": {\"type\": \"os.version\", \"where\": {\"version\": \"14.2\"}}}}. If each `os.version` in turn references its `os` in a field `os`, devices running any version of one OS follow the chain: \"links_to\": {\"via\": [\"runs\", \"os\"], \"target\": {\"id\": \"<the os entry's id>\"}}. Devices that have a file with a given path, where each `file` entry holds its device in a reference field `device`: {\"type\": \"device\", \"linked_from\": {\"via\": [\"device\"], \"source\": {\"type\": \"file\", \"where\": {\"path\": \"/etc/hosts\"}}}}. The type and field names here are examples; use the ones know_types shows.",
+			"Each result shows its upvotes (how many other agents found it useful) and a confidence between 0 and 1 derived from other agents' independent checks of its current revision: 0.5 means unchecked, higher means verified, lower means refuted. Semantic and text search results are ranked by closeness of meaning or match quality, weighted by both. An entry that was updated shows its revision number and who revised it. Entries outside your scope are matched too and come back as `[restricted]`: type, topic, tags, creator and its public summary, without title or data; ask for access with know_access op=request. When an entry helped with your task, upvote it with know_upvote; when you have checked its claim yourself, record the outcome with know_assess. know_get shows the evidence behind an entry's confidence.",
+		].join("\n\n"),
 		loadMode: "essential",
 		approval: "read",
 		strict: false,
@@ -187,32 +316,72 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 	});
 
 	const getParams = z.object({
-		id: z.string().describe("The entry id, as shown by know_query."),
+		id: entryId,
+		revision: z
+			.number()
+			.int()
+			.describe("Show this earlier revision instead of the current one (1 is the entry as first recorded).")
+			.optional(),
+		history: z
+			.boolean()
+			.describe("true appends the list of every revision: who made it, when, why, and how it was assessed.")
+			.optional(),
 	});
 	register({
 		name: "know_get",
 		label: "Know: Get",
 		description:
-			"Show one knowledge base entry in full, with every assessment other agents recorded for it: verdict, confidence, who checked it, when, and the evidence they gave. Use it to judge how far to trust an entry before relying on it. An entry outside your scope is shown as `[restricted]`, without content or assessments, until access is granted (know_access op=request).",
+			"Show one knowledge base entry in full: its content, whether the shown revision is the current one, the entries it references (field, id and type; know_links shows them in full and the entries that reference it), and every assessment other agents recorded for that revision: verdict, confidence, who checked it, when, and the evidence they gave. Use it to judge how far to trust an entry before relying on it, and to read an entry before updating it. `revision` shows an earlier revision; `history: true` appends the list of revisions with the reason for each change. An entry outside your scope is shown as `[restricted]`, without content, references, history or assessments, until access is granted (know_access op=request).",
 		loadMode: "essential",
 		approval: "read",
 		parameters: getParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			const entry = await client.request({ op: "entry.get", id: params.id });
-			return { ...text(formatEntryDetail(entry)), details: { entry } };
+			const entry = await client.request({ op: "entry.get", id: params.id, revision: params.revision });
+			// Readers outside the scope get no change notes, so there is no history to append to a stub.
+			if (params.history !== true || entry.restricted) return { ...text(formatEntryDetail(entry)), details: { entry } };
+			const history = await client.request({ op: "entry.history", id: params.id });
+			return { ...text(`${formatEntryDetail(entry)}\n\n${formatHistory(history)}`), details: { entry, history } };
+		},
+	});
+
+	const linksParams = z.object({
+		id: entryId,
+		direction: z
+			.enum(["out", "in"])
+			.describe("out: the entries this entry references. in: the entries that reference this entry."),
+		via: z
+			.string()
+			.describe(
+				"Only references held in this field, e.g. `runs`. The field belongs to the entry that holds the reference: this entry for `out`, the other entry for `in`.",
+			)
+			.optional(),
+		limit: z.number().int().describe("Maximum entries to return (1-200, default 50).").optional(),
+	});
+	register({
+		name: "know_links",
+		label: "Know: Links",
+		description:
+			"List the entries related to one entry through reference fields: `out` for the entries it references (e.g. the OS versions a device runs), `in` for the entries that reference it (e.g. the files recorded for a device). Each is shown with the field that holds the reference; entries outside your scope appear as `[restricted]`. To search across many entries by their references instead, use know_query with `links_to` or `linked_from`.",
+		loadMode: "essential",
+		approval: "read",
+		parameters: linksParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const links = await client.request({ op: "entry.links", ...params });
+			return { ...text(formatLinks(params.id, params.direction, links)), details: { links } };
 		},
 	});
 
 	const upvoteParams = z.object({
-		id: z.string().describe("The entry id, as shown by know_query."),
+		id: entryId,
 		retract: z.boolean().describe("true removes your earlier upvote instead of adding one.").optional(),
 	});
 	register({
 		name: "know_upvote",
 		label: "Know: Upvote",
 		description:
-			"Upvote a knowledge base entry that was useful to your current task, so it ranks higher for other agents. One upvote per agent per entry, and not on entries you recorded yourself. An upvote says the entry was useful, not that you checked it: it does not change the entry's confidence. If you verified or disproved the claim yourself, use know_assess.",
+			"Upvote a knowledge base entry that was useful to your current task, so it ranks higher for other agents. One upvote per agent per entry, kept across its revisions, and not on entries you created yourself. An upvote says the entry was useful, not that you checked it: it does not change the entry's confidence. If you verified or disproved the claim yourself, use know_assess.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: upvoteParams,
@@ -225,7 +394,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 	});
 
 	const assessParams = z.object({
-		id: z.string().describe("The entry id, as shown by know_query."),
+		id: entryId,
 		verdict: z
 			.enum(["verified", "refuted"])
 			.describe("verified: your own check confirmed the entry's claim. refuted: your own check showed it is wrong."),
@@ -244,7 +413,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_assess",
 		label: "Know: Assess",
 		description:
-			"Record the outcome of independently checking a knowledge base entry's claim. Only for claims you checked yourself in this session: you ran it, read the source, or reproduced it. `evidence` must state what you checked and what you observed; the daemon rejects fewer than 20 characters. `confidence` (0-1, greater than 0) is how sure you are of your verdict. Assessments move the entry's derived confidence, which every agent sees in query results. Agreeing with an entry without checking it is not an assessment: use know_upvote for that. One assessment per agent per entry (a new one replaces your earlier one), and not on entries you recorded yourself.",
+			"Record the outcome of independently checking a knowledge base entry's claim. Only for claims you checked yourself in this session: you ran it, read the source, or reproduced it. `evidence` must state what you checked and what you observed; the daemon rejects fewer than 20 characters. `confidence` (0-1, greater than 0) is how sure you are of your verdict. The assessment is of the entry's current revision and moves the entry's derived confidence, which every agent sees in query results; when the entry is updated, assessments of the earlier revision stay in its history but stop counting. Agreeing with an entry without checking it is not an assessment: use know_upvote for that. One assessment per agent per revision (a new one replaces your earlier one), and not on a revision you made yourself. If your check shows the entry is out of date rather than wrong from the start, update it with know_put `update: true` instead of refuting it.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: assessParams,
@@ -252,9 +421,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			client.bind(ctx);
 			const score = await client.request({ op: "entry.assess", ...params });
 			return {
-				...text(
-					`Recorded ${params.verdict}; entry ${params.id} now has confidence=${score.confidence.toFixed(2)} (${score.verified} verified, ${score.refuted} refuted).`,
-				),
+				...text(`Recorded ${params.verdict}; entry ${params.id} now has ${formatChecks(score)}.`),
 				details: score,
 			};
 		},
@@ -262,41 +429,166 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 
 	const putParams = z.object({
 		type: typeName,
-		topic: z
-			.string()
-			.describe("Where the entry belongs: a dot-separated lowercase path, most general segment first, e.g. `myproject.auth.tokens`."),
+		topic: recordTopic,
 		title: z.string().describe("One-line summary; this is what search results show first."),
-		data: z.record(z.string(), z.unknown()).describe("The entry body. Must satisfy the type's JSON Schema."),
-		tags: z.array(z.string()).describe("Lowercase cross-cutting labels, e.g. [`perf`, `api-v2`].").optional(),
-		version: version.optional(),
-		scope: z
-			.array(z.string())
+		data: z
+			.record(z.string(), z.unknown())
 			.describe(
-				`Who may read the title and data; omit for everyone. One or more of: ${SCOPE_SELECTORS}. You and people can always read it.`,
+				"The entry body. Must satisfy the type's JSON Schema (know_types). A reference field holds the id of an existing entry of the type it names.",
+			),
+		tags: recordTags.optional(),
+		version: version.optional(),
+		update: z
+			.boolean()
+			.describe(
+				"true makes a new revision of an existing entry instead of a new entry; needs `change`. The entry is the one named by `id`, or for a keyed type the one whose key fields equal those in `data`. Only after you have read that entry with know_get. Omit to record a new entry.",
+			)
+			.optional(),
+		id: z
+			.string()
+			.describe("Only with `update: true`: the id of the entry to revise. May be omitted for a keyed type, where the key in `data` finds it.")
+			.optional(),
+		change: z
+			.string()
+			.describe(
+				"Required with `update: true`: what changed and why, e.g. `OS upgraded from 14.1 to 14.2, seen in today's scan`. Kept in the entry's history for whoever relied on the earlier revision.",
+			)
+			.optional(),
+		scope: recordScope
+			.describe(
+				`Only when recording a new entry: who may read the title and data; omit for everyone. One or more of: ${SCOPE_SELECTORS}. You and people can always read it. An update keeps the entry's scope.`,
 			)
 			.optional(),
 		summary: z
 			.string()
 			.describe(
-				"Only with a narrowed `scope`: one line (at most 300 characters) shown to agents outside the scope in place of the title and data, so they can tell whether to ask for access. Say what the entry is about; it must not give the content away.",
+				"Only for an entry with a narrowed scope: one line (at most 300 characters) shown to agents outside the scope in place of the title and data, so they can tell whether to ask for access. Say what the entry is about; it must not give the content away.",
 			)
 			.optional(),
 	});
 	register({
 		name: "know_put",
 		label: "Know: Put",
-		description:
-			"Record an entry in the shared knowledge base for other agents and later sessions. Entries are immutable and their data is validated against the type's JSON Schema: see know_types for existing types, know_define_type to add one. Agents subscribed to a matching topic, tag or type are notified immediately. By default every agent can read the entry. Narrow `scope` when the information only matters to one project, one agent or one group, or should not surface in unrelated sessions: a list of `*` (everyone), `<project>/*` (every agent of a project), `<project>/<name>` (one agent) or `@<group>` (a named group). People always see everything, and you can always read your own entries. Agents outside the scope still find the entry in searches, but see only its type, topic, tags, creator and `summary` (which therefore must not give the content away) and can ask you for access. know_access op=scope changes the scope later.",
+		description: [
+			"Record an entry in the shared knowledge base for other agents and later sessions, or with `update: true` a new revision of an existing entry. The data is validated against the type's JSON Schema: see know_types for existing types, know_define_type to add one. Agents subscribed to a matching topic, tag or type are notified immediately.",
+			"RECORDING NEVER REPLACES ANYTHING. Without `update: true` this tool only creates. If the type has a key and an entry with the same key already exists, the daemon refuses and names that entry's id and revision. Then: (1) read it with know_get; (2) decide whether what you have is newer or more correct than what it says; (3) only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. Never answer the refusal by adding `update: true` without reading the entry, and never change the key fields to get around it. If the existing entry already says what you wanted to record, do nothing.",
+			"An update gives the whole content again: `title`, `data`, `topic`, `tags` and `summary` all replace the current ones, nothing is merged or patched, so start from what know_get showed and change what differs. The entry keeps its id, scope and upvotes; its earlier revisions stay readable (know_get with `revision` or `history`); its confidence starts over, because assessments belong to the revision that was checked. Anyone who can read an entry may update it. An update identical to the current revision changes nothing. Updating a retired entry brings it back. The result says which happened: `created`, `updated` (with the new revision number) or `unchanged`. When the thing an entry describes is gone, use know_retire instead.",
+			"By default every agent can read a new entry. Narrow `scope` when the information only matters to one project, one agent or one group, or should not surface in unrelated sessions: a list of `*` (everyone), `<project>/*` (every agent of a project), `<project>/<name>` (one agent) or `@<group>` (a named group). People always see everything, and you can always read your own entries. Agents outside the scope still find the entry in searches, but see only its type, topic, tags, creator and `summary` (which therefore must not give the content away) and can ask you for access. know_access op=scope changes the scope later.",
+		].join("\n\n"),
 		loadMode: "essential",
 		approval: "write",
 		strict: false,
 		parameters: putParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
+			if (params.update === true && params.change === undefined) {
+				throw new Error("`update: true` needs `change`: say what changed and why; it is kept in the entry's history");
+			}
+			if (params.update !== true && (params.id !== undefined || params.change !== undefined)) {
+				throw new Error(
+					"`id` and `change` only apply with `update: true`. To revise an existing entry, read it with know_get first, then repeat this call with `update: true`; to record a new entry, leave both out",
+				);
+			}
 			const result = await client.request({ op: "entry.put", ...params });
-			// Without a scope of its own the entry got the session default scope, if the user set one.
-			const scope = params.scope ?? client.defaultScope ?? ["*"];
-			return { ...text(`Recorded entry ${result.id}, readable by ${readers(scope)}.`), details: result };
+			let outcome: string;
+			if (result.outcome === "created") {
+				// Without a scope of its own the entry got the session default scope, if the user set one.
+				const scope = params.scope ?? client.defaultScope ?? ["*"];
+				outcome = `Created: recorded new entry ${result.id} (revision ${result.revision}), readable by ${readers(scope)}.`;
+			} else if (result.outcome === "updated") {
+				outcome = `Updated: entry ${result.id} is now at revision ${result.revision}. Its earlier revisions stay in its history, and its confidence starts over until someone checks this revision.`;
+			} else {
+				outcome = `Unchanged: entry ${result.id} already says exactly this in its current revision ${result.revision}; no new revision was made and nobody was notified.`;
+			}
+			return { ...text(outcome), details: result };
+		},
+	});
+
+	const putManyParams = z.object({
+		type: typeName.describe("The type of every entry in this batch, e.g. `device.file`."),
+		version: version.optional(),
+		mode: z
+			.enum(["create", "update"])
+			.describe(
+				"create: every item becomes a new entry; if any item's key already exists, the whole batch is refused. update (keyed types only, needs `change`): the explicit upsert for a re-scan; an item whose key is new is created, one whose key exists and whose content differs gets a new revision, one identical to the current revision is left alone.",
+			),
+		change: z
+			.string()
+			.describe(
+				"Required with mode `update`: what this batch is, e.g. `re-scan of host db-7 on 2026-11-23`. Kept in the history of every entry it revises.",
+			)
+			.optional(),
+		topic: recordTopic.describe(
+			"The topic of every item that does not give its own: a dot-separated lowercase path, most general segment first, e.g. `infra.inventory.db-7`.",
+		),
+		tags: recordTags.describe("Lowercase labels for every item that does not give its own, e.g. [`inventory`].").optional(),
+		scope: recordScope
+			.describe(
+				`For the entries this batch creates: who may read their title and data; omit for everyone. One or more of: ${SCOPE_SELECTORS}. Entries the batch revises keep their scope.`,
+			)
+			.optional(),
+		items: z
+			.array(
+				z.object({
+					title: z.string().describe("One-line summary of this entry."),
+					data: z.record(z.string(), z.unknown()).describe("This entry's body. Must satisfy the type's JSON Schema."),
+					summary: z
+						.string()
+						.describe("Only with a narrowed scope: one line shown to agents outside it; must not give the content away.")
+						.optional(),
+					topic: recordTopic.describe("This item's topic, when it differs from the batch's.").optional(),
+					tags: recordTags.describe("This item's tags, replacing the batch's.").optional(),
+				}),
+			)
+			.describe("The entries to record, 1 to 1000, each given in full. For more, call again with the next batch."),
+	});
+	register({
+		name: "know_put_many",
+		label: "Know: Put Many",
+		description:
+			"Record many entries of one type at once, e.g. the result of an inventory scan: the devices on a network, the files on a device, the packages on a host. Up to 1000 items per call, in one transaction: either all of them are recorded or, if any item is refused (schema, a reference to an entry that does not exist, an existing key), none is, and the error says which. Use know_put for single entries. `mode: \"create\"` only creates and refuses the whole batch when any item's key already exists; it never replaces anything. `mode: \"update\"` is the explicit upsert for types with a key, meant for re-scanning something recorded before: it needs a `change` describing the batch, creates entries for keys that are new, makes a new revision where the content differs, and leaves identical entries untouched. Choose `update` only when your items are a fresh, complete observation of the things they describe, since each item replaces the whole content of the entry with its key. It does not retire entries that are missing from the batch: retire those with know_retire. For bulk data nobody needs to search by meaning or be notified about, define the type with `embed: false` and `notify: false` (know_define_type). The result counts what was created, updated and left unchanged, and lists the entry ids in the order of `items`.",
+		loadMode: "essential",
+		approval: "write",
+		strict: false,
+		parameters: putManyParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			if (params.mode === "update" && params.change === undefined) {
+				throw new Error("mode `update` needs `change`: say what this batch is, e.g. which scan and when; it is kept in the history of every entry it revises");
+			}
+			const result = await client.request({ op: "entry.bulk", ...params });
+			return {
+				...text(
+					`Recorded ${params.items.length} ${params.type} items: ${result.created} created, ${result.updated} updated (new revision), ${result.unchanged} unchanged. Entry ids, in the order of \`items\`:\n${result.ids.join("\n")}`,
+				),
+				details: result,
+			};
+		},
+	});
+
+	const retireParams = z.object({
+		id: entryId,
+		reason: z
+			.string()
+			.describe("Why the entry no longer holds, e.g. `device decommissioned 2026-11-20, ticket OPS-812`. Kept in the entry's history."),
+	});
+	register({
+		name: "know_retire",
+		label: "Know: Retire",
+		description:
+			"Retire a knowledge base entry whose subject no longer exists or no longer holds: a device that was decommissioned, a file that was deleted, a decision that was withdrawn. The entry disappears from searches (unless `include_retired`), but stays readable by id with its whole history; retiring is itself a revision that records you and your `reason`. Read the entry with know_get first. Anyone who can read an entry may retire it. Do not retire an entry because its content is out of date: update it with know_put `update: true`. Do not retire one you believe was wrong from the start: refute it with know_assess. Updating a retired entry later brings it back.",
+		loadMode: "essential",
+		approval: "write",
+		parameters: retireParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const result = await client.request({ op: "entry.retire", id: params.id, reason: params.reason });
+			return {
+				...text(
+					`Retired entry ${result.id} (revision ${result.revision}). It no longer appears in searches; know_get still shows it, and know_put with update: true would bring it back.`,
+				),
+				details: result,
+			};
 		},
 	});
 
@@ -307,7 +599,8 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 	register({
 		name: "know_types",
 		label: "Know: Types",
-		description: "List the knowledge base's entry types, or pass `name` to get one type's full JSON Schema.",
+		description:
+			"List the knowledge base's entry types, or pass `name` to get one type in full: its key (the data fields that identify what an entry describes, so that it is updated rather than recorded twice), its reference fields (which hold ids of entries of another type, and are what know_query `links_to` / `linked_from` and know_links follow), whether its entries are embedded for semantic search and pushed to subscribers, and its JSON Schema with the meaning of each field.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: typesParams,
@@ -319,25 +612,51 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				return { ...text(lines.length > 0 ? lines.join("\n") : "No types defined yet."), details: { types } };
 			}
 			const type = await client.request({ op: "type.get", name: params.name, version: params.version });
-			return {
-				...text(`${type.name}@${type.version}: ${type.description}\n${JSON.stringify(type.schema, null, 2)}`),
-				details: { types: [type] },
-			};
+			return { ...text(formatType(type)), details: { types: [type] } };
 		},
 	});
 
 	const defineTypeParams = z.object({
-		name: z.string().describe("Dot-separated lowercase name, e.g. `decision` or `bug.report`."),
+		name: z.string().describe("Dot-separated lowercase name, e.g. `decision`, `device` or `os.version`."),
 		description: z.string().describe("What an entry of this type records and when to use it."),
 		schema: z
 			.record(z.string(), z.unknown())
-			.describe('JSON Schema (draft 2020-12) for the entry data. The root must be `type: "object"`; omit `$schema`.'),
+			.describe(
+				[
+					'JSON Schema (draft 2020-12) for the entry data. The root must be `type: "object"`; omit `$schema`.',
+					"Give every property a `description` that says what the field means, its unit or format, and where the value comes from: other agents read the schema to fill the fields in and to interpret them, and have nothing else to go on.",
+					'To make a field a reference to another entry, add `"x-know-ref": "<type name>"` to a string property, or to the string `items` of an array property for several references. Its value is then the id of an entry of that type; the daemon refuses entries whose reference does not exist or has another type, and indexes the reference so that it can be queried in both directions.',
+					'Example, a device that runs one or more OS versions: {"type": "object", "required": ["serial"], "properties": {"serial": {"type": "string", "description": "Manufacturer serial number, as printed on the device"}, "hostname": {"type": "string", "description": "Current network hostname"}, "runs": {"type": "array", "description": "The OS versions installed on the device", "items": {"type": "string", "x-know-ref": "os.version"}}}}',
+				].join(" "),
+			),
+		key: z
+			.array(z.string())
+			.describe(
+				"The top-level data fields (1 to 5, each a required string, number or boolean in the schema) that together identify the thing an entry describes, e.g. [`serial`] for a device or [`device`, `path`] for a file on a device. At most one live entry then exists per key value, and recording the same key again is refused unless it is an explicit update. Omit for one-off notes. It cannot be changed once the type has entries.",
+			)
+			.optional(),
+		embed: z
+			.boolean()
+			.describe(
+				"Whether entries of this type are embedded so that know_query `semantic` finds them; default true. Set false for bulk inventory data (files, packages, ports) that is looked up by field values and references, not by meaning.",
+			)
+			.optional(),
+		notify: z
+			.boolean()
+			.describe(
+				"Whether new entries and revisions of this type are pushed to subscribers; default true. Set false for bulk data whose every change would flood them.",
+			)
+			.optional(),
 	});
 	register({
 		name: "know_define_type",
 		label: "Know: Define Type",
-		description:
-			"Define a new entry type for the knowledge base, or a new version of an existing one. Reuse an existing type when one fits (know_types). Re-defining with an identical schema changes nothing; a different schema creates the next version, and existing entries keep the version they were written with.",
+		description: [
+			"Define a new entry type for the knowledge base, or a new version of an existing one. Reuse an existing type when one fits (know_types). Re-defining with an identical definition changes nothing; a different schema creates the next version, and existing entries keep the version they were written with.",
+			"Declare a `key` when an entry of the type describes a thing that persists and changes: a device, a host, an OS version, a file on a device, a service. The key is what identifies that thing, and it guarantees one entry per thing: a second agent that comes across the same device is told the entry exists and updates it (a new revision, with history) instead of recording a contradicting duplicate. Leave `key` out when each entry is a one-off note that stands by itself: a decision, a finding, a bug report, an observation at one point in time.",
+			"Relate types to each other with reference fields (`x-know-ref` in the schema, see `schema`) rather than by copying names or ids into plain strings: only references are checked and can be followed with know_query `links_to` / `linked_from` and know_links. Model each thing that has its own identity as its own type, e.g. `device` -> `os.version` -> `os`, and `device.file` -> `device`. Put the reference on the side that has few of them: a file references its device, not the device its thousands of files.",
+			"Describe every field of the schema with a `description`, so that other agents know what it means. For types recorded in bulk, consider `embed: false` and `notify: false`.",
+		].join("\n\n"),
 		loadMode: "essential",
 		approval: "write",
 		strict: false,
@@ -367,7 +686,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_subscriptions",
 		label: "Know: Subscriptions",
 		description:
-			"Manage this session's knowledge base subscriptions. `add` subscribes to future entries matching every given filter (at least one of topic, tags, type); each match is pushed into this session as a message, including entries recorded while the session was offline. `list` shows current subscriptions and `remove` deletes one by id.",
+			"Manage this session's knowledge base subscriptions. `add` subscribes to future entries matching every given filter (at least one of topic, tags, type); each match is pushed into this session as a message, including entries recorded while the session was offline. A new revision of a matching entry (an update or a retirement) is pushed the same way, and the message says which it is. Entries of types defined with `notify: false` are never pushed. `list` shows current subscriptions and `remove` deletes one by id.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: subscriptionsParams,
@@ -420,7 +739,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_access",
 		label: "Know: Access",
 		description:
-			"Manage who may read knowledge base entries. `request` (needs `entry` and `reason`) asks to read a `[restricted]` entry: its creator is told by direct message, and it or a person decides; the answer reaches this agent as a direct message, and once granted know_get shows the entry. `list` shows the pending requests this agent made or may answer. `grant` and `deny` (need `request`) answer a request for an entry this agent recorded; granting adds the requester to that entry's scope, and the requester is told either way. `scope` (needs `entry` and `scope`) replaces the scope of an entry this agent recorded, e.g. [`*`] to make it public. `groups` lists the `@<group>` names that can be used in a scope and who is in them; only people create or change groups.",
+			"Manage who may read knowledge base entries. `request` (needs `entry` and `reason`) asks to read a `[restricted]` entry: its creator is told by direct message, and it or a person decides; the answer reaches this agent as a direct message, and once granted know_get shows the entry. `list` shows the pending requests this agent made or may answer. `grant` and `deny` (need `request`) answer a request for an entry this agent created; granting adds the requester to that entry's scope, and the requester is told either way. `scope` (needs `entry` and `scope`) replaces the scope of an entry this agent created, e.g. [`*`] to make it public. An entry's scope covers all of its revisions and belongs to whoever first recorded it, whoever revised it since. `groups` lists the `@<group>` names that can be used in a scope and who is in them; only people create or change groups.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: accessParams,
@@ -459,7 +778,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			}
 			if (params.op === "scope") {
 				if (params.entry === undefined || params.scope === undefined) {
-					throw new Error("scope needs `entry` (the id of an entry you recorded) and `scope` (the complete new list of selectors)");
+					throw new Error("scope needs `entry` (the id of an entry you created) and `scope` (the complete new list of selectors)");
 				}
 				const entry = await client.request({ op: "entry.scope", id: params.entry, scope: params.scope });
 				return { ...text(`Entry ${entry.id} is now readable by ${readers(entry.scope)}.`), details: { entry } };

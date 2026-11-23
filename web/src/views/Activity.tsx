@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useBackfill } from "../data.ts";
 import { useLiveActivity } from "../knowd.tsx";
 import { ACTIVITY_LIMIT, type ActivityItem, activityKey, activityTime } from "../live.ts";
-import { href, NO_FILTER, taskHref } from "../route.ts";
+import { entryHref, href, NO_FILTER, taskHref } from "../route.ts";
 import { QueryNote, Time } from "../ui.tsx";
 
 /** Live pushes over the backfill, newest first; an item present in both appears once. */
@@ -44,15 +44,22 @@ function ActivityRow({ item }: { item: ActivityItem }) {
 	switch (item.kind) {
 		case "entry":
 			return (
-				<a className="row event" href={href({ view: "knowledge", filter: NO_FILTER, entry: item.entry.id })}>
-					<Time at={item.entry.created_at} />
+				<a className="row event" href={entryHref(item.entry.id, item.entry.revision)}>
+					<Time at={item.entry.revised_at} />
 					<span className="kind">entry</span>
 					<span className="event-body">
 						<span className="row-title">{item.entry.title}</span>
 						<span className="row-meta">
+							{item.entry.retired ? (
+								<span className="retired">retired</span>
+							) : (
+								<span>{item.entry.revision === 1 ? "new entry" : `revision ${item.entry.revision}`}</span>
+							)}
 							<span className="topic">{item.entry.topic}</span>
 							<span>{item.entry.type}</span>
-							<span className="who">{item.entry.created_by.id}</span>
+							<span>
+								by <span className="who">{item.entry.revised_by.id}</span>
+							</span>
 						</span>
 					</span>
 				</a>

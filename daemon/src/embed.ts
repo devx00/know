@@ -1,12 +1,13 @@
 /**
  * Entry embeddings for semantic search, computed by a local Ollama so restricted content never
- * leaves the machine. Entries are stored without an embedding; a background worker fills it in.
+ * leaves the machine. Revisions are stored without an embedding; a background worker fills it in
+ * for the current revision of every entry whose type is embedded (`embed` on `type.define`).
  */
 import type { SQL } from "bun";
 
 const EMBED_URL = (process.env.EMBED_URL ?? "http://127.0.0.1:11434").replace(/\/+$/, "");
 const EMBED_MODEL = process.env.EMBED_MODEL ?? "nomic-embed-text";
-/** Of `entries.embedding` (migration 008). */
+/** Of `entry_revisions.embedding` (migration 008). */
 const DIMENSIONS = 768;
 /** nomic-embed-text is trained with task prefixes: stored text and queries must each carry theirs. */
 const DOCUMENT_PREFIX = "search_document: ";
@@ -119,9 +120,11 @@ async function ensureModel(): Promise<void> {
 	console.log(`embedding: ${EMBED_MODEL} downloaded`);
 }
 
-/** Row shape of the backlog select in {@link embedBacklog}. */
+/** Row shape of the backlog select in {@link embedBacklog}; `id` is the entry's. */
 interface PendingRow {
+	seq: string;
 	id: string;
+	revision: number;
 	title: string;
 	summary: string | null;
 	topic: string;
@@ -148,23 +151,27 @@ function entryText(row: PendingRow): string {
 }
 
 /**
- * Embeds up to {@link BATCH} of the entries without an embedding, newest first so a fresh entry
- * does not wait behind a backlog; returns how many it found. Entries in `rejected` are left out.
+ * Embeds up to {@link BATCH} of the revisions waiting for an embedding, newest first so a fresh
+ * one does not wait behind a backlog; returns how many it found. The conditions are those of the
+ * backlog index (migration 009), so revisions of types that are not embedded, and superseded ones,
+ * are never visited. Revisions whose `seq` is in `rejected` are left out.
  */
 async function embedBacklog(sql: SQL, rejected: Set<string>): Promise<number> {
 	const rows: PendingRow[] = await sql`
-		select id, title, summary, topic, tags, data from entries
-		where embedding is null and id <> all(${sql.array([...rejected], "TEXT")}::uuid[])
+		select seq, entry_id as id, revision, title, summary, topic, tags, data from entry_revisions
+		where embedding is null and embed and current
+			and seq <> all(${sql.array([...rejected], "TEXT")}::bigint[])
 		order by seq desc
 		limit ${BATCH}`;
 	if (rows.length === 0) return 0;
 	const embedRows = async (batch: PendingRow[]): Promise<void> => {
 		const vectors = await embed(batch.map(entryText), BATCH_TIMEOUT_MS);
-		const embedded = batch.map((row, i) => ({ id: row.id, embedding: vectors[i] }));
+		const embedded = batch.map((row, i) => ({ seq: row.seq, embedding: vectors[i] }));
+		// A revision superseded while it was being embedded no longer needs one.
 		await sql`
-			update entries e set embedding = v.embedding::vector
-			from jsonb_to_recordset(${JSON.stringify(embedded)}::text::jsonb) as v (id uuid, embedding text)
-			where e.id = v.id`;
+			update entry_revisions e set embedding = v.embedding::vector
+			from jsonb_to_recordset(${JSON.stringify(embedded)}::text::jsonb) as v (seq bigint, embedding text)
+			where e.seq = v.seq and e.current`;
 	};
 	try {
 		await embedRows(rows);
@@ -175,26 +182,29 @@ async function embedBacklog(sql: SQL, rejected: Set<string>): Promise<number> {
 	}
 	// The service refused the batch. One at a time tells an input it cannot embed, which would
 	// otherwise block everything behind it, from a service that embeds nothing right now.
-	const refused: { id: string; err: ServiceError }[] = [];
+	const refused: { row: PendingRow; err: ServiceError }[] = [];
 	for (const row of rows) {
 		try {
 			await embedRows([row]);
 		} catch (err) {
 			if (!(err instanceof ServiceError)) throw err;
-			refused.push({ id: row.id, err });
+			refused.push({ row, err });
 		}
 	}
 	const [first] = refused;
 	if (first !== undefined && refused.length === rows.length && first.err.status !== 400) throw first.err;
-	for (const { id, err } of refused) {
-		rejected.add(id);
-		console.error(`embedding: entry ${id} cannot be embedded and stays out of semantic search until knowd restarts:`, err);
+	for (const { row, err } of refused) {
+		rejected.add(row.seq);
+		console.error(
+			`embedding: revision ${row.revision} of entry ${row.id} cannot be embedded and stays out of semantic search until knowd restarts:`,
+			err,
+		);
 	}
 	return rows.length;
 }
 
 async function work(sql: SQL): Promise<never> {
-	// Entries the service refuses on their own. Kept in memory only: a restart tries them again.
+	// Log positions of revisions the service refuses on their own. Kept in memory only: a restart tries them again.
 	const rejected = new Set<string>();
 	let retryMs = RETRY_MIN_MS;
 	let failing = false;
@@ -221,9 +231,10 @@ async function work(sql: SQL): Promise<never> {
 }
 
 /**
- * Starts the worker that gives every entry its embedding: those recorded from now on (see
- * {@link nudgeEmbedding}) and those left without one by earlier runs or failures. It never stops,
- * and retries with backoff for as long as the embedding service or the database is unavailable.
+ * Starts the worker that gives every current revision of an embedded type its embedding: those
+ * recorded from now on (see {@link nudgeEmbedding}) and those left without one by earlier runs or
+ * failures. It never stops, and retries with backoff for as long as the embedding service or the
+ * database is unavailable.
  */
 export function startEmbedding(sql: SQL): void {
 	void work(sql);

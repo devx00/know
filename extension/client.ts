@@ -19,6 +19,8 @@ const GIT_TIMEOUT_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
+/** Longest `title` the protocol takes in `hello` and `session.update`. */
+const TITLE_MAX = 200;
 
 /** The pushes that are injected into the session: all but the activity pushes of `watch`. */
 export type SessionPush = EventPush | MessagePush | DmPush;
@@ -78,6 +80,8 @@ interface Bound {
 	cwd: string;
 	/** omp's agent definition name, e.g. `main` or `explore`. */
 	agentName: string;
+	/** Whether it is a top-level session rather than a subagent's. */
+	main: boolean;
 	/** The identity derived for this session; resolved on first need and reused for every reconnect. */
 	derived: Promise<AgentIdentity> | null;
 }
@@ -85,20 +89,46 @@ interface Bound {
 /** An agent's identity: the only kind an omp session declares. */
 export type AgentIdentity = Extract<Identity, { kind: "agent" }>;
 
+/** The identity knowd gave a session in place of the one it asked for. */
+export interface Assignment {
+	identity: AgentIdentity;
+	/** The derived identity the session asked for, which another connected session held. */
+	wanted: AgentIdentity;
+}
+
 /**
- * Where the identity a session declares comes from: `derived` from the repository name and the
- * agent's role, `environment` when KNOW_PROJECT or KNOW_AGENT replaced either of them, `session`
- * when `setIdentity` chose it.
+ * Where the identity a session declares comes from:
+ * - `derived` from the repository name and the agent's role;
+ * - `assigned` by knowd, because another connected session held the derived one;
+ * - `environment` when KNOW_PROJECT or KNOW_AGENT replaced either part of the derived one;
+ * - `chosen` with `setIdentity`.
  */
-export type IdentityOrigin = "derived" | "environment" | "session";
+export type IdentityOrigin = "derived" | "assigned" | "environment" | "chosen";
 
 export interface DeclaredIdentity {
 	identity: AgentIdentity;
 	origin: IdentityOrigin;
+	/** For `assigned`: the derived identity that was asked for first. Null otherwise. */
+	wanted: AgentIdentity | null;
+	/**
+	 * Whether `hello` asks for an identity no other connected session holds. A top-level session
+	 * does unless its identity was named explicitly (`environment`, `chosen`): whoever named it
+	 * asked for that one. Subagents of one role share a principal.
+	 */
+	exclusive: boolean;
+}
+
+function sameIdentity(a: AgentIdentity | null, b: AgentIdentity | null): boolean {
+	return a === b || (a !== null && b !== null && a.project === b.project && a.name === b.name);
 }
 
 /** The requests that create something with a scope; the session default scope stands in for a missing one. */
-const SCOPED_CREATES: Partial<Record<Op, true>> = { "entry.put": true, "channel.create": true, "task.create": true };
+const SCOPED_CREATES: Partial<Record<Op, true>> = {
+	"entry.put": true,
+	"entry.bulk": true,
+	"channel.create": true,
+	"task.create": true,
+};
 
 /**
  * One segment of a principal id (`Slug` in @know/protocol). The daemon's 004 migration applies
@@ -135,15 +165,28 @@ export class Client {
 	/** Who knowd says this session acts as; known once a request has been answered. */
 	#principal: Principal | null = null;
 	/** Set by `setIdentity`: who this session acts as instead of its derived identity. */
-	#override: AgentIdentity | null = null;
-	/** Counts `setIdentity` changes, to tell which principal a queued direct message was pushed for. */
+	#chosen: AgentIdentity | null = null;
+	/** What knowd assigned this session, by `hello` or as `setIdentity` restored it. */
+	#assigned: Assignment | null = null;
+	/**
+	 * Called when knowd answers `hello` with another identity than the one asked for. Whoever keeps
+	 * the session's state records the assignment and hands it back through `setIdentity` on resume.
+	 */
+	onAssigned: ((assignment: Assignment, ctx: ExtensionContext) => void) | null = null;
+	/** The title knowd has for the current connection; null when it has to be told again. */
+	#sentTitle: string | null = null;
+	/** What this session's work queue takes, as the directory is to show it; null without a queue. */
+	#workqueue: string | null = null;
+	/** The work queue knowd has for the current connection; undefined when it has to be told. */
+	#sentWorkqueue: string | null | undefined = undefined;
+	/** Counts changes of who this session acts as, to tell which principal a queued direct message was pushed for. */
 	#identityEpoch = 0;
 	/** Whether `hello` has been answered on the current socket. */
 	#connected = false;
 	#lastHello: Results["hello"] | null = null;
 	/**
-	 * The scope given to what this session creates without one (`entry.put`, `channel.create`,
-	 * `task.create`, whoever sends them); null leaves the daemon's defaults in place.
+	 * The scope given to what this session creates without one (`entry.put`, `entry.bulk`,
+	 * `channel.create`, `task.create`, whoever sends them); null leaves the daemon's defaults in place.
 	 */
 	defaultScope: readonly string[] | null = null;
 
@@ -158,7 +201,7 @@ export class Client {
 		const id = ctx.agent.kind === "sub" ? `${sessionId}/${ctx.agent.id}` : sessionId;
 		this.#ctx = ctx;
 		if (this.#session?.id === id && this.#session.cwd === ctx.cwd) return;
-		this.#session = { id, cwd: ctx.cwd, agentName: ctx.agent.name, derived: null };
+		this.#session = { id, cwd: ctx.cwd, agentName: ctx.agent.name, main: ctx.agent.kind === "main", derived: null };
 		this.#lastHello = null;
 		this.#reset("the session changed");
 	}
@@ -197,10 +240,19 @@ export class Client {
 	}
 
 	async #declare(session: Bound): Promise<DeclaredIdentity> {
-		if (this.#override !== null) return { identity: this.#override, origin: "session" };
+		if (this.#chosen !== null) return { identity: this.#chosen, origin: "chosen", wanted: null, exclusive: false };
 		session.derived ??= this.#derive(session);
-		const identity = await session.derived;
-		return { identity, origin: process.env.KNOW_PROJECT || process.env.KNOW_AGENT ? "environment" : "derived" };
+		const derived = await session.derived;
+		if (process.env.KNOW_PROJECT || process.env.KNOW_AGENT) {
+			return { identity: derived, origin: "environment", wanted: null, exclusive: false };
+		}
+		const assigned = this.#assigned;
+		// An assignment stands in for one derived identity: a session that would no longer derive it
+		// (the repository was renamed, say) asks under its new name instead.
+		if (session.main && assigned !== null && sameIdentity(assigned.wanted, derived)) {
+			return { identity: assigned.identity, origin: "assigned", wanted: derived, exclusive: true };
+		}
+		return { identity: derived, origin: "derived", wanted: null, exclusive: session.main };
 	}
 
 	/** Who this session declares itself to be in `hello`, and where that comes from. */
@@ -211,33 +263,115 @@ export class Client {
 	}
 
 	/**
-	 * Makes this session act as `identity` instead of its derived one; null returns to the derived
-	 * one. `hello` binds a connection to one principal, so a change drops the connection, and a
-	 * session that stays connected reconnects at once. The daemon re-points the session at the new
-	 * principal: its subscriptions and channel memberships stay, its inbox becomes that principal's.
+	 * Sets what the session's own state says about its identity: `chosen` makes it act as that
+	 * identity instead of its derived one, and `assigned` is what knowd gave it earlier, asked for
+	 * again so that the session keeps it. With neither it asks for its derived identity. `hello`
+	 * binds a connection to one principal, so a change drops the connection, and a session that
+	 * stays connected reconnects at once. The daemon re-points the session at the new principal:
+	 * its subscriptions and channel memberships stay, its inbox becomes that principal's.
 	 */
-	setIdentity(identity: AgentIdentity | null): void {
-		const current = this.#override;
+	setIdentity(chosen: AgentIdentity | null, assigned: Assignment | null = null): void {
+		const current = this.#assigned;
 		const unchanged =
-			identity === null
-				? current === null
-				: current !== null && current.project === identity.project && current.name === identity.name;
+			sameIdentity(this.#chosen, chosen) &&
+			sameIdentity(current?.identity ?? null, assigned?.identity ?? null) &&
+			sameIdentity(current?.wanted ?? null, assigned?.wanted ?? null);
 		if (unchanged) return;
-		this.#override = identity;
-		this.#identityEpoch++;
-		this.#principal = null;
+		this.#chosen = chosen;
+		this.#assigned = assigned;
+		this.#forgetPrincipal();
 		this.#lastHello = null;
-		// The inbox cursor is the principal's: the old one's must not hide the new one's unread messages.
-		this.#delivered.delete("dm");
 		this.#reset("the session's identity changed");
 		if (this.#persistent && !this.#shutDown && this.#session) void this.#connect().catch(() => {});
 	}
 
+	/** The session stops being the principal it was: nothing pushed for that one is this session's any more. */
+	#forgetPrincipal(): void {
+		this.#identityEpoch++;
+		this.#principal = null;
+		// The inbox cursor is the principal's: the old one's must not hide the new one's unread messages.
+		this.#delivered.delete("dm");
+	}
+
+	/** What a top-level session is working on, as omp titles it. Subagents and untitled sessions have none. */
+	#title(session: Bound): string | undefined {
+		if (!session.main) return undefined;
+		try {
+			return this.#pi.getSessionName()?.trim().slice(0, TITLE_MAX) || undefined;
+		} catch {
+			// The title is a courtesy to other agents: a session whose name cannot be read still connects.
+			return undefined;
+		}
+	}
+
+	/**
+	 * Tells knowd the session's title if it differs from the one knowd has. omp titles a session
+	 * some time after its first exchange and announces no change, so this is called whenever a
+	 * turn ends. Never throws and waits for nothing; while disconnected, the next `hello` carries it.
+	 */
+	syncTitle(): void {
+		const session = this.#session;
+		if (!session?.main || !this.#connected) return;
+		const title = this.#title(session) ?? "";
+		if (title === this.#sentTitle) return;
+		this.#sentTitle = title;
+		this.#send({ op: "session.update", title }).catch(() => {
+			// Told again at the next check, or by the next `hello`.
+			this.#sentTitle = null;
+		});
+	}
+
+	/**
+	 * Says whether this session runs a work queue and what it takes: knowd shows that in the
+	 * directory while the session is connected. Every `hello` carries it, so it survives reconnects.
+	 */
+	setWorkqueue(workqueue: string | null): void {
+		this.#workqueue = workqueue;
+		this.#syncWorkqueue();
+	}
+
+	/** Tells knowd of the work queue if what it has differs; the next `hello` does while disconnected. */
+	#syncWorkqueue(): void {
+		const workqueue = this.#workqueue;
+		if (!this.#connected || workqueue === this.#sentWorkqueue) return;
+		this.#sentWorkqueue = workqueue;
+		this.#send({ op: "session.update", workqueue }).catch(err => {
+			this.#sentWorkqueue = undefined;
+			this.#pi.logger.warn(`know: the directory was not told of this session's work queue: ${err}`);
+		});
+	}
+
 	async #hello(ws: WebSocket, session: Bound): Promise<Results["hello"]> {
-		const { identity } = await this.#declare(session);
+		const asked = await this.#declare(session);
 		// #send writes to the current socket, which may have replaced `ws` while git ran.
 		if (this.#ws !== ws) throw new Error("knowd connection was replaced before hello");
-		return this.#send({ op: "hello", session: session.id, identity, cwd: session.cwd });
+		const title = this.#title(session);
+		const workqueue = this.#workqueue;
+		const hello = await this.#send({
+			op: "hello",
+			session: session.id,
+			identity: asked.identity,
+			exclusive: asked.exclusive,
+			cwd: session.cwd,
+			title,
+			workqueue: workqueue ?? undefined,
+		});
+		this.#sentTitle = title ?? "";
+		this.#sentWorkqueue = workqueue;
+		const { principal } = hello;
+		// A reconnect can be answered with another identity than the session had, as below.
+		if (this.#principal !== null && this.#principal.id !== principal.id) this.#forgetPrincipal();
+		if (asked.exclusive && principal.project !== null) {
+			const given: AgentIdentity = { kind: "agent", project: principal.project, name: principal.name };
+			// Asked exclusively, knowd answers with another name when a connected session holds this one.
+			if (!sameIdentity(asked.identity, given)) {
+				const assignment: Assignment = { identity: given, wanted: asked.wanted ?? asked.identity };
+				this.#assigned = assignment;
+				const ctx = this.#ctx;
+				if (ctx) this.#guard(() => this.onAssigned?.(assignment, ctx));
+			}
+		}
+		return hello;
 	}
 
 	/** Connects now and keeps reconnecting, so pushes arrive without a tool call first. */
@@ -289,6 +423,8 @@ export class Client {
 		const scope = this.defaultScope;
 		if (scope === null || SCOPED_CREATES[req.op] !== true) return req;
 		if ("scope" in req && req.scope !== undefined) return req;
+		// A revision keeps its entry's scope: `entry.put` takes one only when creating.
+		if ("update" in req && req.update === true) return req;
 		return { ...req, scope: [...scope] };
 	}
 
@@ -324,6 +460,8 @@ export class Client {
 						this.#principal = hello.principal;
 						this.#lastHello = hello;
 						this.#connected = true;
+						// It may have changed while `hello` was on its way.
+						this.#syncWorkqueue();
 						this.#retryMs = RECONNECT_MIN_MS;
 						if (hello.subscriptions.length > 0 || hello.channels.length > 0) this.#persistent = true;
 						resolve();
@@ -357,6 +495,8 @@ export class Client {
 		this.#ws = null;
 		this.#ready = null;
 		this.#connected = false;
+		this.#sentTitle = null;
+		this.#sentWorkqueue = undefined;
 		for (const pending of this.#pending.values()) {
 			clearTimeout(pending.timer);
 			pending.reject(new Error(`knowd request abandoned: ${reason}`));

@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { useType, useTypes } from "../data.ts";
 import { fullTime } from "../format.ts";
 import { HOME, href, NO_FILTER, type Route } from "../route.ts";
@@ -69,11 +70,49 @@ function TypePane({ name, version, latest }: { name: string; version: number | n
 						</dd>
 						<dt>Defined</dt>
 						<dd>{fullTime(type.created_at)}</dd>
+						<dt>Key</dt>
+						<dd>
+							{type.key === null ? (
+								"none: every recording is a separate entry"
+							) : (
+								<>
+									<span className="mono">{type.key.join(", ")}</span> (at most one live entry per value)
+								</>
+							)}
+						</dd>
+						<dt>Semantic search</dt>
+						<dd>{type.embed ? "entries are embedded" : "off: entries are not embedded"}</dd>
+						<dt>Notifications</dt>
+						<dd>
+							{type.notify
+								? "new entries and revisions are pushed to subscribers"
+								: "off: new entries and revisions are not pushed"}
+						</dd>
 						<dt>Entries</dt>
 						<dd>
-							<a href={href({ view: "knowledge", filter: { ...NO_FILTER, type: name }, entry: null })}>Entries of this type</a>
+							<a href={href({ view: "knowledge", filter: { ...NO_FILTER, type: name }, entry: null, revision: null })}>
+								Entries of this type
+							</a>
 						</dd>
 					</dl>
+					<h3>Reference fields</h3>
+					{type.refs.length === 0 ? (
+						<p className="note">No field of this type refers to another entry.</p>
+					) : (
+						<dl className="facts">
+							{type.refs.map(ref => (
+								<Fragment key={ref.field}>
+									<dt className="mono">{ref.field}</dt>
+									<dd>
+										{ref.many ? "entries of " : "an entry of "}
+										<a className="mono" href={href({ view: "types", type: ref.type, version: null })}>
+											{ref.type}
+										</a>
+									</dd>
+								</Fragment>
+							))}
+						</dl>
+					)}
 					<h3>JSON Schema</h3>
 					<pre className="json">{JSON.stringify(type.schema, null, 2)}</pre>
 				</>

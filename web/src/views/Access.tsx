@@ -65,7 +65,7 @@ function RequestCard({ request, current }: { request: AccessRequest; current: bo
 			</div>
 			<p className="prose">{request.reason}</p>
 			<div className="card-entry">
-				<a href={href({ view: "knowledge", filter: NO_FILTER, entry: entry.id })}>
+				<a href={href({ view: "knowledge", filter: NO_FILTER, entry: entry.id, revision: null })}>
 					{entry.summary ?? "Entry without a summary"}
 				</a>
 				<span className="row-meta">

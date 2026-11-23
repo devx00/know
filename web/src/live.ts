@@ -1,7 +1,7 @@
 /** What `watch` has pushed since the page loaded, newest first. */
 import type { ActivityPush, DirectMessage, Entry, Message, Task } from "@know/protocol";
 
-/** One thing that happened: an entry was recorded, a channel or direct message was sent, or a task changed. */
+/** One thing that happened: an entry was recorded, revised or retired, a channel or direct message was sent, or a task changed. */
 export type ActivityItem =
 	| { kind: "entry"; entry: Entry }
 	| { kind: "message"; message: Message }
@@ -15,7 +15,8 @@ export const ACTIVITY_LIMIT = 500;
 export function activityKey(item: ActivityItem): string {
 	switch (item.kind) {
 		case "entry":
-			return `entry:${item.entry.id}`;
+			// Each revision of an entry is an item of its own.
+			return `entry:${item.entry.id}:${item.entry.revision}`;
 		case "task":
 			// Each change to a task is an item of its own.
 			return `task:${item.task.id}:${item.task.updated_at}`;
@@ -27,7 +28,7 @@ export function activityKey(item: ActivityItem): string {
 export function activityTime(item: ActivityItem): string {
 	switch (item.kind) {
 		case "entry":
-			return item.entry.created_at;
+			return item.entry.revised_at;
 		case "task":
 			return item.task.updated_at;
 		default:

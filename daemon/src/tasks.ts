@@ -189,13 +189,16 @@ interface IdRow {
 
 export async function createTask(sql: SQL, caller: Caller, req: Req<"task.create">): Promise<TaskChange> {
 	const me = caller.principal;
-	const scope =
-		req.scope !== undefined
-			? await normalizeScope(sql, req.scope)
-			: me.kind === "user" || me.project === null
-				? ["*"]
-				: [`${me.project}/*`];
 	const assignee = req.assignee ?? null;
+	let scope: string[];
+	if (req.scope !== undefined) scope = await normalizeScope(sql, req.scope);
+	else if (me.kind === "user" || me.project === null) scope = ["*"];
+	else {
+		// Handing work to an agent of another project must not fail on a default the creator never
+		// chose: the assignee is added to the creator's project.
+		const inProject = assignee === null || assignee.startsWith(`${me.project}/`);
+		scope = inProject ? [`${me.project}/*`] : [`${me.project}/*`, assignee];
+	}
 	if (assignee !== null) await requireAssignable(sql, scope, me.id, assignee);
 	const rows: TaskRow[] = await sql.begin(async tx => {
 		const inserted: IdRow[] = await tx`

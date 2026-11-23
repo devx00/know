@@ -1,0 +1,522 @@
+/**
+ * `/workqueue` and `/delegate`: standing arrangements between sessions, set up by the person
+ * driving one of them.
+ *
+ * - `/workqueue <instructions>` turns the session into a worker: it takes the tasks assigned to
+ *   its identity as they arrive and handles each under the instructions. knowd is told, so the
+ *   directory shows who takes work and of what kind.
+ * - `/delegate <identity> <what>` has the session's agent hand a kind of work to another agent by
+ *   creating tasks assigned to it.
+ *
+ * Both outlive the turn that set them up, so they are session state: recorded as a session entry
+ * and rebuilt from the branch like the state of `toolsets.ts` and `commands.ts`. The agent is
+ * reminded of them wherever its context may have lost them: when the session is resumed, after a
+ * compaction, and in every pushed message about a task they cover.
+ */
+import type { DmPush, PrincipalInfo, TaskDetail } from "@know/protocol";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { formatPrincipal, indent } from "./channels.ts";
+import type { Client } from "./client.ts";
+import { errorText, principalArg, section, shift, showOutput, UsageError } from "./commands.ts";
+import { formatTaskLine } from "./tasks.ts";
+import type { Toolset, Toolsets } from "./toolsets.ts";
+
+/** `customType` of the session entry that records the work queue and the delegations of a session. */
+const STATE_ENTRY = "know.work";
+/** `customType` of the context-only notes that tell the agent what changed or is still in force. */
+const NOTE_TYPE = "know.standing";
+/** Longest `workqueue` text the protocol takes in `hello` and `session.update`. */
+const ANNOUNCEMENT_MAX = 2000;
+const PRINCIPAL_ID_MAX = 170;
+/** How much of a title or of queue instructions one line of the agent picker shows. */
+const CLIP = 70;
+
+const WORKQUEUE_USAGE = "/workqueue <how to handle the tasks assigned to this session> | /workqueue status | /workqueue stop";
+const DELEGATE_USAGE = "/delegate <project>/<name> <what to delegate> | /delegate list | /delegate stop <project>/<name>";
+
+interface Queue {
+	/** How to handle the tasks that arrive, and under which constraints; the person's words. */
+	instructions: string;
+}
+
+interface Delegation {
+	/** Principal id of the agent the work goes to. */
+	to: string;
+	/** Which work is handed over; the person's words. */
+	what: string;
+}
+
+/** Payload of a {@link STATE_ENTRY} session entry: the whole state, so the newest one on a branch is that branch's. */
+interface WorkState {
+	/** A list so that a session may run several queues later; the commands keep at most one. */
+	queues: Queue[];
+	/** At most one per target. */
+	delegations: Delegation[];
+}
+
+export interface WorkDeps {
+	client: Client;
+	toolsets: Toolsets;
+	/** Loaded when a queue or a delegation starts: both are carried out with the task tools. */
+	tasks: Toolset;
+}
+
+export interface Work {
+	/** This session's work queue and delegations, as lines for `/know status`. */
+	describe(): string[];
+	/** Adds what this session's queue or delegations say about the task a pushed direct message is about. */
+	annotate(push: DmPush, text: string): Promise<string>;
+}
+
+/** One line of at most `CLIP` characters: titles and instructions are written by other sessions. */
+function clip(value: string): string {
+	const line = value.replace(/\s+/g, " ").trim();
+	return line.length > CLIP ? `${line.slice(0, CLIP - 1)}…` : line;
+}
+
+function runsQueue(principal: PrincipalInfo): boolean {
+	return principal.sessions.some(session => session.workqueue !== null);
+}
+
+/** One option of the agent picker: who, whether it is reachable now, whether it takes work, what it is doing. */
+function pickerLabel(principal: PrincipalInfo): string {
+	const parts = [principal.id, principal.online ? "online" : `offline, last seen ${principal.last_seen}`];
+	const queues = principal.sessions.flatMap(session => session.workqueue ?? []);
+	parts.push(queues[0] === undefined ? "no work queue" : `work queue: ${clip(queues[0])}`);
+	const titles = principal.sessions.flatMap(session => session.title ?? []);
+	if (titles[0] !== undefined) parts.push(`working on "${clip(titles[0])}"`);
+	else if (principal.last_title !== null) parts.push(`last worked on "${clip(principal.last_title)}"`);
+	return parts.join(" · ");
+}
+
+/** What the agent is told when a work queue starts, or when its instructions are replaced. */
+function queuePrompt(me: string, instructions: string, replaced: boolean): string {
+	return [
+		replaced
+			? `The instructions of the Know work queue you run as ${me} have changed. These replace the earlier ones, from the next task on:`
+			: `You now run a Know work queue as ${me}: other agents and people assign tasks to ${me}, and you work on them as they arrive. My instructions for every task in this queue:`,
+		"",
+		indent(instructions),
+		"",
+		"How to run the queue:",
+		"- The task tools are loaded. Look at the tasks already assigned to you (know_task_list with mine: true) and work through them oldest first; the list shows the most recently updated first.",
+		"- New assignments arrive on their own, as direct messages that wake you. Do not poll and do not wait in a loop.",
+		'- For each task: read it in full with know_task_get, do the work under the instructions above, use know_task_update with op "note" for progress worth reporting or a question to its creator, and finish with op "complete" and a result that says what was done and where to find it. If you cannot do a task, say why in a note and give it back with op "release".',
+		"- Finish one task before starting the next, unless the instructions above say otherwise.",
+		"- When no task is left, say so in a sentence and stop. The next assignment wakes you.",
+	].join("\n");
+}
+
+/** What the agent is told when the person delegates work to `target`. */
+function delegationPrompt(target: PrincipalInfo, what: string, replaced: boolean): string {
+	const to = target.id;
+	const queues = target.sessions.flatMap(session => session.workqueue ?? []);
+	const presence = target.online
+		? `${to} is online now.`
+		: `${to} is offline (last seen ${target.last_seen}); a task assigned to it waits and wakes its next session.`;
+	const guidance =
+		queues[0] === undefined
+			? `${to} does not run a work queue: it has no standing guidance, so each task has to say everything, and it is worked on when ${to} gets to it.`
+			: `${to} runs a work queue: it works on the tasks assigned to it as they arrive. What it says it takes:\n${indent(queues[0])}`;
+	return [
+		`From now on, delegate this work to the Know agent ${to} instead of doing it yourself${replaced ? " (this replaces what I delegated to it before)" : ""}:`,
+		"",
+		indent(what),
+		"",
+		`${presence} ${guidance}`,
+		"",
+		"How to delegate:",
+		`- The task tools are loaded. Create one task per separable piece of work with know_task_create and assignee "${to}". ${to} has none of this conversation's context: every description must stand on its own, with the repository, files, ids and facts it needs, and how to tell that the task is done.`,
+		`- You are told by direct message when ${to} completes a task, adds a note to it or releases it. The message wakes you, so do not poll. On completion, read the result with know_task_get, check it, and use it. Answer its questions with know_task_update op "note".`,
+		`- Do not do delegated work yourself unless ${to} releases or refuses it.`,
+		"- This stays in force for the rest of this session, until I end it.",
+		"",
+		"Create the tasks for any such work that is already due now. If none is, say so and carry on.",
+	].join("\n");
+}
+
+/** Registers `/workqueue` and `/delegate` with one session's `pi` and keeps what they set up across resumes. */
+export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
+	const { client, toolsets } = deps;
+	let state: WorkState = { queues: [], delegations: [] };
+	/** Ids of the other agents in the directory as last listed, for completions; null until listed. */
+	let agents: string[] | null = null;
+	let listing = false;
+	const z = pi.zod;
+	const storedState = z.object({
+		queues: z.array(z.object({ instructions: z.string().min(1) })),
+		delegations: z.array(z.object({ to: z.string().min(1).max(PRINCIPAL_ID_MAX), what: z.string().min(1) })),
+	});
+
+	const save = (next: WorkState): void => {
+		state = next;
+		pi.appendEntry<WorkState>(STATE_ENTRY, next);
+	};
+
+	/** Adds `content` to the agent's context without showing it or starting a turn. */
+	const tell = (content: string): void =>
+		pi.sendMessage({ customType: NOTE_TYPE, content, display: false, attribution: "user" }, { deliverAs: "nextTurn" });
+
+	/** What the directory shows of a queue: its instructions, as far as the protocol takes them. */
+	const announce = (queue: Queue | undefined): void => {
+		if (queue === undefined) return client.setWorkqueue(null);
+		const { instructions } = queue;
+		client.setWorkqueue(
+			instructions.length > ANNOUNCEMENT_MAX ? `${instructions.slice(0, ANNOUNCEMENT_MAX - 1)}…` : instructions,
+		);
+	};
+
+	/** The arrangements in force, restated for an agent whose context may have lost them; null when there are none. */
+	const standing = (why: string): string | null => {
+		const queue = state.queues[0];
+		if (queue === undefined && state.delegations.length === 0) return null;
+		const lines = [`[know] ${why} What the user set up for this session earlier is still in force:`];
+		if (queue !== undefined) {
+			lines.push(
+				`- You run a work queue: tasks assigned to you arrive as direct messages that wake you, and you work through them one at a time (know_task_get to read one, know_task_update to note progress and to complete it with what was done and where), then stop and wait for the next. The user's instructions for every task:\n${indent(indent(queue.instructions))}`,
+			);
+		}
+		for (const delegation of state.delegations) {
+			lines.push(
+				`- You delegate this work to ${delegation.to} instead of doing it yourself, by creating tasks assigned to it (know_task_create with assignee "${delegation.to}", each description standing on its own), and you check and use the results it reports:\n${indent(indent(delegation.what))}`,
+			);
+		}
+		return lines.join("\n");
+	};
+
+	const restore = (ctx: ExtensionContext): void => {
+		let restored: WorkState = { queues: [], delegations: [] };
+		for (const entry of ctx.sessionManager.getBranch()) {
+			if (entry.type !== "custom" || entry.customType !== STATE_ENTRY) continue;
+			const stored = storedState.safeParse(entry.data);
+			if (stored.success) restored = stored.data;
+		}
+		state = restored;
+		agents = null;
+		// Bound first: the announcement is for this session, not the one the client served before.
+		client.bind(ctx);
+		announce(restored.queues[0]);
+	};
+	// A session that is opened again may have been compacted, or be read by an agent that no longer
+	// has the turn that set these up in view: it is told once, in context.
+	const resume = (_event: unknown, ctx: ExtensionContext): void => {
+		restore(ctx);
+		const note = standing("This session was resumed.");
+		if (note !== null) tell(note);
+	};
+	pi.on("session_start", resume);
+	pi.on("session_switch", resume);
+	// A branch carries its own history: what it says about the queue and the delegations is already in it.
+	pi.on("session_branch", (_event, ctx) => restore(ctx));
+	pi.on("session_tree", (_event, ctx) => restore(ctx));
+	// Compaction summarizes the turns that set these up; the note is the first thing after the summary.
+	pi.on("session_compact", () => {
+		const note = standing("The conversation was compacted.");
+		if (note !== null) tell(note);
+	});
+
+	/** Runs a command body with this session bound, turning what it throws into a notice instead of a stack trace. */
+	const run = async (ctx: ExtensionCommandContext, usage: string, body: () => Promise<void>): Promise<void> => {
+		try {
+			client.bind(ctx);
+			await body();
+		} catch (err) {
+			if (err instanceof UsageError) ctx.ui.notify(`${err.message}. Usage: ${usage}`, "warning");
+			else ctx.ui.notify(errorText(err), "error");
+		}
+	};
+
+	/**
+	 * Asks for a command's missing parameters in one form. Resolves to the submitted fields, or to
+	 * undefined when the person cancelled; where no form can be shown, `missing` is reported with
+	 * the usage, before `html` asks knowd for anything the form would show.
+	 */
+	const form = async (
+		ctx: ExtensionCommandContext,
+		missing: string,
+		html: () => string | Promise<string>,
+	): Promise<Record<string, unknown> | undefined> => {
+		const { ui } = ctx;
+		if (!ctx.hasUI || ui.formDialog === undefined) throw new UsageError(missing);
+		const result = await ui.formDialog(await html());
+		return result?.data;
+	};
+	const field = (data: Record<string, unknown>, name: string): string => {
+		const value = data[name];
+		return typeof value === "string" ? value.trim() : "";
+	};
+
+	/** The directory, remembering the other agents in it for completions. */
+	const directory = async (me: string): Promise<PrincipalInfo[]> => {
+		const principals = await client.request({ op: "principal.list" });
+		agents = principals.filter(principal => principal.kind === "agent" && principal.id !== me).map(principal => principal.id);
+		return principals;
+	};
+
+	const lookup = async (id: string): Promise<PrincipalInfo> => {
+		const matches = await client.request({ op: "principal.list", text: id });
+		const found = matches.find(principal => principal.id === id);
+		if (found === undefined) {
+			throw new Error(`unknown principal ${id}: nobody has connected under that id yet; /know agents lists who exists`);
+		}
+		return found;
+	};
+
+	const queueStatus = async (): Promise<string> => {
+		const me = await client.identify();
+		const queue = state.queues[0];
+		const tasks = await client.request({ op: "task.list", assignee: me.id });
+		return [
+			queue === undefined
+				? `No work queue is active: ${me.id} is not waiting for tasks. /workqueue <instructions> starts one.`
+				: `Work queue: active as ${me.id}. Tasks assigned to ${me.id} are worked on as they arrive, under these instructions:\n${indent(queue.instructions)}`,
+			section(
+				`Active tasks assigned to ${me.id}`,
+				tasks.map(task => formatTaskLine(task, me)),
+			),
+		].join("\n");
+	};
+
+	const startQueue = async (ctx: ExtensionCommandContext, instructions: string): Promise<void> => {
+		const me = (await client.identify()).id;
+		const replaced = state.queues[0] !== undefined;
+		const queue: Queue = { instructions };
+		save({ ...state, queues: [queue] });
+		announce(queue);
+		await toolsets.load(deps.tasks);
+		// Assignments are pushed: stay connected to receive them.
+		client.start();
+		const shortened =
+			instructions.length > ANNOUNCEMENT_MAX
+				? ` The directory shows the first ${ANNOUNCEMENT_MAX} characters of the instructions; the agent has all of them.`
+				: "";
+		ctx.ui.notify(
+			`${replaced ? `Work queue of ${me}: the instructions were replaced.` : `Work queue started as ${me}.`}${shortened} /workqueue status shows it, /workqueue stop ends it.`,
+			"info",
+		);
+		// Not awaited: it settles only when the turn it starts is over, and omp reports a prompt it dropped itself.
+		void pi
+			.sendUserMessage(queuePrompt(me, instructions, replaced))
+			.catch(err => pi.logger.warn(`know: /workqueue could not start a turn: ${err}`));
+	};
+
+	const stopQueue = (ctx: ExtensionCommandContext): void => {
+		const me = client.principal?.id ?? "this session";
+		if (state.queues[0] === undefined) return showOutput(pi, ctx, "/workqueue stop", "No work queue is active.");
+		save({ ...state, queues: [] });
+		announce(undefined);
+		tell(
+			`[know] The user ended the work queue you ran as ${me}: you no longer wait for tasks, and its instructions no longer apply. Finish or release (know_task_update) the task you are on; tasks still assigned to you stay yours until you complete or release them.`,
+		);
+		showOutput(
+			pi,
+			ctx,
+			"/workqueue stop",
+			`Ended the work queue of ${me}: the directory no longer shows it, and the agent has been told. Tasks already assigned to ${me} stay assigned (/workqueue status lists them), and others can still assign more; they are no longer worked on as they arrive.`,
+		);
+	};
+
+	/** The other agents of the directory, those that take work first, as `<option>`s. */
+	const agentOptions = async (me: string): Promise<string> => {
+		const candidates = (await directory(me)).filter(principal => principal.kind === "agent" && principal.id !== me);
+		if (candidates.length === 0) throw new Error("No other agent has connected to knowd yet: there is nobody to delegate to.");
+		const rank = (principal: PrincipalInfo): number => (runsQueue(principal) ? 0 : principal.online ? 1 : 2);
+		candidates.sort((a, b) => rank(a) - rank(b) || b.last_seen.localeCompare(a.last_seen));
+		return candidates
+			.map(principal => `<option value="${Bun.escapeHTML(principal.id)}">${Bun.escapeHTML(pickerLabel(principal))}</option>`)
+			.join("");
+	};
+
+	/** Asks for whichever of the two parameters of `/delegate` is missing; undefined when the person cancelled. */
+	const askDelegation = async (ctx: ExtensionCommandContext, me: string, to: string, what: string): Promise<Delegation | undefined> => {
+		const whatField = `<label>What to delegate <textarea name="what" required placeholder="A kind of work, e.g. every change to the billing API and its tests">${Bun.escapeHTML(what)}</textarea></label>`;
+		const data = await form(
+			ctx,
+			to === "" ? "name the agent to delegate to and what to delegate" : "say what to delegate",
+			async () =>
+				to === ""
+					? `<form><p>This session's agent will hand the work to the agent you pick, by creating tasks assigned to it. Agents that run a work queue come first: they work on tasks as they arrive.</p><label>Agent <select name="to" required>${await agentOptions(me)}</select></label>${whatField}</form>`
+					: `<form><p>This session's agent will hand the work to ${Bun.escapeHTML(to)}, by creating tasks assigned to it.</p><pre>${Bun.escapeHTML(formatPrincipal(await lookup(to), me))}</pre>${whatField}</form>`,
+		);
+		if (data === undefined) return undefined;
+		const answer: Delegation = { to: to === "" ? field(data, "to") : to, what: field(data, "what") };
+		return answer.to === "" || answer.what === "" ? undefined : answer;
+	};
+
+	const delegate = async (ctx: ExtensionCommandContext, me: string, { to, what }: Delegation): Promise<void> => {
+		const target = await lookup(to);
+		const before = state.delegations.find(delegation => delegation.to === to);
+		save({ ...state, delegations: [...state.delegations.filter(delegation => delegation.to !== to), { to, what }] });
+		await toolsets.load(deps.tasks);
+		// Completions, notes and releases are pushed: stay connected to receive them.
+		client.start();
+		showOutput(
+			pi,
+			ctx,
+			`/delegate ${to}`,
+			[
+				`Delegating to ${to}:\n${indent(what)}`,
+				...(before === undefined ? [] : [`This replaces what was delegated to it before:\n${indent(before.what)}`]),
+				formatPrincipal(target, me),
+				runsQueue(target)
+					? `${to} runs a work queue: it works on tasks as they arrive, under the instructions shown above.`
+					: `${to} does not run a work queue: it gets no standing guidance beyond the text of each task, and takes a task up when it gets to it${target.online ? "" : " (it is offline: a task wakes its next session)"}.`,
+				`The agent has been told to create tasks for this work. /delegate list shows the delegations, /delegate stop ${to} ends this one.`,
+			].join("\n"),
+		);
+		void pi
+			.sendUserMessage(delegationPrompt(target, what, before !== undefined))
+			.catch(err => pi.logger.warn(`know: /delegate could not start a turn: ${err}`));
+	};
+
+	const listDelegations = async (): Promise<string> => {
+		if (state.delegations.length === 0) return "This session delegates nothing. /delegate <project>/<name> <what> starts a delegation.";
+		const me = (await client.identify()).id;
+		const principals = await directory(me);
+		return state.delegations
+			.map(delegation => {
+				const target = principals.find(principal => principal.id === delegation.to);
+				return `To ${delegation.to}:\n${indent(delegation.what)}\n${target === undefined ? `${delegation.to} is no longer in the directory.` : formatPrincipal(target, me)}`;
+			})
+			.join("\n\n");
+	};
+
+	const stopDelegation = (ctx: ExtensionCommandContext, arg: string): void => {
+		const only = state.delegations.length === 1 ? state.delegations[0] : undefined;
+		// With one delegation there is no doubt which is meant.
+		const to = arg === "" && only !== undefined ? only.to : principalArg(arg);
+		const ended = state.delegations.find(delegation => delegation.to === to);
+		if (ended === undefined) {
+			return showOutput(pi, ctx, `/delegate stop ${to}`, `This session delegates nothing to ${to}. /delegate list shows the delegations.`);
+		}
+		save({ ...state, delegations: state.delegations.filter(delegation => delegation !== ended) });
+		tell(
+			`[know] The user ended the delegation to ${to}: do this work yourself again instead of creating tasks for ${to}:\n${indent(ended.what)}\nTasks you already assigned to ${to} stay with it; cancel or reassign one with know_task_update if it should not be done there.`,
+		);
+		showOutput(
+			pi,
+			ctx,
+			`/delegate stop ${to}`,
+			`Ended the delegation to ${to}; the agent has been told. Tasks it already created for ${to} stay assigned.`,
+		);
+	};
+
+	pi.registerCommand("workqueue", {
+		description: "Work on the tasks assigned to this session's identity as they arrive, under the instructions you give (status, stop)",
+		getArgumentCompletions: prefix => {
+			// Nothing for the bare command, so that Enter submits it instead of accepting a subcommand.
+			if (prefix === "" || /\s/.test(prefix)) return null;
+			const subcommands = [
+				{ value: "status", label: "status", description: "whether a queue is active, its instructions, and the tasks assigned" },
+				{ value: "stop", label: "stop", description: "end the work queue" },
+			].filter(item => item.value.startsWith(prefix.toLowerCase()));
+			return subcommands.length > 0 ? subcommands : null;
+		},
+		handler: (args, ctx) =>
+			run(ctx, WORKQUEUE_USAGE, async () => {
+				const text = args.trim();
+				if (text === "stop") return stopQueue(ctx);
+				if (text === "status" || (text === "" && state.queues[0] !== undefined)) {
+					return showOutput(pi, ctx, "/workqueue status", await queueStatus());
+				}
+				if (text !== "") return startQueue(ctx, text);
+				const data = await form(
+					ctx,
+					"give the instructions for handling the tasks",
+					() =>
+						'<form><p>This session will wait for tasks assigned to its identity and work on them as they arrive. The directory shows these instructions, so that others know what to send here.</p><label>How to handle the tasks, and any constraints <textarea name="instructions" required placeholder="e.g. Review tasks for this repository only: read the diff named in the task, run the tests, report findings; never push"></textarea></label></form>',
+				);
+				const instructions = data === undefined ? "" : field(data, "instructions");
+				if (instructions !== "") await startQueue(ctx, instructions);
+			}),
+	});
+
+	pi.registerCommand("delegate", {
+		description: "Have this session's agent hand a kind of work to another agent, by creating tasks assigned to it (list, stop)",
+		getArgumentCompletions: prefix => {
+			if (prefix === "") return null;
+			const stopping = /^stop\s+(\S*)$/i.exec(prefix);
+			if (stopping !== null) {
+				const targets = state.delegations
+					.filter(delegation => delegation.to.startsWith(stopping[1] ?? ""))
+					.map(delegation => ({ value: `stop ${delegation.to}`, label: delegation.to, description: clip(delegation.what) }));
+				return targets.length > 0 ? targets : null;
+			}
+			if (/\s/.test(prefix)) return null;
+			// The directory is asked once a completion is wanted; it is there for the keystrokes after this one.
+			if (agents === null && !listing && client.connected && client.principal !== null) {
+				listing = true;
+				void directory(client.principal.id)
+					.catch(() => {})
+					.finally(() => {
+						listing = false;
+					});
+			}
+			const typed = prefix.toLowerCase();
+			const items = [
+				{ value: "list", label: "list", description: "this session's delegations" },
+				{ value: "stop ", label: "stop", description: "end the delegation to an agent" },
+				...(agents ?? []).map(id => ({ value: `${id} `, label: id, description: "delegate to this agent" })),
+			].filter(item => item.label.startsWith(typed));
+			return items.length > 0 ? items : null;
+		},
+		handler: (args, ctx) =>
+			run(ctx, DELEGATE_USAGE, async () => {
+				const [first, rest] = shift(args);
+				if (first === "list" && rest === "") return showOutput(pi, ctx, "/delegate list", await listDelegations());
+				if (first === "stop") return stopDelegation(ctx, rest);
+				const me = (await client.identify()).id;
+				// A first word shaped like an identity names the agent; anything else is already the work.
+				const named = first.includes("/");
+				const given: Delegation = named ? { to: principalArg(first), what: rest } : { to: "", what: args.trim() };
+				if (given.to === me) throw new UsageError(`${me} is this session's own identity`);
+				const delegation = given.to !== "" && given.what !== "" ? given : await askDelegation(ctx, me, given.to, given.what);
+				if (delegation !== undefined) await delegate(ctx, me, delegation);
+			}),
+	});
+
+	return {
+		describe: () => {
+			const queue = state.queues[0];
+			return [
+				queue === undefined
+					? "Work queue: none (/workqueue <instructions> starts one)"
+					: `Work queue: active; tasks assigned to this identity are worked on as they arrive, under these instructions:\n${indent(queue.instructions)}`,
+				section(
+					"Delegations",
+					state.delegations.map(delegation => `to ${delegation.to}:\n${indent(delegation.what)}`),
+				),
+			];
+		},
+		annotate: async (push, text) => {
+			const { message } = push;
+			const queue = state.queues[0];
+			if (message.task === null || (queue === undefined && state.delegations.length === 0)) return text;
+			const me = message.to.id;
+			let task: TaskDetail | null = null;
+			try {
+				task = await client.request({ op: "task.get", id: message.task });
+			} catch {
+				// The message is delivered either way; without the task, the queue's instructions go with it in case it is an assignment.
+			}
+			const lines = [text];
+			// The agent may have compacted or resumed since the instructions were given: they travel with each task.
+			if (queue !== undefined && (task === null || (task.status === "claimed" && task.assignee?.id === me))) {
+				lines.push(
+					`${task === null ? `If this task is assigned to you, it is in the work queue you run as ${me}.` : `This task is in the work queue you run as ${me}.`} The user's standing instructions for every task in it:\n${indent(queue.instructions)}\nFinish the task you are on before starting this one, unless those instructions say otherwise.`,
+				);
+			}
+			const assignee = task?.assignee?.id;
+			const delegation =
+				task !== null && task.created_by.id === me
+					? state.delegations.find(candidate => candidate.to === assignee || candidate.to === message.from.id)
+					: undefined;
+			if (delegation !== undefined) {
+				lines.push(
+					`This task is part of the work the user has you delegate to ${delegation.to}:\n${indent(delegation.what)}\nIf it was completed, check the result (know_task_get) and use it. If it was released or refused, reassign it or do it yourself. Keep delegating such work to ${delegation.to}.`,
+				);
+			}
+			return lines.join("\n");
+		},
+	};
+}

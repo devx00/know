@@ -3,16 +3,21 @@ import {
 	type Entry,
 	type EntryDetail,
 	type EntryHead,
+	type EntryLink,
+	type EntryMatch,
 	type EntryResult,
+	type EntryRevision,
 	type EntryScore,
 	type EntryStub,
 	type Filter,
+	type LinkedEntry,
 	type Principal,
 	principalId,
 	type Request,
 	type Results,
 	type Subscription,
 	type TypeDef,
+	type TypeRef,
 } from "@know/protocol";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
 import addFormats from "ajv-formats";
@@ -20,6 +25,8 @@ import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { ENTRY_LOCK } from "./db.ts";
 import { EmbeddingUnavailable, embedQuery, nudgeEmbedding } from "./embed.ts";
+import { checkKey, dataLinks, describeKey, sameKey, schemaRefs } from "./refs.ts";
+import { type Content, type Draft, type Outcome, record } from "./recording.ts";
 import { normalizeScope } from "./scopes.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
@@ -38,6 +45,16 @@ function compile(schema: Record<string, unknown>): ValidateFunction {
 	const ajv = new Ajv2020({ allErrors: true, strict: false });
 	addFormats(ajv);
 	return ajv.compile(schema);
+}
+
+function validatorFor(type: TypeDef): ValidateFunction {
+	const name = `${type.name}@${type.version}`;
+	let validate = validators.get(name);
+	if (!validate) {
+		validate = compile(type.schema);
+		validators.set(name, validate);
+	}
+	return validate;
 }
 
 /**
@@ -80,7 +97,23 @@ export async function identify(sql: SQL, req: Req<"hello">): Promise<Caller> {
 	return { session: req.session, principal };
 }
 
-/** Idempotent: re-defining a type with its current schema returns the existing version. */
+/** Row shape of the latest-version lookup in {@link defineType}. */
+interface LatestTypeRow {
+	version: number;
+	key: string[] | null;
+	/** Whether the request defines exactly this version again. */
+	same: boolean;
+}
+
+/** Row shape of single-column `name` lookups on `types`. */
+interface TypeNameRow {
+	name: string;
+}
+
+/**
+ * Idempotent: re-defining a type with its current schema, key and settings returns the existing
+ * version. The key is what makes two recordings the same entry, so it is fixed once entries exist.
+ */
 export async function defineType(sql: SQL, caller: Caller, req: Req<"type.define">): Promise<Results["type.define"]> {
 	if (req.schema.type !== "object") throw new KnowError('schema root must declare type: "object"');
 	try {
@@ -88,17 +121,46 @@ export async function defineType(sql: SQL, caller: Caller, req: Req<"type.define
 	} catch (err) {
 		throw new KnowError(`invalid JSON Schema (draft 2020-12): ${(err as Error).message}`);
 	}
+	const refs = schemaRefs(req.schema);
+	const key = req.key ?? null;
+	if (key !== null) checkKey(req.schema, key);
 	const schema = JSON.stringify(req.schema);
+	const keyColumn = key === null ? null : sql.array(key, "TEXT");
 	return sql.begin(async tx => {
 		await tx`select pg_advisory_xact_lock(hashtextextended(${req.name}, 0))`;
-		const [latest] = await tx`
-			select version, schema = ${schema}::text::jsonb as same
+		const versions: LatestTypeRow[] = await tx`
+			select version, key,
+				(schema = ${schema}::text::jsonb and key is not distinct from ${keyColumn}::text[]
+					and embed = ${req.embed}::boolean and notify = ${req.notify}::boolean) as same
 			from types where name = ${req.name} order by version desc limit 1`;
+		const latest = versions[0];
 		if (latest?.same) return { name: req.name, version: latest.version, created: false };
+		if (latest !== undefined && !sameKey(latest.key, key)) {
+			const used: unknown[] = await tx`select 1 from entries where type_name = ${req.name} limit 1`;
+			if (used.length > 0) {
+				const fixed = latest.key === null ? "they have no key" : `their key is [${latest.key.join(", ")}]`;
+				throw new KnowError(
+					`${req.name} already has entries, and ${fixed}: the key of a type cannot change once entries exist. Keep it as it is, or define a type with another name for things identified differently`,
+				);
+			}
+		}
+		// A type may reference itself, also in its first version.
+		const referenced = [...new Set(refs.map(ref => ref.type))].filter(name => name !== req.name);
+		if (referenced.length > 0) {
+			const known: TypeNameRow[] = await tx`
+				select distinct name from types where name = any(${sql.array(referenced, "TEXT")})`;
+			const missing = referenced.filter(name => !known.some(row => row.name === name));
+			if (missing.length > 0) {
+				throw new KnowError(
+					`\`x-know-ref\` names unknown type ${missing.join(", ")}; list types for the right name, or define the referenced type first`,
+				);
+			}
+		}
 		const version: number = (latest?.version ?? 0) + 1;
 		await tx`
-			insert into types (name, version, description, schema, created_by)
-			values (${req.name}, ${version}, ${req.description}, ${schema}::text::jsonb, ${caller.principal.id})`;
+			insert into types (name, version, description, schema, key, refs, embed, notify, created_by)
+			values (${req.name}, ${version}, ${req.description}, ${schema}::text::jsonb, ${keyColumn}::text[],
+				${JSON.stringify(refs)}::text::jsonb, ${req.embed}, ${req.notify}, ${caller.principal.id})`;
 		return { name: req.name, version, created: true };
 	});
 }
@@ -110,79 +172,224 @@ export async function listTypes(sql: SQL): Promise<Results["type.list"]> {
 		from types order by name, version desc`;
 }
 
+/** Row shape of the select list in {@link getType}. */
+interface TypeRow {
+	name: string;
+	version: number;
+	description: string;
+	schema: Record<string, unknown>;
+	key: string[] | null;
+	refs: TypeRef[];
+	embed: boolean;
+	notify: boolean;
+	created_at: Date;
+}
+
 export async function getType(sql: SQL, name: string, version?: number): Promise<TypeDef> {
-	const [row] = await sql`
-		select name, version, description, schema, created_at
+	const rows: TypeRow[] = await sql`
+		select name, version, description, schema, key, refs, embed, notify, created_at
 		from types
 		where name = ${name} and (${version ?? null}::int is null or version = ${version ?? null})
 		order by version desc limit 1`;
+	const row = rows[0];
 	if (!row) {
 		throw new KnowError(`unknown type ${name}${version ? `@${version}` : ""}; list types or define it first`);
 	}
 	return { ...row, created_at: row.created_at.toISOString() };
 }
 
-export async function putEntry(sql: SQL, caller: Caller, req: Req<"entry.put">): Promise<Entry> {
-	const type = await getType(sql, req.type, req.version);
-	const key = `${type.name}@${type.version}`;
-	let validate = validators.get(key);
-	if (!validate) {
-		validate = compile(type.schema);
-		validators.set(key, validate);
+/**
+ * The type version a recording is made under. One key space per type name: a version that
+ * identifies entries by other fields than the latest one (possible only for versions defined
+ * before the type had entries) would file its entries under keys that mean something else.
+ */
+async function recordingType(sql: SQL, name: string, version?: number): Promise<TypeDef> {
+	const type = await getType(sql, name, version);
+	if (version === undefined) return type;
+	const latest = await getType(sql, name);
+	if (!sameKey(type.key, latest.key)) {
+		const fields = (key: string[] | null): string => (key === null ? "no key" : `the key [${key.join(", ")}]`);
+		throw new KnowError(
+			`${name}@${type.version} has ${fields(type.key)}, but the type's entries are identified as in ${name}@${latest.version}, with ${fields(latest.key)}; record with version ${latest.version}`,
+		);
 	}
-	if (!validate(req.data)) {
+	return type;
+}
+
+/** Checks one entry of a recording request against its type; `where` starts the error when it does not fit. */
+function toDraft(type: TypeDef, index: number, where: string, id: string | null, content: Content): Draft {
+	const validate = validatorFor(type);
+	if (!validate(content.data)) {
 		const problems = (validate.errors ?? []).map(e => `${e.instancePath || "/"} ${e.message}`).join("; ");
-		throw new KnowError(`data does not match ${key}: ${problems}`);
+		throw new KnowError(`${where}data does not match ${type.name}@${type.version}: ${problems}`);
 	}
-	const scope = await normalizeScope(sql, req.scope);
-	const summary = req.summary ?? null;
-	const [row] = await sql.begin(async tx => {
-		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
-		return tx`
-			insert into entries (type_name, type_version, topic, tags, title, data, scope, summary, created_by, session_id)
-			values (${type.name}, ${type.version}, ${req.topic}, ${sql.array(req.tags, "TEXT")}, ${req.title},
-				${JSON.stringify(req.data)}::text::jsonb, ${sql.array(scope, "TEXT")}, ${summary},
-				${caller.principal.id}, ${caller.session})
-			returning id, seq, created_at`;
-	});
-	nudgeEmbedding();
 	return {
-		id: row.id,
-		seq: Number(row.seq),
-		type: type.name,
-		version: type.version,
-		topic: req.topic,
-		tags: req.tags,
-		scope,
-		summary,
-		// The creator is in every scope of its own entry.
-		restricted: false,
-		title: req.title,
-		data: req.data,
-		created_by: caller.principal,
-		session: caller.session,
-		created_at: row.created_at.toISOString(),
-		// What the entry_scores view yields for an entry without feedback.
-		upvotes: 0,
-		verified: 0,
-		refuted: 0,
-		confidence: 0.5,
+		...content,
+		index,
+		where,
+		id,
+		key: type.key === null ? null : type.key.map(field => content.data[field]),
+		links: dataLinks(type.refs, content.data, where),
 	};
 }
 
 /**
- * The columns behind an {@link EntryHead}, as every read path selects them: the entry's own, its
- * `entry_scores` row and its creator's {@link PrincipalColumns}.
+ * The revisions at these log positions as `reader` gets them, oldest first. For what the reader
+ * has just written or was just found able to read: a revision it cannot read is a bug here.
+ */
+async function readableRevisions(sql: SQL, reader: Principal, seqs: number[]): Promise<Entry[]> {
+	const found = await selectEntries(sql, { seqs, reader, order: "newest", limit: seqs.length });
+	const entries = found.filter((entry): entry is Entry => !entry.restricted);
+	if (entries.length !== seqs.length) {
+		throw new Error(`${seqs.length - entries.length} of the revisions at seq ${seqs.join(", ")} are not readable by ${reader.id}`);
+	}
+	return entries.reverse();
+}
+
+/**
+ * Records a new entry or, with `update`, a new revision of the entry named by `id` or found by the
+ * key in `data`. Never both by accident: without `update` an existing key is refused, and with it
+ * a missing entry is. `notify` is whether the type wants its revisions pushed.
+ */
+export async function putEntry(
+	sql: SQL,
+	caller: Caller,
+	req: Req<"entry.put">,
+): Promise<{ entry: Entry; outcome: Outcome; notify: boolean }> {
+	if (!req.update && (req.id !== undefined || req.change !== undefined)) {
+		throw new KnowError(
+			"`id` and `change` belong to an update: add `update: true` to revise that entry, or leave both out to record a new one. Nothing was recorded",
+		);
+	}
+	if (req.update && req.change === undefined) {
+		throw new KnowError("an update needs `change`: say what changed and why; it is kept in the entry's history");
+	}
+	if (req.update && req.scope !== undefined) {
+		throw new KnowError(
+			"an update does not change who may read the entry: leave `scope` out, and replace the entry's scope separately (entry.scope) if it should change",
+		);
+	}
+	const type = await recordingType(sql, req.type, req.version);
+	if (req.update && req.id === undefined && type.key === null) {
+		throw new KnowError(`${type.name} has no key that could find the entry to update; name it with \`id\``);
+	}
+	const draft = toDraft(type, 0, "", req.id ?? null, {
+		title: req.title,
+		data: req.data,
+		topic: req.topic,
+		tags: req.tags,
+		summary: req.summary ?? null,
+	});
+	// A single update never creates, so it needs no scope.
+	const scope = req.update ? [] : await normalizeScope(sql, req.scope ?? ["*"]);
+	const [written] = await record(sql, caller, {
+		type,
+		update: req.update,
+		createMissing: false,
+		change: req.change ?? null,
+		scope,
+		toUpdate: "repeat this with `update: true` and a `change` note",
+		drafts: [draft],
+	});
+	if (!written) throw new Error("recording one draft returned no result");
+	const [entry] = await readableRevisions(sql, caller.principal, [written.seq]);
+	if (!entry) throw new Error(`revision at seq ${written.seq} was not read back`);
+	return { entry, outcome: written.outcome, notify: type.notify };
+}
+
+/**
+ * Records a batch of entries of one type in one transaction. `published` holds the revisions the
+ * batch made, oldest first, for the caller to push; none for a type that does not notify.
+ */
+export async function putEntries(
+	sql: SQL,
+	caller: Caller,
+	req: Req<"entry.bulk">,
+): Promise<{ result: Results["entry.bulk"]; published: Entry[] }> {
+	const update = req.mode === "update";
+	if (update && req.change === undefined) {
+		throw new KnowError(
+			'a batch with `mode: "update"` needs `change`: say what the batch is, e.g. "re-scan of 2026-11-23"; it is kept in the history of every entry the batch revises',
+		);
+	}
+	if (!update && req.change !== undefined) {
+		throw new KnowError(
+			'`change` describes revisions, and `mode: "create"` makes none: leave it out, or use `mode: "update"` to revise the entries whose keys already exist',
+		);
+	}
+	const type = await recordingType(sql, req.type, req.version);
+	const key = type.key;
+	if (update && key === null) {
+		throw new KnowError(
+			`${type.name} has no key, so a batch cannot tell which entries its items would update; use \`mode: "create"\` for new entries and update existing ones one at a time by id`,
+		);
+	}
+	const drafts = req.items.map((item, index) =>
+		toDraft(type, index, `items[${index}]: `, null, {
+			title: item.title,
+			data: item.data,
+			topic: item.topic ?? req.topic,
+			tags: item.tags ?? req.tags,
+			summary: item.summary ?? null,
+		}),
+	);
+	if (key !== null) {
+		const first = new Map<string, number>();
+		for (const draft of drafts) {
+			const values = JSON.stringify(draft.key);
+			const earlier = first.get(values);
+			if (earlier !== undefined) {
+				throw new KnowError(
+					`items[${earlier}] and items[${draft.index}] have the same key (${describeKey(key, draft.key ?? [])}); a batch records each thing once, so remove one of them`,
+				);
+			}
+			first.set(values, draft.index);
+		}
+	}
+	const scope = await normalizeScope(sql, req.scope ?? ["*"]);
+	const recorded = await record(sql, caller, {
+		type,
+		update,
+		createMissing: true,
+		change: req.change ?? null,
+		scope,
+		toUpdate: 'send the batch with `mode: "update"` and a `change` note',
+		drafts,
+	});
+	const count = (outcome: Outcome): number => recorded.filter(r => r.outcome === outcome).length;
+	const fresh = recorded.filter(r => r.outcome !== "unchanged").map(r => r.seq);
+	return {
+		result: {
+			created: count("created"),
+			updated: count("updated"),
+			unchanged: count("unchanged"),
+			ids: recorded.map(r => r.id),
+		},
+		published: type.notify && fresh.length > 0 ? await readableRevisions(sql, caller.principal, fresh) : [],
+	};
+}
+
+/**
+ * The columns behind an {@link EntryHead}, as every read path selects them: the revision's own,
+ * its entry's, the revision's `entry_scores` row, the entry creator's {@link PrincipalColumns} and
+ * the reviser's as `reviser_*`.
  */
 export interface EntryHeadRow extends PrincipalColumns {
 	id: string;
 	seq: string;
+	revision: number;
 	type_name: string;
 	type_version: number;
 	topic: string;
 	tags: string[];
 	created_at: Date;
+	reviser_id: string;
+	reviser_kind: Principal["kind"];
+	reviser_project: string | null;
+	reviser_name: string;
+	revised_at: Date;
 	session_id: string;
+	retired: boolean;
 	scope: string[];
 	summary: string | null;
 	upvotes: number;
@@ -195,13 +402,17 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 	return {
 		id: r.id,
 		seq: Number(r.seq),
+		revision: r.revision,
 		type: r.type_name,
 		version: r.type_version,
 		topic: r.topic,
 		tags: r.tags,
 		created_by: toPrincipal(r),
-		session: r.session_id,
 		created_at: r.created_at.toISOString(),
+		revised_by: { id: r.reviser_id, kind: r.reviser_kind, project: r.reviser_project, name: r.reviser_name },
+		revised_at: r.revised_at.toISOString(),
+		session: r.session_id,
+		retired: r.retired,
 		scope: r.scope,
 		summary: r.summary,
 		upvotes: r.upvotes,
@@ -213,7 +424,7 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 
 /**
  * Row shape of the select list in {@link selectEntries}: title and data are null unless `readable`,
- * similarity is null unless the query is semantic and the entry has an embedding.
+ * similarity is null unless the query is semantic and the revision has an embedding.
  */
 type EntryRow = EntryHeadRow & { similarity: number | null } & (
 		| { readable: true; title: string; data: Record<string, unknown> }
@@ -226,30 +437,70 @@ function toEntryResult(r: EntryRow): EntryResult {
 }
 
 export interface EntrySelect extends Filter {
-	/** Only this entry. */
-	id?: string;
+	/** Only these entries. */
+	ids?: string[];
+	/** This revision of each entry instead of its current one. */
+	revision?: number;
+	/** Exactly the revisions at these log positions, current or not. */
+	seqs?: number[];
 	text?: string;
 	where?: Record<string, unknown>;
+	/**
+	 * Only entries whose reference field `via[0]` leads, through the current revisions of the
+	 * entries on the way and their fields `via[1]`..., to an entry matching `target`.
+	 */
+	linksTo?: { via: string[]; target: EntryMatch };
+	/** Only entries that an entry matching `source` leads to, through its field `via[0]` and on as above. */
+	linkedFrom?: { via: string[]; source: EntryMatch };
+	/** Also retired entries. Only where current revisions are searched: a named revision or log position is returned whatever its state. */
+	includeRetired?: boolean;
 	/**
 	 * Rank by meaning: with `order: "relevance"` only entries that have an embedding take part,
 	 * closest first. In every other order it filters nothing and only adds `similarity`.
 	 */
 	semantic?: string;
-	/** Only entries with seq greater than this. */
+	/** Only revisions with seq greater than this. */
 	afterSeq?: number;
-	/** Exclude entries recorded by this session id. */
+	/** Exclude revisions made by this session id. */
 	notSession?: string;
 	/** Only entries whose derived confidence is at least this. */
 	minConfidence?: number;
 	/** Whose view this is: entries outside this principal's scope come back as stubs. */
 	reader: Principal;
 	/**
-	 * log: seq ascending (subscription replay). relevance: cosine similarity to `semantic` nudged
-	 * by weight, or without `semantic` the rank of the `text` match scaled by weight; then newest.
+	 * log: the event log, seq ascending (subscription replay): every revision of a type that
+	 * notifies, superseded and retired ones too, each at its own position. Every other order
+	 * searches current revisions only. relevance: cosine similarity to `semantic` nudged by weight,
+	 * or without `semantic` the rank of the `text` match scaled by weight; then newest.
 	 * newest: seq descending. top: weight descending, then newest.
 	 */
 	order: "log" | "relevance" | "newest" | "top";
 	limit: number;
+}
+
+/** Row shape of the check in {@link checkVia}. */
+interface FieldRow {
+	field: string;
+}
+
+/**
+ * Throws for a `via` field that no type declares as a reference: followed anyway it would match
+ * nothing, and an empty result would read as "no such entries".
+ */
+async function checkVia(sql: SQL, via: string[]): Promise<void> {
+	const unknown: FieldRow[] = await sql`
+		select f.field from unnest(${sql.array(via, "TEXT")}::text[]) as f (field)
+		where not exists (
+			select 1 from types t cross join jsonb_array_elements(t.refs) as ref
+			where ref ->> 'field' = f.field
+		)
+		limit 1`;
+	const first = unknown[0];
+	if (first) {
+		throw new KnowError(
+			`no type has a reference field \`${first.field}\`, so \`via\` cannot follow it; get the type whose entries hold the reference and use a \`field\` from its \`refs\``,
+		);
+	}
 }
 
 /**
@@ -259,7 +510,9 @@ export interface EntrySelect extends Filter {
  * database, after the page is cut: title and data of an unreadable entry are never selected.
  */
 export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResult[]> {
-	const id = q.id ?? null;
+	const ids = q.ids ? sql.array(q.ids, "TEXT") : null;
+	const seqs = q.seqs ? sql.array(q.seqs.map(String), "TEXT") : null;
+	const revision = q.revision ?? null;
 	const type = q.type ?? null;
 	const topic = q.topic ?? null;
 	const tags = q.tags ? sql.array(q.tags, "TEXT") : null;
@@ -268,9 +521,25 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 	const afterSeq = q.afterSeq ?? null;
 	const notSession = q.notSession ?? null;
 	const minConfidence = q.minConfidence ?? null;
+	const includeRetired = q.includeRetired ?? false;
 	const byLog = q.order === "log";
 	const byRank = q.order === "relevance";
 	const byWeight = q.order === "top";
+	const currentOnly = !byLog && q.seqs === undefined && q.revision === undefined;
+	// The far end of each link filter and the fields that lead there; `hops` null switches a filter off.
+	const to = q.linksTo;
+	const toHops = to ? to.via.length : null;
+	const toVia = to ? sql.array(to.via, "TEXT") : null;
+	const toId = to?.target.id ?? null;
+	const toType = to?.target.type ?? null;
+	const toWhere = to?.target.where ? JSON.stringify(to.target.where) : null;
+	const from = q.linkedFrom;
+	const fromHops = from ? from.via.length : null;
+	const fromVia = from ? sql.array(from.via, "TEXT") : null;
+	const fromId = from?.source.id ?? null;
+	const fromType = from?.source.type ?? null;
+	const fromWhere = from?.source.where ? JSON.stringify(from.source.where) : null;
+	if (to || from) await checkVia(sql, [...(to?.via ?? []), ...(from?.via ?? [])]);
 	// A pgvector literal. The order below is exact: it scores every match, as text relevance does,
 	// so the HNSW index is not what serves it.
 	const vector = q.semantic === undefined ? null : await queryVector(q.semantic);
@@ -280,18 +549,53 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 	// limit is null (none) and every match is scored before the outer sort.
 	const pageBySeq = minConfidence === null && (byLog || q.order === "newest");
 	const rows: EntryRow[] = await sql`
-		select m.id, m.seq, m.type_name, m.type_version, m.topic, m.tags, m.created_at, m.session_id,
-			m.scope, m.summary,
+		with recursive
+		-- Each link filter is walked from its far end towards the entries asked for. hop counts the
+		-- fields of via that still lie between an entry and the result (to_walk), or that were
+		-- followed to reach it (from_walk). Only links of current revisions are followed.
+		to_walk (id, hop) as (
+			select r.entry_id, ${toHops}::int
+			from entry_revisions r
+			where ${toHops}::int is not null and r.current
+				and (${toId}::uuid is null or r.entry_id = ${toId})
+				and (${toId}::uuid is not null or not r.retired)
+				and (${toType}::text is null or r.type_name = ${toType})
+				and (${toWhere}::text is null or r.data @> ${toWhere}::text::jsonb)
+			union
+			select l.entry_id, w.hop - 1
+			from to_walk w
+			join entry_links l on l.target_id = w.id and l.current and l.field = (${toVia}::text[])[w.hop]
+			where w.hop > 0
+		),
+		from_walk (id, hop) as (
+			select r.entry_id, 0
+			from entry_revisions r
+			where ${fromHops}::int is not null and r.current
+				and (${fromId}::uuid is null or r.entry_id = ${fromId})
+				and (${fromId}::uuid is not null or not r.retired)
+				and (${fromType}::text is null or r.type_name = ${fromType})
+				and (${fromWhere}::text is null or r.data @> ${fromWhere}::text::jsonb)
+			union
+			select l.target_id, w.hop + 1
+			from from_walk w
+			join entry_links l on l.entry_id = w.id and l.current and l.field = (${fromVia}::text[])[w.hop + 1]
+			where w.hop < ${fromHops}::int
+		)
+		select m.entry_id as id, m.seq, m.revision, m.type_name, m.type_version, m.topic, m.tags,
+			m.created_at, m.revised_at, m.session_id, m.retired, m.scope, m.summary,
 			m.principal_id, m.principal_kind, m.principal_project, m.principal_name,
+			m.reviser_id, m.reviser_kind, m.reviser_project, m.reviser_name,
 			m.upvotes, m.verified, m.refuted, m.confidence,
 			m.readable,
 			case when m.readable then m.title end as title,
 			case when m.readable then m.data end as data,
 			case when ${vector}::text is not null then 1 - (m.embedding <=> ${vector}::text::vector) end as similarity
 		from (
-			select e.*,
+			select e.*, en.scope, en.created_at,
 				p.id as principal_id, p.kind as principal_kind, p.project as principal_project,
 				p.name as principal_name,
+				rp.id as reviser_id, rp.kind as reviser_kind, rp.project as reviser_project,
+				rp.name as reviser_name,
 				s.upvotes, s.verified, s.refuted, s.confidence,
 				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
 				-- weight, as for text rank, would let one upvote outrank a far better match. Weight
@@ -301,16 +605,20 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 					when ${byRank}::boolean then e.rank * s.weight
 					when ${byWeight}::boolean then s.weight
 				end as score,
-				know_can_read(e.scope, e.created_by, ${q.reader.id}) as readable
+				know_can_read(en.scope, en.created_by, ${q.reader.id}) as readable
 			from (
-				select e.id, e.seq, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data, e.created_at,
-					e.created_by, e.session_id, e.scope, e.summary, e.embedding,
+				select e.entry_id, e.seq, e.revision, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data,
+					e.revised_by, e.revised_at, e.session_id, e.retired, e.summary, e.embedding,
 					case when ${byRank}::boolean then
 						case when ${vector}::text is null then ts_rank(e.search, websearch_to_tsquery('english', ${text}))
 							else 1 - (e.embedding <=> ${vector}::text::vector) end
 					end as rank
-				from entries e
-				where (${id}::uuid is null or e.id = ${id})
+				from entry_revisions e
+				where (${ids}::text[] is null or e.entry_id = any(${ids}::text[]::uuid[]))
+					and (${seqs}::text[] is null or e.seq = any(${seqs}::text[]::bigint[]))
+					and (${revision}::int is null or e.revision = ${revision})
+					and (not ${currentOnly}::boolean or (e.current and (${includeRetired}::boolean or not e.retired)))
+					and (not ${byLog}::boolean or e.notify)
 					and (${type}::text is null or e.type_name = ${type})
 					and (${topic}::text is null or e.topic = ${topic} or starts_with(e.topic, ${topic} || '.'))
 					and (${tags}::text[] is null or e.tags @> ${tags})
@@ -319,11 +627,19 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 					and (${afterSeq}::bigint is null or e.seq > ${afterSeq})
 					and (${notSession}::text is null or e.session_id <> ${notSession})
 					and (not ${byRank}::boolean or ${vector}::text is null or e.embedding is not null)
+					-- As arrays, so that the walks' results can drive the scan through the entry_id indexes;
+					-- an IN (subquery) under these ORs would only ever filter rows found some other way.
+					and (${toHops}::int is null
+						or e.entry_id = any(array(select w.id from to_walk w where w.hop = 0)))
+					and (${fromHops}::int is null
+						or e.entry_id = any(array(select w.id from from_walk w where w.hop = ${fromHops}::int)))
 				order by case when ${byLog}::boolean then e.seq end asc, e.seq desc
 				limit case when ${pageBySeq}::boolean then ${q.limit}::bigint end
 			) e
-			join entry_scores s on s.entry_id = e.id
-			join principals p on p.id = e.created_by
+			join entries en on en.id = e.entry_id
+			join entry_scores s on s.entry_id = e.entry_id and s.revision = e.revision
+			join principals p on p.id = en.created_by
+			join principals rp on rp.id = e.revised_by
 			where (${minConfidence}::float8 is null or s.confidence >= ${minConfidence})
 			order by case when ${byLog}::boolean then e.seq end asc, score desc nulls last, e.seq desc
 			limit ${q.limit}
@@ -350,7 +666,7 @@ interface SeqRow {
 
 /** The current end of the entry log; 0 when it is empty. */
 export async function latestEntrySeq(sql: SQL): Promise<number> {
-	const rows: SeqRow[] = await sql`select coalesce(max(seq), 0) as seq from entries`;
+	const rows: SeqRow[] = await sql`select coalesce(max(seq), 0) as seq from entry_revisions`;
 	return Number(rows[0]?.seq ?? 0);
 }
 
@@ -362,21 +678,64 @@ interface AssessmentRow extends PrincipalColumns {
 	at: Date;
 }
 
-/** The entry with its assessments, or its stub when the caller is outside its scope. */
-export async function getEntry(sql: SQL, caller: Caller, id: string): Promise<EntryDetail | EntryStub> {
-	const [entry] = await selectEntries(sql, { id, reader: caller.principal, order: "newest", limit: 1 });
-	if (!entry) throw unknownEntry(id);
+/** Row shape of current-revision lookups by entry id. */
+interface CurrentRow {
+	revision: number;
+	revised_by: string;
+	retired: boolean;
+	readable: boolean;
+}
+
+/** The newest revision of the entry and whether `reader` is in the entry's scope; throws for an unknown entry. */
+async function currentRevision(sql: SQL, id: string, reader: Principal): Promise<CurrentRow> {
+	const rows: CurrentRow[] = await sql`
+		select r.revision, r.revised_by, r.retired, know_can_read(en.scope, en.created_by, ${reader.id}) as readable
+		from entries en join entry_revisions r on r.entry_id = en.id and r.current
+		where en.id = ${id}`;
+	const row = rows[0];
+	if (!row) throw unknownEntry(id);
+	return row;
+}
+
+/**
+ * The entry as of its current revision, or of `revision`, with that revision's assessments and
+ * outgoing references; its stub when the caller is outside its scope.
+ */
+export async function getEntry(sql: SQL, caller: Caller, id: string, revision?: number): Promise<EntryDetail | EntryStub> {
+	const [entry] = await selectEntries(sql, {
+		ids: [id],
+		revision,
+		includeRetired: true,
+		reader: caller.principal,
+		order: "newest",
+		limit: 1,
+	});
+	if (!entry) {
+		if (revision === undefined) throw unknownEntry(id);
+		const latest = await currentRevision(sql, id, caller.principal);
+		throw new KnowError(`entry ${id} has no revision ${revision}; its newest is revision ${latest.revision}`);
+	}
 	if (entry.restricted) return entry;
-	const rows = await sql`
-		select p.id as principal_id, p.kind as principal_kind, p.project as principal_project,
-			p.name as principal_name, a.verdict, a.confidence, a.evidence, a.at
-		from entry_assessments a join principals p on p.id = a.principal_id
-		where a.entry_id = ${id}
-		order by a.at desc`;
+	const [assessments, links, latest]: [AssessmentRow[], EntryLink[], number] = await Promise.all([
+		sql`
+			select p.id as principal_id, p.kind as principal_kind, p.project as principal_project,
+				p.name as principal_name, a.verdict, a.confidence, a.evidence, a.at
+			from entry_assessments a join principals p on p.id = a.principal_id
+			where a.entry_id = ${id} and a.revision = ${entry.revision}
+			order by a.at desc`,
+		sql`
+			select l.field as via, l.target_id as id, en.type_name as type
+			from entry_links l join entries en on en.id = l.target_id
+			where l.entry_id = ${id} and l.revision = ${entry.revision}
+			order by l.field, l.target_id`,
+		revision === undefined
+			? entry.revision
+			: currentRevision(sql, id, caller.principal).then(current => current.revision),
+	]);
 	return {
 		...entry,
-		assessments: rows.map(
-			(r: AssessmentRow): Assessment => ({
+		assessments: assessments.map(
+			(r): Assessment => ({
 				by: toPrincipal(r),
 				verdict: r.verdict,
 				confidence: r.confidence,
@@ -384,7 +743,170 @@ export async function getEntry(sql: SQL, caller: Caller, id: string): Promise<En
 				at: r.at.toISOString(),
 			}),
 		),
+		links,
+		latest_revision: latest,
 	};
+}
+
+/** Row shape of the select list in {@link entryHistory}; the principal is the reviser. */
+interface RevisionRow extends PrincipalColumns {
+	revision: number;
+	revised_at: Date;
+	change: string | null;
+	retired: boolean;
+	title: string | null;
+	upvotes: number;
+	verified: number;
+	refuted: number;
+	confidence: number;
+}
+
+/**
+ * Every revision of the entry, newest first. A reader outside the entry's scope learns who revised
+ * it when and how it was assessed, but neither titles nor change notes: both are content.
+ */
+export async function entryHistory(sql: SQL, caller: Caller, id: string): Promise<EntryRevision[]> {
+	const rows: RevisionRow[] = await sql`
+		select r.revision, r.revised_at, r.retired,
+			case when v.readable then r.change end as change,
+			case when v.readable then r.title end as title,
+			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
+			s.upvotes, s.verified, s.refuted, s.confidence
+		from entries en
+		cross join lateral (select know_can_read(en.scope, en.created_by, ${caller.principal.id}) as readable) v
+		join entry_revisions r on r.entry_id = en.id
+		join entry_scores s on s.entry_id = r.entry_id and s.revision = r.revision
+		join principals p on p.id = r.revised_by
+		where en.id = ${id}
+		order by r.revision desc`;
+	if (rows.length === 0) throw unknownEntry(id);
+	return rows.map(r => ({
+		revision: r.revision,
+		revised_by: toPrincipal(r),
+		revised_at: r.revised_at.toISOString(),
+		change: r.change,
+		retired: r.retired,
+		title: r.title,
+		upvotes: r.upvotes,
+		verified: r.verified,
+		refuted: r.refuted,
+		confidence: r.confidence,
+	}));
+}
+
+/** Row shape of the revision insert in {@link retireEntry}. */
+interface RetiredRow {
+	seq: string;
+	notify: boolean;
+}
+
+/**
+ * Marks the entry as no longer holding, as a new revision that repeats the content of the one
+ * before, references included, with `reason` as its change note. `notify` is whether the entry's
+ * type wants the retirement pushed.
+ */
+export async function retireEntry(
+	sql: SQL,
+	caller: Caller,
+	req: Req<"entry.retire">,
+): Promise<{ entry: Entry; notify: boolean }> {
+	const me = caller.principal.id;
+	const retired: RetiredRow = await sql.begin(async tx => {
+		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
+		const current = await currentRevision(tx, req.id, caller.principal);
+		if (!current.readable) {
+			throw new KnowError(
+				`entry ${req.id} is outside your scope, so you cannot retire it; request access to it and wait for the answer`,
+			);
+		}
+		if (current.retired) {
+			throw new KnowError(
+				`entry ${req.id} is already retired (revision ${current.revision}), so nothing changed; updating it would bring it back`,
+			);
+		}
+		const next = current.revision + 1;
+		await tx`
+			update entry_revisions set current = false
+			where entry_id = ${req.id} and revision = ${current.revision}`;
+		// The text that is embedded does not change, so the embedding moves on instead of being computed again.
+		const inserted: RetiredRow[] = await tx`
+			insert into entry_revisions (entry_id, revision, type_name, type_version, topic, tags, title, data, summary,
+				embedding, embed, notify, retired, change, revised_by, session_id)
+			select entry_id, ${next}::int, type_name, type_version, topic, tags, title, data, summary,
+				embedding, embed, notify, true, ${req.reason}::text, ${me}::text, ${caller.session}::text
+			from entry_revisions
+			where entry_id = ${req.id} and revision = ${current.revision}
+			returning seq, notify`;
+		await tx`
+			update entry_revisions set embedding = null
+			where entry_id = ${req.id} and revision = ${current.revision} and embedding is not null`;
+		await tx`update entry_links set current = false where entry_id = ${req.id} and current`;
+		await tx`
+			insert into entry_links (entry_id, revision, field, target_id)
+			select entry_id, ${next}::int, field, target_id
+			from entry_links
+			where entry_id = ${req.id} and revision = ${current.revision}`;
+		const [row] = inserted;
+		if (!row) throw new Error(`retiring entry ${req.id} inserted no revision`);
+		return row;
+	});
+	// Without effect unless the retired revision inherited no embedding because none was computed yet.
+	nudgeEmbedding();
+	const [entry] = await readableRevisions(sql, caller.principal, [Number(retired.seq)]);
+	if (!entry) throw new Error(`retirement of entry ${req.id} was not read back`);
+	return { entry, notify: retired.notify };
+}
+
+/** Row shape of the link lookups in {@link entryLinks}: the field and the entry at its other end. */
+interface LinkRow {
+	via: string;
+	id: string;
+}
+
+/**
+ * The entries the entry's current revision references (`out`), or the unretired entries whose
+ * current revision references it (`in`, most recently revised first): like a query, `in` leaves
+ * retired entries out of what it finds. A reference to a retired entry is still shown, since it
+ * is what the entry says; the target's `retired` tells. Entries outside the caller's scope come
+ * back as stubs.
+ */
+export async function entryLinks(sql: SQL, caller: Caller, req: Req<"entry.links">): Promise<LinkedEntry[]> {
+	const { readable } = await entryAccess(sql, req.id, caller.principal);
+	const via = req.via ?? null;
+	let rows: LinkRow[];
+	if (req.direction === "out") {
+		// What an entry references is part of its data.
+		if (!readable) throw outsideScope(req.id, "listing what it references");
+		rows = await sql`
+			select l.field as via, l.target_id as id
+			from entry_links l
+			where l.entry_id = ${req.id} and l.current and (${via}::text is null or l.field = ${via})
+			order by l.field, l.target_id
+			limit ${req.limit}`;
+	} else {
+		rows = await sql`
+			select l.field as via, l.entry_id as id
+			from entry_links l
+			join entry_revisions r on r.entry_id = l.entry_id and r.revision = l.revision
+			where l.target_id = ${req.id} and l.current and not r.retired
+				and (${via}::text is null or l.field = ${via})
+			order by r.seq desc, l.field
+			limit ${req.limit}`;
+	}
+	if (rows.length === 0) return [];
+	const ids = [...new Set(rows.map(row => row.id))];
+	const entries = await selectEntries(sql, {
+		ids,
+		includeRetired: true,
+		reader: caller.principal,
+		order: "newest",
+		limit: ids.length,
+	});
+	const byId = new Map(entries.map(entry => [entry.id, entry]));
+	return rows.flatMap(row => {
+		const entry = byId.get(row.id);
+		return entry ? [{ via: row.via, entry }] : [];
+	});
 }
 
 export function unknownEntry(id: string): KnowError {
@@ -397,7 +919,7 @@ interface AccessRow {
 	readable: boolean;
 }
 
-/** Who recorded the entry and whether `reader` is in its scope; throws for an unknown entry. */
+/** Who first recorded the entry and whether `reader` is in its scope; throws for an unknown entry. */
 export async function entryAccess(sql: SQL, id: string, reader: Principal): Promise<AccessRow> {
 	const rows: AccessRow[] = await sql`
 		select created_by, know_can_read(scope, created_by, ${reader.id}) as readable
@@ -413,7 +935,7 @@ function outsideScope(id: string, action: string): KnowError {
 	);
 }
 
-/** Replaces who may read the entry. Only the principal that recorded it or a person may. */
+/** Replaces who may read the entry, all its revisions alike. Only the principal that first recorded it or a person may. */
 export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.scope">): Promise<Entry> {
 	const { created_by: author } = await entryAccess(sql, req.id, caller.principal);
 	if (caller.principal.kind !== "user" && author !== caller.principal.id) {
@@ -423,23 +945,34 @@ export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.sc
 	}
 	const scope = await normalizeScope(sql, req.scope);
 	await sql`update entries set scope = ${sql.array(scope, "TEXT")} where id = ${req.id}`;
-	const [entry] = await selectEntries(sql, { id: req.id, reader: caller.principal, order: "newest", limit: 1 });
+	const [entry] = await selectEntries(sql, {
+		ids: [req.id],
+		includeRetired: true,
+		reader: caller.principal,
+		order: "newest",
+		limit: 1,
+	});
 	if (!entry || entry.restricted) throw new Error(`entry ${req.id} is not readable by ${caller.principal.id}`);
 	return entry;
 }
 
-/** Entries are never deleted, so the view has exactly one row for an id that {@link entryAccess} accepted. */
+/**
+ * The score of the entry's current revision. Entries are never deleted and always have a current
+ * revision, so there is exactly one row for an id that {@link entryAccess} accepted.
+ */
 async function entryScore(sql: SQL, id: string): Promise<EntryScore> {
 	const rows: EntryScore[] = await sql`
-		select upvotes, verified, refuted, confidence from entry_scores where entry_id = ${id}`;
+		select s.upvotes, s.verified, s.refuted, s.confidence
+		from entry_revisions r join entry_scores s on s.entry_id = r.entry_id and s.revision = r.revision
+		where r.entry_id = ${id} and r.current`;
 	const score = rows[0];
 	if (!score) throw new Error(`entry ${id} has no score row`);
 	return score;
 }
 
 /**
- * One upvote per principal per entry, whichever of its sessions casts it. Idempotent in both
- * directions: a repeated upvote or retraction changes nothing.
+ * One upvote per principal per entry, whichever of its sessions casts it and whichever revision
+ * it saw. Idempotent in both directions: a repeated upvote or retraction changes nothing.
  */
 export async function upvoteEntry(sql: SQL, caller: Caller, req: Req<"entry.upvote">): Promise<EntryScore> {
 	const principal = caller.principal.id;
@@ -461,21 +994,33 @@ export async function upvoteEntry(sql: SQL, caller: Caller, req: Req<"entry.upvo
 	return entryScore(sql, req.id);
 }
 
-/** One assessment per principal per entry: a later one replaces the earlier, so it is never counted twice. */
+/**
+ * An assessment is of the entry's current revision, one per principal per revision: a later one
+ * replaces the earlier, so it is never counted twice. Whoever made the revision cannot assess it.
+ */
 export async function assessEntry(sql: SQL, caller: Caller, req: Req<"entry.assess">): Promise<EntryScore> {
 	const principal = caller.principal.id;
-	const { created_by: author, readable } = await entryAccess(sql, req.id, caller.principal);
-	if (!readable) throw outsideScope(req.id, "an assessment");
-	if (author === principal) {
+	const current = await currentRevision(sql, req.id, caller.principal);
+	if (!current.readable) throw outsideScope(req.id, "an assessment");
+	if (current.revised_by === principal) {
 		throw new KnowError(
-			"this entry was recorded by you or an earlier session of yours; an assessment has to be an independent check by another agent. To correct it, record a new entry",
+			`revision ${current.revision} of this entry, its current one, was made by you or an earlier session of yours; an assessment has to be an independent check by another agent. To correct the entry, update it`,
 		);
 	}
-	await sql`
-		insert into entry_assessments (entry_id, principal_id, verdict, confidence, evidence)
-		values (${req.id}, ${principal}, ${req.verdict}, ${req.confidence}, ${req.evidence})
-		on conflict (entry_id, principal_id) do update
-			set verdict = excluded.verdict, confidence = excluded.confidence, evidence = excluded.evidence, at = now()`;
+	// Only if the revision that was looked at is still the current one: the verdict is about it.
+	const assessed: unknown[] = await sql`
+		insert into entry_assessments (entry_id, revision, principal_id, verdict, confidence, evidence)
+		select r.entry_id, r.revision, ${principal}::text, ${req.verdict}::text, ${req.confidence}::float8, ${req.evidence}::text
+		from entry_revisions r
+		where r.entry_id = ${req.id} and r.revision = ${current.revision} and r.current
+		on conflict (entry_id, revision, principal_id) do update
+			set verdict = excluded.verdict, confidence = excluded.confidence, evidence = excluded.evidence, at = now()
+		returning revision`;
+	if (assessed.length === 0) {
+		throw new KnowError(
+			`entry ${req.id} was revised just now, so your assessment of revision ${current.revision} was not recorded; get the entry, check its new revision and assess that`,
+		);
+	}
 	return entryScore(sql, req.id);
 }
 
@@ -514,7 +1059,7 @@ function toSubscription(r: SubscriptionRow): Subscription {
 }
 
 /**
- * New subscriptions start at the current end of the log: they see only entries committed afterwards.
+ * New subscriptions start at the current end of the log: they see only revisions committed afterwards.
  * A subscription belongs to the session that created it, not to its principal.
  */
 export async function createSubscription(sql: SQL, caller: Caller, req: Req<"sub.create">): Promise<Subscription> {
@@ -522,7 +1067,7 @@ export async function createSubscription(sql: SQL, caller: Caller, req: Req<"sub
 	const [row] = await sql`
 		insert into subscriptions (session_id, topic, tags, type_name, deliver, last_seq)
 		values (${caller.session}, ${topic ?? null}, ${tags ? sql.array(tags, "TEXT") : null}::text[], ${type ?? null},
-			${req.deliver}, (select coalesce(max(seq), 0) from entries))
+			${req.deliver}, (select coalesce(max(seq), 0) from entry_revisions))
 		returning id, topic, tags, type_name, deliver, last_seq, created_at`;
 	return toSubscription(row);
 }

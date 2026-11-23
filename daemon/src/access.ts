@@ -12,7 +12,10 @@ export interface Announced {
 	notice: DirectMessage;
 }
 
-/** Row shape of the select list in {@link selectRequests}: the request, its two principals and the entry's head. */
+/**
+ * Row shape of the select list in {@link selectRequests}: the request, its two principals and the
+ * head of the entry as of its current revision.
+ */
 interface RequestRow extends EntryHeadRow {
 	request_id: string;
 	reason: string;
@@ -62,17 +65,21 @@ async function selectRequests(sql: SQL, q: RequestSelect): Promise<AccessRequest
 		select r.id as request_id, r.reason, r.status, r.created_at as requested_at, r.resolved_at,
 			q.id as requester_id, q.kind as requester_kind, q.project as requester_project, q.name as requester_name,
 			v.id as resolver_id, v.kind as resolver_kind, v.project as resolver_project, v.name as resolver_name,
-			e.id, e.seq, e.type_name, e.type_version, e.topic, e.tags, e.created_at, e.session_id, e.scope, e.summary,
+			en.id, e.seq, e.revision, e.type_name, e.type_version, e.topic, e.tags, en.created_at, e.revised_at,
+			e.session_id, e.retired, en.scope, e.summary,
 			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
+			rp.id as reviser_id, rp.kind as reviser_kind, rp.project as reviser_project, rp.name as reviser_name,
 			s.upvotes, s.verified, s.refuted, s.confidence
 		from access_requests r
-		join entries e on e.id = r.entry_id
-		join entry_scores s on s.entry_id = e.id
-		join principals p on p.id = e.created_by
+		join entries en on en.id = r.entry_id
+		join entry_revisions e on e.entry_id = en.id and e.current
+		join entry_scores s on s.entry_id = e.entry_id and s.revision = e.revision
+		join principals p on p.id = en.created_by
+		join principals rp on rp.id = e.revised_by
 		join principals q on q.id = r.requester
 		left join principals v on v.id = r.resolved_by
 		where (${id}::uuid is null or r.id = ${id})
-			and (${party}::text is null or r.requester = ${party} or e.created_by = ${party})
+			and (${party}::text is null or r.requester = ${party} or en.created_by = ${party})
 			and (not ${q.pendingOnly}::boolean or r.status = 'pending')
 		order by r.created_at desc, r.id`;
 	return rows.map(toRequest);

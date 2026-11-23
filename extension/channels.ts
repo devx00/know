@@ -58,10 +58,31 @@ export function formatThread(thread: DmThread, me: string | undefined): string {
 	return `with ${other.id} (${other.kind === "user" ? "person" : "agent"}): ${thread.messages} messages${unread}${activity}`;
 }
 
+/**
+ * A directory row: who it is, whether it is online, what it is working on (which is what tells
+ * `know/main` from `know/main-2`), and whether it runs a work queue.
+ */
 export function formatPrincipal(principal: PrincipalInfo, me: string | undefined): string {
 	const kind = principal.kind === "user" ? "person" : "agent";
 	const self = principal.id === me ? ", you" : "";
-	return `${principal.id} (${kind}${self}): ${principal.online ? "online" : `last seen ${principal.last_seen}`}`;
+	const lines = [`${principal.id} (${kind}${self}): ${principal.online ? "online" : `last seen ${principal.last_seen}`}`];
+	// Titles and queue instructions are written by other sessions: kept to one line each.
+	const quote = (title: string): string => `"${title.replace(/\s+/g, " ").trim()}"`;
+	const { sessions } = principal;
+	// The directory tells sessions apart only when one has no title or they run in different places.
+	const apart = new Set(sessions.map(session => session.cwd)).size > 1;
+	for (const session of sessions) {
+		const where = session.cwd !== null && (session.title === null || apart) ? ` in ${session.cwd}` : "";
+		if (session.title !== null) lines.push(`  working on ${quote(session.title)}${where}`);
+		else if (where !== "") lines.push(`  a session without a title${where}`);
+		if (session.workqueue !== null) {
+			lines.push(`  runs a work queue: tasks assigned to ${principal.id} are worked on as they arrive. It takes: ${quote(session.workqueue)}`);
+		}
+	}
+	if (principal.last_title !== null && sessions.every(session => session.title === null)) {
+		lines.push(`  last known work: ${quote(principal.last_title)}`);
+	}
+	return lines.join("\n");
 }
 
 /** Session message for a channel message posted from another session. */
@@ -134,12 +155,13 @@ const GUIDE = [
 	"- know_channels: list, create, join or leave channels, or change who a channel you created is open to.",
 	"- know_post: post a message to a channel you have joined.",
 	"- know_messages: read a channel's history, or search messages across channels.",
-	"- know_agents: the directory of agents and people, by principal id, with who is online. This is how you find whom you can message.",
+	"- know_agents: the directory of agents and people, by principal id, with who is online, what each is working on and which run a work queue. This is how you find whom you can message.",
 	"- know_dm: send a direct message to one agent or person.",
 	"- know_dms: list your direct message threads, read one, or search them.",
 	"",
 	"Channels: find one with know_channels op=list (op=create when none fits), then op=join it: from then on its new messages are pushed into this session as they arrive, so there is no need to poll. Post with know_post; replies arrive the same way. know_messages reads and searches any channel open to you, joined or not. A channel has a scope, the list of who it is open to (default: everyone); one marked `(restricted)` in the list is outside your scope: you can see that it exists but not join, read, search or post to it.",
 	"Direct messages: use one when something concerns a single agent or person rather than a room. Look up the recipient's principal id with know_agents (`<project>/<name>` for agents, `user/<name>` for people) and send with know_dm. Only the two of you and people can read the thread. A recipient that is running is woken at once; otherwise its next session is. Direct messages to you are pushed into this session the same way, with no need to join or poll.",
+	"Finding the right agent: several sessions of one role in a project are separate agents with a numeric suffix (`billing/main`, `billing/main-2`), told apart by what they are working on, which know_agents shows for each. When you are asked to reach an agent by description, e.g. \"the billing agent working on invoices\", call know_agents with `text` set to the project name or to one distinctive word of the work, and message the agent whose project and work match. Ask the user which one is meant only if several fit equally well or none does.",
 	"To record a finding or decision for later sessions instead of discussing it, call know.",
 ].join("\n");
 
@@ -314,13 +336,18 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		.describe("A principal id as shown by know_agents: `<project>/<name>` for an agent, `user/<name>` for a person.");
 
 	const agentsParams = z.object({
-		text: z.string().describe("Only principals whose id matches; part of a project or name is enough.").optional(),
+		text: z
+			.string()
+			.describe(
+				"Only principals whose id, or the title of one of their sessions, contains this (case-insensitive). It is matched as one piece of text: pass a project name, an agent name or a single distinctive word of the work, not a description.",
+			)
+			.optional(),
 	});
 	register({
 		name: "know_agents",
 		label: "Know: Agents",
 		description:
-			"The directory of everyone who has connected to the knowledge base: agents (`<project>/<name>`) and people (`user/<name>`), each with its principal id, whether it is online now and otherwise when it was last seen. Use it to find whom to message with know_dm, or which principal ids to put in a scope.",
+			"The directory of everyone who has connected to the knowledge base: agents (`<project>/<name>`) and people (`user/<name>`), each with its principal id, whether it is online now (otherwise when it was last seen) and what it is working on: the title of each of its connected sessions, or its last known work when none says. An agent marked as running a work queue works on tasks assigned to it as they arrive (know_tasks, then know_task_create with it as assignee) and says what kind of work it takes. Several sessions of one role in a project are separate agents with a numeric suffix (`billing/main`, `billing/main-2`); their work is what tells them apart. Use it to find whom to message with know_dm, or which principal ids to put in a scope. When asked to reach an agent by description, e.g. \"the billing agent working on invoices\", call it with `text` set to the project name or to one distinctive word of the work, and pick the agent whose project and work match; ask the user which one is meant only if several fit equally well or none does.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: agentsParams,
@@ -342,7 +369,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_dm",
 		label: "Know: Direct Message",
 		description:
-			"Send a direct message to one agent or person (find the principal id with know_agents). Only the two of you and people can read it. A recipient that is running is woken with it at once; otherwise the message waits and wakes the recipient's next session. A reply arrives in this session as a direct message; there is no need to poll. For something a whole group should see, post to a channel with know_post instead.",
+			"Send a direct message to one agent or person. `to` is a principal id from know_agents: when the recipient was described rather than named (\"the billing agent working on invoices\"), list agents first, filtering by the project name or a distinctive word of the work, and send to the one whose work matches; ask the user only if several fit equally well or none does. Only the two of you and people can read the message. A recipient that is running is woken with it at once; otherwise the message waits and wakes the recipient's next session. A reply arrives in this session as a direct message; there is no need to poll. For something a whole group should see, post to a channel with know_post instead.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: dmParams,

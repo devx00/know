@@ -51,6 +51,8 @@ const BACKFILL_TASKS = 30;
 export const TASK_LIMIT = 200;
 /** Coming online and going offline are not pushed, so the directory is asked again this often while it is on screen. */
 const DIRECTORY_REFRESH_MS = 15_000;
+/** The most `entry.links` returns. */
+export const REFERRERS_LIMIT = 200;
 
 /** One `channel.history` or `dm.history` answer, oldest message first. */
 export interface HistoryPage<M> {
@@ -67,9 +69,18 @@ const keys = {
 	type: (name: string, version: number | null) => ["type", name, version],
 	/** Prefix of every `entry.query` result list. */
 	entries: ["entries"],
-	/** Prefix of every `entry.get` result. */
+	/** Prefix of everything read about single entries: `entry.get` and `entry.history` results. */
 	entryDetails: ["entry"],
+	/** Prefix of what is cached about one entry. */
 	entry: (id: string) => ["entry", id],
+	/** Prefix of one entry's `entry.get` results, one per revision asked for. */
+	entryRevisions: (id: string) => ["entry", id, "revision"],
+	/** `revision` null: the current one. */
+	entryRevision: (id: string, revision: number | null) => ["entry", id, "revision", revision],
+	entryHistory: (id: string) => ["entry", id, "history"],
+	/** Prefix of every incoming `entry.links` result. */
+	referrers: ["referrers"],
+	referrersOf: (id: string) => ["referrers", id],
 	channels: ["channels"],
 	history: (channel: string) => ["history", channel],
 	search: (req: SearchRequest) => ["search", req],
@@ -99,6 +110,7 @@ export function entryQuery(filter: KnowledgeFilter): EntryQuery {
 	if (tags.length > 0) req.tags = tags;
 	if (filter.min.trim() !== "") req.min_confidence = Number(filter.min);
 	if (filter.order !== "default") req.order = filter.order;
+	if (filter.retired) req.include_retired = true;
 	return req;
 }
 
@@ -137,11 +149,32 @@ export function useEntries(filter: KnowledgeFilter) {
 	});
 }
 
-export function useEntry(id: string) {
+/** `revision` null: the current one. */
+export function useEntry(id: string, revision: number | null) {
 	const { connection } = useKnowd();
 	return useQuery({
-		queryKey: keys.entry(id),
-		queryFn: () => connection.request({ op: "entry.get", id }),
+		queryKey: keys.entryRevision(id, revision),
+		queryFn: () => connection.request(revision === null ? { op: "entry.get", id } : { op: "entry.get", id, revision }),
+		enabled: useOnline(),
+	});
+}
+
+/** Every revision of an entry, newest first. */
+export function useEntryHistory(id: string) {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: keys.entryHistory(id),
+		queryFn: () => connection.request({ op: "entry.history", id }),
+		enabled: useOnline(),
+	});
+}
+
+/** The entries that reference an entry, as many as `entry.links` returns at once. */
+export function useReferrers(id: string) {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: keys.referrersOf(id),
+		queryFn: () => connection.request({ op: "entry.links", id, direction: "in", limit: REFERRERS_LIMIT }),
 		enabled: useOnline(),
 	});
 }
@@ -298,7 +331,8 @@ export function useTask(id: string) {
 
 async function backfill(connection: Connection): Promise<ActivityItem[]> {
 	const [entries, channels, threads, tasks] = await Promise.all([
-		connection.request({ op: "entry.query", order: "newest", limit: BACKFILL_ENTRIES }),
+		// Retired entries too: a retirement is the latest thing that happened to them.
+		connection.request({ op: "entry.query", order: "newest", include_retired: true, limit: BACKFILL_ENTRIES }),
 		connection.request({ op: "channel.list" }),
 		connection.request({ op: "dm.threads" }),
 		connection.request({ op: "task.list", status: "all", limit: BACKFILL_TASKS }),
@@ -334,10 +368,24 @@ export function useBackfill() {
 	});
 }
 
+/** An entry gained a revision, by the user's own action or anyone's: everything shown about it, and every list it may be in, is fetched again. */
+function entryChanged(queryClient: QueryClient, id: string): void {
+	void queryClient.invalidateQueries({ queryKey: keys.entries });
+	void queryClient.invalidateQueries({ queryKey: keys.entry(id) });
+	// A revision can add or drop references to any entry, and a retired entry no longer counts as referring.
+	void queryClient.invalidateQueries({ queryKey: keys.referrers });
+}
+
+/** Reports the user's own `entry.retire`. */
+export function useEntryChanged(): (id: string) => void {
+	const queryClient = useQueryClient();
+	return useCallback((id: string) => entryChanged(queryClient, id), [queryClient]);
+}
+
 /**
  * Reports an entry's score after the user's own upvote or assessment: patched in at once wherever
- * the entry is cached, then refetched, because the change can also move it within a result list
- * and adds to its assessments.
+ * the entry's current revision is cached, then refetched, because the change can also move it
+ * within a result list and adds to its assessments and history.
  */
 export function useScored(): (id: string, score: EntryScore) => void {
 	const queryClient = useQueryClient();
@@ -345,7 +393,10 @@ export function useScored(): (id: string, score: EntryScore) => void {
 		(id: string, score: EntryScore) => {
 			const rescore = <E extends EntryHead>(entry: E): E => (entry.id === id ? { ...entry, ...score } : entry);
 			queryClient.setQueriesData<EntryResult[]>({ queryKey: keys.entries }, list => list?.map(rescore));
-			queryClient.setQueryData<EntryDetail | EntryStub>(keys.entry(id), detail => detail && rescore(detail));
+			// The score is the current revision's; an earlier revision on screen keeps its own until refetched.
+			queryClient.setQueriesData<EntryDetail | EntryStub>({ queryKey: keys.entryRevisions(id) }, detail =>
+				detail && (detail.restricted || detail.revision === detail.latest_revision) ? rescore(detail) : detail,
+			);
 			void queryClient.invalidateQueries({ queryKey: keys.entries });
 			void queryClient.invalidateQueries({ queryKey: keys.entry(id) });
 		},
@@ -360,9 +411,11 @@ export function useEntryRescoped(): (entry: Entry) => void {
 		({ id, scope }: Entry) => {
 			const rescope = <E extends EntryHead>(entry: E): E => (entry.id === id ? { ...entry, scope } : entry);
 			queryClient.setQueriesData<EntryResult[]>({ queryKey: keys.entries }, list => list?.map(rescope));
-			queryClient.setQueryData<EntryDetail | EntryStub>(keys.entry(id), detail => detail && rescope(detail));
+			// The scope is the entry's, whichever of its revisions is shown.
+			queryClient.setQueriesData<EntryDetail | EntryStub>({ queryKey: keys.entryRevisions(id) }, detail => detail && rescope(detail));
 			void queryClient.invalidateQueries({ queryKey: keys.entries });
 			void queryClient.invalidateQueries({ queryKey: keys.entry(id) });
+			void queryClient.invalidateQueries({ queryKey: keys.referrers });
 		},
 		[queryClient],
 	);
@@ -420,6 +473,7 @@ function accessChanged(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: keys.access });
 	void queryClient.invalidateQueries({ queryKey: keys.entries });
 	void queryClient.invalidateQueries({ queryKey: keys.entryDetails });
+	void queryClient.invalidateQueries({ queryKey: keys.referrers });
 }
 
 /** Reports the user's own `access.resolve`. */
@@ -461,9 +515,10 @@ export function followDaemon(connection: Connection, live: LiveFeed, queryClient
 				if (push.message.request !== null) accessChanged(queryClient);
 				return;
 			case "entry": {
-				const { type, version } = push.entry;
-				// Whether the new entry belongs in a result list, and where, is the daemon's call.
-				void queryClient.invalidateQueries({ queryKey: keys.entries });
+				const { id, type, version } = push.entry;
+				// Whether the entry belongs in a result list, and where, is the daemon's call; a revision
+				// also changes the entry itself, its history and what it refers to.
+				entryChanged(queryClient, id);
 				const types = queryClient.getQueryData<TypeSummary[]>(keys.types);
 				// Defining a type is not pushed; an entry of an unknown type or version is how the page learns of it.
 				if (types && !types.some(known => known.name === type && known.version >= version)) {

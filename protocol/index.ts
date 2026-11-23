@@ -131,6 +131,21 @@ export type Deliver = z.infer<typeof Deliver>;
 export const Verdict = z.enum(["verified", "refuted"]);
 export type Verdict = z.infer<typeof Verdict>;
 
+/**
+ * Names the entries at the other end of a reference: one entry by `id`, or every current,
+ * unretired entry of a `type` and/or whose data contains `where`. At least one is required.
+ */
+export const EntryMatch = z
+	.object({
+		id: z.uuid().optional(),
+		type: TypeName.optional(),
+		where: JsonObject.optional(),
+	})
+	.refine(m => m.id !== undefined || m.type !== undefined || m.where !== undefined, {
+		message: "name the entry by id, or give a type and/or where",
+	});
+export type EntryMatch = z.infer<typeof EntryMatch>;
+
 export const Request = z.discriminatedUnion("op", [
 	z.object({
 		op: z.literal("hello"),
@@ -141,20 +156,73 @@ export const Request = z.discriminatedUnion("op", [
 		 */
 		session: z.string().min(1).max(200),
 		identity: Identity,
+		/**
+		 * Ask for an identity no other connected session holds. If another session is connected as
+		 * this principal, the daemon assigns the same name with the lowest free numeric suffix
+		 * (`main-2`, `main-3`, ...) and returns it as `principal`. The client should ask for the
+		 * assigned identity again when it reconnects, so that a session keeps the one it was given.
+		 * Without it, sessions that declare the same identity share one principal.
+		 */
+		exclusive: z.boolean().default(false),
 		/** Where the session runs; provenance only. */
 		cwd: z.string().max(1000).optional(),
+		/** What the session is working on, e.g. its title in the client. Shown in the directory while it is connected. */
+		title: z.string().max(200).optional(),
+		/**
+		 * Set when the session runs a work queue: it is waiting for tasks assigned to its principal
+		 * and works on them as they arrive. The text says what kind of work it takes and how; the
+		 * directory shows it so that others know where to delegate.
+		 */
+		workqueue: z.string().min(1).max(2000).optional(),
+	}),
+	/**
+	 * Changes what the directory shows about this session. A field left out is unchanged; an empty
+	 * `title` clears it, and `workqueue: null` says the session no longer runs a work queue.
+	 */
+	z.object({
+		op: z.literal("session.update"),
+		title: z.string().max(200).optional(),
+		workqueue: z.string().min(1).max(2000).nullable().optional(),
 	}),
 
 	z.object({
 		op: z.literal("type.define"),
 		name: TypeName,
 		description: z.string().min(1).max(2000),
-		/** JSON Schema (draft 2020-12) with `type: "object"` at the root. */
+		/**
+		 * JSON Schema (draft 2020-12) with `type: "object"` at the root.
+		 *
+		 * A string property (or the string items of an array property) may carry
+		 * `"x-know-ref": "<type name>"`: its value is then the id of an entry of that type. The
+		 * daemon checks the reference when an entry is recorded and indexes it as a link, which
+		 * `entry.query` (`links_to`, `linked_from`) and `entry.links` follow in both directions.
+		 */
 		schema: JsonObject,
+		/**
+		 * Top-level data fields (required scalars in the schema) that identify the thing an entry
+		 * describes, e.g. `["serial"]` or `["device", "path"]`. At most one live entry of the type
+		 * exists per key: recording the same key again is refused unless it is an explicit update.
+		 * Fixed once the type has entries.
+		 */
+		key: z.array(z.string().min(1).max(100)).min(1).max(5).optional(),
+		/** Whether entries of this type are embedded for semantic search. Turn off for bulk inventory data. */
+		embed: z.boolean().default(true),
+		/** Whether new entries and revisions of this type are pushed to subscribers and watchers. */
+		notify: z.boolean().default(true),
 	}),
 	z.object({ op: z.literal("type.list") }),
 	z.object({ op: z.literal("type.get"), name: TypeName, version: z.number().int().positive().optional() }),
 
+	/**
+	 * Records a new entry, or with `update: true` a new revision of an existing one.
+	 *
+	 * Updating is always explicit. Without `update`, recording a key that already has a live entry
+	 * is refused, so that nobody replaces an entry they did not know existed. With `update`, the
+	 * entry is named by `id`, or for a keyed type found by the key in `data`; anyone who can read it
+	 * may revise it, and the previous revisions stay retrievable. The whole content is given again:
+	 * a revision replaces title, data, topic, tags and summary, never patches them. A revision
+	 * identical to the current one changes nothing.
+	 */
 	z.object({
 		op: z.literal("entry.put"),
 		type: TypeName,
@@ -164,14 +232,49 @@ export const Request = z.discriminatedUnion("op", [
 		tags: z.array(Tag).max(20).default([]),
 		title: z.string().min(1).max(300),
 		data: JsonObject,
-		/** Who may read the title and data. */
-		scope: Scope.default(["*"]),
+		/** Who may read the title and data. Only when creating; `entry.scope` changes it later. Default: everyone. */
+		scope: Scope.optional(),
 		/** Shown to readers outside the scope, in place of the title and data. Must not give the content away. */
 		summary: z.string().min(1).max(300).optional(),
+		update: z.boolean().default(false),
+		/** With `update`: the entry to revise. Optional for a keyed type, where the key finds it. */
+		id: z.uuid().optional(),
+		/** With `update`, required: what changed and why. Kept in the entry's history. */
+		change: z.string().min(3).max(1000).optional(),
+	}),
+	/**
+	 * Records many entries of one type in one transaction: all of them or none. `mode: "create"`
+	 * refuses keys that already exist; `mode: "update"` (keyed types only) is the explicit upsert a
+	 * re-scan needs: new keys are created, changed ones get a revision, identical ones are left alone.
+	 */
+	z.object({
+		op: z.literal("entry.bulk"),
+		type: TypeName,
+		version: z.number().int().positive().optional(),
+		mode: z.enum(["create", "update"]),
+		/** With `mode: "update"`, required: what this batch is, e.g. "re-scan of 2026-11-23". */
+		change: z.string().min(3).max(1000).optional(),
+		/** Applied to every item that does not give its own. */
+		topic: Topic,
+		tags: z.array(Tag).max(20).default([]),
+		/** For the entries this batch creates. */
+		scope: Scope.optional(),
+		items: z
+			.array(
+				z.object({
+					title: z.string().min(1).max(300),
+					data: JsonObject,
+					summary: z.string().min(1).max(300).optional(),
+					topic: Topic.optional(),
+					tags: z.array(Tag).max(20).optional(),
+				}),
+			)
+			.min(1)
+			.max(1000),
 	}),
 	/**
 	 * Every filter also matches entries outside the caller's scope, so that they can be discovered;
-	 * those come back as {@link EntryStub}s.
+	 * those come back as {@link EntryStub}s. Only the current revision of an entry is searched.
 	 */
 	z.object({
 		op: z.literal("entry.query"),
@@ -182,6 +285,19 @@ export const Request = z.discriminatedUnion("op", [
 		text: z.string().min(1).max(500).optional(),
 		/** JSON containment: entries whose data contains this object. */
 		where: JsonObject.optional(),
+		/**
+		 * Only entries whose references lead to a matching entry. `via` is the reference field to
+		 * follow; several fields follow a chain, e.g. `["runs", "os"]` is "its `runs` references an
+		 * entry whose `os` references the target".
+		 */
+		links_to: z.object({ via: z.array(z.string().min(1).max(200)).min(1).max(4), target: EntryMatch }).optional(),
+		/**
+		 * Only entries that a matching entry references. `via` is read from the source: with
+		 * `["device"]`, "some matching entry's `device` references this one".
+		 */
+		linked_from: z.object({ via: z.array(z.string().min(1).max(200)).min(1).max(4), source: EntryMatch }).optional(),
+		/** Also return retired entries. */
+		include_retired: z.boolean().default(false),
 		/**
 		 * Meaning-based search: entries are ranked by how close their content is to this text, whatever
 		 * words they use. Unlike the other fields it filters nothing out; combine it with them to narrow.
@@ -198,13 +314,36 @@ export const Request = z.discriminatedUnion("op", [
 		order: z.enum(["newest", "top"]).optional(),
 		limit: z.number().int().min(1).max(100).default(20),
 	}),
-	/** One entry with every assessment and its evidence, or its stub when it is outside the caller's scope. */
-	z.object({ op: z.literal("entry.get"), id: z.uuid() }),
+	/**
+	 * One entry with the assessments of the shown revision and their evidence, or its stub when it
+	 * is outside the caller's scope. `revision` reads an earlier revision instead of the current one.
+	 */
+	z.object({ op: z.literal("entry.get"), id: z.uuid(), revision: z.number().int().positive().optional() }),
+	/** Every revision of an entry, newest first: who made it, when, why, and how it was assessed. */
+	z.object({ op: z.literal("entry.history"), id: z.uuid() }),
+	/**
+	 * Retires an entry whose subject no longer exists or holds. It disappears from default results;
+	 * its history stays. Anyone who can read it may; updating it later brings it back.
+	 */
+	z.object({ op: z.literal("entry.retire"), id: z.uuid(), reason: z.string().min(3).max(1000) }),
+	/**
+	 * The entries an entry references (`out`) or that reference it (`in`), optionally only through
+	 * one reference field.
+	 */
+	z.object({
+		op: z.literal("entry.links"),
+		id: z.uuid(),
+		direction: z.enum(["out", "in"]),
+		via: z.string().min(1).max(200).optional(),
+		limit: z.number().int().min(1).max(200).default(50),
+	}),
 	/** Marks an entry as useful. One upvote per principal per entry; not on one's own or unreadable entries. */
 	z.object({ op: z.literal("entry.upvote"), id: z.uuid(), retract: z.boolean().default(false) }),
 	/**
-	 * Records that the caller independently checked an entry. One assessment per principal per
-	 * entry (a later one replaces it); not on one's own or unreadable entries.
+	 * Records that the caller independently checked the current revision of an entry. One
+	 * assessment per principal per revision (a later one replaces it); not on revisions the caller
+	 * made itself, nor on unreadable entries. Assessments of earlier revisions stay in the history
+	 * but no longer count towards the entry's confidence.
 	 */
 	z.object({
 		op: z.literal("entry.assess"),
@@ -394,8 +533,22 @@ export interface TypeSummary {
 	description: string;
 }
 
+/** A reference field of a type; see `x-know-ref` on `type.define`. */
+export interface TypeRef {
+	/** Path of the field in the data, dot-separated for nested objects; arrays are transparent. */
+	field: string;
+	/** The type the referenced entry must have. */
+	type: string;
+	/** Whether the field holds several references. */
+	many: boolean;
+}
+
 export interface TypeDef extends TypeSummary {
 	schema: Record<string, unknown>;
+	key: string[] | null;
+	refs: TypeRef[];
+	embed: boolean;
+	notify: boolean;
 	created_at: string;
 }
 
@@ -420,19 +573,28 @@ export interface EntryScore {
 
 /** What every reader may know about an entry, in or out of its scope. */
 export interface EntryHead extends EntryScore {
+	/** Stable across revisions. */
 	id: string;
-	/** Global, gap-tolerant, strictly increasing commit order. */
+	/** Commit order of this revision: global, gap-tolerant, strictly increasing. */
 	seq: number;
+	/** 1 for a new entry; each update or retirement adds one. */
+	revision: number;
 	type: string;
 	version: number;
 	topic: string;
 	tags: string[];
+	/** Who first recorded the entry. */
 	created_by: Principal;
-	/** The session that recorded it; a session is not pushed its own entries. */
-	session: string;
 	created_at: string;
+	/** Who made this revision, and when. */
+	revised_by: Principal;
+	revised_at: string;
+	/** The session that made this revision; a session is not pushed its own. */
+	session: string;
+	/** Retired entries are left out of queries unless asked for. */
+	retired: boolean;
 	scope: string[];
-	/** The creator's public description of the entry, if it gave one. */
+	/** The public description of the entry, if one was given. */
 	summary: string | null;
 	/** Cosine similarity to the query's `semantic` text, in [-1, 1]; only on such queries. */
 	similarity?: number;
@@ -461,9 +623,38 @@ export interface Assessment {
 	at: string;
 }
 
+/** An outgoing reference of an entry. */
+export interface EntryLink {
+	via: string;
+	id: string;
+	type: string;
+}
+
 export interface EntryDetail extends Entry {
-	/** Newest first. */
+	/** Of the shown revision. Newest first. */
 	assessments: Assessment[];
+	/** The entries this revision references. */
+	links: EntryLink[];
+	/** The newest revision number, to tell whether the shown one is current. */
+	latest_revision: number;
+}
+
+/** One line of an entry's history. `EntryScore` fields are that revision's (upvotes are the entry's). */
+export interface EntryRevision extends EntryScore {
+	revision: number;
+	revised_by: Principal;
+	revised_at: string;
+	/** Why it was made; null for the first revision. */
+	change: string | null;
+	retired: boolean;
+	/** Null when the entry is outside the reader's scope. */
+	title: string | null;
+}
+
+/** An entry reached through a reference field. */
+export interface LinkedEntry {
+	via: string;
+	entry: EntryResult;
 }
 
 export interface Subscription {
@@ -540,11 +731,24 @@ export interface DmThread {
 	unread: number;
 }
 
+/** A connected session of a principal. */
+export interface SessionInfo {
+	/** What it is working on, if its client said. */
+	title: string | null;
+	cwd: string | null;
+	/** What work it takes from its queue and how, when it runs a work queue; null otherwise. */
+	workqueue: string | null;
+}
+
 /** A directory row. */
 export interface PrincipalInfo extends Principal {
 	last_seen: string;
 	/** Whether a session of this principal is connected right now. */
 	online: boolean;
+	/** Its connected sessions; empty when offline. */
+	sessions: SessionInfo[];
+	/** What its most recent titled session was working on; tells offline principals apart. */
+	last_title: string | null;
 }
 
 export interface Group {
@@ -601,9 +805,14 @@ export interface Results {
 	"type.define": { name: string; version: number; created: boolean };
 	"type.list": TypeSummary[];
 	"type.get": TypeDef;
-	"entry.put": { id: string; seq: number };
+	"entry.put": { id: string; seq: number; revision: number; outcome: "created" | "updated" | "unchanged" };
+	/** `ids` are in the order of `items`. */
+	"entry.bulk": { created: number; updated: number; unchanged: number; ids: string[] };
 	"entry.query": EntryResult[];
 	"entry.get": EntryDetail | EntryStub;
+	"entry.history": EntryRevision[];
+	"entry.retire": { id: string; seq: number; revision: number };
+	"entry.links": LinkedEntry[];
 	/** The entry's score after the change. */
 	"entry.upvote": EntryScore;
 	"entry.assess": EntryScore;
@@ -627,6 +836,7 @@ export interface Results {
 	"dm.search": DirectMessage[];
 	"dm.ack": Record<string, never>;
 	"principal.list": PrincipalInfo[];
+	"session.update": Record<string, never>;
 	"group.list": Group[];
 	"group.put": Group;
 	"group.delete": { deleted: boolean };

@@ -38,6 +38,11 @@ interface LiveFeed {
 /** One identified WebSocket connection. */
 export interface Session {
 	caller: Caller;
+	/** What the session says it is working on, and where; shown in the directory. */
+	title: string | null;
+	cwd: string | null;
+	/** Set while the session runs a work queue; see `hello` in the protocol. */
+	workqueue: string | null;
 	send(push: ServerPush): void;
 	feeds: Map<string, LiveFeed>;
 	closed: boolean;
@@ -66,11 +71,16 @@ export class Hub {
 		this.#sessions.delete(session);
 	}
 
-	/** Ids of the principals with a connected session. */
-	online(): Set<string> {
-		const ids = new Set<string>();
-		for (const session of this.#sessions) ids.add(session.caller.principal.id);
-		return ids;
+	/** The connected sessions of each principal that has any, by principal id. */
+	online(): Map<string, Session[]> {
+		const byPrincipal = new Map<string, Session[]>();
+		for (const session of this.#sessions) {
+			const id = session.caller.principal.id;
+			const sessions = byPrincipal.get(id);
+			if (sessions) sessions.push(session);
+			else byPrincipal.set(id, [session]);
+		}
+		return byPrincipal;
 	}
 
 	/** Starts delivering `feed`, replacing any feed with the same key. */

@@ -4,14 +4,14 @@
  * but never sent to the model; only `search --share` and `message` reach the agent, because that
  * is their purpose.
  *
- * The identity and default scope a session is given here are recorded as session entries and
- * re-applied whenever the session or its branch changes, as `toolsets.ts` does for loaded toolsets.
+ * The identity and default scope a session is given, here or by knowd, are recorded as session entries
+ * and re-applied whenever the session or its branch changes, as `toolsets.ts` does for loaded toolsets.
  */
 import type { AccessRequest, EntryResult, Filter, Principal, Subscription } from "@know/protocol";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { formatChannel, formatDm, formatPrincipal, formatThread, indent } from "./channels.ts";
-import { type AgentIdentity, type Client, type IdentityOrigin, KNOWD_URL, readers } from "./client.ts";
-import { formatEntry, formatEntryDetail, formatRequestAsk, formatSubscription } from "./knowledge.ts";
+import { type AgentIdentity, type Assignment, type Client, type DeclaredIdentity, KNOWD_URL, readers } from "./client.ts";
+import { formatEntry, formatEntryDetail, formatHistory, formatLinks, formatRequestAsk, formatSubscription } from "./knowledge.ts";
 import { formatTaskDetail, formatTaskLine } from "./tasks.ts";
 import type { Toolset, Toolsets } from "./toolsets.ts";
 
@@ -37,18 +37,32 @@ const SELECTOR_MAX = 170;
 const SCOPE_MAX = 20;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-const ORIGIN: Record<IdentityOrigin, string> = {
-	derived: "derived from the repository name and the agent's role",
-	environment: "overridden by KNOW_PROJECT or KNOW_AGENT in the environment",
-	session: "overridden for this session with /know identity",
-};
+/** `customType` of the context-only notes that tell the agent who it acts as. */
+const IDENTITY_TYPE = "know.identity";
+
+/** How a session came by its identity, completing "it acts as <id>, ...". */
+function describeOrigin({ origin, wanted }: DeclaredIdentity): string {
+	switch (origin) {
+		case "derived":
+			return "derived from the repository name and the agent's role";
+		case "assigned":
+			return `assigned by knowd because ${wanted === null ? "its derived identity" : idOf(wanted)}, derived from the repository name and the agent's role, was held by another connected session`;
+		case "environment":
+			return "named by KNOW_PROJECT or KNOW_AGENT in the environment, and shared with any other session that names it";
+		case "chosen":
+			return "chosen for this session with /know identity, and shared with any other session that names it";
+	}
+}
 
 const IDENTITY_EFFECT =
 	"What follows the identity: authorship of what this session records, its upvotes and assessments, the direct messages it sends and receives, and the tasks assigned to it. What stays with the session: its subscriptions and channel memberships.";
 
 /** Payload of a {@link STATE_ENTRY} session entry: the whole state, so the newest one on a branch is that branch's. */
 interface SessionState {
+	/** Chosen with `/know identity`. */
 	identity: AgentIdentity | null;
+	/** Given by knowd in place of the derived identity; asked for again so that the session keeps it. */
+	assigned: Assignment | null;
 	scope: string[] | null;
 }
 
@@ -84,12 +98,24 @@ export interface CommandDeps {
 	knowledge: Toolset;
 	/** Loaded before the agent is told to message someone. */
 	messaging: Toolset;
+	/** This session's work queue and delegations (`work.ts`), as lines for `status`. */
+	work: { describe(): string[] };
 }
 
 /** A subcommand was given arguments it cannot use; reported with that subcommand's usage. */
-class UsageError extends Error {}
+export class UsageError extends Error {}
 
-function errorText(err: unknown): string {
+/**
+ * Draws a command's output in the transcript and saves it with the session, without ever sending
+ * it to the model. `command` is the invocation as typed, shown above `body`.
+ */
+export function showOutput(pi: ExtensionAPI, ctx: ExtensionCommandContext, command: string, body: string): void {
+	pi.sendMessage({ customType: OUTPUT_TYPE, content: `${command}\n\n${body}`, display: true, excludeFromContext: true });
+	// omp holds such a row back while the agent is running; without this the command would seem to do nothing.
+	if (!ctx.isIdle()) ctx.ui.notify("know: the output appears in the transcript when the current run ends", "info");
+}
+
+export function errorText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
@@ -98,7 +124,7 @@ function idOf(identity: AgentIdentity): string {
 }
 
 /** Splits off the first whitespace-delimited word of `args`. */
-function shift(args: string): [word: string, rest: string] {
+export function shift(args: string): [word: string, rest: string] {
 	const trimmed = args.trim();
 	const end = trimmed.search(/\s/);
 	return end === -1 ? [trimmed, ""] : [trimmed.slice(0, end), trimmed.slice(end).trim()];
@@ -135,7 +161,7 @@ function parseScope(value: string): string[] {
 }
 
 /** `value` as a principal id, or a usage error saying what one looks like. */
-function principalArg(value: string): string {
+export function principalArg(value: string): string {
 	if (value === "") throw new UsageError("name a principal as <project>/<name>");
 	if (value.length > PRINCIPAL_ID_MAX || !PRINCIPAL_ID.test(value)) {
 		throw new UsageError(`"${value}" is not a principal id; expected <project>/<name>, e.g. billing/main (/know agents lists them)`);
@@ -143,7 +169,7 @@ function principalArg(value: string): string {
 	return value;
 }
 
-function section(title: string, items: readonly string[]): string {
+export function section(title: string, items: readonly string[]): string {
 	return items.length === 0 ? `${title}: none` : `${title} (${items.length}):\n${items.map(indent).join("\n")}`;
 }
 
@@ -171,32 +197,37 @@ function opener(url: string): [command: string, args: string[]] {
 /** Registers `/know` with one session's `pi` and keeps that session's identity and default scope across resumes. */
 export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 	const { client, toolsets } = deps;
-	let state: SessionState = { identity: null, scope: null };
+	let state: SessionState = { identity: null, assigned: null, scope: null };
 	let known: Known = {};
 	const z = pi.zod;
 	const slug = z.string().max(SLUG_MAX).regex(SLUG);
+	const storedIdentity = z
+		.object({ project: slug.refine(project => project !== "user"), name: slug })
+		.transform(({ project, name }): AgentIdentity => ({ kind: "agent", project, name }));
 	// What a session file holds is checked like input: knowd would refuse an identity that breaks its
 	// rules on every connect, and a scope that does on every create.
 	const storedState = z.object({
-		identity: z.object({ project: slug.refine(project => project !== "user"), name: slug }).nullable(),
+		identity: storedIdentity.nullable(),
+		// Absent from entries written before knowd assigned identities.
+		assigned: z.object({ identity: storedIdentity, wanted: storedIdentity }).nullable().optional(),
 		scope: z.array(z.string().max(SELECTOR_MAX).regex(SCOPE_SELECTOR)).min(1).max(SCOPE_MAX).nullable(),
 	});
 
 	const restore = (_event: unknown, ctx: ExtensionContext): void => {
-		let restored: SessionState = { identity: null, scope: null };
+		let restored: SessionState = { identity: null, assigned: null, scope: null };
 		for (const entry of ctx.sessionManager.getBranch()) {
 			if (entry.type !== "custom" || entry.customType !== STATE_ENTRY) continue;
 			const stored = storedState.safeParse(entry.data);
 			if (!stored.success) continue;
-			const { identity, scope } = stored.data;
-			restored = { identity: identity === null ? null : { kind: "agent", ...identity }, scope };
+			const { identity, assigned, scope } = stored.data;
+			restored = { identity, assigned: assigned ?? null, scope };
 		}
 		state = restored;
 		known = {};
 		// `setIdentity` reconnects a session that stays connected: bound first, that is this session
 		// and not the one the client served before.
 		client.bind(ctx);
-		client.setIdentity(restored.identity);
+		client.setIdentity(restored.identity, restored.assigned);
 		client.defaultScope = restored.scope;
 	};
 	pi.on("session_start", restore);
@@ -204,17 +235,38 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 	pi.on("session_branch", restore);
 	pi.on("session_tree", restore);
 
+	/** The identity the user was last told knowd assigned: a branch change that ends in the same assignment is not news. */
+	let announced: string | null = null;
+	client.onAssigned = (assignment, ctx) => {
+		const now = idOf(assignment.identity);
+		const wanted = idOf(assignment.wanted);
+		save({ ...state, assigned: assignment });
+		// The agent only learns who it is from tool results; without this it would introduce itself
+		// as the identity another session holds. Context only: it does not start a turn.
+		pi.sendMessage(
+			{
+				customType: IDENTITY_TYPE,
+				content: `[know] In Know, this session acts as ${now}, not ${wanted}: another connected session holds ${wanted}, so knowd assigned this one ${now}. Other agents see what you record and send under ${now} and reach you there; when you introduce yourself to them, it is as ${now}. know_agents shows what each of the two is working on.`,
+				display: false,
+				attribution: "agent",
+			},
+			{ deliverAs: "nextTurn" },
+		);
+		if (announced === now) return;
+		announced = now;
+		ctx.ui.notify(
+			`know: this session acts as ${now}, because another connected session holds ${wanted}. /know identity shows or changes it.`,
+			"info",
+		);
+	};
+
 	const save = (next: SessionState): void => {
 		state = next;
 		pi.appendEntry<SessionState>(STATE_ENTRY, next);
 	};
 
-	/** Draws `body` in the transcript and saves it with the session, without ever sending it to the model. */
-	const show = (ctx: ExtensionCommandContext, invocation: string, body: string): void => {
-		pi.sendMessage({ customType: OUTPUT_TYPE, content: `/know ${invocation}\n\n${body}`, display: true, excludeFromContext: true });
-		// omp holds such a row back while the agent is running; without this the command would seem to do nothing.
-		if (!ctx.isIdle()) ctx.ui.notify("know: the output appears in the transcript when the current run ends", "info");
-	};
+	const show = (ctx: ExtensionCommandContext, invocation: string, body: string): void =>
+		showOutput(pi, ctx, `/know ${invocation}`, body);
 
 	/** A pending access request, with what the user can do about it. */
 	const describeRequest = (request: AccessRequest, me: string): string => {
@@ -237,7 +289,6 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 	const channels = (index: number): readonly string[] => (index === 0 ? channelNames() : []);
 
 	const status = async (): Promise<string> => {
-		const { identity, origin } = await client.declared();
 		const wasConnected = client.connected;
 		const scope = client.defaultScope;
 		const toolsetState = toolsets.state();
@@ -248,14 +299,16 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				? "Default scope: not set; what this session creates without a scope gets the daemon's default"
 				: `Default scope: ${scope.join(", ")}; what this session creates without a scope is readable by ${readers(scope)}`,
 			`Toolsets loaded: ${loaded.length > 0 ? loaded.join(", ") : "none"}${unloaded.length > 0 ? ` (not loaded: ${unloaded.join(", ")})` : ""}`,
+			...deps.work.describe(),
 		];
 		let me: Principal;
 		try {
 			me = await client.identify();
 		} catch (err) {
 			const last = client.lastHello;
+			const declared = await client.declared();
 			return [
-				`Identity: ${idOf(identity)}, ${ORIGIN[origin]}`,
+				`Identity: ${idOf(declared.identity)}, ${describeOrigin(declared)}`,
 				`Connection: not connected to ${KNOWD_URL}: ${errorText(err)}`,
 				...(last === null
 					? []
@@ -283,8 +336,10 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		known.channels = channelList.map(channel => channel.name);
 		known.requests = answerable.map(request => request.id);
 		known.tasks = tasks.map(task => task.id);
+		// Read once connected: only knowd's answer says whether the derived identity was free.
+		const declared = await client.declared();
 		return [
-			`Identity: ${me.id}, ${ORIGIN[origin]}`,
+			`Identity: ${me.id}, ${describeOrigin(declared)}`,
 			wasConnected
 				? `Connection: connected to ${KNOWD_URL}`
 				: `Connection: was not connected; connected to ${KNOWD_URL} for this command`,
@@ -306,30 +361,38 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 	const switchIdentity = async (args: string): Promise<string> => {
 		const [value, extra] = shift(args);
 		if (extra !== "") throw new UsageError("give one identity");
+		// Connected first where possible: only knowd's answer says whether the derived identity was free.
+		await client.identify().catch(() => {});
 		const before = await client.declared();
 		const was = idOf(before.identity);
-		if (value === "") return `This session acts as ${was}, ${ORIGIN[before.origin]}.\n${IDENTITY_EFFECT}`;
-		if (value === "reset" && before.origin !== "session") {
-			return `This session has no identity of its own choosing to reset: it acts as ${was}, ${ORIGIN[before.origin]}.`;
+		if (value === "") return `This session acts as ${was}, ${describeOrigin(before)}.\n${IDENTITY_EFFECT}`;
+		if (value === "reset" && before.origin !== "chosen" && before.origin !== "assigned") {
+			return `Nothing to reset: this session acts as ${was}, ${describeOrigin(before)}.`;
 		}
 		const next = value === "reset" ? null : parseIdentity(value, before.identity.project);
-		if (next !== null && idOf(next) === was) return `This session already acts as ${was}, ${ORIGIN[before.origin]}.`;
+		// Naming the identity a session already has by derivation or assignment still changes
+		// something: it becomes an explicit choice, which other sessions may share.
+		if (next !== null && before.origin === "chosen" && idOf(next) === was) {
+			return `This session already acts as ${was}, ${describeOrigin(before)}.`;
+		}
+		// A reset also drops what knowd assigned: the derived identity is asked for afresh.
 		client.setIdentity(next);
-		save({ ...state, identity: next });
-		const after = await client.declared();
-		const now = idOf(after.identity);
+		save({ ...state, identity: next, assigned: null });
 		let connection: string;
 		try {
-			await client.identify();
-			connection = `Reconnected to knowd as ${now}.`;
+			const me = await client.identify();
+			connection = `Reconnected to knowd as ${me.id}.`;
 		} catch (err) {
-			connection = `knowd could not be reached (${errorText(err)}); it sees ${now} when this session next connects.`;
+			connection = `knowd could not be reached (${errorText(err)}); this session identifies itself when it next connects.`;
 		}
+		const after = await client.declared();
+		const now = idOf(after.identity);
+		if (now === was) return `This session still acts as ${was}, now ${describeOrigin(after)}.\n${connection}`;
 		// The agent only learns who it is from tool results; without this it would keep introducing
 		// itself under the old identity. Context only: it does not start a turn.
 		pi.sendMessage(
 			{
-				customType: "know.identity",
+				customType: IDENTITY_TYPE,
 				content: `[know] The user changed this session's Know identity: you now act as ${now} (before: ${was}). Other agents see what you record, send and are assigned under ${now}.`,
 				display: false,
 				attribution: "user",
@@ -337,9 +400,10 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			{ deliverAs: "nextTurn" },
 		);
 		return [
-			next === null
-				? `This session acts as ${now} again, ${ORIGIN[after.origin]}; it was ${was}.`
-				: `This session now acts as ${now}; it was ${was}. A resume of this session keeps the identity; /know identity reset returns to the derived one.`,
+			`This session now acts as ${now}, ${describeOrigin(after)}; it was ${was}.`,
+			...(next === null
+				? []
+				: ["A resume of this session keeps the identity; /know identity reset returns to the derived one."]),
 			connection,
 			`From here on, as ${now}: what this session records, its upvotes and assessments, the direct messages it sends and receives, and the tasks assigned to it. What it did as ${was} stays with ${was}, whose inbox and tasks this session no longer sees.`,
 			"Unchanged, because they belong to the session: its subscriptions and channel memberships.",
@@ -524,14 +588,14 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					name: "status",
 					usage: "",
 					description:
-						"who this session is, its connection, subscriptions, channels, unread direct messages, access requests to answer, assigned tasks, loaded toolsets and default scope",
+						"who this session is and how it came by that identity, its connection, subscriptions, channels, unread direct messages, access requests to answer, assigned tasks, loaded toolsets and default scope",
 					run: status,
 				},
 				{
 					name: "identity",
 					usage: "[<name>|<project>/<name>|reset]",
 					description:
-						"show who this session acts as, switch it to another identity (a bare name stays in the current project), or return to the derived one",
+						"show who this session acts as and why (derived, assigned by knowd, named by the environment, or chosen), switch it to an identity of your choosing (a bare name stays in the current project; other sessions may share it), or return to the derived one",
 					run: switchIdentity,
 					complete: index => (index === 0 ? ["reset"] : []),
 				},
@@ -550,7 +614,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					description: "this list",
 					run: async () =>
 						[
-							"/know steers how this session uses Know. What a subcommand shows stays in this transcript and is not sent to the model, except for `search --share` and `message`.",
+							"/know steers how this session uses Know. What a subcommand shows stays in this transcript and is not sent to the model, except for `search --share` and `message`. Two more commands set up standing work: /workqueue (work on the tasks assigned to this session as they arrive) and /delegate (have the agent hand work to another agent).",
 							...groups.flatMap(group => [
 								"",
 								group.title,
@@ -574,12 +638,36 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				},
 				{
 					name: "get",
+					usage: "<entry-id> [revision]",
+					description: "one entry in full (or an earlier revision of it): assessments, references in both directions, history",
+					run: async args => {
+						const [id, rest] = shift(args);
+						const [word, extra] = shift(rest);
+						if (id === "" || extra !== "") throw new UsageError("give one entry id, and optionally a revision number");
+						let revision: number | undefined;
+						if (word !== "") {
+							if (!/^[1-9]\d*$/.test(word)) throw new UsageError(`"${word}" is not a revision number (1 is the entry as first recorded)`);
+							revision = Number(word);
+						}
+						const entry = await client.request({ op: "entry.get", id, revision });
+						// Outside the scope there is only the stub: no references or change notes to show.
+						if (entry.restricted) return formatEntryDetail(entry);
+						const [referrers, history] = await Promise.all([
+							client.request({ op: "entry.links", id, direction: "in" }),
+							client.request({ op: "entry.history", id }),
+						]);
+						return [formatEntryDetail(entry), formatLinks(id, "in", referrers), formatHistory(history)].join("\n\n");
+					},
+					complete: index => (index === 0 ? (known.entries ?? []) : []),
+				},
+				{
+					name: "history",
 					usage: "<entry-id>",
-					description: "one entry in full, with its assessments",
+					description: "every revision of an entry: who made it, when, why, and how it was assessed",
 					run: async args => {
 						const [id, extra] = shift(args);
 						if (id === "" || extra !== "") throw new UsageError("give one entry id");
-						return formatEntryDetail(await client.request({ op: "entry.get", id }));
+						return formatHistory(await client.request({ op: "entry.history", id }));
 					},
 					complete: index => (index === 0 ? (known.entries ?? []) : []),
 				},
@@ -674,7 +762,8 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				{
 					name: "agents",
 					usage: "[<filter>]",
-					description: "the directory of agents and people, with who is online",
+					description:
+						"the directory of agents and people: who is online and what each is working on; the filter matches ids and session titles",
 					run: async args => {
 						const filter = args.trim();
 						const listed = await client.request({ op: "principal.list", text: filter === "" ? undefined : filter });

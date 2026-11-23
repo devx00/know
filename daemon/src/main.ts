@@ -1,4 +1,12 @@
-import { parseRequest, type Request, type ResponseFrame, type Results, type Task } from "@know/protocol";
+import {
+	type Identity,
+	parseRequest,
+	principalId,
+	type Request,
+	type ResponseFrame,
+	type Results,
+	type Task,
+} from "@know/protocol";
 import type { ServerWebSocket } from "bun";
 import * as access from "./access.ts";
 import * as channels from "./channels.ts";
@@ -35,27 +43,64 @@ type SessionRequest = Exclude<Request, { op: "hello" }>;
 async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Results[Request["op"]]> {
 	if (req.op === "hello") {
 		if (ws.data.session) throw new store.KnowError("connection is already identified");
-		const caller = await store.identify(sql, req);
-		const subscriptions = await store.listSubscriptions(sql, caller);
-		const memberships = await channels.listMemberships(sql, caller);
-		const session: Session = {
-			caller,
-			send: push => ws.send(JSON.stringify(push)),
-			feeds: new Map(),
-			closed: false,
-			watching: false,
-		};
-		ws.data.session = session;
-		hub.add(session, [
-			...subscriptions.map(sub => subscriptionFeed(sql, caller, sub)),
-			...memberships.map(membership => channelFeed(sql, caller, membership)),
-			await inboxFeed(sql, caller),
-		]);
-		return { principal: caller.principal, subscriptions, channels: memberships };
+		const identity = req.exclusive ? freeIdentity(req.identity, req.session) : req.identity;
+		const claimed = principalId(identity);
+		// Held until the session is registered: two sessions identifying at once must not both get it.
+		claiming.add(claimed);
+		try {
+			const caller = await store.identify(sql, { ...req, identity });
+			const subscriptions = await store.listSubscriptions(sql, caller);
+			const memberships = await channels.listMemberships(sql, caller);
+			const session: Session = {
+				caller,
+				title: req.title || null,
+				cwd: req.cwd ?? null,
+				workqueue: req.workqueue ?? null,
+				send: push => ws.send(JSON.stringify(push)),
+				feeds: new Map(),
+				closed: false,
+				watching: false,
+			};
+			ws.data.session = session;
+			// A reconnect that carries no title must not erase the one the session gave earlier.
+			if (session.title !== null) await scopes.setSessionTitle(sql, caller.session, session.title);
+			hub.add(session, [
+				...subscriptions.map(sub => subscriptionFeed(sql, caller, sub)),
+				...memberships.map(membership => channelFeed(sql, caller, membership)),
+				await inboxFeed(sql, caller),
+			]);
+			return { principal: caller.principal, subscriptions, channels: memberships };
+		} finally {
+			claiming.delete(claimed);
+		}
 	}
 	const session = ws.data.session;
 	if (!session) throw new store.KnowError("send hello first");
 	return execute(session, req);
+}
+
+/** Principal ids being given to a session whose `hello` has not finished. */
+const claiming = new Set<string>();
+
+/**
+ * `identity` itself if no other connected session holds it, else the same agent name with the
+ * lowest free numeric suffix. People are never renamed: a person is one principal on every device.
+ */
+function freeIdentity(identity: Identity, session: string): Identity {
+	if (identity.kind !== "agent") return identity;
+	const online = hub.online();
+	const taken = (candidate: Identity): boolean => {
+		const id = principalId(candidate);
+		return claiming.has(id) || (online.get(id) ?? []).some(held => held.caller.session !== session);
+	};
+	if (!taken(identity)) return identity;
+	// A session asking again for the `main-2` it was given earlier moves to `main-3`, not `main-2-2`.
+	// The cut leaves room for the suffix within the 80 characters a slug may have.
+	const base = identity.name.replace(/-\d+$/, "").slice(0, 70);
+	for (let n = 1; ; n++) {
+		const candidate: Identity = { ...identity, name: n === 1 ? base : `${base}-${n}` };
+		if (!taken(candidate)) return candidate;
+	}
 }
 
 /**
@@ -64,7 +109,17 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
  */
 async function executeDetached(hello: Extract<Request, { op: "hello" }>, req: SessionRequest): Promise<unknown> {
 	const caller = await store.identify(sql, hello);
-	return execute({ caller, send: () => {}, feeds: new Map(), closed: true, watching: false }, req);
+	const detached: Session = {
+		caller,
+		title: null,
+		cwd: null,
+		workqueue: null,
+		send: () => {},
+		feeds: new Map(),
+		closed: true,
+		watching: false,
+	};
+	return execute(detached, req);
 }
 
 async function execute(session: Session, req: SessionRequest): Promise<Results[SessionRequest["op"]]> {
@@ -77,23 +132,50 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "type.get":
 			return store.getType(sql, req.name, req.version);
 
+		// A revision is an event like a new entry: it is published unless nothing changed or the
+		// type is quiet (`notify: false`), which the store reports.
 		case "entry.put": {
-			const entry = await store.putEntry(sql, caller, req);
-			hub.publish({ kind: "entry", entry });
-			return { id: entry.id, seq: entry.seq };
+			const { entry, outcome, notify } = await store.putEntry(sql, caller, req);
+			if (notify && outcome !== "unchanged") hub.publish({ kind: "entry", entry });
+			return { id: entry.id, seq: entry.seq, revision: entry.revision, outcome };
+		}
+		case "entry.bulk": {
+			const { result, published } = await store.putEntries(sql, caller, req);
+			for (const entry of published) hub.publish({ kind: "entry", entry });
+			return result;
 		}
 		case "entry.query": {
-			const { op: _op, min_confidence: minConfidence, order, ...filter } = req;
+			const {
+				op: _op,
+				min_confidence: minConfidence,
+				links_to: linksTo,
+				linked_from: linkedFrom,
+				include_retired: includeRetired,
+				order,
+				...filter
+			} = req;
 			const ranked = filter.semantic !== undefined || filter.text !== undefined;
 			return store.selectEntries(sql, {
 				...filter,
 				minConfidence,
+				linksTo,
+				linkedFrom,
+				includeRetired,
 				reader: caller.principal,
 				order: order ?? (ranked ? "relevance" : "newest"),
 			});
 		}
 		case "entry.get":
-			return store.getEntry(sql, caller, req.id);
+			return store.getEntry(sql, caller, req.id, req.revision);
+		case "entry.history":
+			return store.entryHistory(sql, caller, req.id);
+		case "entry.retire": {
+			const { entry, notify } = await store.retireEntry(sql, caller, req);
+			if (notify) hub.publish({ kind: "entry", entry });
+			return { id: entry.id, seq: entry.seq, revision: entry.revision };
+		}
+		case "entry.links":
+			return store.entryLinks(sql, caller, req);
 		case "entry.upvote":
 			return store.upvoteEntry(sql, caller, req);
 		case "entry.assess":
@@ -161,10 +243,25 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			await dms.ackInbox(sql, caller, req.seq);
 			return {};
 
+		case "session.update":
+			if (req.title !== undefined) {
+				session.title = req.title || null;
+				await scopes.setSessionTitle(sql, caller.session, session.title);
+			}
+			if (req.workqueue !== undefined) session.workqueue = req.workqueue;
+			return {};
+
 		case "principal.list": {
 			const online = hub.online();
 			const principals = await scopes.listPrincipals(sql, req);
-			return principals.map(principal => ({ ...principal, online: online.has(principal.id) }));
+			return principals.map(principal => {
+				const sessions = online.get(principal.id) ?? [];
+				return {
+					...principal,
+					online: sessions.length > 0,
+					sessions: sessions.map(({ title, cwd, workqueue }) => ({ title, cwd, workqueue })),
+				};
+			});
 		}
 
 		case "group.list":
