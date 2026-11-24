@@ -5,12 +5,12 @@
 import type { EntryResult, EntryScore, RequestInput } from "@know/protocol";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { whoRequest } from "../../filters.tsx";
-import { splitTags } from "../../format.ts";
 import { useConnectionState, useKnowd } from "../../knowd.tsx";
 import { CLOSENESS, type Find } from "./place.ts";
 
 type QueryRequest = Extract<RequestInput, { op: "entry.query" }>;
 type TopicsRequest = Extract<RequestInput, { op: "entry.topics" }>;
+type TagsRequest = Extract<RequestInput, { op: "entry.tags" }>;
 type GraphRequest = Extract<RequestInput, { op: "entry.graph" }>;
 /** The filters `entry.query`, `entry.topics` and `entry.graph` share. */
 type Narrowing = Omit<TopicsRequest, "op">;
@@ -26,17 +26,15 @@ export const LINKS_MAX = 200;
 /** `topic: false` leaves the topic out: what a topic tree is counted from. */
 function narrowing(find: Find, topic: boolean): Narrowing {
 	const req: Narrowing = whoRequest(find.who);
-	const scope = find.who.scope.trim();
 	const text = find.who.q.trim();
-	const tags = splitTags(find.tags).slice(0, TAGS_MAX);
 	const min = find.min.trim() === "" ? Number.NaN : Number(find.min);
 	// Without `scopes` a person's request looks everywhere.
-	if (scope !== "") req.scopes = [scope];
+	if (find.who.scope.length > 0) req.scopes = find.who.scope;
 	// Closeness in meaning is worked out by `entry.query` alone: counts and the graph cannot narrow by it.
 	if (text !== "" && !find.meaning) req.text = text.slice(0, TEXT_MAX);
 	if (topic && find.topic.trim() !== "") req.topic = find.topic.trim();
-	if (find.type !== "") req.type = find.type;
-	if (tags.length > 0) req.tags = tags;
+	if (find.type.length > 0) req.type = find.type;
+	if (find.tags.length > 0) req.tags = find.tags.slice(0, TAGS_MAX);
 	if (min >= 0 && min <= 1) req.min_confidence = min;
 	if (find.retired) req.include_retired = true;
 	return req;
@@ -91,6 +89,19 @@ export function useGraph(find: Find, limit: number) {
 	const req: GraphRequest = { op: "entry.graph", ...narrowing(find, true), limit };
 	return useQuery({
 		queryKey: ["entries", "graph", req],
+		queryFn: () => connection.request(req),
+		enabled: useOnline(),
+		placeholderData: keepPreviousData,
+	});
+}
+
+/** The tags in use and how many entries carry each, most used first; retired entries count when they are shown. */
+export function useTags(retired: boolean) {
+	const { connection } = useKnowd();
+	const req: TagsRequest = { op: "entry.tags" };
+	if (retired) req.include_retired = true;
+	return useQuery({
+		queryKey: ["entries", "tags", req],
 		queryFn: () => connection.request(req),
 		enabled: useOnline(),
 		placeholderData: keepPreviousData,

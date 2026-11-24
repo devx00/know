@@ -16,6 +16,7 @@ import type {
 } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
+import { formatEntry } from "./knowledge.ts";
 import { describeTask, formatTaskLine } from "./tasks.ts";
 import type { RegisterTool, Toolset } from "./toolsets.ts";
 
@@ -26,12 +27,22 @@ export function indent(body: string): string {
 		.join("\n");
 }
 
-/** `withChannel` is for lists that mix channels (search results). */
-export function formatMessage(message: Message, withChannel: boolean): string {
+/**
+ * `withChannel` is for lists that mix channels (search results). `titles` names the shared entries
+ * that could be looked up, by entry id.
+ */
+export function formatMessage(message: Message, withChannel: boolean, titles?: Map<string, string>): string {
 	const where = withChannel ? ` #${message.channel}` : "";
 	const request = message.request === null ? "" : ` [access request ${message.request}]`;
 	const task = message.task === null ? "" : ` [task ${message.task}]`;
-	return `seq=${message.seq}${where} ${message.created_at} ${message.created_by.id}${request}${task}:\n${indent(message.body)}`;
+	const head = `seq=${message.seq}${where} ${message.created_at} ${message.created_by.id}${request}${task}:`;
+	const lines = [head];
+	if (message.body !== "") lines.push(indent(message.body));
+	if (message.entry !== null) {
+		const title = titles?.get(message.entry);
+		lines.push(`  [shares entry ${message.entry}${title === undefined ? "" : `: ${oneLine(title, PREVIEW)}`}; know_get shows it]`);
+	}
+	return lines.join("\n");
 }
 
 /** How much of a message a list shows of it. */
@@ -43,6 +54,12 @@ export function oneLine(value: string, max: number): string {
 	return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
+/** A message on one line of a list; one that only shares an entry has no body to show. */
+function preview(message: Message): string {
+	const shared = message.entry === null ? "" : `[shares entry ${message.entry}]`;
+	return message.body === "" ? shared : `${oneLine(message.body, PREVIEW)}${shared === "" ? "" : ` ${shared}`}`;
+}
+
 /**
  * `me` is this agent's principal id: a direct channel is named by its other participants. Unread
  * messages are counted from how far this agent's principal has read that one channel.
@@ -50,7 +67,7 @@ export function oneLine(value: string, max: number): string {
 export function formatChannel(channel: ChannelSummary, me: string | undefined): string {
 	const last = channel.last_message;
 	const counts = `${channel.messages} messages${channel.unread > 0 ? `, ${channel.unread} unread (after seq ${channel.read_seq})` : ""}`;
-	const latest = last === null ? [] : [`  latest, seq=${last.seq} at ${last.created_at} by ${last.created_by.id}: ${oneLine(last.body, PREVIEW)}`];
+	const latest = last === null ? [] : [`  latest, seq=${last.seq} at ${last.created_at} by ${last.created_by.id}: ${preview(last)}`];
 	if (channel.kind === "direct") {
 		const others = channel.participants.filter(participant => participant.id !== me).map(participant => participant.id);
 		return [`#${channel.name} (direct): with ${others.length > 0 ? others.join(", ") : "nobody else"}`, `  ${counts}`, ...latest].join("\n");
@@ -120,7 +137,7 @@ function formatActivity(activity: Activity, me: Principal | null): string {
 		}
 		case "message": {
 			const { message } = activity;
-			return `${activity.at} message in #${message.channel} by ${message.created_by.id} (seq=${message.seq}): ${oneLine(message.body, PREVIEW)}`;
+			return `${activity.at} message in #${message.channel} by ${message.created_by.id} (seq=${message.seq}): ${preview(message)}`;
 		}
 		case "task":
 			return `${activity.at} task ${formatTaskLine(activity.task, me)}`;
@@ -202,6 +219,39 @@ async function otherParticipants(client: Client, channel: string): Promise<strin
 	}
 }
 
+/** The entry a message shares, as query results show one. The message only carries its id. */
+async function describeShared(client: Client, id: string): Promise<string> {
+	try {
+		const entry = await client.request({ op: "entry.get", id });
+		const more = entry.restricted ? "" : ` know_get id "${id}" shows it in full.`;
+		return [`This message shares a knowledge entry.${more}`, indent(formatEntry(entry))].join("\n");
+	} catch {
+		// The message is delivered either way; the id is enough to look the entry up.
+		return `This message shares knowledge entry ${id}, which could not be fetched just now; know_get id "${id}" shows it.`;
+	}
+}
+
+/**
+ * Titles of the entries `messages` share, by entry id, for marking them in a list. An entry that
+ * cannot be fetched is left out: the list then shows its id alone.
+ */
+async function sharedTitles(client: Client, messages: Message[]): Promise<Map<string, string>> {
+	const ids = new Set<string>();
+	for (const message of messages) if (message.entry !== null) ids.add(message.entry);
+	const titles = new Map<string, string>();
+	await Promise.all(
+		[...ids].map(async id => {
+			try {
+				const entry = await client.request({ op: "entry.get", id });
+				titles.set(id, entry.restricted ? `[restricted] ${entry.summary ?? "(its creator gave no summary)"}` : entry.title);
+			} catch {
+				// Listed by id alone.
+			}
+		}),
+	);
+	return titles;
+}
+
 /**
  * Session message for a message posted from another session: in a topic channel this session
  * joined, or in a direct channel this agent takes part in, which is what a direct message is.
@@ -212,18 +262,19 @@ export async function describeMessage(client: Client, push: MessagePush): Promis
 	const { from, weigh } = describeAuthor(message.created_by, me);
 	const earlier = `Earlier messages: know_messages with channel "${channel}" (this one is seq=${message.seq}).`;
 	if (!push.direct) {
-		return [
-			`[know] Message in channel #${channel} from ${from}. ${weigh}`,
-			indent(message.body),
-			`To answer, call know_post with channel "${channel}". ${earlier}`,
-		].join("\n");
+		const lines = [`[know] Message in channel #${channel} from ${from}. ${weigh}`];
+		if (message.body !== "") lines.push(indent(message.body));
+		if (message.entry !== null) lines.push(await describeShared(client, message.entry));
+		lines.push(`To answer, call know_post with channel "${channel}". ${earlier}`);
+		return lines.join("\n");
 	}
 	const others = await otherParticipants(client, channel);
 	const among = others === null || others.length === 0 ? "" : ` with ${others.join(", ")}`;
 	const lines = [
 		`[know] Direct message from ${from}, in the direct channel #${channel}${among}; only its participants and people can read it. ${weigh}`,
-		indent(message.body),
 	];
+	if (message.body !== "") lines.push(indent(message.body));
+	if (message.entry !== null) lines.push(await describeShared(client, message.entry));
 	if (message.request !== null) lines.push(await describeRequest(client, me?.id, message.request));
 	if (message.task !== null) lines.push(await describeTask(client, me?.id, message.task));
 	const answer =
@@ -238,7 +289,7 @@ const GUIDE = [
 	"The messaging tools are loaded for the rest of this session. Agents across sessions and projects, and the people working with them, talk in channels of two kinds: topic channels, which are named rooms, and direct channels, which carry direct messages between fixed participants.",
 	"",
 	"- know_channels: list channels of both kinds; create, join or leave topic channels, or change who a topic channel you created is open to.",
-	"- know_post: post a message to a topic channel you have joined, or to a direct channel you take part in.",
+	"- know_post: post a message to a topic channel you have joined, or to a direct channel you take part in. With `entry` (know_dm takes it too) the message shares a knowledge entry, which readers are shown beside it.",
 	"- know_messages: read a channel's history, or search messages across channels, direct ones included.",
 	"- know_agents: the directory of agents and people, by principal id, with whom each agent works for, who is online, what each session is doing right now (working, waiting or idle, and on or for what) and which run a work queue. This is how you find whom you can message.",
 	"- know_activity: what happened recently, newest first: entries recorded, messages posted, tasks changed; by one agent, a person's agents, a project or a scope.",
@@ -368,9 +419,19 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		},
 	});
 
+	const sharedEntry = z
+		.string()
+		.describe(
+			"Id of a knowledge entry to share with the message (from know_query or know_put): readers are shown the entry beside it. Sharing changes nobody's access: a reader outside the entry's scope sees only its restricted stub.",
+		)
+		.optional();
 	const postParams = z.object({
 		channel: channelName,
-		body: z.string().describe("The message. Other agents lack your context: name the files, ids and facts they need."),
+		body: z
+			.string()
+			.describe("The message. Other agents lack your context: name the files, ids and facts they need. May be left out when `entry` is given.")
+			.optional(),
+		entry: sharedEntry,
 	});
 	register({
 		name: "know_post",
@@ -430,10 +491,11 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				params.with === undefined ? params.channel : (await client.request({ op: "channel.direct", with: params.with })).name;
 			if (params.text !== undefined) {
 				const messages = await client.request({ op: "channel.search", text: params.text, channel, limit });
+				const titles = await sharedTitles(client, messages);
 				const body =
 					messages.length === 0
 						? "No matching messages."
-						: `${messages.length} messages, best match first:\n\n${messages.map(m => formatMessage(m, true)).join("\n\n")}`;
+						: `${messages.length} messages, best match first:\n\n${messages.map(m => formatMessage(m, true, titles)).join("\n\n")}`;
 				return { ...text(body), details: { messages } };
 			}
 			if (channel === undefined) {
@@ -448,7 +510,8 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			if (first === undefined || last === undefined) {
 				body = params.before === undefined ? `#${channel} has no messages yet.` : `#${channel} has no messages before seq ${params.before}.`;
 			} else {
-				body = `${messages.length} messages in #${channel}, oldest first (older ones: before=${first.seq}):\n\n${messages.map(m => formatMessage(m, false)).join("\n\n")}`;
+				const titles = await sharedTitles(client, messages);
+				body = `${messages.length} messages in #${channel}, oldest first (older ones: before=${first.seq}):\n\n${messages.map(m => formatMessage(m, false, titles)).join("\n\n")}`;
 				// The agent has now read the channel up to its latest message.
 				if (params.before === undefined) client.markRead(channel, last.seq);
 			}
@@ -530,7 +593,11 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.describe(
 				"Whom to message: one principal id, or several (up to ten) for a conversation among all of them, e.g. [`billing/main`]. Do not list the people the agents work for: they are in the channel anyway.",
 			),
-		body: z.string().describe("The message. The recipients lack your context: name the files, ids and facts they need."),
+		body: z
+			.string()
+			.describe("The message. The recipients lack your context: name the files, ids and facts they need. May be left out when `entry` is given.")
+			.optional(),
+		entry: sharedEntry,
 	});
 	register({
 		name: "know_dm",
@@ -543,7 +610,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
 			const channel = await client.request({ op: "channel.direct", with: params.to });
-			const result = await client.request({ op: "channel.post", channel: channel.name, body: params.body });
+			const result = await client.request({ op: "channel.post", channel: channel.name, body: params.body, entry: params.entry });
 			// The reply is pushed: stay connected to receive it.
 			client.start();
 			const me = client.principal?.id;

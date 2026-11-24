@@ -35,7 +35,7 @@ export function readAct(params: URLSearchParams): Act | null {
 export function tasksHref(who: Who, role: AgentRole, target: Target): string {
 	return placeHref("tasks", target.task === null ? [] : [target.task], {
 		...whoParams(who),
-		as: who.agent.trim() !== "" && role !== "any" ? role : null,
+		as: who.agent.length > 0 && role !== "any" ? role : null,
 		new: target.task === null && target.create,
 		do: target.task === null ? null : target.act,
 	});

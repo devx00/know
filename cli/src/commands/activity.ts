@@ -5,7 +5,7 @@ import { type Command, type Input, UsageError } from "../args.ts";
 import { Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
 import { activityBlock, bold, count, dim, listing, stateText, when } from "../format.ts";
-import { given, limitFlag, ownerFlags, ownerOf, type RequestOf, SELECTORS } from "./shared.ts";
+import { given, limitFlag, ownerFlags, ownerOf, type RequestOf, SELECTORS, sharedEntries } from "./shared.ts";
 
 const KINDS = ["entry", "message", "task"] as const;
 /** What `activity.list` returns when no limit is given. */
@@ -42,11 +42,16 @@ async function activity(ctx: Context, input: Input): Promise<void> {
 	};
 	const knowd = await ctx.knowd();
 	const items = await knowd.request(request);
+	const shared = await sharedEntries(
+		ctx,
+		knowd,
+		items.flatMap(item => (item.kind === "message" ? [item.message] : [])),
+	);
 	ctx.show(items, () => {
 		const oldest = items.at(-1);
 		// A full page may have more behind it; a short one is the end.
 		const older = oldest !== undefined && items.length >= limit ? ` Older: --before ${oldest.at}` : "";
-		return [listing(items.map(activityBlock), "Nothing matches.", "\n"), dim(`${count(items.length, "item")}, newest first.${older}`)].join("\n\n");
+		return [listing(items.map(item => activityBlock(item, shared)), "Nothing matches.", "\n"), dim(`${count(items.length, "item")}, newest first.${older}`)].join("\n\n");
 	});
 }
 
@@ -63,11 +68,17 @@ async function watch(ctx: Context, input: Input): Promise<void> {
 	if (presence && !ctx.json) {
 		for (const principal of await knowd.request({ op: "principal.list" })) known.set(principal.id, presenceOf(principal));
 	}
+	// A message that shares an entry is printed once the entry is known; everything after it waits, to keep the order.
+	let printed = Promise.resolve();
 	knowd.onPush(push => {
 		// A person is pushed nothing else, and nothing here is acknowledged: watching is not reading.
 		if (push.push !== "activity") return;
 		if (push.kind !== "presence") {
-			ctx.print(ctx.json ? JSON.stringify(push) : activityBlock(push));
+			printed = printed.then(async () => {
+				// A lost connection ends the watch through `knowd.ended`; here it only costs the entry's line.
+				const shared = push.kind === "message" ? await sharedEntries(ctx, knowd, [push.message]).catch(() => new Map<string, string>()) : new Map<string, string>();
+				ctx.print(ctx.json ? JSON.stringify(push) : activityBlock(push, shared));
+			});
 			return;
 		}
 		if (!presence) return;
@@ -84,7 +95,8 @@ async function watch(ctx: Context, input: Input): Promise<void> {
 		// A session's title or queue changed, not what anyone is doing.
 		if (now === was) return;
 		const change = now === null ? "disconnected" : was === null ? `connected: ${now}` : `is ${now}`;
-		ctx.print(`${dim(when(new Date().toISOString()))} ${bold(principal.id)} ${change}`);
+		const line = `${dim(when(new Date().toISOString()))} ${bold(principal.id)} ${change}`;
+		printed = printed.then(() => ctx.print(line));
 	});
 	await knowd.request({ op: "watch" });
 	ctx.note(`Watching knowd at ${knowd.url} as ${knowd.hello.principal.id}. Ctrl-C stops.`);
@@ -99,7 +111,8 @@ export const ACTIVITY: readonly Command[] = [
 	{
 		path: ["activity"],
 		summary: "List what happened, newest first: new entries and revisions, channel messages, and tasks by their latest change.",
-		details: "The same things `know watch` shows as they happen, each only as far as you may read it. A full page ends with the --before value that continues it.",
+		details:
+			"The same things `know watch` shows as they happen, each only as far as you may read it. A message that shares a knowledge entry has the entry under it: title, type and id, or that it is restricted. A full page ends with the --before value that continues it.",
 		flags: [
 			{ name: "kind", kind: "string", choices: KINDS, many: true, description: "Only this kind; all three when not given." },
 			{ name: "by", kind: "string", value: "principal", description: "Only what this principal did: revised the entry, posted the message, created or is assigned the task." },
@@ -115,7 +128,7 @@ export const ACTIVITY: readonly Command[] = [
 		path: ["watch"],
 		summary: "Stream what happens until interrupted: new entries, channel messages (direct ones included), task changes, and who connects or changes what they are doing.",
 		details:
-			"With --json, one JSON object per line, as knowd pushes it. Watching marks nothing as read: `know channels show` does that, per channel.\n\nA presence line is printed when a principal connects, disconnects, or one of its sessions starts working, waiting or idling.",
+			"With --json, one JSON object per line, as knowd pushes it. Watching marks nothing as read: `know channels show` does that, per channel.\n\nA message that shares a knowledge entry has the entry under it: title, type and id, or that it is restricted.\n\nA presence line is printed when a principal connects, disconnects, or one of its sessions starts working, waiting or idling.",
 		flags: [{ name: "no-presence", kind: "boolean", description: "Leave out who connects, disconnects and changes what they are doing." }],
 		run: watch,
 	},

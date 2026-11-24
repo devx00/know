@@ -6,8 +6,9 @@ import { useLiveActivity } from "../../knowd.tsx";
 import { go } from "../../route.ts";
 import { isPublic } from "../../scope.tsx";
 import { QueryNote } from "../../ui.tsx";
-import { ConversationAvatar, conversationTitle, counterparts, personName, principalLabel, principalRole } from "./people.tsx";
+import { ConversationAvatar, conversationMatches, conversationTitle, counterparts, personName, principalLabel, principalRole } from "./people.tsx";
 import { type ChannelsPlace, channelsHref, conversationHref, KINDS, type Kind } from "./place.ts";
+import { SharedTitle } from "./share.tsx";
 import { listTime } from "./time.ts";
 
 const KIND_LABELS: Record<Kind, string> = { all: "All", topic: "Topic", direct: "Direct" };
@@ -44,13 +45,6 @@ function rowsOf(channels: readonly ChannelSummary[], pushed: readonly Message[],
 	return rows.sort((a, b) => Date.parse(b.active) - Date.parse(a.active));
 }
 
-function matches(summary: ChannelSummary, words: readonly string[]): boolean {
-	const text = [summary.name, summary.description, ...summary.participants.flatMap(principal => [principal.id, principal.owner ?? ""])]
-		.join("\n")
-		.toLowerCase();
-	return words.every(word => text.includes(word));
-}
-
 export function ChannelList({
 	channels,
 	place,
@@ -82,7 +76,7 @@ export function ChannelList({
 		if (involving !== null) {
 			if (summary.kind !== "direct" || !summary.participants.some(principal => principal.id === involving)) return false;
 		} else if (kind !== "all" && summary.kind !== kind) return false;
-		return matches(summary, words);
+		return conversationMatches(summary, words);
 	});
 	const empty =
 		shown.length > 0
@@ -199,7 +193,8 @@ function ConversationRow({ row, me, selected, to }: { row: Row; me: string | nul
 				<span className="channels-row-line">
 					{latest !== null ? (
 						<span className="channels-row-preview">
-							<span className="channels-row-sender">{sender(latest.created_by, me)}:</span> {latest.body.slice(0, PREVIEW_MAX)}
+							<span className="channels-row-sender">{sender(latest.created_by, me)}:</span>{" "}
+							{latest.body === "" && latest.entry !== null ? <SharedTitle id={latest.entry} /> : latest.body.slice(0, PREVIEW_MAX)}
 						</span>
 					) : (
 						<span className="channels-row-preview channels-row-quiet">

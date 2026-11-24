@@ -424,6 +424,133 @@ h3 {
 	width: 100%;
 }
 
+/* A filter with several values: a button that says what is chosen, and a list of checkboxes under it. */
+.multi {
+	position: relative;
+	display: grid;
+	flex: 0 1 150px;
+	gap: 2px;
+	width: 150px;
+	min-width: 0;
+}
+
+.multi-label {
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.multi-button {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	width: 100%;
+	text-align: left;
+}
+
+.multi-button > span {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.multi.set .multi-button {
+	border-color: var(--accent);
+}
+
+.multi.set .multi-button > span {
+	color: var(--text);
+}
+
+.multi-button svg {
+	flex: none;
+	width: 10px;
+	height: 6px;
+	fill: none;
+	stroke: var(--muted);
+	stroke-width: 1.5;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+/* Starts at the button's left edge; filters.tsx moves it left where the window ends sooner. */
+.multi-popover {
+	position: absolute;
+	top: calc(100% + 4px);
+	left: 0;
+	z-index: 20;
+	display: grid;
+	gap: 6px;
+	width: 280px;
+	max-width: calc(100vw - 24px);
+	padding: 8px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--panel);
+	box-shadow: var(--shadow);
+}
+
+/* Outweighs a view's own rule for the inputs of the row the control sits in. */
+.multi .multi-popover input.multi-find {
+	width: 100%;
+}
+
+.multi-list {
+	display: grid;
+	gap: 1px;
+	max-height: min(300px, 45vh);
+	margin: 0;
+	padding: 0;
+	overflow-y: auto;
+	list-style: none;
+}
+
+.multi-list .choice {
+	display: flex;
+	gap: 7px;
+	padding: 3px 5px;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+.multi-list .choice:is(:hover, :focus-within) {
+	background: var(--hover);
+}
+
+.multi-list .choice:has(:disabled) {
+	color: var(--muted);
+	cursor: default;
+}
+
+.multi-name {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.multi-list .hint {
+	margin-left: auto;
+	white-space: nowrap;
+}
+
+.multi-group {
+	padding: 6px 5px 2px;
+	color: var(--muted);
+	font-size: 11px;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+
+.multi-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding-top: 6px;
+	border-top: 1px solid var(--line);
+}
+
 /* Mutually exclusive choices; the current one says so with `aria-current="true"`. */
 .segmented {
 	display: inline-flex;
@@ -1171,11 +1298,6 @@ legend {
 	display: grid;
 	gap: 2px;
 	min-width: 0;
-}
-
-/* Level with the filter inputs beside it, under its own small label like theirs. */
-.activity-kinds {
-	padding-bottom: 4px;
 }
 
 .activity-older {

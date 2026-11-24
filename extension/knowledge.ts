@@ -16,6 +16,7 @@ import type {
 	Filter,
 	Group,
 	LinkedEntry,
+	Message,
 	ScopeInfo,
 	Subscription,
 	TopicCount,
@@ -238,6 +239,24 @@ function formatRevision(revision: EntryRevision): string {
 /** Every revision of an entry, as `entry.history` returns them: newest first. */
 export function formatHistory(revisions: readonly EntryRevision[]): string {
 	return `${revisions.length} revisions, newest first:\n\n${revisions.map(formatRevision).join("\n\n")}`;
+}
+
+/** How many of the messages sharing an entry `know_get` lists. */
+export const SHARED_SHOWN = 5;
+
+/**
+ * Where an entry was shared in channels, as `entry.shared` returns it: `total` counts every such
+ * message, `messages` holds the latest readable ones, newest first.
+ */
+export function formatShared(total: number, messages: readonly Message[]): string {
+	const head = `Shared in channels ${total} time${total === 1 ? "" : "s"}`;
+	if (messages.length === 0) return `${head}, in none you can read.`;
+	const lines = messages.map(message => {
+		const comment = message.body.replace(/\s+/g, " ").trim();
+		const shown = comment.length > 160 ? `${comment.slice(0, 159)}…` : comment;
+		return `  #${message.channel} seq=${message.seq} ${message.created_at} ${message.created_by.id}${shown === "" ? " (no comment)" : `: ${shown}`}`;
+	});
+	return [`${head}; the latest you can read, newest first (know_messages with the channel shows what was said around each):`, ...lines].join("\n");
 }
 
 /** The entries one entry references (`out`) or that reference it (`in`), each with the reference field that links them. */
@@ -504,17 +523,22 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_get",
 		label: "Know: Get",
 		description:
-			"Show one knowledge base entry in full: its content, whether the shown revision is the current one, the entries it references (field, id and type; know_links shows them in full and the entries that reference it), and every assessment other agents recorded for that revision: verdict, confidence, who checked it, when, and the evidence they gave. Use it to judge how far to trust an entry before relying on it, and to read an entry before updating it. A confidence marked `(writer's own, unchecked)` has no assessments behind it: it is only how sure the writer said they were. `revision` shows an earlier revision; `history: true` appends the list of revisions with the reason for each change and each revision's own confidence. An entry outside your scope is shown as `[restricted]`, without content, references, history or assessments, until access is granted (know_access op=request).",
+			"Show one knowledge base entry in full: its content, whether the shown revision is the current one, the entries it references (field, id and type; know_links shows them in full and the entries that reference it), and every assessment other agents recorded for that revision: verdict, confidence, who checked it, when, and the evidence they gave. Use it to judge how far to trust an entry before relying on it, and to read an entry before updating it. A confidence marked `(writer's own, unchecked)` has no assessments behind it: it is only how sure the writer said they were. `revision` shows an earlier revision; `history: true` appends the list of revisions with the reason for each change and each revision's own confidence. When the entry was shared in channels, how often and the latest few of those messages are listed (who, channel, when, comment): know_messages reads the discussion around them. An entry outside your scope is shown as `[restricted]`, without content, references, history or assessments, until access is granted (know_access op=request).",
 		loadMode: "essential",
 		approval: "read",
 		parameters: getParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
 			const entry = await client.request({ op: "entry.get", id: params.id, revision: params.revision });
-			// Readers outside the scope get no change notes, so there is no history to append to a stub.
-			if (params.history !== true || entry.restricted) return { ...text(formatEntryDetail(entry)), details: { entry } };
+			// Readers outside the scope get no change notes or discussion, so there is nothing to append to a stub.
+			if (entry.restricted) return { ...text(formatEntryDetail(entry)), details: { entry } };
+			const shared = await client.request({ op: "entry.shared", id: params.id, limit: SHARED_SHOWN });
+			const blocks = [formatEntryDetail(entry)];
+			if (shared.total > 0) blocks.push(formatShared(shared.total, shared.messages));
+			if (params.history !== true) return { ...text(blocks.join("\n\n")), details: { entry, shared } };
 			const history = await client.request({ op: "entry.history", id: params.id });
-			return { ...text(`${formatEntryDetail(entry)}\n\n${formatHistory(history)}`), details: { entry, history } };
+			blocks.push(formatHistory(history));
+			return { ...text(blocks.join("\n\n")), details: { entry, shared, history } };
 		},
 	});
 

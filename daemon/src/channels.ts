@@ -9,7 +9,7 @@ import type { Caller } from "./caller.ts";
 import { MESSAGE_LOCK } from "./db.ts";
 import type { Posted } from "./hub.ts";
 import { normalizeScope } from "./scopes.ts";
-import { KnowError, type PrincipalColumns, type Recent, toPrincipal } from "./store.ts";
+import { entryAccess, KnowError, type PrincipalColumns, type Recent, toPrincipal } from "./store.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
@@ -151,7 +151,7 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 			s.messages,
 			case when v.readable then (
 				select jsonb_build_object('id', m.id, 'seq', m.seq, 'body', m.body, 'session', m.session_id,
-					'created_at', m.created_at, 'request', m.request, 'task', m.task,
+					'created_at', m.created_at, 'request', m.request, 'task', m.task, 'entry', m.entry,
 					'created_by', jsonb_build_object('id', author.id, 'kind', author.kind, 'project', author.project,
 						'name', author.name, 'owner', author.owner))
 				from messages m join principals author on author.id = m.created_by
@@ -416,17 +416,18 @@ async function insertMessage(
 	caller: Caller,
 	channel: string,
 	body: string,
-	options: { about?: About; read: boolean },
+	options: { about?: About; entry?: string; read: boolean },
 ): Promise<Message> {
 	const me = caller.principal.id;
 	const request = options.about?.request ?? null;
 	const task = options.about?.task ?? null;
+	const entry = options.entry ?? null;
 	const rows: InsertedRow[] = await sql.begin(async tx => {
 		await tx`select pg_advisory_xact_lock(${MESSAGE_LOCK})`;
 		return tx`
 			with posted as (
-				insert into messages (channel, body, created_by, session_id, request, task)
-				values (${channel}, ${body}, ${me}, ${caller.session}, ${request}::uuid, ${task}::uuid)
+				insert into messages (channel, body, created_by, session_id, request, task, entry)
+				values (${channel}, ${body}, ${me}, ${caller.session}, ${request}::uuid, ${task}::uuid, ${entry}::uuid)
 				returning id, seq, created_at
 			), marked as (
 				insert into channel_reads (channel, principal_id, read_seq)
@@ -448,6 +449,7 @@ async function insertMessage(
 		created_at: row.created_at.toISOString(),
 		request,
 		task,
+		entry,
 	};
 }
 
@@ -456,6 +458,9 @@ async function insertMessage(
  * pushed the replies, and a member the scope no longer admits cannot post either. A direct
  * channel takes them from its participants. A person may post in any channel as it is: people
  * watch everything, and can step into any conversation.
+ *
+ * A shared entry must be one the poster can read: an agent that only holds a stub has nothing to
+ * say about it. What each reader then sees of it is decided by the entry's scope, as ever.
  */
 export async function postMessage(sql: SQL, caller: Caller, req: Req<"channel.post">): Promise<Posted> {
 	const channel = await requireReadable(sql, caller, req.channel);
@@ -463,8 +468,19 @@ export async function postMessage(sql: SQL, caller: Caller, req: Req<"channel.po
 	if (!direct && !channel.member && caller.principal.kind !== "user") {
 		throw new KnowError(`you have not joined #${req.channel}; join it first so replies reach you, then post again`);
 	}
+	if (req.entry === undefined) {
+		if (req.body === "") {
+			throw new KnowError(
+				"a message needs a `body`, or an `entry` to share (then the body may be empty); this one has neither",
+			);
+		}
+	} else if (!(await entryAccess(sql, req.entry, caller.principal)).readable) {
+		throw new KnowError(
+			`entry ${req.entry} is outside your scope, so you cannot share it; request access to it and wait for the answer, or describe what you need in the message instead`,
+		);
+	}
 	return {
-		message: await insertMessage(sql, caller, req.channel, req.body, { read: true }),
+		message: await insertMessage(sql, caller, req.channel, req.body, { entry: req.entry, read: true }),
 		direct,
 		participants: channel.participants,
 	};
@@ -494,6 +510,7 @@ interface MessageRow extends PrincipalColumns {
 	created_at: Date;
 	session_id: string;
 	request: string | null;
+	entry: string | null;
 	task: string | null;
 }
 
@@ -508,6 +525,7 @@ function toMessage(r: MessageRow): Message {
 		created_at: r.created_at.toISOString(),
 		request: r.request,
 		task: r.task,
+		entry: r.entry,
 	};
 }
 
@@ -534,7 +552,7 @@ export async function messagesAfter(sql: SQL, q: MessageReplay): Promise<Message
 	const notSession = q.notSession ?? null;
 	const person = q.reader.kind === "user";
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task,
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
 			p.owner as principal_owner
 		from messages m
@@ -577,7 +595,7 @@ export interface InboxReplay {
  */
 export async function inboxAfter(sql: SQL, q: InboxReplay): Promise<Message[]> {
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task,
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
 			p.owner as principal_owner
 		from channel_participants cp
@@ -599,12 +617,12 @@ export async function inboxAfter(sql: SQL, q: InboxReplay): Promise<Message[]> {
  */
 export async function recentMessages(sql: SQL, reader: Principal, q: Recent): Promise<Message[]> {
 	const by = q.by ? sql.array(q.by, "TEXT") : null;
-	const scope = q.scope ?? null;
+	const scopes = q.scopes ? sql.array(q.scopes, "TEXT") : null;
 	const text = q.text ?? null;
 	const before = q.when.before ?? null;
 	const instant = q.when.instant ?? null;
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task,
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
 			p.owner as principal_owner
 		from messages m
@@ -615,8 +633,13 @@ export async function recentMessages(sql: SQL, reader: Principal, q: Recent): Pr
 			and (${instant}::text is null or (m.created_at >= ${instant}::text::timestamptz
 				and m.created_at < ${instant}::text::timestamptz + interval '1 millisecond'))
 			and (${by}::text[] is null or m.created_by = any(${by}::text[]))
-			and (${scope}::text is null or (c.kind = 'topic' and ${scope}::text = any (c.scope)))
-			and (${text}::text is null or m.search @@ websearch_to_tsquery('english', ${text}))
+			and (${scopes}::text[] is null or (c.kind = 'topic' and c.scope && ${scopes}::text[]))
+			and (${text}::text is null or m.search @@ websearch_to_tsquery('english', ${text}) or exists (
+				select 1 from entry_revisions r join entries en on en.id = r.entry_id
+				where r.entry_id = m.entry and r.current
+					and to_tsvector('english', r.title) @@ websearch_to_tsquery('english', ${text})
+					and know_can_read(en.scope, en.created_by, ${reader.id})
+			))
 		order by m.created_at desc, m.seq desc
 		limit ${q.limit}`;
 	return rows.map(toMessage);
@@ -630,7 +653,7 @@ export async function channelHistory(sql: SQL, caller: Caller, req: Req<"channel
 	await requireReadable(sql, caller, req.channel);
 	const before = req.before ?? null;
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task,
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
 			p.owner as principal_owner
 		from messages m join principals p on p.id = m.created_by
@@ -640,23 +663,78 @@ export async function channelHistory(sql: SQL, caller: Caller, req: Req<"channel
 	return rows.map(toMessage).reverse();
 }
 
-/** Best match first, then newest. One channel, or every channel the caller may read. */
+/**
+ * Best match first, then newest. One channel, or every channel the caller may read. A message
+ * that shares an entry is also found by the entry's current title, for a caller in the entry's
+ * scope only: to anyone else the title is content they may not learn, not even by what it matches.
+ */
 export async function searchMessages(sql: SQL, caller: Caller, req: Req<"channel.search">): Promise<Message[]> {
 	if (req.channel !== undefined) await requireReadable(sql, caller, req.channel);
 	const channel = req.channel ?? null;
+	const me = caller.principal.id;
+	// Two indexed lookups instead of one `or`: the body side uses the search index, the title side
+	// visits only the messages that share an entry.
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task,
+		with wanted as (
+			select websearch_to_tsquery('english', ${req.text}) as query
+		), hits as (
+			select s.id, ts_rank(s.search, w.query) as rank
+			from messages s cross join wanted w
+			where s.search @@ w.query
+			union all
+			select s.id, ts_rank(to_tsvector('english', r.title), w.query) as rank
+			from messages s
+				cross join wanted w
+				join entries en on en.id = s.entry
+				join entry_revisions r on r.entry_id = en.id and r.current
+			where s.entry is not null
+				and to_tsvector('english', r.title) @@ w.query
+				and know_can_read(en.scope, en.created_by, ${me})
+		), best as (
+			select id, max(rank) as rank from hits group by id
+		)
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
+			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
+			p.owner as principal_owner
+		from best b
+			join messages m on m.id = b.id
+			join principals p on p.id = m.created_by
+			join channels c on c.name = m.channel
+		where know_can_read_channel(c, ${me})
+			and (${channel}::text is null or m.channel = ${channel})
+		order by b.rank desc, m.seq desc
+		limit ${req.limit}`;
+	return rows.map(toMessage);
+}
+
+/** Row shape of the count in {@link sharedMessages}. */
+interface TotalRow {
+	total: number;
+}
+
+/**
+ * Where an entry was shared. The count covers every channel, the messages only the channels the
+ * caller may read. Open to whoever can name the entry, in its scope or not, as `entry.get` is:
+ * a stub already says the entry exists, and how often it was shared says nothing of its content.
+ */
+export async function sharedMessages(
+	sql: SQL,
+	caller: Caller,
+	req: Req<"entry.shared">,
+): Promise<Results["entry.shared"]> {
+	await entryAccess(sql, req.id, caller.principal);
+	const totals: TotalRow[] = await sql`select count(*)::int as total from messages where entry = ${req.id}`;
+	const rows: MessageRow[] = await sql`
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
 			p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by
 			join channels c on c.name = m.channel
-		where m.search @@ websearch_to_tsquery('english', ${req.text})
-			and know_can_read_channel(c, ${caller.principal.id})
-			and (${channel}::text is null or m.channel = ${channel})
-		order by ts_rank(m.search, websearch_to_tsquery('english', ${req.text})) desc, m.seq desc
+		where m.entry = ${req.id} and know_can_read_channel(c, ${caller.principal.id})
+		order by m.seq desc
 		limit ${req.limit}`;
-	return rows.map(toMessage);
+	return { total: totals[0]?.total ?? 0, messages: rows.map(toMessage) };
 }
 
 /**

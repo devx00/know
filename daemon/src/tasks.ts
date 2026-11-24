@@ -4,7 +4,7 @@ import type { Caller } from "./caller.ts";
 import { sendDirect } from "./channels.ts";
 import type { Posted } from "./hub.ts";
 import { normalizeScope, principalsMatching } from "./scopes.ts";
-import { KnowError, type Recent } from "./store.ts";
+import { alternatives, KnowError, type Recent } from "./store.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
@@ -253,9 +253,12 @@ export async function listTasks(sql: SQL, caller: Caller, req: Req<"task.list">)
 			: req.status === "active"
 				? ["open", "claimed"]
 				: [req.status];
-	const assignee = req.assignee ?? null;
-	const creator = req.created_by ?? null;
-	const scope = req.scope ?? null;
+	const assignees = alternatives(req.assignee);
+	const creators = alternatives(req.created_by);
+	const scopes = alternatives(req.scope);
+	const assignee = assignees ? sql.array(assignees, "TEXT") : null;
+	const creator = creators ? sql.array(creators, "TEXT") : null;
+	const scope = scopes ? sql.array(scopes, "TEXT") : null;
 	const text = req.text ?? null;
 	const party = await principalsMatching(sql, { owner: req.owner, project: req.project });
 	const parties = party ? sql.array(party, "TEXT") : null;
@@ -263,11 +266,11 @@ export async function listTasks(sql: SQL, caller: Caller, req: Req<"task.list">)
 		select * from task_details
 		where know_admits(scope, creator_id, ${caller.principal.id})
 			and status = any (${sql.array(statuses, "TEXT")})
-			and (${assignee}::text is null or assignee_id = ${assignee})
-			and (${creator}::text is null or creator_id = ${creator})
+			and (${assignee}::text[] is null or assignee_id = any(${assignee}::text[]))
+			and (${creator}::text[] is null or creator_id = any(${creator}::text[]))
 			and (${parties}::text[] is null or creator_id = any(${parties}::text[])
 				or assignee_id = any(${parties}::text[]))
-			and (${scope}::text is null or ${scope}::text = any (scope))
+			and (${scope}::text[] is null or scope && ${scope}::text[])
 			and (${text}::text is null or search @@ websearch_to_tsquery('english', ${text}))
 		order by updated_at desc, id
 		limit ${req.limit}`;
@@ -280,7 +283,7 @@ export async function listTasks(sql: SQL, caller: Caller, req: Req<"task.list">)
  */
 export async function recentTasks(sql: SQL, reader: Principal, q: Recent): Promise<Task[]> {
 	const by = q.by ? sql.array(q.by, "TEXT") : null;
-	const scope = q.scope ?? null;
+	const scopes = q.scopes ? sql.array(q.scopes, "TEXT") : null;
 	const text = q.text ?? null;
 	const before = q.when.before ?? null;
 	const instant = q.when.instant ?? null;
@@ -291,7 +294,7 @@ export async function recentTasks(sql: SQL, reader: Principal, q: Recent): Promi
 			and (${instant}::text is null or (updated_at >= ${instant}::text::timestamptz
 				and updated_at < ${instant}::text::timestamptz + interval '1 millisecond'))
 			and (${by}::text[] is null or creator_id = any(${by}::text[]) or assignee_id = any(${by}::text[]))
-			and (${scope}::text is null or ${scope}::text = any (scope))
+			and (${scopes}::text[] is null or scope && ${scopes}::text[])
 			and (${text}::text is null or search @@ websearch_to_tsquery('english', ${text}))
 		order by updated_at desc, id
 		limit ${q.limit}`;

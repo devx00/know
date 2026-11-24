@@ -3,7 +3,7 @@ import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { inboxAfter, latestMessageSeq, messagesAfter } from "./channels.ts";
 import type { Feed } from "./hub.ts";
-import { latestEntrySeq, matches, selectEntries } from "./store.ts";
+import { alternatives, latestEntrySeq, matches, selectEntries } from "./store.ts";
 
 /**
  * New entries matching one of the caller's subscriptions, excluding those its session recorded
@@ -16,8 +16,10 @@ export function subscriptionFeed(sql: SQL, caller: Caller, sub: Subscription): F
 		cursor: sub.last_seq,
 		wants: c => c.kind === "entry" && c.entry.session !== session && matches(sub.filter, c.entry),
 		async fetch(afterSeq, limit) {
+			const { type, ...filter } = sub.filter;
 			const entries = await selectEntries(sql, {
-				...sub.filter,
+				...filter,
+				types: alternatives(type),
 				afterSeq,
 				notSession: session,
 				reader: principal,

@@ -45,6 +45,8 @@ const SEARCH_LIMIT = 50;
 const ACCESS_REFRESH_MS = 15_000;
 /** The most `entry.links` returns. */
 const REFERRERS_LIMIT = 200;
+/** How many of the messages sharing an entry are asked for. */
+export const SHARED_LIMIT = 50;
 
 /** One `channel.history` answer, oldest message first. */
 export interface HistoryPage {
@@ -85,6 +87,8 @@ const keys = {
 	/** Prefix of every incoming `entry.links` result. */
 	referrers: ["referrers"],
 	referrersOf: (id: string) => ["referrers", id],
+	/** Under the entry's prefix, so whatever changes the entry asks again. */
+	entryShared: (id: string) => ["entry", id, "shared"],
 	/** The channel list, and the prefix of the views' own channel lists. */
 	channels: ["channels"],
 	history: (channel: string) => ["history", channel],
@@ -156,6 +160,16 @@ export function useReferrers(id: string) {
 	return useQuery({
 		queryKey: keys.referrersOf(id),
 		queryFn: () => connection.request({ op: "entry.links", id, direction: "in", limit: REFERRERS_LIMIT }),
+		enabled: useOnline(),
+	});
+}
+
+/** The messages that share an entry, newest first, and how many there are with those the user cannot read. */
+export function useEntryShared(id: string) {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: keys.entryShared(id),
+		queryFn: () => connection.request({ op: "entry.shared", id, limit: SHARED_LIMIT }),
 		enabled: useOnline(),
 	});
 }
@@ -554,6 +568,7 @@ export function followDaemon(connection: Connection, live: LiveFeed, queryClient
 				messagePosted(queryClient, push.message, connection.getState().principal?.id);
 				// Access requests are not pushed themselves; the message announcing or answering one is.
 				if (push.message.request !== null) accessChanged(queryClient);
+				if (push.message.entry !== null) void queryClient.invalidateQueries({ queryKey: keys.entryShared(push.message.entry) });
 				return;
 			case "entry": {
 				const { id, type, version } = push.entry;

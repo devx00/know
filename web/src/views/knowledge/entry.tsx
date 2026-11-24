@@ -18,6 +18,7 @@ import { accessHref, branchesHref, typeHref } from "../../route.ts";
 import { ScopeChips, ScopeEditor, ScopeField, selectorsProblem, splitLines } from "../../scope.tsx";
 import { BranchMark, Confidence, Problem, QueryNote, Score, Time } from "../../ui.tsx";
 import { EntryData, RawData } from "./data.tsx";
+import { SendToChannel, SharedCount, SharedIn } from "../channels/share.tsx";
 import { useNav } from "./place.ts";
 import { entryLabel, LINKS_MAX, useOutLinks } from "./queries.ts";
 
@@ -63,6 +64,7 @@ function EntryBody({ entry }: { entry: EntryDetail }) {
 			<div className="knowledge-standing">
 				<Score score={entry} />
 				<Vote id={entry.id} />
+				<SendToChannel key={entry.id} entry={entry.id} />
 			</div>
 
 			<h3>Data</h3>
@@ -73,6 +75,10 @@ function EntryBody({ entry }: { entry: EntryDetail }) {
 			<Outgoing entry={entry} />
 			<h3>Referred to by</h3>
 			<Referrers id={entry.id} />
+			<h3>
+				Shared in channels <SharedCount id={entry.id} />
+			</h3>
+			<SharedIn id={entry.id} />
 
 			<h3>{current ? "Assessments" : `Assessments of revision ${entry.revision}`}</h3>
 			<Assessments entry={entry} />
@@ -140,7 +146,7 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 					{entry.tags.length === 0
 						? "none"
 						: entry.tags.map(tag => (
-								<a key={tag} className="tag" href={nav.narrowed({ tags: tag })}>
+								<a key={tag} className="tag" href={nav.narrowed({ tags: [tag] })}>
 									{tag}
 								</a>
 							))}
@@ -210,7 +216,7 @@ export function RelatedScopes({ scopes }: { scopes: readonly string[] }) {
 					key={selector}
 					className="tag mono"
 					title={`Look only in ${selector}`}
-					href={nav.narrowed({ who: { ...nav.spot.find.who, scope: selector } })}
+					href={nav.narrowed({ who: { ...nav.spot.find.who, scope: [selector] } })}
 				>
 					{selector}
 				</a>

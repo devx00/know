@@ -1,0 +1,238 @@
+/* Entries in conversations. Loaded with the components, which the Knowledge and Activity views use too. */
+
+/* The card of a shared entry inside a message bubble. */
+
+.channels-entry {
+	display: grid;
+	gap: 3px;
+	min-width: min(260px, 100%);
+	max-width: 440px;
+	margin-top: 4px;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-left: 3px solid var(--accent);
+	border-radius: var(--radius);
+	background: var(--bg);
+	color: var(--text);
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+
+.channels-entry > .note,
+.channels-entry > .problem {
+	margin: 0;
+}
+
+.channels-entry-title {
+	font-weight: 600;
+}
+
+.channels-entry-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 10px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.channels-entry-text {
+	display: -webkit-box;
+	overflow: hidden;
+	line-height: 1.4;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 4;
+	line-clamp: 4;
+}
+
+.channels-entry .score {
+	color: var(--muted);
+	font-size: 12px;
+}
+
+/* The bubble's own colours do not reach into the card. */
+.channels-run-mine .channels-entry .channels-subject {
+	color: var(--accent);
+	text-decoration: none;
+}
+
+.channels-entry .channels-subject {
+	justify-self: start;
+	margin-right: 0;
+}
+
+/* Sending an entry, and attaching one to a message. */
+
+.share {
+	display: grid;
+	gap: 8px;
+	margin: 8px 0;
+}
+
+.share-form {
+	display: grid;
+	gap: 8px;
+	max-width: 560px;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--panel);
+}
+
+.share-form > .problem {
+	margin: 0;
+}
+
+.share-chosen {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 6px;
+}
+
+.share-chip {
+	padding: 1px 9px;
+	border-radius: 12px;
+	background: var(--accent-soft);
+	font-weight: 600;
+}
+
+.share-options {
+	max-height: 240px;
+	overflow: auto;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--panel);
+}
+
+.share-options ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.share-options > .note,
+.share-options > .problem {
+	margin: 8px 10px;
+}
+
+.share-group {
+	margin: 0;
+	padding: 4px 10px;
+	background: var(--hover);
+	color: var(--muted);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.03em;
+	text-transform: uppercase;
+}
+
+.share-pick {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	padding: 5px 10px;
+	border: 0;
+	border-bottom: 1px solid var(--line);
+	border-radius: 0;
+	background: none;
+	text-align: left;
+}
+
+.share-pick-name {
+	min-width: 0;
+	overflow: hidden;
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.share-stale {
+	opacity: 0.55;
+}
+
+.share-picker {
+	display: grid;
+	gap: 6px;
+}
+
+.share-picker-top {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.share-picker-top input[type="search"] {
+	flex: 1;
+	min-width: 0;
+}
+
+.share-meaning {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 12px;
+	white-space: nowrap;
+}
+
+.channels-compose-attach {
+	display: grid;
+	grid-column: 1 / -1;
+	gap: 6px;
+	justify-items: start;
+}
+
+.channels-compose-attach > .share-picker {
+	justify-self: stretch;
+}
+
+.channels-compose-attach > button.quiet {
+	padding-inline: 0;
+	color: var(--accent);
+	font-size: 12px;
+}
+
+/* Where an entry was shared. */
+
+.share-count {
+	margin: 0 0 6px;
+}
+
+.share-messages {
+	display: grid;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.share-messages > li {
+	display: grid;
+	gap: 1px;
+	padding-left: 10px;
+	border-left: 2px solid var(--line);
+	overflow-wrap: anywhere;
+}
+
+.share-message-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 6px;
+	font-size: 13px;
+}
+
+.share-message-text {
+	white-space: pre-wrap;
+}
+
+.share-total {
+	margin-left: 4px;
+	padding: 0 7px;
+	border-radius: 999px;
+	background: var(--chip);
+	color: var(--muted);
+	font-size: 12px;
+	font-weight: 400;
+}

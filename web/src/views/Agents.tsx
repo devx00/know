@@ -35,13 +35,11 @@ function hasStatus(principal: PrincipalInfo, status: Status): boolean {
 	}
 }
 
-/** Whether a principal passes the text, user and project filters. */
+/** Whether a principal passes the text, user and project filters: each by any of its values. */
 function matches(principal: PrincipalInfo, who: Who): boolean {
-	const owner = who.owner.trim();
-	const project = who.project.trim();
 	const text = who.q.trim().toLowerCase();
-	if (owner !== "" && principal.id !== `user/${owner}` && principal.owner !== `user/${owner}`) return false;
-	if (project !== "" && principal.project !== project) return false;
+	if (who.owner.length > 0 && !who.owner.some(owner => principal.id === `user/${owner}` || principal.owner === `user/${owner}`)) return false;
+	if (who.project.length > 0 && (principal.project === null || !who.project.includes(principal.project))) return false;
 	if (text === "") return true;
 	const said = [
 		principal.id,

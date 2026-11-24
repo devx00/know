@@ -10,6 +10,7 @@ import { ScopeChips, ScopeEditor } from "../../scope.tsx";
 import { Problem, QueryNote } from "../../ui.tsx";
 import { Avatar, ConversationAvatar, conversationTitle, personName, principalLabel, principalRole, unknownTitle, Who } from "./people.tsx";
 import { type ChannelsPlace, channelsHref } from "./place.ts";
+import { type Attached, EntryCard, EntryPicker } from "./share.tsx";
 import { clock, dayLabel, sameDay } from "./time.ts";
 
 /** The most `channel.post` takes. */
@@ -221,6 +222,19 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		shown.current = { first: first?.id, last: lastSeq, height: element.scrollHeight, placed: before.placed || last !== undefined };
 	}, [messages, first, last, me]);
 
+	// A shared entry's card gets its height once the entry has arrived, long after the message did.
+	const list = useRef<HTMLOListElement>(null);
+	useEffect(() => {
+		const element = scroller.current;
+		if (!element || !list.current) return;
+		const observer = new ResizeObserver(() => {
+			if (pinned.current) element.scrollTop = element.scrollHeight;
+			shown.current.height = element.scrollHeight;
+		});
+		observer.observe(list.current);
+		return () => observer.disconnect();
+	}, []);
+
 	const toLatest = () => {
 		const element = scroller.current;
 		if (!element) return;
@@ -249,7 +263,7 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 					first !== undefined && <p className="channels-start">The conversation starts here.</p>
 				)}
 				<QueryNote query={history} empty={messages.length === 0 && "No messages here yet. Say something."} />
-				<ol className="channels-messages">
+				<ol className="channels-messages" ref={list}>
 					{items.map(item => {
 						switch (item.kind) {
 							case "day":
@@ -304,7 +318,8 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
 				</div>
 				{messages.map(message => (
 					<div key={message.id} className="channels-bubble" title={fullTime(message.created_at)}>
-						<p className="channels-bubble-text">{message.body}</p>
+						{message.body !== "" && <p className="channels-bubble-text">{message.body}</p>}
+						{message.entry !== null && <EntryCard id={message.entry} />}
 						{message.task !== null && (
 							<a className="channels-subject" href={taskHref(message.task)}>
 								Open the task
@@ -330,14 +345,21 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
 function Compose({ channel, me }: { channel: string; me: string | null }) {
 	const { connection } = useKnowd();
 	const [text, setText] = useState("");
+	const [attached, setAttached] = useState<Attached | null>(null);
+	const [picking, setPicking] = useState(false);
 	const post = useMutation({
-		mutationFn: (body: string) => connection.request({ op: "channel.post", channel, body }),
-		// Whatever was typed while the message was on its way stays.
-		onSuccess: (_posted, body) => setText(current => (current.trim() === body ? "" : current)),
+		mutationFn: ({ body, entry }: { body: string; entry: string | undefined }) =>
+			connection.request({ op: "channel.post", channel, body, entry }),
+		// Whatever was typed or attached while the message was on its way stays.
+		onSuccess: (_posted, { body, entry }) => {
+			setText(current => (current.trim() === body ? "" : current));
+			setAttached(current => (current?.id === entry ? null : current));
+		},
 	});
 	const body = text.trim();
+	const ready = body !== "" || attached !== null;
 	const send = () => {
-		if (body !== "" && !post.isPending) post.mutate(body);
+		if (ready && !post.isPending) post.mutate({ body, entry: attached?.id });
 	};
 	return (
 		<form
@@ -347,6 +369,25 @@ function Compose({ channel, me }: { channel: string; me: string | null }) {
 				send();
 			}}
 		>
+			<div className="channels-compose-attach">
+				{attached !== null ? (
+					<button type="button" className="share-chip" title="Remove the attached entry" onClick={() => setAttached(null)}>
+						Entry: {attached.label} <span aria-hidden="true">×</span>
+					</button>
+				) : picking ? (
+					<EntryPicker
+						onPick={entry => {
+							setAttached(entry);
+							setPicking(false);
+						}}
+						onCancel={() => setPicking(false)}
+					/>
+				) : (
+					<button type="button" className="quiet" onClick={() => setPicking(true)}>
+						Attach entry
+					</button>
+				)}
+			</div>
 			<textarea
 				rows={2}
 				value={text}
@@ -361,7 +402,7 @@ function Compose({ channel, me }: { channel: string; me: string | null }) {
 				placeholder={`Message${me === null ? "" : ` as ${personName(me)}`}. Enter sends, Shift+Enter starts a new line.`}
 				aria-label="Message"
 			/>
-			<button type="submit" className="primary" disabled={body === "" || post.isPending}>
+			<button type="submit" className="primary" disabled={!ready || post.isPending}>
 				{post.isPending ? "Sending" : "Send"}
 			</button>
 			<Problem error={post.error} />

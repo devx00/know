@@ -35,6 +35,14 @@ export function conversationTitle(summary: ChannelSummary, me: string | null): s
 	return others.length > 0 ? others.map(principalLabel).join(", ") : "Direct conversation";
 }
 
+/** Whether a conversation's name, description and participants hold every one of the lowercase `words`. */
+export function conversationMatches(summary: ChannelSummary, words: readonly string[]): boolean {
+	const text = [summary.name, summary.description, ...summary.participants.flatMap(principal => [principal.id, principal.owner ?? ""])]
+		.join("\n")
+		.toLowerCase();
+	return words.every(word => text.includes(word));
+}
+
 /** A channel the list does not know (yet): its name, unless that is a generated one. */
 export function unknownTitle(name: string): string {
 	return name.startsWith("direct-") ? "Direct conversation" : `#${name}`;

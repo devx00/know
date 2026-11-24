@@ -3,9 +3,10 @@ import type { ChannelSummary } from "@know/protocol";
 import { useState } from "react";
 import { useMessageSearch } from "../../data.ts";
 import { count, fullTime, shortTime } from "../../format.ts";
-import { accessHref, go, taskHref } from "../../route.ts";
+import { accessHref, entryHref, go, taskHref } from "../../route.ts";
 import { QueryNote } from "../../ui.tsx";
 import { ConversationAvatar, conversationTitle, principalLabel, principalRole, unknownTitle } from "./people.tsx";
+import { SharedTitle } from "./share.tsx";
 import { type ChannelsPlace, channelsHref, conversationHref } from "./place.ts";
 
 /** The most `channel.search` takes. */
@@ -98,10 +99,13 @@ function Results({ place, channels, me }: { place: ChannelsPlace; channels: read
 								<span className="channels-row-sender">{by.id === me ? "You" : principalLabel(by)}</span>{" "}
 								{by.id !== me && <span className={`channels-role channels-role-${by.kind}`}>{principalRole(by, me)}</span>}
 							</p>
-							<p className="channels-result-text channels-result-body">{message.body}</p>
+							<p className="channels-result-text channels-result-body">
+								{message.body === "" && message.entry !== null ? <SharedTitle id={message.entry} /> : message.body}
+							</p>
 							<p className="channels-result-links">
 								<a href={conversationHref(place, message.channel)}>Open the conversation</a>
 								{message.task !== null && <a href={taskHref(message.task)}>Open the task</a>}
+								{message.entry !== null && <a href={entryHref(message.entry)}>Open the entry</a>}
 								{message.request !== null && <a href={accessHref(message.request)}>Open the access request</a>}
 							</p>
 						</li>

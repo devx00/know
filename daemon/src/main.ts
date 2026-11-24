@@ -173,7 +173,7 @@ async function entryFilter(
 	req: Extract<Request, { op: "entry.query" | "entry.topics" | "entry.tags" | "entry.graph" }>,
 ): Promise<store.EntryFilter> {
 	return {
-		type: req.type,
+		types: store.alternatives(req.type),
 		topic: req.topic,
 		tags: req.tags,
 		text: req.text,
@@ -242,6 +242,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		}
 		case "entry.links":
 			return store.entryLinks(sql, caller, req);
+		case "entry.shared":
+			return channels.sharedMessages(sql, caller, req);
 		case "entry.upvote":
 			return store.upvoteEntry(sql, caller, req);
 		case "entry.assess":

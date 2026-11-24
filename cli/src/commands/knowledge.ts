@@ -14,6 +14,7 @@ import {
 	indent,
 	listing,
 	searchCaveat,
+	sharedBlock,
 	table,
 	topicTree,
 	when,
@@ -156,10 +157,18 @@ async function tags(ctx: Context, input: Input): Promise<void> {
 	);
 }
 
+/** The most `entry.shared` returns. */
+const SHARED_LIMIT = 200;
+
 async function get(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
 	const entry = await knowd.request({ op: "entry.get", id: input.arg("id"), revision: input.number("revision") });
-	ctx.show(entry, () => (entry.restricted ? entryBlock(entry) : entryDetail(entry)));
+	if (entry.restricted) {
+		ctx.show(entry, () => entryBlock(entry));
+		return;
+	}
+	const shared = await knowd.request({ op: "entry.shared", id: entry.id, limit: SHARED_LIMIT });
+	ctx.show({ ...entry, shared }, () => (shared.total === 0 ? entryDetail(entry) : `${entryDetail(entry)}\n\n${sharedBlock(shared, SHARED_LIMIT)}`));
 }
 
 async function history(ctx: Context, input: Input): Promise<void> {
@@ -478,7 +487,9 @@ export const KNOWLEDGE: readonly Command[] = [
 	},
 	{
 		path: ["get"],
-		summary: "Show one entry: content, assessments, references, pointers to related scopes, branch mark.",
+		summary: "Show one entry: content, assessments, references, pointers to related scopes, branch mark, and where it was shared in channels.",
+		details:
+			"\"Shared in channels\" lists the messages that share the entry (`know share`), newest first: who, where, when and what they said about it, and how many more are in channels you cannot read. With --json they are under `shared`.",
 		args: [ID],
 		flags: [{ name: "revision", kind: "integer", value: "n", description: "An earlier revision instead of the current one." }],
 		run: get,

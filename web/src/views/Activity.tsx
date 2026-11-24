@@ -1,30 +1,34 @@
 import type { ChannelSummary, Message, Principal } from "@know/protocol";
 import { useEffect, useMemo, useRef } from "react";
 import { type ActivityFilter, useActivity, useChannels } from "../data.ts";
-import { FilterBar, readWho, type Who, whoParams, whoRequest } from "../filters.tsx";
+import { FilterBar, MultiSelect, readList, readWho, type Who, whoParams, whoRequest } from "../filters.tsx";
 import { useLiveActivity } from "../knowd.tsx";
 import { type ActivityItem, activityKey } from "../live.ts";
 import { channelHref, entryHref, go, placeHref, taskHref, usePlace } from "../route.ts";
 import { Avatar, Problem, QueryNote, Time } from "../ui.tsx";
+import { SharedTitle } from "./channels/share.tsx";
 
 const KINDS = ["entry", "message", "task"] as const;
 type Kind = (typeof KINDS)[number];
-const KIND_LABELS: Record<Kind, string> = { entry: "Entries", message: "Messages", task: "Tasks" };
+const KIND_CHOICES = [
+	{ value: "entry", label: "Entries" },
+	{ value: "message", label: "Messages" },
+	{ value: "task", label: "Tasks" },
+] as const satisfies readonly { value: Kind; label: string }[];
 /** How long live items that only the daemon can place are collected before it is asked: one question for a burst. */
 const ASK_AFTER_MS = 400;
 
-/** The `kinds` parameter: the kinds shown, separated by commas; all of them when absent or empty of known ones. */
-function readKinds(param: string | null): readonly Kind[] {
-	const named = KINDS.filter(kind => param?.split(",").includes(kind));
-	return named.length === 0 ? KINDS : named;
+/** Whether `has` holds for one of the values a filter names; a filter that names none lets everything through. */
+function among(wanted: string | string[] | undefined, has: (value: string) => boolean): boolean {
+	return wanted === undefined || (Array.isArray(wanted) ? wanted : [wanted]).some(has);
 }
 
-/** Whether a principal passes the conditions on who did something. */
+/** Whether a principal passes the conditions on who did something: each condition by any of its values. */
 function passes(principal: Principal, { by, owner, project }: ActivityFilter): boolean {
 	return (
-		(by === undefined || principal.id === by) &&
-		(owner === undefined || principal.id === `user/${owner}` || principal.owner === `user/${owner}`) &&
-		(project === undefined || principal.project === project)
+		among(by, id => principal.id === id) &&
+		among(owner, name => principal.id === `user/${name}` || principal.owner === `user/${name}`) &&
+		among(project, name => principal.project === name)
 	);
 }
 
@@ -62,12 +66,13 @@ function merge(pushed: readonly ActivityItem[], loaded: readonly ActivityItem[])
 export function Activity() {
 	const { params } = usePlace();
 	const who = readWho(params);
-	const kinds = readKinds(params.get("kinds"));
-	const scope = who.scope.trim();
+	// The kinds ticked, in the order the view lists them; none ticked is all of them.
+	const named = readList(params.get("kinds"));
+	const kinds = KINDS.filter(kind => named.includes(kind));
 	const text = who.q.trim();
 	const filter: ActivityFilter = whoRequest(who);
-	if (kinds.length < KINDS.length) filter.kinds = [...kinds];
-	if (scope !== "") filter.scope = scope;
+	if (kinds.length > 0 && kinds.length < KINDS.length) filter.kinds = kinds;
+	if (who.scope.length > 0) filter.scope = who.scope;
 	if (text !== "") filter.text = text;
 
 	const history = useActivity(filter);
@@ -112,30 +117,20 @@ export function Activity() {
 		[],
 	);
 
-	const href = (next: Who, shown: readonly Kind[]) =>
-		placeHref("activity", [], { ...whoParams(next), kinds: shown.length < KINDS.length ? shown.join(",") : null });
+	const href = (next: Who, shown: readonly string[]) => placeHref("activity", [], { ...whoParams(next), kinds: shown.join(",") });
 	return (
 		<section className="stream activity">
 			<div className="toolbar">
 				<FilterBar value={who} onChange={next => go(href(next, kinds), { replace: true })} searchLabel="Search titles, messages and tasks">
-					<fieldset className="activity-kinds">
-						<legend>Show</legend>
-						{KINDS.map(kind => {
-							const shown = kinds.includes(kind);
-							return (
-								<label key={kind} className="choice">
-									<input
-										type="checkbox"
-										checked={shown}
-										// Showing nothing is not a filter: the last kind stays.
-										disabled={shown && kinds.length === 1}
-										onChange={() => go(href(who, KINDS.filter(known => (known === kind ? !shown : kinds.includes(known)))))}
-									/>
-									{KIND_LABELS[kind]}
-								</label>
-							);
-						})}
-					</fieldset>
+					<MultiSelect
+						label="Kind"
+						none="Everything"
+						noun="kinds"
+						choices={KIND_CHOICES}
+						value={kinds}
+						onChange={shown => go(href(who, shown), { replace: true })}
+						title="Which of entries, messages and tasks are listed"
+					/>
 				</FilterBar>
 			</div>
 			<p className="hint">
@@ -214,8 +209,11 @@ function ActivityRow({ item, channels }: { item: ActivityItem; channels: Readonl
 							<MessagePlace message={message} channel={channels.get(message.channel)} />
 							{message.request !== null && <span>about an access request</span>}
 							{message.task !== null && <span>about a task</span>}
+							{message.entry !== null && <span>sharing an entry</span>}
 						</span>
-						<span className="excerpt">{message.body}</span>
+						<span className="excerpt">
+							{message.body === "" && message.entry !== null ? <SharedTitle id={message.entry} /> : message.body}
+						</span>
 					</span>
 					<Time at={item.at} />
 				</a>

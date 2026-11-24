@@ -19,6 +19,8 @@ import {
 	formatEntryDetail,
 	formatHistory,
 	formatLinks,
+	formatShared,
+	SHARED_SHOWN,
 	formatRequestAsk,
 	formatResolution,
 	formatSubscription,
@@ -1002,11 +1004,15 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 						const entry = await client.request({ op: "entry.get", id, revision });
 						// Outside the scope there is only the stub: no references or change notes to show.
 						if (entry.restricted) return formatEntryDetail(entry);
-						const [referrers, history] = await Promise.all([
+						const [referrers, history, shared] = await Promise.all([
 							client.request({ op: "entry.links", id, direction: "in" }),
 							client.request({ op: "entry.history", id }),
+							client.request({ op: "entry.shared", id, limit: SHARED_SHOWN }),
 						]);
-						return [formatEntryDetail(entry), formatLinks(id, "in", referrers), formatHistory(history)].join("\n\n");
+						const blocks = [formatEntryDetail(entry), formatLinks(id, "in", referrers)];
+						if (shared.total > 0) blocks.push(formatShared(shared.total, shared.messages));
+						blocks.push(formatHistory(history));
+						return blocks.join("\n\n");
 					},
 					complete: index => (index === 0 ? (known.entries ?? []) : []),
 				},

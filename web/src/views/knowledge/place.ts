@@ -1,6 +1,6 @@
 /** The Knowledge view's part of the URL: `#/knowledge[/<mode>]?<filters>&entry=<id>[&rev=<n>]`. */
 import { createContext, useContext } from "react";
-import { readWho, type Who, whoParams } from "../../filters.tsx";
+import { readList, readWho, type Who, whoParams } from "../../filters.tsx";
 import { type Place, placeHref } from "../../route.ts";
 
 export const MODES = ["list", "tree", "wiki", "graph"] as const;
@@ -43,9 +43,10 @@ export interface Find {
 	closeness: Closeness;
 	/** This topic and everything below it. In the tree and the wiki it is the topic that is open. */
 	topic: string;
-	type: string;
-	/** Separated by commas or spaces; all must be present. */
-	tags: string;
+	/** Any of these types. */
+	type: string[];
+	/** All of these tags must be present. */
+	tags: string[];
 	/** Minimum confidence, as typed. */
 	min: string;
 	order: Order;
@@ -83,8 +84,8 @@ export function readSpot(place: Place): Spot {
 			meaning: params.get("meaning") === "1",
 			closeness: close === "loose" || close === "strict" ? close : "normal",
 			topic: params.get("topic") ?? "",
-			type: params.get("type") ?? "",
-			tags: params.get("tags") ?? "",
+			type: readList(params.get("type")),
+			tags: readList(params.get("tags")),
 			min: params.get("min") ?? "",
 			order: order === "newest" || order === "top" ? order : "default",
 			limit: LIMITS.includes(limit) ? limit : DEFAULT_LIMIT,
@@ -105,8 +106,8 @@ export function spotHref(spot: Spot): string {
 		meaning: find.meaning,
 		close: find.closeness === "normal" ? null : find.closeness,
 		topic: find.topic.trim(),
-		type: find.type,
-		tags: find.tags.trim(),
+		type: find.type.join(","),
+		tags: find.tags.join(","),
 		min: find.min.trim(),
 		order: find.order === "default" ? null : find.order,
 		limit: find.limit === DEFAULT_LIMIT ? null : find.limit,

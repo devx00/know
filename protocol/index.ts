@@ -201,17 +201,20 @@ export const SessionState = z.object({
 });
 export type SessionState = z.infer<typeof SessionState>;
 
+/** A filter value, or several of which any may match. */
+const anyOf = <T extends z.ZodType>(item: T) => z.union([item, z.array(item).min(1).max(20)]);
+
 /**
- * Narrowing by who wrote something; the conditions are ANDed. What "wrote" means is said where
- * these are used.
+ * Narrowing by who wrote something. The three conditions are ANDed; several values within one
+ * are alternatives. What "wrote" means is said where these are used.
  */
 const who = {
 	/** This principal. */
-	by: PrincipalId.optional(),
+	by: anyOf(PrincipalId).optional(),
 	/** This person, or an agent that works for them. */
-	owner: Slug.optional(),
+	owner: anyOf(Slug).optional(),
 	/** An agent of this project. */
-	project: Slug.optional(),
+	project: anyOf(Slug).optional(),
 };
 
 /**
@@ -220,7 +223,8 @@ const who = {
  * {@link EntryStub}s. Only the current revision of an entry is searched.
  */
 const entryFilter = {
-	type: TypeName.optional(),
+	/** Several types are alternatives. */
+	type: anyOf(TypeName).optional(),
 	topic: Topic.optional(),
 	tags: z.array(Tag).min(1).max(20).optional(),
 	/** Full-text query over title and data values (web-search syntax). */
@@ -481,6 +485,11 @@ export const Request = z.discriminatedUnion("op", [
 		via: z.string().min(1).max(200).optional(),
 		limit: z.number().int().min(1).max(200).default(50),
 	}),
+	/**
+	 * Where an entry was shared in channels (`channel.post` with `entry`): how many messages share
+	 * it in all, and those the caller may read, newest first.
+	 */
+	z.object({ op: z.literal("entry.shared"), id: z.uuid(), limit: z.number().int().min(1).max(200).default(50) }),
 	/** Marks an entry as useful. One upvote per principal per entry; not on one's own or unreadable entries. */
 	z.object({ op: z.literal("entry.upvote"), id: z.uuid(), retract: z.boolean().default(false) }),
 	/**
@@ -558,8 +567,18 @@ export const Request = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("channel.join"), channel: ChannelName, deliver: Deliver.default("aside") }),
 	/** Topic channels only. */
 	z.object({ op: z.literal("channel.leave"), channel: ChannelName }),
-	/** For a session that joined the topic channel, a participant of the direct channel, or a person. */
-	z.object({ op: z.literal("channel.post"), channel: ChannelName, body: z.string().min(1).max(8000) }),
+	/**
+	 * For a session that joined the topic channel, a participant of the direct channel, or a person.
+	 * `entry` shares a knowledge entry the poster can read: the message points at it and clients
+	 * show it as a card. `body` may then be empty; otherwise it is required. Sharing changes nobody's
+	 * access: a reader outside the entry's scope sees its stub.
+	 */
+	z.object({
+		op: z.literal("channel.post"),
+		channel: ChannelName,
+		body: z.string().max(8000).default(""),
+		entry: z.uuid().optional(),
+	}),
 	/**
 	 * The `limit` messages before `before` (default: the latest), oldest first. Topic channels: open
 	 * to non-members in scope. Direct channels: participants and people.
@@ -654,16 +673,16 @@ export const Request = z.discriminatedUnion("op", [
 	z.object({
 		op: z.literal("task.list"),
 		status: z.enum(["active", "open", "claimed", "done", "cancelled", "all"]).default("active"),
-		assignee: PrincipalId.optional(),
+		assignee: anyOf(PrincipalId).optional(),
 		/** Full-text query over title and description. */
 		text: z.string().min(1).max(500).optional(),
-		created_by: PrincipalId.optional(),
+		created_by: anyOf(PrincipalId).optional(),
 		/** Only tasks created by or assigned to this person or an agent that works for them. */
-		owner: Slug.optional(),
+		owner: anyOf(Slug).optional(),
 		/** Only tasks created by or assigned to an agent of this project. */
-		project: Slug.optional(),
-		/** Only tasks whose scope names this selector. */
-		scope: ScopeSelector.optional(),
+		project: anyOf(Slug).optional(),
+		/** Only tasks whose scope names this selector, or any of these. */
+		scope: anyOf(ScopeSelector).optional(),
 		limit: z.number().int().min(1).max(200).default(50),
 	}),
 	/** One task with its history. */
@@ -695,7 +714,7 @@ export const Request = z.discriminatedUnion("op", [
 		op: z.literal("activity.list"),
 		kinds: z.array(z.enum(["entry", "message", "task"])).min(1).optional(),
 		...who,
-		scope: ScopeSelector.optional(),
+		scope: anyOf(ScopeSelector).optional(),
 		text: z.string().min(1).max(500).optional(),
 		before: z.iso.datetime({ offset: true }).optional(),
 		limit: z.number().int().min(1).max(200).default(50),
@@ -980,6 +999,8 @@ export interface Message {
 	request: string | null;
 	/** Id of the task this message is about; null for an ordinary message. */
 	task: string | null;
+	/** Id of the knowledge entry this message shares; null for an ordinary message. */
+	entry: string | null;
 }
 
 /** A connected session of a principal. */
@@ -1111,6 +1132,8 @@ export interface Results {
 	"entry.history": EntryRevision[];
 	"entry.retire": { id: string; seq: number; revision: number };
 	"entry.links": LinkedEntry[];
+	/** `total` counts every message that shares the entry, including those in channels the caller cannot read. */
+	"entry.shared": { total: number; messages: Message[] };
 	/** The entry's score after the change. */
 	"entry.upvote": EntryScore;
 	"entry.assess": EntryScore;

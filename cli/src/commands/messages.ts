@@ -7,7 +7,7 @@ import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
 import { channelBlock, listing, messageLine, principalBlock } from "../format.ts";
-import { given, limitFlag, SELECTORS, scopeFlag } from "./shared.ts";
+import { given, limitFlag, SELECTORS, scopeFlag, sharedEntries } from "./shared.ts";
 
 const KINDS = ["direct", "topic"] as const;
 
@@ -17,6 +17,14 @@ const CHANNEL_OR_PRINCIPALS = {
 	description: `A channel's name, or for the direct channel with them: ${PRINCIPALS}.`,
 } as const;
 const BEFORE = { name: "before", kind: "integer", value: "seq", description: "The messages before this one (its `#` number) instead of the latest." } as const;
+const SHARING =
+	"Readers see the entry's title and type under the message, and read it with `know get`. Sharing gives nobody access: to whoever may not read the entry it shows as restricted.";
+const ENTRY = {
+	name: "entry",
+	kind: "string",
+	value: "id",
+	description: "Share this knowledge entry with the message; the text is then optional. `know share` is the short form.",
+} as const;
 
 async function agents(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
@@ -61,7 +69,8 @@ async function channelsShow(ctx: Context, input: Input): Promise<void> {
 	if (before === undefined && newest !== undefined && !input.on("keep-unread")) {
 		await knowd.request({ op: "channel.ack", channel, seq: newest.seq });
 	}
-	ctx.show(messages, () => listing(messages.map(messageLine), `No messages in ${channel}.`, "\n"));
+	const shared = await sharedEntries(ctx, knowd, messages);
+	ctx.show(messages, () => listing(messages.map(message => messageLine(message, shared)), `No messages in ${channel}.`, "\n"));
 }
 
 async function channelsSearch(ctx: Context, input: Input): Promise<void> {
@@ -73,7 +82,8 @@ async function channelsSearch(ctx: Context, input: Input): Promise<void> {
 		channel: within === undefined ? undefined : await channelName(knowd, within),
 		limit: input.number("limit"),
 	});
-	ctx.show(messages, () => listing(messages.map(messageLine), "No messages match.", "\n"));
+	const shared = await sharedEntries(ctx, knowd, messages);
+	ctx.show(messages, () => listing(messages.map(message => messageLine(message, shared)), "No messages match.", "\n"));
 }
 
 async function channelsCreate(ctx: Context, input: Input): Promise<void> {
@@ -87,14 +97,42 @@ async function channelsCreate(ctx: Context, input: Input): Promise<void> {
 	ctx.show(result, () => (result.created ? `Created the channel ${result.name}` : `The channel ${result.name} already exists; nothing was changed`));
 }
 
+/** What the message says: its text, which only a shared entry makes optional. */
+function bodyOf(input: Input, entry: string | undefined): string {
+	const body = input.optionalArg("text") ?? "";
+	if (body.trim() === "" && entry === undefined) throw new UsageError("Give the message's text, or --entry <id> to share a knowledge entry, or both.");
+	return body;
+}
+
+/** Posts as the caller in the channel `reference` stands for: a topic channel by name, or the direct channel with the principals it lists. */
+async function post(ctx: Context, reference: string, body: string, entry: string | undefined): Promise<void> {
+	const knowd = await ctx.knowd();
+	const me = knowd.hello.principal.id;
+	const sharing = entry === undefined ? "" : `, sharing entry ${entry}`;
+	if (!namesPrincipals(reference)) {
+		const posted = await knowd.request({ op: "channel.post", channel: reference, body, entry });
+		ctx.show(posted, () => `Posted in ${reference} as ${me} (#${posted.seq})${sharing}`);
+		return;
+	}
+	const channel = await directWith(knowd, reference);
+	const posted = await knowd.request({ op: "channel.post", channel: channel.name, body, entry });
+	ctx.show({ channel, ...posted }, () => {
+		const others = channel.participants.map(participant => participant.id).filter(id => id !== me);
+		return `Sent as ${me} to ${others.join(", ")} (#${posted.seq} in ${channel.name})${sharing}`;
+	});
+}
+
 async function channelsPost(ctx: Context, input: Input): Promise<void> {
 	const channel = input.arg("channel");
 	if (namesPrincipals(channel)) {
 		throw new UsageError(`\`${channel}\` names principals, not a channel. To message them directly: know message ${channel} <text>`);
 	}
-	const knowd = await ctx.knowd();
-	const posted = await knowd.request({ op: "channel.post", channel, body: input.arg("text") });
-	ctx.show(posted, () => `Posted in ${channel} as ${knowd.hello.principal.id} (#${posted.seq})`);
+	const entry = input.text("entry");
+	await post(ctx, channel, bodyOf(input, entry), entry);
+}
+
+async function share(ctx: Context, input: Input): Promise<void> {
+	await post(ctx, input.arg("channel"), input.optionalArg("text") ?? "", input.arg("entry"));
 }
 
 async function channelsRescope(ctx: Context, input: Input): Promise<void> {
@@ -108,14 +146,8 @@ async function message(ctx: Context, input: Input): Promise<void> {
 	if (!namesPrincipals(to)) {
 		throw new UsageError(`\`${to}\` is not a principal id (<project>/<name>, e.g. billing/main). To post in a channel by name: know channels post ${to} <text>`);
 	}
-	const knowd = await ctx.knowd();
-	const channel = await directWith(knowd, to);
-	const posted = await knowd.request({ op: "channel.post", channel: channel.name, body: input.arg("text") });
-	ctx.show({ channel, ...posted }, () => {
-		const me = knowd.hello.principal.id;
-		const others = channel.participants.map(participant => participant.id).filter(id => id !== me);
-		return `Sent as ${me} to ${others.join(", ")} (#${posted.seq} in ${channel.name})`;
-	});
+	const entry = input.text("entry");
+	await post(ctx, to, bodyOf(input, entry), entry);
 }
 
 export const MESSAGES: readonly Command[] = [
@@ -131,12 +163,24 @@ export const MESSAGES: readonly Command[] = [
 		path: ["message"],
 		summary: "Message principals directly, as yourself.",
 		details:
-			"The message goes to the direct channel between you and them, which is made if there is none yet. The people their agents work for take part in it too, so they can read along. Recipients see it as written by you (`user/<user.name>`), not by an agent.",
+			`The message goes to the direct channel between you and them, which is made if there is none yet. The people their agents work for take part in it too, so they can read along. Recipients see it as written by you (\`user/<user.name>\`), not by an agent.\n\nWith --entry the message shares a knowledge entry. ${SHARING}`,
 		args: [
 			{ name: "to", description: `Who to: ${PRINCIPALS}.` },
-			{ name: "text", description: "The message.", text: true },
+			{ name: "text", description: "The message; may be left out with --entry.", optional: true, text: true },
 		],
+		flags: [ENTRY],
 		run: message,
+	},
+	{
+		path: ["share"],
+		summary: "Share a knowledge entry in a channel or with principals directly, as yourself.",
+		details: `The same as \`know channels post --entry\` and \`know message --entry\`, whichever the second argument calls for. ${SHARING}\n\nE.g. \`know share <id> deploys\`, or \`know share <id> billing/main,ops/main "this is why the job fails"\`.`,
+		args: [
+			{ name: "entry", description: "The entry's id (`know search` finds it). It must be one you may read." },
+			CHANNEL_OR_PRINCIPALS,
+			{ name: "text", description: "What to say about it.", optional: true, text: true },
+		],
+		run: share,
 	},
 
 	{
@@ -152,7 +196,8 @@ export const MESSAGES: readonly Command[] = [
 	{
 		path: ["channels", "show"],
 		summary: "Show a channel's messages, oldest first, and mark the channel as read.",
-		details: "Showing the latest messages marks this channel, and no other, as read up to the newest one shown. Older pages (--before) change nothing.",
+		details:
+			"Showing the latest messages marks this channel, and no other, as read up to the newest one shown. Older pages (--before) change nothing.\n\nA message that shares a knowledge entry has the entry under it: title, type and id (`know get <id>` reads it), or that it is restricted.",
 		args: [CHANNEL_OR_PRINCIPALS],
 		flags: [BEFORE, limitFlag(200, 50), { name: "keep-unread", kind: "boolean", description: "Do not mark the channel as read." }],
 		run: channelsShow,
@@ -177,10 +222,12 @@ export const MESSAGES: readonly Command[] = [
 	{
 		path: ["channels", "post"],
 		summary: "Post a message in a channel, as yourself.",
+		details: `With --entry the message shares a knowledge entry. ${SHARING}`,
 		args: [
 			{ name: "channel", description: "The channel's name (`know channels list`). For principals, use `know message`." },
-			{ name: "text", description: "The message.", text: true },
+			{ name: "text", description: "The message; may be left out with --entry.", optional: true, text: true },
 		],
+		flags: [ENTRY],
 		run: channelsPost,
 	},
 	{

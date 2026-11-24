@@ -1,8 +1,10 @@
 /** Flags and small conversions that several command groups share. */
 import { isRecord } from "@know/config";
-import type { Origin, RequestInput } from "@know/protocol";
+import type { Message, Origin, RequestInput } from "@know/protocol";
 import { type FlagDef, type Input, UsageError } from "../args.ts";
+import { type Client, Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
+import { sharedEntryLine } from "../format.ts";
 import { checkout, mainBranch, projectName } from "../git.ts";
 
 /** The request of one op, as a client writes it. */
@@ -16,6 +18,26 @@ export function scopeFlag(description: string): FlagDef {
 
 export function limitFlag(max: number, fallback: number): FlagDef {
 	return { name: "limit", kind: "integer", value: "n", description: `How many to return, 1 to ${max}; ${fallback} when not given.` };
+}
+
+/**
+ * The line of each knowledge entry the messages share, by entry id, for `messageLine`: asked of
+ * knowd once per distinct entry. Empty with `--json`, which prints the messages as they are.
+ */
+export async function sharedEntries(ctx: Context, knowd: Client, messages: readonly Message[]): Promise<Map<string, string>> {
+	const ids = ctx.json ? [] : [...new Set(messages.map(message => message.entry).filter(id => id !== null))];
+	const lines = await Promise.all(
+		ids.map(async (id): Promise<[string, string]> => {
+			try {
+				return [id, sharedEntryLine(await knowd.request({ op: "entry.get", id }))];
+			} catch (err) {
+				if (err instanceof Unreachable) throw err;
+				// The messages are still worth showing when one entry they point at cannot be had.
+				return [id, `entry ${id} could not be read: ${err instanceof Error ? err.message : String(err)}`];
+			}
+		}),
+	);
+	return new Map(lines);
 }
 
 export const PROJECT_FLAG: FlagDef = {

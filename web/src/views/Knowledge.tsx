@@ -2,8 +2,8 @@
 import "./knowledge/knowledge.css";
 import { type InputHTMLAttributes, useEffect, useMemo, useRef, useState } from "react";
 import { useTypes } from "../data.ts";
-import { FilterBar } from "../filters.tsx";
-import { splitTags } from "../format.ts";
+import { FilterBar, MultiSelect } from "../filters.tsx";
+import { count } from "../format.ts";
 import { go, usePlace } from "../route.ts";
 import { Problem } from "../ui.tsx";
 import { GraphMode } from "./knowledge/graph.tsx";
@@ -24,7 +24,7 @@ import {
 	readSpot,
 	useNav,
 } from "./knowledge/place.ts";
-import { meaningText } from "./knowledge/queries.ts";
+import { meaningText, useTags } from "./knowledge/queries.ts";
 import { WikiMode } from "./knowledge/wiki.tsx";
 
 /** How long after the last keystroke what is typed in a filter is applied. */
@@ -34,17 +34,13 @@ const TOPIC = /^[a-z][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*$/;
 const TOPIC_MAX = 120;
 const TAG = /^[a-z0-9][a-z0-9_-]*$/;
 const TAG_MAX = 60;
-const TAGS_MAX = 20;
+
+function tagProblem(tag: string): string | null {
+	return tag.length <= TAG_MAX && TAG.test(tag) ? null : `\`${tag}\` is not a tag. Tags are lowercase, e.g. perf or api-v2.`;
+}
 
 function topicProblem(topic: string): string | null {
 	return topic.length <= TOPIC_MAX && TOPIC.test(topic) ? null : "A topic is dot-separated lowercase segments, e.g. project.area.";
-}
-
-function tagsProblem(typed: string): string | null {
-	const tags = splitTags(typed);
-	if (tags.length > TAGS_MAX) return `At most ${TAGS_MAX} tags.`;
-	const bad = tags.find(tag => tag.length > TAG_MAX || !TAG.test(tag));
-	return bad === undefined ? null : `\`${bad}\` is not a tag. Tags are lowercase, e.g. perf or api-v2.`;
 }
 
 function confidenceProblem(typed: string): string | null {
@@ -72,12 +68,10 @@ function Toolbar() {
 	const { spot, to, narrowed } = useNav();
 	const { find, mode } = spot;
 	const types = useTypes();
-	const names = types.data?.map(type => type.name) ?? [];
-	// A type named by the link stays selectable before the list has loaded, or if it no longer exists.
-	if (find.type !== "" && !names.includes(find.type)) names.unshift(find.type);
+	const tags = useTags(find.retired);
 	// Applying a filter replaces the address instead of adding to the history: back leaves the page, not one keystroke.
 	const narrow = (change: Partial<Find>) => go(narrowed(change), { replace: true });
-	const own = find.topic !== "" || find.type !== "" || find.tags !== "" || find.min !== "" || find.retired || find.meaning;
+	const own = find.topic !== "" || find.type.length > 0 || find.tags.length > 0 || find.min !== "" || find.retired || find.meaning;
 	return (
 		<header className="knowledge-bar">
 			<div className="toolbar">
@@ -123,22 +117,25 @@ function Toolbar() {
 					placeholder="project.area and below"
 					title="A topic, with everything below it"
 				/>
-				<label>
-					Type
-					<select value={find.type} onChange={event => narrow({ type: event.target.value })}>
-						<option value="">Any type</option>
-						{names.map(name => (
-							<option key={name}>{name}</option>
-						))}
-					</select>
-				</label>
-				<TextFilter
-					label="Tags"
+				<MultiSelect
+					label="Type"
+					none="Any type"
+					noun="types"
+					choices={types.data?.map(type => ({ value: type.name })) ?? []}
+					value={find.type}
+					onChange={type => narrow({ type })}
+					title="Entries of any of the types ticked"
+				/>
+				<MultiSelect
+					label="Tags, all of"
+					none="Any tags"
+					noun="tags"
+					choices={tags.data?.map(used => ({ value: used.tag, hint: count(used.entries, "entry", "entries") })) ?? []}
 					value={find.tags}
-					problem={tagsProblem}
-					onCommit={tags => narrow({ tags })}
-					placeholder="All of: perf, api-v2"
-					title="Tags an entry must all have, separated by commas or spaces"
+					onChange={chosen => narrow({ tags: chosen })}
+					free={tagProblem}
+					note="An entry must carry every tag ticked."
+					title="Entries that carry all of the tags ticked"
 				/>
 				<TextFilter
 					label="Min. confidence"
@@ -205,9 +202,10 @@ function Toolbar() {
 					Retired too
 				</label>
 				{own && (
-					<a href={narrowed({ topic: "", type: "", tags: "", min: "", retired: false, meaning: false, closeness: "normal" })}>Clear these</a>
+					<a href={narrowed({ topic: "", type: [], tags: [], min: "", retired: false, meaning: false, closeness: "normal" })}>Clear these</a>
 				)}
 				<Problem error={types.error} />
+				<Problem error={tags.error} />
 			</div>
 		</header>
 	);

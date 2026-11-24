@@ -37,7 +37,7 @@ export function Tasks() {
 		() => new Map<string, PrincipalInfo>((principals.data ?? []).map(principal => [principal.id, principal])),
 		[principals.data],
 	);
-	const filtered = Object.values(who).some(value => value.trim() !== "");
+	const filtered = who.q.trim() !== "" || [who.scope, who.owner, who.agent, who.project].some(chosen => chosen.length > 0);
 	const panel = target.task !== null || target.create;
 
 	return (
@@ -49,7 +49,7 @@ export function Tasks() {
 						onChange={next => go(tasksHref(next, role, target), { replace: true })}
 						searchLabel="Search titles and descriptions"
 					>
-						{who.agent.trim() !== "" && (
+						{who.agent.length > 0 && (
 							<span className="tasks-role-choice">
 								<span className="hint">agent as</span>
 								<nav className="segmented" aria-label="How the agent is involved in the task">

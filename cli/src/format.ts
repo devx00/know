@@ -151,11 +151,42 @@ export function entryDetail(entry: EntryDetail): string {
 	return parts.join("\n\n");
 }
 
-export function messageLine(message: Message): string {
+/** A knowledge entry a message shares, as the reader may see it: the line under the message. */
+export function sharedEntryLine(entry: EntryResult): string {
+	const title = entry.restricted ? `[restricted] ${entry.summary ?? "(no public summary)"}` : entry.title;
+	const marks = `${entry.type}${entry.retired ? " · RETIRED" : ""} · ${entry.id}`;
+	const how = entry.restricted ? ` · to read it: know access request --entry ${entry.id} --reason "..."` : "";
+	return `${dim("entry")} ${bold(title)} ${dim(`${marks}${how}`)}`;
+}
+
+/** `shared` holds the line of each entry the messages share, by id (see `sharedEntries`). */
+export function messageLine(message: Message, shared: ReadonlyMap<string, string>): string {
 	const about = message.task !== null ? ` (task ${message.task})` : message.request !== null ? ` (access request ${message.request})` : "";
 	// knowd reserves the `direct-` prefix for the names of direct channels.
 	const where = message.channel.startsWith("direct-") ? `directly, in ${message.channel}` : `in ${message.channel}`;
-	return `${dim(`${when(message.created_at)} #${message.seq}`)} ${bold(message.created_by.id)} ${where}${about}\n${indent(message.body, "  ")}`;
+	const lines = [`${dim(`${when(message.created_at)} #${message.seq}`)} ${bold(message.created_by.id)} ${where}${about}`];
+	if (message.body !== "") lines.push(indent(message.body, "  "));
+	if (message.entry !== null) lines.push(`  ${shared.get(message.entry) ?? `${dim("entry")} ${message.entry}`}`);
+	return lines.join("\n");
+}
+
+/**
+ * Where an entry was shared, under `know get`: the messages the reader may read, newest first, and
+ * how many more there are. `limit` is how many messages were asked for.
+ */
+export function sharedBlock(shared: { total: number; messages: readonly Message[] }, limit: number): string {
+	const lines = [`Shared in channels (${count(shared.total, "message")}):`];
+	for (const message of shared.messages) {
+		const where = message.channel.startsWith("direct-") ? `directly, in ${message.channel}` : `in ${message.channel}`;
+		lines.push(`  ${dim(`${when(message.created_at)} #${message.seq}`)} ${bold(message.created_by.id)} ${where}`);
+		if (message.body !== "") lines.push(indent(message.body));
+	}
+	const rest = shared.total - shared.messages.length;
+	if (rest > 0) {
+		const why = shared.messages.length >= limit ? "older, or in channels you cannot read" : "in channels you cannot read";
+		lines.push(`  ${dim(shared.messages.length === 0 ? `all ${why}` : `${rest} more ${why}`)}`);
+	}
+	return lines.join("\n");
 }
 
 /** The text on one line, cut to `max` characters. */
@@ -176,7 +207,10 @@ export function channelBlock(channel: ChannelSummary): string {
 		`  ${direct ? dim(channel.name) : channel.description}`,
 	];
 	const last = channel.last_message;
-	if (last !== null) lines.push(`  ${dim(`${when(last.created_at)} ${last.created_by.id}:`)} ${oneLine(last.body, 100)}`);
+	if (last !== null) {
+		const preview = last.body === "" && last.entry !== null ? "(shared an entry)" : oneLine(last.body, 100);
+		lines.push(`  ${dim(`${when(last.created_at)} ${last.created_by.id}:`)} ${preview}`);
+	}
 	return lines.join("\n");
 }
 
@@ -262,13 +296,13 @@ export function taskLine(task: Task): string {
 	return `${bold(task.title)}\n  ${task.id}  ${task.status} · ${who} · scope ${task.scope.join(", ")} · by ${task.created_by.id} · updated ${when(task.updated_at)}`;
 }
 
-/** One committed thing, as `know activity` lists it and `know watch` prints it when it happens. */
-export function activityBlock(item: Activity | Exclude<ActivityPush, { kind: "presence" }>): string {
+/** One committed thing, as `know activity` lists it and `know watch` prints it when it happens. `shared`: see `messageLine`. */
+export function activityBlock(item: Activity | Exclude<ActivityPush, { kind: "presence" }>, shared: ReadonlyMap<string, string>): string {
 	switch (item.kind) {
 		case "entry":
 			return `${dim("entry")} ${entryBlock(item.entry)}`;
 		case "message":
-			return messageLine(item.message);
+			return messageLine(item.message, shared);
 		case "task":
 			return `${dim(`task ${item.task.status}`)} ${taskLine(item.task)}`;
 	}

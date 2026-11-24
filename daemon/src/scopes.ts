@@ -1,7 +1,7 @@
 import type { Group, Principal, PrincipalInfo, Request, ScopeInfo } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
-import { KnowError } from "./store.ts";
+import { alternatives, KnowError } from "./store.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
@@ -167,14 +167,17 @@ export async function listPrincipals(sql: SQL, q: PrincipalSelection): Promise<D
 	return rows.map(row => ({ ...row, last_seen: row.last_seen.toISOString() }));
 }
 
-/** Narrowing by who wrote something, as requests give it; the conditions are ANDed. */
+/**
+ * Narrowing by who wrote something, as requests give it: the conditions are ANDed, several values
+ * of one are alternatives.
+ */
 export interface Who {
-	/** This principal. */
-	by?: string;
-	/** This person, or an agent that works for them now. */
-	owner?: string;
-	/** An agent of this project. */
-	project?: string;
+	/** These principals. */
+	by?: string | string[];
+	/** These people, or agents that work for one of them now. */
+	owner?: string | string[];
+	/** Agents of these projects. */
+	project?: string | string[];
 }
 
 /** Row shape of the lookup in {@link principalsMatching}. */
@@ -189,15 +192,18 @@ interface IdRow {
  */
 export async function principalsMatching(sql: SQL, who: Who): Promise<string[] | undefined> {
 	if (who.by === undefined && who.owner === undefined && who.project === undefined) return undefined;
-	const by = who.by ?? null;
-	const owner = who.owner === undefined ? null : `user/${who.owner}`;
-	const project = who.project ?? null;
+	const ids = alternatives(who.by);
+	const owners = alternatives(who.owner)?.map(owner => `user/${owner}`);
+	const projects = alternatives(who.project);
+	const by = ids ? sql.array(ids, "TEXT") : null;
+	const owner = owners ? sql.array(owners, "TEXT") : null;
+	const project = projects ? sql.array(projects, "TEXT") : null;
 	// People have no project, so `project` leaves them out, whatever it is.
 	const rows: IdRow[] = await sql`
 		select p.id from principals p
-		where (${by}::text is null or p.id = ${by})
-			and (${owner}::text is null or p.id = ${owner} or p.owner = ${owner})
-			and (${project}::text is null or p.project = ${project})`;
+		where (${by}::text[] is null or p.id = any(${by}::text[]))
+			and (${owner}::text[] is null or p.id = any(${owner}::text[]) or p.owner = any(${owner}::text[]))
+			and (${project}::text[] is null or p.project = any(${project}::text[]))`;
 	return rows.map(row => row.id);
 }
 

@@ -8,7 +8,7 @@ import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { recentMessages } from "./channels.ts";
 import { principalsMatching } from "./scopes.ts";
-import { selectEntries, type When } from "./store.ts";
+import { alternatives, selectEntries, type When } from "./store.ts";
 import { recentTasks } from "./tasks.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
@@ -28,7 +28,8 @@ const EVERYTHING = 2_147_483_647;
  */
 export async function listActivity(sql: SQL, caller: Caller, req: Req<"activity.list">): Promise<Activity[]> {
 	const reader = caller.principal;
-	const { scope, text, limit } = req;
+	const { text, limit } = req;
+	const scopes = alternatives(req.scope);
 	const by = await principalsMatching(sql, req);
 	const kinds = [...new Set(req.kinds ?? KINDS)];
 	/** One kind's share of a stretch of the past, newest first. */
@@ -38,7 +39,7 @@ export async function listActivity(sql: SQL, caller: Caller, req: Req<"activity.
 				// Every revision of a type that notifies, like the log `watch` follows.
 				const entries = await selectEntries(sql, {
 					revisers: by,
-					inScope: scope,
+					inScopes: scopes,
 					text,
 					revised: when,
 					reader,
@@ -49,11 +50,11 @@ export async function listActivity(sql: SQL, caller: Caller, req: Req<"activity.
 				return entries.flatMap(entry => (entry.restricted ? [] : [{ kind, at: entry.revised_at, entry }]));
 			}
 			case "message": {
-				const messages = await recentMessages(sql, reader, { by, scope, text, when, limit: most });
+				const messages = await recentMessages(sql, reader, { by, scopes, text, when, limit: most });
 				return messages.map(message => ({ kind, at: message.created_at, message }));
 			}
 			case "task": {
-				const tasks = await recentTasks(sql, reader, { by, scope, text, when, limit: most });
+				const tasks = await recentTasks(sql, reader, { by, scopes, text, when, limit: most });
 				return tasks.map(task => ({ kind, at: task.updated_at, task }));
 			}
 		}

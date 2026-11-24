@@ -546,19 +546,32 @@ export interface When {
 	instant?: string;
 }
 
+/**
+ * A filter that takes one value or several alternatives, as the list every query function
+ * compares against: one value is a list of one, so both go down the same path.
+ */
+export function alternatives<T>(value: T | T[] | undefined): T[] | undefined {
+	return value === undefined ? undefined : Array.isArray(value) ? value : [value];
+}
+
 /** What `activity.list` narrows messages or tasks by; entries take the same through {@link EntryFilter}. */
 export interface Recent {
 	/** Only by these principal ids. */
 	by?: string[];
-	/** Only where the scope names this selector. */
-	scope?: string;
+	/** Only where the scope names one of these selectors. */
+	scopes?: string[];
 	text?: string;
 	when: When;
 	limit: number;
 }
 
-/** Everything that decides whether a revision matches, for a search, a count or a replay alike. */
-export interface EntryFilter extends Filter {
+/**
+ * Everything that decides whether a revision matches, for a search, a count or a replay alike.
+ * A subscription's single `type` arrives as `types` of one.
+ */
+export interface EntryFilter extends Omit<Filter, "type"> {
+	/** Only entries of one of these types. */
+	types?: string[];
 	/** Only these entries. */
 	ids?: string[];
 	/** This revision of each entry instead of its current one. */
@@ -586,8 +599,8 @@ export interface EntryFilter extends Filter {
 	writers?: string[];
 	/** Only revisions made by one of these principal ids. */
 	revisers?: string[];
-	/** Only entries whose scope names this selector. */
-	inScope?: string;
+	/** Only entries whose scope names one of these selectors. */
+	inScopes?: string[];
 	/** Only revisions made then. */
 	revised?: When;
 	/**
@@ -689,7 +702,7 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 	const ids = q.ids ? sql.array(q.ids, "TEXT") : null;
 	const seqs = q.seqs ? sql.array(q.seqs.map(String), "TEXT") : null;
 	const revision = q.revision ?? null;
-	const type = q.type ?? null;
+	const types = q.types ? sql.array(q.types, "TEXT") : null;
 	const topic = q.topic ?? null;
 	const tags = q.tags ? sql.array(q.tags, "TEXT") : null;
 	const where = q.where ? JSON.stringify(q.where) : null;
@@ -705,7 +718,7 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 	const branchName = q.onBranch?.name ?? null;
 	const writers = q.writers ? sql.array(q.writers, "TEXT") : null;
 	const revisers = q.revisers ? sql.array(q.revisers, "TEXT") : null;
-	const inScope = q.inScope ?? null;
+	const inScopes = q.inScopes ? sql.array(q.inScopes, "TEXT") : null;
 	const before = q.revised?.before ?? null;
 	const instant = q.revised?.instant ?? null;
 	// Refused before anything is searched or embedded when it names a scope the reader may not search.
@@ -766,7 +779,7 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 			and (${revision}::int is null or e.revision = ${revision})
 			and (not ${currentOnly}::boolean or (e.current and (${includeRetired}::boolean or not e.retired)))
 			and (not ${everyRevision}::boolean or e.notify)
-			and (${type}::text is null or e.type_name = ${type})
+			and (${types}::text[] is null or e.type_name = any(${types}::text[]))
 			and (${topic}::text is null or e.topic = ${topic} or starts_with(e.topic, ${topic} || '.'))
 			and (${tags}::text[] is null or e.tags @> ${tags})
 			and (${where}::text is null or e.data @> ${where}::text::jsonb)
@@ -782,8 +795,8 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 			and (${revisers}::text[] is null or e.revised_by = any(${revisers}::text[]))
 			and (${writers}::text[] is null or e.revised_by = any(${writers}::text[]) or exists (
 				select 1 from entries en where en.id = e.entry_id and en.created_by = any(${writers}::text[])))
-			and (${inScope}::text is null or exists (
-				select 1 from entries en where en.id = e.entry_id and ${inScope}::text = any (en.scope)))
+			and (${inScopes}::text[] is null or exists (
+				select 1 from entries en where en.id = e.entry_id and en.scope && ${inScopes}::text[]))
 			-- The score is looked up only when it is asked about: it costs two aggregates a revision.
 			and (${minConfidence}::float8 is null or ${minConfidence}::float8 <= (
 				select s.confidence from entry_scores s where s.entry_id = e.entry_id and s.revision = e.revision))

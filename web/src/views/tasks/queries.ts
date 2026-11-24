@@ -33,15 +33,14 @@ export interface BoardData {
 function boardRequests(who: Who, role: AgentRole): TaskListRequest[] {
 	const { owner, project } = whoRequest(who);
 	const base: TaskListRequest = { op: "task.list", limit: COLUMN_LIMIT };
-	const scope = who.scope.trim();
 	const text = who.q.trim();
-	const agent = who.agent.trim();
+	const agent = who.agent;
 	if (owner !== undefined) base.owner = owner;
 	if (project !== undefined) base.project = project;
-	if (scope !== "") base.scope = scope;
+	if (who.scope.length > 0) base.scope = who.scope;
 	if (text !== "") base.text = text;
 	const involved: Pick<TaskListRequest, "assignee" | "created_by">[] =
-		agent === ""
+		agent.length === 0
 			? [{}]
 			: role === "assignee"
 				? [{ assignee: agent }]

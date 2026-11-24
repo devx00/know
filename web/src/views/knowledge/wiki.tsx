@@ -22,6 +22,7 @@ import {
 	RevisionHistory,
 	Vote,
 } from "./entry.tsx";
+import { SendToChannel, SharedCount, SharedIn } from "../channels/share.tsx";
 import { MeaningFound, Similarity } from "./meaning.tsx";
 import { type TopicToggles, TopicTree } from "./parts.tsx";
 import { useNav } from "./place.ts";
@@ -249,13 +250,14 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 				</span>
 				{entry.retired && <span className="knowledge-retired">retired</span>}
 				{entry.tags.map(tag => (
-					<a key={tag} className="tag" href={nav.to({ find: { ...nav.spot.find, tags: tag }, entry: null, revision: null })}>
+					<a key={tag} className="tag" href={nav.to({ find: { ...nav.spot.find, tags: [tag] }, entry: null, revision: null })}>
 						{tag}
 					</a>
 				))}
 				{!isPublic(entry.scope) && <ScopeChips scope={entry.scope} />}
 				{entry.branch !== null && <BranchMark branch={entry.branch} />}
 			</p>
+			<SendToChannel entry={entry.id} />
 			<RevisionBanner entry={entry} />
 			<BranchBanner entry={entry} />
 			{entry.summary !== null && <p className="knowledge-lead">{entry.summary}</p>}
@@ -265,6 +267,12 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 			<section className="knowledge-section">
 				<h2>Referenced by</h2>
 				<Referrers id={entry.id} />
+			</section>
+			<section className="knowledge-section">
+				<h2>
+					Shared in channels <SharedCount id={entry.id} />
+				</h2>
+				<SharedIn id={entry.id} />
 			</section>
 			<section className="knowledge-section">
 				<h2>Related scopes</h2>
