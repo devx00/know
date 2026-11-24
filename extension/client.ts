@@ -1,11 +1,11 @@
 /** One omp session's connection to knowd: requests, reconnects, and push delivery into the session. */
 import { basename, dirname } from "node:path";
 import type {
-	DmPush,
 	EventPush,
 	Identity,
 	MessagePush,
 	Op,
+	Origin,
 	Principal,
 	RequestInput,
 	ResponseFrame,
@@ -13,8 +13,8 @@ import type {
 	ServerPush,
 } from "@know/protocol";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { Project } from "./project.ts";
 
-export const KNOWD_URL = process.env.KNOW_URL ?? "ws://127.0.0.1:7575/ws";
 const GIT_TIMEOUT_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const RECONNECT_MIN_MS = 1_000;
@@ -23,17 +23,16 @@ const RECONNECT_MAX_MS = 30_000;
 const TITLE_MAX = 200;
 
 /** The pushes that are injected into the session: all but the activity pushes of `watch`. */
-export type SessionPush = EventPush | MessagePush | DmPush;
+export type SessionPush = EventPush | MessagePush;
 
-/** How the session reacts to a pushed entry, channel message or direct message. */
+/** How the session reacts to a pushed entry or message. */
 export interface PushHandlers {
 	/** Runs before the push is injected, e.g. to load the tools the agent needs to act on it. */
 	prepare(push: SessionPush): Promise<void>;
 	/** Text shown to the agent. */
 	event(push: EventPush): string;
-	message(push: MessagePush): string;
-	/** Async: a message about an access request is explained from that request's current state. */
-	dm(push: DmPush): Promise<string>;
+	/** Async: a direct message is explained from the current state of its channel and of the request or task it is about. */
+	message(push: MessagePush): Promise<string>;
 }
 
 /** A tool result holding one text block. */
@@ -82,8 +81,8 @@ interface Bound {
 	agentName: string;
 	/** Whether it is a top-level session rather than a subagent's. */
 	main: boolean;
-	/** The identity derived for this session; resolved on first need and reused for every reconnect. */
-	derived: Promise<AgentIdentity> | null;
+	/** The identity this session has by itself; resolved on first need and reused for every reconnect. */
+	derived: Promise<OwnIdentity> | null;
 }
 
 /** An agent's identity: the only kind an omp session declares. */
@@ -92,28 +91,40 @@ export type AgentIdentity = Extract<Identity, { kind: "agent" }>;
 /** The identity knowd gave a session in place of the one it asked for. */
 export interface Assignment {
 	identity: AgentIdentity;
-	/** The derived identity the session asked for, which another connected session held. */
+	/** The identity the session asked for, which another connected session held. */
 	wanted: AgentIdentity;
 }
 
 /**
- * Where the identity a session declares comes from:
- * - `derived` from the repository name and the agent's role;
- * - `assigned` by knowd, because another connected session held the derived one;
- * - `environment` when KNOW_PROJECT or KNOW_AGENT replaced either part of the derived one;
- * - `chosen` with `setIdentity`.
+ * Where the identity a session has by itself comes from: `derived` from the repository name and
+ * the agent's role, or with either part replaced by KNOW_PROJECT or KNOW_AGENT (`environment`),
+ * or else by `identity.project` or `identity.name` of the configuration (`config`).
  */
-export type IdentityOrigin = "derived" | "assigned" | "environment" | "chosen";
+export type OwnOrigin = "derived" | "environment" | "config";
+
+interface OwnIdentity {
+	identity: AgentIdentity;
+	origin: OwnOrigin;
+	/** Whether the agent's name was given (KNOW_AGENT, `identity.name`) rather than taken from its role. */
+	named: boolean;
+}
+
+/**
+ * Where the identity a session declares comes from: its own (see {@link OwnOrigin}), `assigned`
+ * by knowd because another connected session held its own, or `chosen` with `setIdentity`.
+ */
+export type IdentityOrigin = OwnOrigin | "assigned" | "chosen";
 
 export interface DeclaredIdentity {
 	identity: AgentIdentity;
 	origin: IdentityOrigin;
-	/** For `assigned`: the derived identity that was asked for first. Null otherwise. */
-	wanted: AgentIdentity | null;
+	/** For `assigned`: the identity that was asked for first, and where that came from. Null otherwise. */
+	wanted: { identity: AgentIdentity; origin: OwnOrigin } | null;
 	/**
 	 * Whether `hello` asks for an identity no other connected session holds. A top-level session
-	 * does unless its identity was named explicitly (`environment`, `chosen`): whoever named it
-	 * asked for that one. Subagents of one role share a principal.
+	 * does unless its name was given explicitly (`chosen`, KNOW_AGENT, `identity.name`): whoever
+	 * named it asked for that one. Naming only the project leaves two sessions of it distinct.
+	 * Subagents of one role share a principal.
 	 */
 	exclusive: boolean;
 }
@@ -122,13 +133,22 @@ function sameIdentity(a: AgentIdentity | null, b: AgentIdentity | null): boolean
 	return a === b || (a !== null && b !== null && a.project === b.project && a.name === b.name);
 }
 
-/** The requests that create something with a scope; the session default scope stands in for a missing one. */
-const SCOPED_CREATES: Partial<Record<Op, true>> = {
-	"entry.put": true,
-	"entry.bulk": true,
-	"channel.create": true,
-	"task.create": true,
+/** What a session creates with a scope; each kind has its own default in the configuration (`scope.<kind>`). */
+export type ScopeKind = "entries" | "tasks" | "channels";
+
+/** The requests that create something with a scope; the default scope of their kind stands in for a missing one. */
+const SCOPED_CREATES: Partial<Record<Op, ScopeKind>> = {
+	"entry.put": "entries",
+	"entry.bulk": "entries",
+	"channel.create": "channels",
+	"task.create": "tasks",
 };
+
+/** The selectors among `candidates` that an error message of knowd names. */
+function namedIn(message: string, candidates: readonly string[]): string[] {
+	const words = new Set(message.split(/[\s,;:()`"']+/));
+	return candidates.filter(selector => words.has(selector) || words.has(`${selector}.`));
+}
 
 /**
  * One segment of a principal id (`Slug` in @know/protocol). The daemon's 004 migration applies
@@ -185,22 +205,34 @@ export class Client {
 	#connected = false;
 	#lastHello: Results["hello"] | null = null;
 	/**
-	 * The scope given to what this session creates without one (`entry.put`, `entry.bulk`,
-	 * `channel.create`, `task.create`, whoever sends them); null leaves the daemon's defaults in place.
+	 * Set with `/know scope`: the scope given to whatever this session creates without one, in place
+	 * of what the configuration says for each kind. See {@link scopeFor}.
 	 */
 	defaultScope: readonly string[] | null = null;
+	/** What the session's working directory configures; read again whenever `bind` meets another session or directory. */
+	readonly project: Project;
+	/** The `scope.search` selectors knowd refused in this session, each with its reason: no longer sent. */
+	readonly #refusedSearch = new Map<string, string>();
 
 	constructor(pi: ExtensionAPI, handlers: PushHandlers) {
 		this.#pi = pi;
 		this.#handlers = handlers;
+		this.project = new Project(pi);
 	}
 
-	/** Points the client at `ctx`'s session; a changed session id or cwd drops the old connection. */
+	/** Where knowd listens: KNOW_URL, else `daemon.url` of the configuration. */
+	get url(): string {
+		return process.env.KNOW_URL ?? this.project.config.daemon.url;
+	}
+
+	/** Points the client at `ctx`'s session; a changed session id or cwd drops the old connection and reads the configuration again. */
 	bind(ctx: ExtensionContext): void {
 		const sessionId = ctx.sessionManager.getSessionId();
 		const id = ctx.agent.kind === "sub" ? `${sessionId}/${ctx.agent.id}` : sessionId;
 		this.#ctx = ctx;
 		if (this.#session?.id === id && this.#session.cwd === ctx.cwd) return;
+		this.project.load(ctx);
+		this.#refusedSearch.clear();
 		this.#session = { id, cwd: ctx.cwd, agentName: ctx.agent.name, main: ctx.agent.kind === "main", derived: null };
 		this.#lastHello = null;
 		this.#reset("the session changed");
@@ -226,33 +258,40 @@ export class Client {
 		}
 	}
 
-	/** The identity a session has unless one is chosen for it. Never rejects: without git or a repository the cwd names the project. */
-	async #derive(session: Bound): Promise<AgentIdentity> {
-		const named =
-			process.env.KNOW_PROJECT || (await this.#repositoryName(session.cwd)) || basename(session.cwd);
-		const project = slug(named);
+	/**
+	 * The identity a session has unless one is chosen for it: each part from the environment, else
+	 * from the configuration, else derived. Never rejects: without git or a repository the cwd names
+	 * the project.
+	 */
+	async #derive(session: Bound): Promise<OwnIdentity> {
+		const configured = this.project.config.identity;
+		const envProject = process.env.KNOW_PROJECT;
+		const envName = process.env.KNOW_AGENT;
+		const project = slug(envProject || configured.project || (await this.#repositoryName(session.cwd)) || basename(session.cwd));
 		return {
-			kind: "agent",
-			// `user` is reserved for people.
-			project: project === "user" ? "user-project" : project,
-			name: slug(process.env.KNOW_AGENT || session.agentName),
+			identity: {
+				kind: "agent",
+				// `user` is reserved for people.
+				project: project === "user" ? "user-project" : project,
+				name: slug(envName || configured.name || session.agentName),
+			},
+			origin: envProject || envName ? "environment" : configured.project !== null || configured.name !== null ? "config" : "derived",
+			named: Boolean(envName) || configured.name !== null,
 		};
 	}
 
 	async #declare(session: Bound): Promise<DeclaredIdentity> {
 		if (this.#chosen !== null) return { identity: this.#chosen, origin: "chosen", wanted: null, exclusive: false };
 		session.derived ??= this.#derive(session);
-		const derived = await session.derived;
-		if (process.env.KNOW_PROJECT || process.env.KNOW_AGENT) {
-			return { identity: derived, origin: "environment", wanted: null, exclusive: false };
-		}
+		const { identity, origin, named } = await session.derived;
+		if (named) return { identity, origin, wanted: null, exclusive: false };
 		const assigned = this.#assigned;
-		// An assignment stands in for one derived identity: a session that would no longer derive it
-		// (the repository was renamed, say) asks under its new name instead.
-		if (session.main && assigned !== null && sameIdentity(assigned.wanted, derived)) {
-			return { identity: assigned.identity, origin: "assigned", wanted: derived, exclusive: true };
+		// An assignment stands in for one identity: a session that would no longer ask for it (the
+		// repository was renamed, say) asks under its new name instead.
+		if (session.main && assigned !== null && sameIdentity(assigned.wanted, identity)) {
+			return { identity: assigned.identity, origin: "assigned", wanted: { identity, origin }, exclusive: true };
 		}
-		return { identity: derived, origin: "derived", wanted: null, exclusive: session.main };
+		return { identity, origin, wanted: null, exclusive: session.main };
 	}
 
 	/** Who this session declares itself to be in `hello`, and where that comes from. */
@@ -268,7 +307,7 @@ export class Client {
 	 * again so that the session keeps it. With neither it asks for its derived identity. `hello`
 	 * binds a connection to one principal, so a change drops the connection, and a session that
 	 * stays connected reconnects at once. The daemon re-points the session at the new principal:
-	 * its subscriptions and channel memberships stay, its inbox becomes that principal's.
+	 * its subscriptions and topic channel memberships stay, its direct channels become that principal's.
 	 */
 	setIdentity(chosen: AgentIdentity | null, assigned: Assignment | null = null): void {
 		const current = this.#assigned;
@@ -289,8 +328,8 @@ export class Client {
 	#forgetPrincipal(): void {
 		this.#identityEpoch++;
 		this.#principal = null;
-		// The inbox cursor is the principal's: the old one's must not hide the new one's unread messages.
-		this.#delivered.delete("dm");
+		// The cursor over its direct channels is the principal's: the old one's must not hide the new one's unread messages.
+		this.#delivered.delete("direct");
 	}
 
 	/** What a top-level session is working on, as omp titles it. Subagents and untitled sessions have none. */
@@ -341,7 +380,7 @@ export class Client {
 		});
 	}
 
-	async #hello(ws: WebSocket, session: Bound): Promise<Results["hello"]> {
+	async #hello(ws: WebSocket, session: Bound, owner: string): Promise<Results["hello"]> {
 		const asked = await this.#declare(session);
 		// #send writes to the current socket, which may have replaced `ws` while git ran.
 		if (this.#ws !== ws) throw new Error("knowd connection was replaced before hello");
@@ -353,6 +392,7 @@ export class Client {
 			identity: asked.identity,
 			exclusive: asked.exclusive,
 			cwd: session.cwd,
+			owner,
 			title,
 			workqueue: workqueue ?? undefined,
 		});
@@ -365,7 +405,7 @@ export class Client {
 			const given: AgentIdentity = { kind: "agent", project: principal.project, name: principal.name };
 			// Asked exclusively, knowd answers with another name when a connected session holds this one.
 			if (!sameIdentity(asked.identity, given)) {
-				const assignment: Assignment = { identity: given, wanted: asked.wanted ?? asked.identity };
+				const assignment: Assignment = { identity: given, wanted: asked.wanted?.identity ?? asked.identity };
 				this.#assigned = assignment;
 				const ctx = this.#ctx;
 				if (ctx) this.#guard(() => this.onAssigned?.(assignment, ctx));
@@ -410,27 +450,112 @@ export class Client {
 	async identify(): Promise<Principal> {
 		await this.#connect();
 		const principal = this.#principal;
-		if (principal === null) throw new Error(`knowd at ${KNOWD_URL} did not say who this session is`);
+		if (principal === null) throw new Error(`knowd at ${this.url} did not say who this session is`);
 		return principal;
 	}
 
+	/**
+	 * Sends a request, with what the session and its configuration add to it whoever sends it: the
+	 * default scope of what it creates, the feature branch it writes on, and where it searches.
+	 */
 	async request<R extends RequestInput>(req: R): Promise<Results[R["op"]]> {
 		await this.#connect();
-		return this.#send(this.#scoped(req));
+		const scoped = this.#scoped(req);
+		if (req.op === "entry.query") return this.#query(scoped);
+		if (req.op === "entry.put" || req.op === "entry.bulk") return this.#send(await this.#marked(scoped));
+		return this.#send(scoped);
+	}
+
+	/**
+	 * The scope given to what this session creates without one (`entry.put` and `entry.bulk`,
+	 * `task.create`, `channel.create`): the one set with `/know scope` for all three, else what the
+	 * configuration says for that kind. Null leaves the daemon's default in place.
+	 */
+	scopeFor(kind: ScopeKind): readonly string[] | null {
+		return this.defaultScope ?? this.project.config.scope[kind];
 	}
 
 	#scoped<R extends RequestInput>(req: R): R {
-		const scope = this.defaultScope;
-		if (scope === null || SCOPED_CREATES[req.op] !== true) return req;
+		const kind = SCOPED_CREATES[req.op];
+		const scope = kind === undefined ? null : this.scopeFor(kind);
+		if (scope === null) return req;
 		if ("scope" in req && req.scope !== undefined) return req;
 		// A revision keeps its entry's scope: `entry.put` takes one only when creating.
 		if ("update" in req && req.update === true) return req;
 		return { ...req, scope: [...scope] };
 	}
 
+	/**
+	 * Where this session writes right now, when that is a feature branch whose content is marked
+	 * (`branches.mode`); null otherwise, and before the session knows its project. Asked anew for
+	 * every write, because the branch can change under a session.
+	 */
+	async origin(): Promise<Origin | null> {
+		const project = this.#principal?.project ?? null;
+		if (project === null) return null;
+		const checkout = await this.project.branch();
+		return checkout === null ? null : { project, branch: checkout.name, commit: checkout.commit };
+	}
+
+	/** `req`, an `entry.put` or `entry.bulk`, with the feature branch it is written on. */
+	async #marked<R extends RequestInput>(req: R): Promise<R> {
+		if ("origin" in req && req.origin !== undefined) return req;
+		const origin = await this.origin();
+		return origin === null ? req : { ...req, origin };
+	}
+
+	/** `req`, an `entry.query`, kept off what other unmerged branches wrote when `branches.mode` is `isolate`. */
+	async #isolated<R extends RequestInput>(req: R): Promise<R> {
+		if (this.project.config.branches.mode !== "isolate") return req;
+		if ("on_branch" in req && req.on_branch !== undefined) return req;
+		const origin = await this.origin();
+		return origin === null ? req : { ...req, on_branch: { project: origin.project, name: origin.branch } };
+	}
+
+	/**
+	 * What `scope.search` of the configuration adds to this session's searches, and the selectors of
+	 * it that knowd refused, with its reason for each.
+	 */
+	searchScopes(): { added: string[]; refused: ReadonlyMap<string, string> } {
+		const configured = [...new Set(this.project.config.scope.search)];
+		return { added: configured.filter(selector => !this.#refusedSearch.has(selector)), refused: this.#refusedSearch };
+	}
+
+	/**
+	 * Sends an `entry.query` that also searches the configured scopes, unless it names its scopes
+	 * itself. A configured selector knowd refuses is not the asker's mistake: it is left out for the
+	 * rest of the session, the user is told once, and the query runs again without it.
+	 */
+	async #query<R extends RequestInput>(req: R): Promise<Results[R["op"]]> {
+		const query = await this.#isolated(req);
+		if (("scopes" in query && query.scopes !== undefined) || ("add_scopes" in query && query.add_scopes !== undefined)) {
+			return this.#send(query);
+		}
+		for (;;) {
+			const { added } = this.searchScopes();
+			if (added.length === 0) return this.#send(query);
+			const widened: R = { ...query, add_scopes: added };
+			try {
+				return await this.#send(widened);
+			} catch (err) {
+				const reason = err instanceof Error ? err.message : String(err);
+				const refused = namedIn(reason, added);
+				// Not about a configured selector: the query itself is at fault, or the connection.
+				if (refused.length === 0) throw err;
+				for (const selector of refused) this.#refusedSearch.set(selector, reason);
+				this.#guard(() =>
+					this.#ctx?.ui.notify(
+						`know: ${refused.join(", ")} of the configuration's scope.search ${refused.length === 1 ? "is" : "are"} left out of this session's searches from here on, because knowd refused: ${reason.split(/\.\s/)[0]}. Remove ${refused.length === 1 ? "it" : "them"} from scope.search, or have a person open the scope or grant this identity access.`,
+						"warning",
+					),
+				);
+			}
+		}
+	}
+
 	#send<R extends RequestInput>(req: R): Promise<Results[R["op"]]> {
 		const ws = this.#ws;
-		if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error(`not connected to knowd at ${KNOWD_URL}`));
+		if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error(`not connected to knowd at ${this.url}`));
 		const id = this.#nextId++;
 		// The daemon answers each request with that op's result type (see @know/protocol Results).
 		const { promise, resolve, reject } = Promise.withResolvers<Results[R["op"]]>();
@@ -447,15 +572,25 @@ export class Client {
 		if (this.#ready) return this.#ready;
 		const session = this.#session;
 		if (!session) return Promise.reject(new Error("know: no session bound yet"));
+		let owner: string;
+		try {
+			owner = this.project.owner();
+		} catch (err) {
+			// `hello` needs the person this session works for. A session that stays connected looks
+			// again by itself, so that setting the name is enough to bring it online.
+			this.#scheduleReconnect();
+			return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+		}
+		const url = this.url;
 		const { promise, resolve, reject } = Promise.withResolvers<void>();
-		const ws = new WebSocket(KNOWD_URL);
+		const ws = new WebSocket(url);
 		this.#ws = ws;
 		this.#ready = promise;
 		// These callbacks run outside omp's handler isolation, where a throw is fatal to the whole
 		// session, so each body is guarded.
 		ws.onopen = () =>
 			this.#guard(() => {
-				this.#hello(ws, session).then(
+				this.#hello(ws, session, owner).then(
 					hello => {
 						this.#principal = hello.principal;
 						this.#lastHello = hello;
@@ -480,7 +615,7 @@ export class Client {
 			});
 		ws.onclose = () =>
 			this.#guard(() => {
-				reject(new Error(`knowd is unreachable at ${KNOWD_URL} (is the know compose stack up?)`));
+				reject(new Error(`knowd is unreachable at ${url} (is the know compose stack up?)`));
 				// A socket replaced by #reset is no longer ours to react to.
 				if (this.#ws !== ws) return;
 				this.#reset("the connection to knowd was lost");
@@ -506,7 +641,7 @@ export class Client {
 	}
 
 	#scheduleReconnect(): void {
-		if (!this.#persistent || this.#shutDown || !this.#ctx) return;
+		if (!this.#persistent || this.#shutDown || !this.#ctx || this.#retryTimer !== null) return;
 		this.#retryTimer = this.#ctx.setTimeout(() => {
 			this.#retryTimer = null;
 			void this.#connect().catch(() => {});
@@ -548,18 +683,9 @@ export class Client {
 			};
 		}
 		const seq = push.message.seq;
-		if (push.push === "dm") {
-			return {
-				// One inbox per principal: every direct message to it shares a cursor.
-				feed: "dm",
-				seq,
-				customType: "know.dm",
-				content: () => this.#handlers.dm(push),
-				ack: { op: "dm.ack", seq },
-			};
-		}
 		return {
-			feed: `channel:${push.channel}`,
+			// A session has one cursor per topic channel it joined; a principal has one over all its direct channels.
+			feed: push.direct ? "direct" : `channel:${push.channel}`,
 			seq,
 			customType: "know.message",
 			content: () => this.#handlers.message(push),
@@ -571,14 +697,15 @@ export class Client {
 	async #deliver(push: SessionPush, epoch: number): Promise<void> {
 		// A direct message is addressed to a principal: one pushed before `setIdentity` is no longer
 		// this session's to show, and recording or acknowledging it would move the new principal's
-		// inbox cursor past messages it has not seen. Left alone, it stays unread for its recipient.
-		if (push.push === "dm" && epoch !== this.#identityEpoch) return;
+		// cursor past messages it has not seen. Left alone, it stays unread for its recipient.
+		const addressed = push.push === "message" && push.direct;
+		if (addressed && epoch !== this.#identityEpoch) return;
 		const { feed, seq, customType, content, ack } = this.#delivery(push);
 		if ((this.#delivered.get(feed) ?? 0) < seq) {
 			await this.#handlers.prepare(push);
 			const body = await content();
 			// The identity may also have changed during the awaits above.
-			if (push.push === "dm" && epoch !== this.#identityEpoch) return;
+			if (addressed && epoch !== this.#identityEpoch) return;
 			this.#pi.sendMessage(
 				{ customType, content: body, display: true, details: push, attribution: "agent" },
 				push.deliver === "nextTurn" ? { deliverAs: "nextTurn" } : { deliverAs: push.deliver, triggerTurn: true },

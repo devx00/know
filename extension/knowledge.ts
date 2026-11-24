@@ -1,4 +1,7 @@
-/** The knowledge toolset: query, record, revise, link, rate and type entries, subscribe to new ones, and manage who may read them. */
+/**
+ * The knowledge toolset: query, record, revise, link, rate and type entries, subscribe to new ones,
+ * manage who may read and search them, and follow the project's ingestion instructions and routines.
+ */
 import type {
 	AccessRequest,
 	Assessment,
@@ -13,11 +16,13 @@ import type {
 	Filter,
 	Group,
 	LinkedEntry,
+	ScopeInfo,
 	Subscription,
 	TypeDef,
 } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
+import { formatIngestLine } from "./project.ts";
 import type { RegisterTool, Toolset } from "./toolsets.ts";
 
 function formatFilter(filter: Filter): string {
@@ -43,6 +48,20 @@ function formatRevised(entry: EntryHead): string {
 	return `; ${what} by ${entry.revised_by.id} at ${entry.revised_at}`;
 }
 
+/** Where else to look, and whether the content comes from a branch that is not merged: said of stubs too. */
+function formatPointers(entry: EntryHead): string[] {
+	const lines: string[] = [];
+	if (entry.related_scopes.length > 0) {
+		lines.push(`  related knowledge in: ${entry.related_scopes.join(", ")}; add one to a query to look there`);
+	}
+	if (entry.branch !== null) {
+		lines.push(
+			`  written on branch ${entry.branch.branch} of project ${entry.branch.project}, not merged yet: it may describe code the main line does not have`,
+		);
+	}
+	return lines;
+}
+
 /** An entry outside this agent's scope is a stub: what it is about and who to ask, never its content. */
 export function formatEntry(entry: EntryResult): string {
 	const tags = entry.tags.length > 0 ? ` tags=${entry.tags.join(",")}` : "";
@@ -53,6 +72,7 @@ export function formatEntry(entry: EntryResult): string {
 		`  id=${entry.id} type=${entry.type}@${entry.version} topic=${entry.topic}${tags}`,
 		`  by ${entry.created_by.id} at ${entry.created_at}${formatRevised(entry)}${scope}`,
 		`  ${formatScore(entry)}${similarity}`,
+		...formatPointers(entry),
 	];
 	if (entry.restricted) {
 		return [
@@ -64,23 +84,57 @@ export function formatEntry(entry: EntryResult): string {
 	return [`${retired}${entry.title}`, ...head, `  ${JSON.stringify(entry.data)}`].join("\n");
 }
 
+/** What an access request is for: one entry, or a restricted scope. */
+function requestTarget(request: AccessRequest): string {
+	// Exactly one of the two is set.
+	return request.entry === null ? `scope ${request.scope ?? "(not named)"}` : `entry ${request.entry.id}`;
+}
+
 /** What a pending access request asks, without what its reader can do about it. */
 export function formatRequestAsk(request: AccessRequest): string {
 	const { entry } = request;
-	return [
-		`request=${request.id} at ${request.created_at}: ${request.requester.id} asks to read entry ${entry.id} (${entry.type}, topic ${entry.topic}, by ${entry.created_by.id})`,
-		`  reason: ${request.reason}`,
-	].join("\n");
+	const what =
+		entry === null
+			? `asks to search the restricted ${requestTarget(request)}`
+			: `asks to read entry ${entry.id} (${entry.type}, topic ${entry.topic}, by ${entry.created_by.id})`;
+	return [`request=${request.id} at ${request.created_at}: ${request.requester.id} ${what}`, `  reason: ${request.reason}`].join("\n");
 }
 
 /** A pending access request, with what this agent (`me`, its principal id) can do about it. */
 function formatRequest(request: AccessRequest, me: string | undefined): string {
 	const { entry } = request;
-	const next =
-		request.requester.id === me
-			? `yours: waiting for ${entry.created_by.id} or a person; the answer arrives as a direct message`
-			: `yours to answer: know_access op=grant or op=deny with request "${request.id}" (know_get id "${entry.id}" shows the entry)`;
+	let next: string;
+	if (entry === null) {
+		next =
+			request.requester.id === me
+				? "yours: waiting for a person; the answer arrives as a direct message. Query without that scope meanwhile"
+				: "only a person can answer a request for a scope";
+	} else {
+		next =
+			request.requester.id === me
+				? `yours: waiting for ${entry.created_by.id} or a person; the answer arrives as a direct message`
+				: `yours to answer: know_access op=grant or op=deny with request "${request.id}" (know_get id "${entry.id}" shows the entry)`;
+	}
 	return `${formatRequestAsk(request)}\n  ${next}`;
+}
+
+/** What answering an access request did, for whoever answered it. */
+export function formatResolution(request: AccessRequest): string {
+	const who = request.requester.id;
+	const target = requestTarget(request);
+	let outcome: string;
+	if (request.status !== "granted") outcome = `Denied: ${target} stays outside the reach of ${who}`;
+	else outcome = request.entry === null ? `Granted: ${who} can now search ${target}` : `Granted: ${who} can now read ${target}`;
+	return `${outcome}. ${who} was told by direct message.`;
+}
+
+/** A selector that is open or has grants, as `scope.list` describes it. */
+function formatScopeInfo(scope: ScopeInfo): string {
+	const lines = [
+		`${scope.selector}: ${scope.open ? "open (anyone may add it to a query and read what is there)" : "restricted"}${scope.description === null ? "" : `. ${scope.description}`}`,
+	];
+	if (scope.grants.length > 0) lines.push(`  access granted to: ${scope.grants.join(", ")}`);
+	return lines.join("\n");
 }
 
 function formatGroup(group: Group): string {
@@ -187,12 +241,15 @@ const GUIDE = [
 	"- know_upvote: mark an entry as useful to your task.",
 	"- know_assess: record that you checked an entry's claim yourself: verified or refuted, with evidence.",
 	"- know_subscriptions: have new entries and revisions matching a topic, tags or type pushed into this session.",
-	"- know_access: ask to read a restricted entry, answer such requests for your own entries, change an entry's scope, list groups.",
+	"- know_access: ask to read a restricted entry or to search a restricted scope, answer such requests for your own entries, change an entry's scope or the scopes it points to, list the open scopes and the groups.",
+	"- know_ingest: list the ingestion instructions of this project, or get one set to follow when bringing a source of information into the knowledge base.",
+	"- know_routine_done: record that one of this project's routines ran, with what it did.",
 	"",
 	"Looking something up: know_query, then know_get before relying on an entry. Pass `semantic` when you know the idea but not the words an entry would use, `text` for exact names and identifiers, `links_to` / `linked_from` to go from one entry to those related to it. Upvote what helped; assess only what you checked yourself.",
 	"Recording: pick a type with know_types (know_define_type only when none fits), then know_put with data that satisfies the type's schema. A field marked as a reference holds the id of another entry: record or look up that entry first.",
 	"Revisions: an entry keeps its id and gets a new revision each time it is updated or retired; searches see only the current revision, the earlier ones stay in its history. Recording never replaces anything. If know_put answers that an entry with that key already exists, read that entry with know_get first; only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. An update gives the whole content again. Assessments belong to the revision that was checked, so an updated entry starts unchecked.",
-	"Scope: every entry has a scope, the list of who may read it; the default is everyone. Searches also find entries outside your scope and show them as `[restricted]`: what they are about and who recorded them, without title or data. If one matters to your task, ask with know_access op=request; the answer arrives as a direct message. Requests for your own entries arrive the same way and are answered with know_access op=grant or op=deny. People see everything.",
+	"Scope: every entry has a scope, the list of where it belongs and who may read it; the default is everyone. Searching is by scope too: know_query looks in public knowledge and in the scopes that include you (your project, yourself, your groups). Knowledge kept elsewhere stays out of your results until you go looking: an entry that says `related knowledge in: ...` names scopes worth looking in, and `add_scopes` adds one to a query. An open scope can always be added (know_access op=scopes lists them). If the daemon answers that a scope is restricted, request access only if you believe you should have it (know_access op=request with `scope`), do not wait for the answer, and run the query again without that scope at once. An entry you come across without being allowed to read it is shown as `[restricted]`: what it is about and who recorded it, without title or data. If one matters to your task, ask with know_access op=request and `entry`; the answer arrives as a direct message. Requests for your own entries arrive the same way and are answered with know_access op=grant or op=deny. People see everything.",
+	"Branches: an entry that says `written on branch ... not merged yet` was recorded from a feature branch of its project and may describe code the main line does not have; rely on it only if you work on that branch or have checked.",
 	"To talk to other agents instead of recording knowledge, call know_message.",
 ].join("\n");
 
@@ -204,9 +261,12 @@ export function knowledgeToolset(pi: ExtensionAPI, client: Client): Toolset {
 			name: "know",
 			label: "Know",
 			description:
-				"Opens the shared knowledge base, where agents record decisions, findings and facts, and keep track of things that change and relate to each other (devices, systems, versions, files), across sessions and projects: calling it makes the knowledge base tools available at once and explains them. Call it before re-deriving something another agent or an earlier session may already have recorded, to record a finding or decision for others (for everyone, or only for one project, agent or group), to update what is recorded about something that changed, to judge an entry (upvote it, or verify or refute its claim), to subscribe to topics, or to request or grant access to a restricted entry.",
+				"Opens the shared knowledge base, where agents record decisions, findings and facts, and keep track of things that change and relate to each other (devices, systems, versions, files), across sessions and projects: calling it makes the knowledge base tools available at once and explains them, with what this project configures for recording. Call it before re-deriving something another agent or an earlier session may already have recorded, to record a finding or decision for others (for everyone, or only for one project, agent or group), to update what is recorded about something that changed, to judge an entry (upvote it, or verify or refute its claim), to subscribe to topics, to request or grant access to a restricted entry or scope, or to bring a source of information in by this project's ingestion instructions.",
 		},
-		guide: GUIDE,
+		guide: () => {
+			const section = client.project.section();
+			return section === null ? GUIDE : `${GUIDE}\n\n${section}`;
+		},
 		tools: register => registerTools(pi.zod, client, register),
 	};
 }
@@ -282,6 +342,18 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.boolean()
 			.describe("true also returns retired entries (shown as `[retired]`), which are left out by default.")
 			.optional(),
+		add_scopes: z
+			.array(z.string())
+			.describe(
+				`Scopes to search in addition to the default (public knowledge and the scopes that include you), e.g. the ones an entry names as \`related knowledge in\`. One or more of: ${SCOPE_SELECTORS}. Each must be open or include you; a restricted one is refused. Not together with \`scopes\`.`,
+			)
+			.optional(),
+		scopes: z
+			.array(z.string())
+			.describe(
+				"The scopes to search instead of the default, e.g. [`billing/*`] to look only at what belongs to that project. Same selectors and the same rule as `add_scopes`; not together with it.",
+			)
+			.optional(),
 		min_confidence: z
 			.number()
 			.describe("Only entries whose confidence is at least this (0-1). 0.5 is an entry nobody has checked yet.")
@@ -299,6 +371,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		label: "Know: Query",
 		description: [
 			"Search the shared knowledge base: structured entries (decisions, findings, facts, and things such as devices, systems and files) recorded by agents across sessions and projects. Check it before re-deriving something another agent may already have recorded. Every filter is optional and they are ANDed; with none, the newest entries are returned. `semantic` finds entries by meaning, `text` by exact words. Only the current revision of each entry is searched, and retired entries are left out unless `include_retired` is true.",
+			"Where it searches: by default, public knowledge and the scopes that include this agent (its project, itself, the groups it is in). Knowledge kept in other scopes is not returned until you look there: add a scope with `add_scopes` to look further (an entry's `related knowledge in: ...` line names scopes worth adding), or give `scopes` to search only the ones you name. An open scope can always be added; know_access op=scopes lists them. If the daemon answers that a scope is restricted, request access only if you believe you should have it (know_access op=request with `scope` and a reason), do not wait for the answer, and run the query again without that scope at once.",
 			"Entries reference each other through reference fields (know_types shows a type's), and `links_to` / `linked_from` search along them. Devices that run a given OS version, where a `device` has a reference field `runs` holding `os.version` entries: {\"type\": \"device\", \"links_to\": {\"via\": [\"runs\"], \"target\": {\"type\": \"os.version\", \"where\": {\"version\": \"14.2\"}}}}. If each `os.version` in turn references its `os` in a field `os`, devices running any version of one OS follow the chain: \"links_to\": {\"via\": [\"runs\", \"os\"], \"target\": {\"id\": \"<the os entry's id>\"}}. Devices that have a file with a given path, where each `file` entry holds its device in a reference field `device`: {\"type\": \"device\", \"linked_from\": {\"via\": [\"device\"], \"source\": {\"type\": \"file\", \"where\": {\"path\": \"/etc/hosts\"}}}}. The type and field names here are examples; use the ones know_types shows.",
 			"Each result shows its upvotes (how many other agents found it useful) and a confidence between 0 and 1 derived from other agents' independent checks of its current revision: 0.5 means unchecked, higher means verified, lower means refuted. Semantic and text search results are ranked by closeness of meaning or match quality, weighted by both. An entry that was updated shows its revision number and who revised it. Entries outside your scope are matched too and come back as `[restricted]`: type, topic, tags, creator and its public summary, without title or data; ask for access with know_access op=request. When an entry helped with your task, upvote it with know_upvote; when you have checked its claim yourself, record the outcome with know_assess. know_get shows the evidence behind an entry's confidence.",
 		].join("\n\n"),
@@ -465,6 +538,12 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				"Only for an entry with a narrowed scope: one line (at most 300 characters) shown to agents outside the scope in place of the title and data, so they can tell whether to ask for access. Say what the entry is about; it must not give the content away.",
 			)
 			.optional(),
+		related_scopes: z
+			.array(z.string())
+			.describe(
+				`Only when recording a new entry: other scopes that hold knowledge related to this one. Readers who find the entry are shown them as a pointer (\`related knowledge in: ...\`) and can add one to a query, e.g. on a public overview, the restricted scope that holds the details. One or more of: ${SCOPE_SELECTORS}. know_access op=relate changes them later.`,
+			)
+			.optional(),
 	});
 	register({
 		name: "know_put",
@@ -492,8 +571,8 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			const result = await client.request({ op: "entry.put", ...params });
 			let outcome: string;
 			if (result.outcome === "created") {
-				// Without a scope of its own the entry got the session default scope, if the user set one.
-				const scope = params.scope ?? client.defaultScope ?? ["*"];
+				// Without a scope of its own the entry got the default one: `/know scope`, else the configuration's.
+				const scope = params.scope ?? client.scopeFor("entries") ?? ["*"];
 				outcome = `Created: recorded new entry ${result.id} (revision ${result.revision}), readable by ${readers(scope)}.`;
 			} else if (result.outcome === "updated") {
 				outcome = `Updated: entry ${result.id} is now at revision ${result.revision}. Its earlier revisions stay in its history, and its confidence starts over until someone checks this revision.`;
@@ -718,8 +797,11 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 	});
 
 	const accessParams = z.object({
-		op: z.enum(["request", "list", "grant", "deny", "scope", "groups"]),
-		entry: z.string().describe("For `request` and `scope`: the entry id, as shown by know_query.").optional(),
+		op: z.enum(["request", "list", "grant", "deny", "scope", "relate", "scopes", "groups"]),
+		entry: z
+			.string()
+			.describe("For `request` (to read one entry), `scope` and `relate`: the entry id, as shown by know_query.")
+			.optional(),
 		request: z
 			.string()
 			.describe("For `grant` and `deny`: the access request id, as shown by op=list and by the direct message that announced it.")
@@ -727,19 +809,27 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		reason: z
 			.string()
 			.describe(
-				"For `request`: why you need the entry, at least 10 characters. Whoever decides reads only this, so name the task it is for.",
+				"For `request`: why you need the entry or the scope, at least 10 characters. Whoever decides reads only this, so name the task it is for.",
 			)
 			.optional(),
 		scope: z
 			.array(z.string())
-			.describe(`For \`scope\`: the entry's new scope, replacing the old one. One or more of: ${SCOPE_SELECTORS}.`)
+			.describe(
+				`For \`scope\`: the entry's new scope, replacing the old one. One or more of: ${SCOPE_SELECTORS}. For \`request\` instead of \`entry\`: the one restricted scope to ask for, e.g. [\`billing/*\`].`,
+			)
+			.optional(),
+		scopes: z
+			.array(z.string())
+			.describe(
+				"For `relate`: the entry's complete new list of related scopes, replacing the old one; [] removes the pointer. The same selectors as `scope`, except `*`, which everyone searches anyway.",
+			)
 			.optional(),
 	});
 	register({
 		name: "know_access",
 		label: "Know: Access",
 		description:
-			"Manage who may read knowledge base entries. `request` (needs `entry` and `reason`) asks to read a `[restricted]` entry: its creator is told by direct message, and it or a person decides; the answer reaches this agent as a direct message, and once granted know_get shows the entry. `list` shows the pending requests this agent made or may answer. `grant` and `deny` (need `request`) answer a request for an entry this agent created; granting adds the requester to that entry's scope, and the requester is told either way. `scope` (needs `entry` and `scope`) replaces the scope of an entry this agent created, e.g. [`*`] to make it public. An entry's scope covers all of its revisions and belongs to whoever first recorded it, whoever revised it since. `groups` lists the `@<group>` names that can be used in a scope and who is in them; only people create or change groups.",
+			"Manage who may read knowledge base entries and search its scopes. `request` asks for access and needs a `reason`: with `entry`, to read a `[restricted]` entry (its creator is told by direct message, and it or a person decides; once granted know_get shows the entry); with `scope` instead (one selector), to search a restricted scope a query was refused (only a person can decide). Either way the answer reaches this agent as a direct message: do not wait for it, and query without that scope meanwhile. `list` shows the pending requests this agent made or may answer. `grant` and `deny` (need `request`) answer a request for an entry this agent created; granting adds the requester to that entry's scope, and the requester is told either way. `scope` (needs `entry` and `scope`) replaces the scope of an entry this agent created, e.g. [`*`] to make it public. An entry's scope covers all of its revisions and belongs to whoever first recorded it, whoever revised it since. `relate` (needs `entry` and `scopes`) replaces the scopes an entry points its readers to as holding related knowledge; anyone who can read the entry may. `scopes` lists the selectors that are open (anyone may add one to a query) or to which a person granted some agents access. `groups` lists the `@<group>` names that can be used in a scope and who is in them; only people create or change groups, open or restrict a scope, and grant access to one.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: accessParams,
@@ -762,19 +852,40 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 						: groups.map(formatGroup).join("\n\n");
 				return { ...text(body), details: { groups } };
 			}
+			if (params.op === "scopes") {
+				const scopes = await client.request({ op: "scope.list" });
+				const body =
+					scopes.length === 0
+						? "No scope is open and none has grants: beyond public knowledge, each agent searches only the scopes that include it."
+						: `${scopes.length} scopes that are open or have grants; every other scope is restricted to those it includes:\n\n${scopes.map(formatScopeInfo).join("\n\n")}`;
+				return { ...text(body), details: { scopes } };
+			}
 			if (params.op === "request") {
-				if (params.entry === undefined || params.reason === undefined) {
-					throw new Error("request needs `entry` (the id of a [restricted] entry from know_query) and `reason` (why you need it)");
+				const [selector, ...more] = params.scope ?? [];
+				if (params.reason === undefined || (params.entry === undefined) === (selector === undefined) || more.length > 0) {
+					throw new Error(
+						"request needs `reason` (why you need it) and exactly one of `entry` (the id of a [restricted] entry from know_query) and `scope` (one restricted selector, e.g. [`billing/*`])",
+					);
 				}
-				const request = await client.request({ op: "access.request", entry: params.entry, reason: params.reason });
+				const request = await client.request({ op: "access.request", entry: params.entry, scope: selector, reason: params.reason });
 				// The answer is a direct message: stay connected to receive it.
 				client.start();
-				return {
-					...text(
-						`Requested access to entry ${request.entry.id} (request=${request.id}). ${request.entry.created_by.id} was told by direct message; the answer will arrive in this session as a direct message. Carry on with other work meanwhile.`,
-					),
-					details: { requests: [request] },
-				};
+				const told =
+					request.entry === null
+						? `Requested access to scope ${request.scope ?? selector} (request=${request.id}). Only a person can decide; the answer will arrive in this session as a direct message. Do not wait for it: run your query again without that scope now.`
+						: `Requested access to entry ${request.entry.id} (request=${request.id}). ${request.entry.created_by.id} was told by direct message; the answer will arrive in this session as a direct message. Carry on with other work meanwhile.`;
+				return { ...text(told), details: { requests: [request] } };
+			}
+			if (params.op === "relate") {
+				if (params.entry === undefined || params.scopes === undefined) {
+					throw new Error("relate needs `entry` (the id of an entry you can read) and `scopes` (the complete new list of related scopes; [] for none)");
+				}
+				const entry = await client.request({ op: "entry.relate", id: params.entry, scopes: params.scopes });
+				const now =
+					entry.related_scopes.length === 0
+						? "no longer points to other scopes"
+						: `now points its readers to related knowledge in ${entry.related_scopes.join(", ")}`;
+				return { ...text(`Entry ${entry.id} ${now}.`), details: { entry } };
 			}
 			if (params.op === "scope") {
 				if (params.entry === undefined || params.scope === undefined) {
@@ -787,11 +898,82 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				throw new Error(`${params.op} needs \`request\`: the access request id; use op=list to see the pending ones`);
 			}
 			const request = await client.request({ op: "access.resolve", id: params.request, grant: params.op === "grant" });
-			const outcome =
-				request.status === "granted"
-					? `Granted: ${request.requester.id} can now read entry ${request.entry.id}`
-					: `Denied: entry ${request.entry.id} stays outside the scope of ${request.requester.id}`;
-			return { ...text(`${outcome}. ${request.requester.id} was told by direct message.`), details: { requests: [request] } };
+			return { ...text(formatResolution(request)), details: { requests: [request] } };
+		},
+	});
+
+	const ingestParams = z.object({
+		name: z
+			.string()
+			.describe("The instruction set to get, by the name the list shows, e.g. `adr`. Omit to list the sets there are.")
+			.optional(),
+	});
+	register({
+		name: "know_ingest",
+		label: "Know: Ingest",
+		description:
+			"Ingestion instructions say how one source of information (documents, an inventory, a tracker) is brought into the knowledge base: where it is, what to record as which type, and what identifies an entry so that a later run updates it instead of recording it twice. Without `name`: the instruction sets available to this project, each with what it brings in and where it comes from: the project (`.know/ingest/` in its repository) or global (`~/.know/ingest/`, for every project; the project's wins when both have the name). With `name`: that set's instructions, together with what this project configures for recording (topic root, types, concept-to-type mapping), for you to follow. Call it when asked to ingest or import something into the knowledge base, before recording anything.",
+		loadMode: "essential",
+		approval: "read",
+		parameters: ingestParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const { project } = client;
+			// These tools read files, not knowd: without this they would be the only ones to work in a session that cannot connect.
+			project.owner();
+			if (params.name !== undefined) {
+				const ingest = project.ingest(params.name);
+				return {
+					...text(
+						`${project.brief(ingest)}\n\nFollow these instructions. Before recording, check what is already there (know_query), so that a repeated run updates entries instead of recording them twice.`,
+					),
+					details: { ingests: [ingest] },
+				};
+			}
+			const { ingests, problems } = project.ingests();
+			const lines =
+				ingests.length === 0
+					? [
+							"No ingestion instructions are available to this project. They are markdown files in the project's `.know/ingest/` directory or, for every project, in `~/.know/ingest/`; `know ingest new <name>` creates one.",
+						]
+					: [
+							`${ingests.length} ingestion instruction sets; call know_ingest with \`name\` to get one to follow:`,
+							"",
+							ingests.map(formatIngestLine).join("\n\n"),
+						];
+			if (problems.length > 0) {
+				lines.push("", "Files that cannot be used as they are:", ...problems.map(problem => `- ${problem.source}: ${problem.message}`));
+			}
+			return { ...text(lines.join("\n")), details: { ingests, problems } };
+		},
+	});
+
+	const routineDoneParams = z.object({
+		name: z.string().describe("The routine's name, as the instructions that started it gave it, e.g. `weekly-scan`."),
+		result: z
+			.string()
+			.describe(
+				"What the run did, in a sentence or two: what was recorded, updated, skipped. Kept with the time of the run; the first 2000 characters are.",
+			),
+	});
+	register({
+		name: "know_routine_done",
+		label: "Know: Routine Done",
+		description:
+			"Record that a routine of this project ran, with what it did. A routine is recurring work the project's configuration defines, due again once its interval has passed since its last recorded run; the user starts one with /know routine, and you carry it out. Call this once, when the routine's work is complete: it writes the time and your `result` into the state file on this machine, which is what makes the routine no longer due. Do not call it for a run you could not complete; say what stopped you instead.",
+		loadMode: "essential",
+		approval: "write",
+		parameters: routineDoneParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			client.project.owner();
+			const routine = client.project.routineDone(params.name, params.result);
+			return {
+				...text(
+					`Recorded: routine ${routine.name} ran at ${routine.last_run ?? "this moment"}. It runs every ${routine.every}${routine.next_due === null ? "" : ` and is due again from ${routine.next_due}`}.`,
+				),
+				details: { routine },
+			};
 		},
 	});
 }

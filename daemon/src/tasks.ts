@@ -1,16 +1,17 @@
-import type { DirectMessage, Principal, Request, Task, TaskDetail, TaskEvent, TaskStatus } from "@know/protocol";
+import type { Principal, Request, Task, TaskDetail, TaskEvent, TaskStatus } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
-import { sendDirect } from "./dms.ts";
+import { sendDirect } from "./channels.ts";
+import type { Posted } from "./hub.ts";
 import { normalizeScope } from "./scopes.ts";
 import { KnowError } from "./store.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
-/** A committed change and the direct messages that announce it; the caller publishes both. */
+/** A committed change and the messages that announce it in direct channels; the caller publishes both. */
 export interface TaskChange {
 	task: Task;
-	notices: DirectMessage[];
+	notices: Posted[];
 }
 
 /** How often a change is re-planned when the task changed underneath it before giving up. */
@@ -29,10 +30,12 @@ interface TaskRow {
 	creator_kind: Principal["kind"];
 	creator_project: string | null;
 	creator_name: string;
+	creator_owner: string | null;
 	assignee_id: string | null;
 	assignee_kind: Principal["kind"] | null;
 	assignee_project: string | null;
 	assignee_name: string | null;
+	assignee_owner: string | null;
 }
 
 function toTask(r: TaskRow): Task {
@@ -42,10 +45,22 @@ function toTask(r: TaskRow): Task {
 		description: r.description,
 		scope: r.scope,
 		status: r.status,
-		created_by: { id: r.creator_id, kind: r.creator_kind, project: r.creator_project, name: r.creator_name },
+		created_by: {
+			id: r.creator_id,
+			kind: r.creator_kind,
+			project: r.creator_project,
+			name: r.creator_name,
+			owner: r.creator_owner,
+		},
 		assignee:
 			r.assignee_id !== null && r.assignee_kind !== null && r.assignee_name !== null
-				? { id: r.assignee_id, kind: r.assignee_kind, project: r.assignee_project, name: r.assignee_name }
+				? {
+						id: r.assignee_id,
+						kind: r.assignee_kind,
+						project: r.assignee_project,
+						name: r.assignee_name,
+						owner: r.assignee_owner,
+					}
 				: null,
 		created_at: r.created_at.toISOString(),
 		updated_at: r.updated_at.toISOString(),
@@ -54,12 +69,14 @@ function toTask(r: TaskRow): Task {
 
 /**
  * The only way a request reaches a task. A task outside the caller's scope and a task that does
- * not exist are the same answer, so an id tells an out-of-scope reader nothing.
+ * not exist are the same answer, so an id tells an out-of-scope reader nothing. The scope has to
+ * admit the caller (`know_admits`): an open selector lets others read what is there, and a task
+ * is for those who can act on it.
  */
 async function visibleTask(sql: SQL, caller: Caller, id: string): Promise<Task> {
 	const rows: TaskRow[] = await sql`
 		select * from task_details
-		where id = ${id}::uuid and know_can_read(scope, creator_id, ${caller.principal.id})`;
+		where id = ${id}::uuid and know_admits(scope, creator_id, ${caller.principal.id})`;
 	const [row] = rows;
 	if (!row) {
 		throw new KnowError(
@@ -80,7 +97,7 @@ interface AdmittedRow {
  */
 async function requireAssignable(sql: SQL, scope: string[], creator: string, assignee: string): Promise<void> {
 	const rows: AdmittedRow[] = await sql`
-		select coalesce(know_can_read(${sql.array(scope, "TEXT")}, ${creator}, id), false) as admitted
+		select coalesce(know_admits(${sql.array(scope, "TEXT")}, ${creator}, id), false) as admitted
 		from principals where id = ${assignee}`;
 	const [row] = rows;
 	if (!row) {
@@ -95,14 +112,17 @@ async function requireAssignable(sql: SQL, scope: string[], creator: string, ass
 	}
 }
 
-/** A direct message owed for a change. Recipients may repeat or be absent; the sender is never told. */
+/**
+ * A message owed for a change, posted in the caller's direct channel with each recipient.
+ * Recipients may repeat or be absent; the sender is never told.
+ */
 interface Notice {
 	to: (string | null | undefined)[];
 	text: string;
 }
 
-async function announce(sql: SQL, caller: Caller, task: string, notices: Notice[]): Promise<DirectMessage[]> {
-	const sent: DirectMessage[] = [];
+async function announce(sql: SQL, caller: Caller, task: string, notices: Notice[]): Promise<Posted[]> {
+	const sent: Posted[] = [];
 	for (const notice of notices) {
 		const told = new Set<string>([caller.principal.id]);
 		for (const to of notice.to) {
@@ -237,7 +257,7 @@ export async function listTasks(sql: SQL, caller: Caller, req: Req<"task.list">)
 	const text = req.text ?? null;
 	const rows: TaskRow[] = await sql`
 		select * from task_details
-		where know_can_read(scope, creator_id, ${caller.principal.id})
+		where know_admits(scope, creator_id, ${caller.principal.id})
 			and status = any (${sql.array(statuses, "TEXT")})
 			and (${assignee}::text is null or assignee_id = ${assignee})
 			and (${text}::text is null or search @@ websearch_to_tsquery('english', ${text}))
@@ -255,12 +275,14 @@ interface EventRow {
 	by_kind: Principal["kind"];
 	by_project: string | null;
 	by_name: string;
+	by_owner: string | null;
 }
 
 export async function getTask(sql: SQL, caller: Caller, id: string): Promise<TaskDetail> {
 	const task = await visibleTask(sql, caller, id);
 	const rows: EventRow[] = await sql`
-		select e.kind, e.body, e.at, p.id as by_id, p.kind as by_kind, p.project as by_project, p.name as by_name
+		select e.kind, e.body, e.at, p.id as by_id, p.kind as by_kind, p.project as by_project, p.name as by_name,
+			p.owner as by_owner
 		from task_events e
 			join principals p on p.id = e.by_principal
 		where e.task = ${id}::uuid
@@ -270,7 +292,7 @@ export async function getTask(sql: SQL, caller: Caller, id: string): Promise<Tas
 		events: rows.map(
 			(r): TaskEvent => ({
 				kind: r.kind,
-				by: { id: r.by_id, kind: r.by_kind, project: r.by_project, name: r.by_name },
+				by: { id: r.by_id, kind: r.by_kind, project: r.by_project, name: r.by_name, owner: r.by_owner },
 				body: r.body,
 				at: r.at.toISOString(),
 			}),

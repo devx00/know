@@ -1,13 +1,19 @@
-import type { ActivityPush, DirectMessage, Entry, Message, ServerPush } from "@know/protocol";
+import type { ActivityPush, Entry, Message, ServerPush } from "@know/protocol";
 import type { Caller } from "./caller.ts";
 
 const BATCH = 100;
 
+/** A committed channel message with what delivery needs to know about its channel. */
+export interface Posted {
+	message: Message;
+	/** Whether the channel is a direct one. */
+	direct: boolean;
+	/** Ids of a direct channel's participants; empty for a topic channel. */
+	participants: string[];
+}
+
 /** Something that just committed and may belong to live feeds. */
-export type Committed =
-	| { kind: "entry"; entry: Entry }
-	| { kind: "message"; message: Message }
-	| { kind: "dm"; message: DirectMessage };
+export type Committed = { kind: "entry"; entry: Entry } | ({ kind: "message" } & Posted);
 
 export interface FeedItem {
 	seq: number;

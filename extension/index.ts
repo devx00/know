@@ -2,28 +2,35 @@
  * omp extension: connects each agent session to knowd.
  *
  * - Keeps three gateway tools in every session: `know` (the knowledge base, `knowledge.ts`),
- *   `know_message` (channels and direct messages, `channels.ts`) and `know_tasks` (task tracking,
- *   `tasks.ts`). Calling one loads that toolset's `know_*` tools into the session (`toolsets.ts`),
- *   so a session that never uses Know carries three tool schemas, not all.
+ *   `know_message` (topic channels and direct messages, `channels.ts`) and `know_tasks` (task
+ *   tracking, `tasks.ts`). Calling one loads that toolset's `know_*` tools into the session
+ *   (`toolsets.ts`), so a session that never uses Know carries three tool schemas, not all.
  * - Holds one WebSocket per session (`client.ts`), identified by the session id, so subscriptions,
- *   channel memberships and their cursors survive restarts and resumes. Direct messages are
- *   addressed to the session's principal and reach whichever of its sessions are connected.
- * - Gives every top-level session a principal of its own: it asks knowd for its derived identity
+ *   topic channel memberships and their cursors survive restarts and resumes. Direct channels
+ *   belong to the session's principal: their messages reach whichever of its sessions are connected.
+ * - Gives every top-level session a principal of its own: it asks knowd for its identity
  *   exclusively, and keeps the one knowd assigns when another session holds that (`main-2`). It
- *   also tells knowd its title, which is how other agents and people tell such sessions apart.
- * - Turns pushed entries, channel messages and direct messages into session messages via
+ *   also tells knowd its title, which is how other agents and people tell such sessions apart, and
+ *   the person it works for, without whom it does not connect.
+ * - Reads the layered configuration of the directory the session works in (`project.ts`, on top of
+ *   `../config`): where knowd is, who the session is, the scopes of what it creates and where it
+ *   searches, how the project records its knowledge, what to do on feature branches, and the
+ *   project's ingestion instructions and routines.
+ * - Turns pushed entries and channel messages, direct ones included, into session messages via
  *   `pi.sendMessage`, which can wake an idle agent or steer a running one, depending on the feed's
  *   `deliver` mode. The toolsets needed to act on a push are loaded before the push is injected.
  * - Gives the person driving the session the `/know` command (`commands.ts`) to steer all of this
  *   without asking the agent: who the session acts as, the scope of what it creates, what it
- *   follows, and reading, messaging and tasks. It adds no tools.
+ *   follows, reading, messaging and tasks, and the project's ingestions, routines and branches. It
+ *   adds no tools.
  * - Gives that person `/workqueue` and `/delegate` (`work.ts`): the first turns the session into a
  *   worker for the tasks assigned to it, the second has its agent hand work to another agent.
  *
  * Imports from `@know/protocol` are type-only: omp loads these files as-is, with no dependencies.
+ * The only runtime imports are relative files, `../config` among them, and built-ins.
  */
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { describeDm, describeMessage, messagingToolset } from "./channels.ts";
+import { describeMessage, messagingToolset } from "./channels.ts";
 import { Client } from "./client.ts";
 import { registerCommands } from "./commands.ts";
 import { describeEvent, knowledgeToolset } from "./knowledge.ts";
@@ -35,26 +42,29 @@ import { registerWork, type Work } from "./work.ts";
 // session has connected to or loaded lives in this closure, never at module level.
 export default function know(pi: ExtensionAPI): void {
 	const client: Client = new Client(pi, {
-		// A subscription, membership or inbox can outlive the tools that were loaded with it (resume,
-		// tree navigation), and an agent woken by a push needs them to act on it.
+		// A subscription, a membership or a direct channel can outlive the tools that were loaded with
+		// it (resume, tree navigation), and an agent woken by a push needs them to act on it.
 		prepare: async push => {
 			if (push.push === "event") return toolsets.load(knowledge);
 			await toolsets.load(messaging);
 			// Access requests are answered and their entries read with the knowledge tools.
-			if (push.push === "dm" && push.message.request !== null) await toolsets.load(knowledge);
+			if (push.message.request !== null) await toolsets.load(knowledge);
 			// A message about a task is acted on with the task tools.
-			if (push.push === "dm" && push.message.task !== null) await toolsets.load(tasks);
+			if (push.message.task !== null) await toolsets.load(tasks);
 		},
 		event: describeEvent,
-		message: describeMessage,
 		// A message about a task this session's work queue or delegations cover carries what they say.
-		dm: async push => work.annotate(push, await describeDm(client, push)),
+		message: async push => work.annotate(push, await describeMessage(client, push)),
 	});
 	const knowledge = knowledgeToolset(pi, client);
 	const messaging = messagingToolset(pi, client);
 	const tasks = tasksToolset(pi, client);
 	// Created before `attach` is registered: a session's loaded toolsets are restored before it connects.
-	const toolsets = new Toolsets(pi, [knowledge, messaging, tasks]);
+	const toolsets = new Toolsets(pi, [knowledge, messaging, tasks], ctx => {
+		client.bind(ctx);
+		// A session that has nobody to work for cannot connect: the gateway says how to set that.
+		client.project.owner();
+	});
 	// Likewise registered before `attach`: what the user set up for a session (its identity, default
 	// scope, work queue) is restored before it connects.
 	const work: Work = registerWork(pi, { client, toolsets, tasks });

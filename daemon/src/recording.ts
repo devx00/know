@@ -3,7 +3,7 @@
  * turns requests into drafts and calls {@link record}; nothing else inserts into `entries`,
  * `entry_revisions` or `entry_links`, except a retirement, which repeats a revision.
  */
-import type { Results, TypeDef } from "@know/protocol";
+import type { Origin, Results, TypeDef } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { ENTRY_LOCK } from "./db.ts";
@@ -45,6 +45,10 @@ export interface Recording {
 	change: string | null;
 	/** Of the entries created. */
 	scope: string[];
+	/** Of the entries created: where else related knowledge is. */
+	relatedScopes: string[];
+	/** The unmerged branch the content was written on; marks every revision made. Null on the main line. */
+	origin: Origin | null;
 	/** Completes "if this should replace its content, ...": how the caller asks for an update instead of a creation. */
 	toUpdate: string;
 	drafts: Draft[];
@@ -268,13 +272,15 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 		const created = decided.filter(d => d.outcome === "created").map(d => ({ id: d.id, key: d.draft.key }));
 		if (created.length > 0) {
 			await tx`
-				insert into entries (id, type_name, key, scope, created_by)
-				select v.id, ${type.name}::text, v.key, ${sql.array(rec.scope, "TEXT")}::text[], ${me}::text
+				insert into entries (id, type_name, key, scope, related_scopes, created_by)
+				select v.id, ${type.name}::text, v.key, ${sql.array(rec.scope, "TEXT")}::text[],
+					${sql.array(rec.relatedScopes, "TEXT")}::text[], ${me}::text
 				from jsonb_to_recordset(${JSON.stringify(created)}::text::jsonb) as v (id uuid, key jsonb)`;
 		}
 		const written = decided.filter(d => d.outcome !== "unchanged");
 		const seqs = new Map<string, number>();
 		if (written.length > 0) {
+			const origin = rec.origin;
 			const revisions = written.map(({ draft: d, id, revision }) => ({
 				i: d.index,
 				id,
@@ -287,10 +293,11 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 			}));
 			const inserted: InsertedRow[] = await tx`
 				insert into entry_revisions (entry_id, revision, type_name, type_version, topic, tags, title, data, summary,
-					change, revised_by, session_id, embed, notify)
+					change, revised_by, session_id, embed, notify, branch_project, branch_name, branch_commit)
 				select v.id, v.revision, ${type.name}::text, ${type.version}::int, v.topic, v.tags, v.title, v.data, v.summary,
 					case when v.revision > 1 then ${rec.change}::text end, ${me}::text, ${caller.session}::text,
-					${type.embed}::boolean, ${type.notify}::boolean
+					${type.embed}::boolean, ${type.notify}::boolean,
+					${origin?.project ?? null}::text, ${origin?.branch ?? null}::text, ${origin?.commit ?? null}::text
 				from jsonb_to_recordset(${JSON.stringify(revisions)}::text::jsonb)
 					as v (i int, id uuid, revision int, title text, data jsonb, topic text, tags text[], summary text)
 				order by v.i

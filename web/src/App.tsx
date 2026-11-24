@@ -6,10 +6,11 @@ import { HOME, href, type Route, useRoute, type View } from "./route.ts";
 import { Access } from "./views/Access.tsx";
 import { Activity } from "./views/Activity.tsx";
 import { Agents } from "./views/Agents.tsx";
+import { Branches } from "./views/Branches.tsx";
 import { Channels } from "./views/Channels.tsx";
-import { Direct } from "./views/Direct.tsx";
 import { Groups } from "./views/Groups.tsx";
 import { Knowledge } from "./views/Knowledge.tsx";
+import { Scopes } from "./views/Scopes.tsx";
 import { Tasks } from "./views/Tasks.tsx";
 import { Types } from "./views/Types.tsx";
 
@@ -19,10 +20,11 @@ const VIEWS: { view: View; label: string; title?: string }[] = [
 	{ view: "tasks", label: "Tasks" },
 	{ view: "activity", label: "Activity" },
 	{ view: "channels", label: "Channels" },
-	{ view: "dms", label: "DMs", title: "Direct messages" },
 	{ view: "agents", label: "Agents" },
 	{ view: "access", label: "Access", title: "Access requests" },
 	{ view: "groups", label: "Groups" },
+	{ view: "scopes", label: "Scopes", title: "Open scopes and grants" },
+	{ view: "branches", label: "Branches", title: "Unmerged branches with knowledge written on them" },
 	{ view: "types", label: "Types" },
 ];
 
@@ -70,14 +72,16 @@ function CurrentView({ route }: { route: Route }) {
 			return <Activity />;
 		case "channels":
 			return <Channels route={route} />;
-		case "dms":
-			return <Direct route={route} />;
 		case "agents":
 			return <Agents route={route} />;
 		case "access":
 			return <Access route={route} />;
 		case "groups":
 			return <Groups route={route} />;
+		case "scopes":
+			return <Scopes />;
+		case "branches":
+			return <Branches route={route} />;
 		case "types":
 			return <Types route={route} />;
 	}

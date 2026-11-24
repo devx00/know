@@ -1,0 +1,17 @@
+{
+  "name": "@know/cli",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "know": "./src/main.ts"
+  },
+  "scripts": {
+    "start": "bun src/main.ts"
+  },
+  "dependencies": {
+    "@know/config": "workspace:*"
+  },
+  "devDependencies": {
+    "@know/protocol": "workspace:*"
+  }
+}

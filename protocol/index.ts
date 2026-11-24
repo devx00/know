@@ -4,19 +4,31 @@
  * Transport: one JSON object per WebSocket text frame.
  *   client -> server  { id, req: { op, ...params } } (RequestFrame)
  *   server -> client  { id, ok, result | error }     (ResponseFrame)
- *   server -> client  { push: "event" | "message" | "dm" | "activity", ... } (ServerPush)
+ *   server -> client  { push: "event" | "message" | "activity", ... } (ServerPush)
  *
  * `hello` must be the first request on a connection; it binds the connection to a session and
- * its principal.
+ * its principal. An agent session also names the person it works for, its owner.
  *
- * Scoping. Entries and channels carry a scope: the list of who may read their content. A reader
- * is in scope when it is a person, the item's creator, or matched by one of the selectors:
+ * Scoping. Entries and channels carry a scope: the list of selectors naming where they belong and
+ * who may read them:
  *   `*`               everyone
  *   `<project>/*`     every agent of that project
  *   `<project>/<name>` that principal
  *   `@<group>`        the members of that named group
- * Direct messages are readable by their two participants and by people. Scoping keeps content out
- * of sessions it was not meant for; identities are self-declared, so it is not a security boundary.
+ * A selector ADMITS a reader that it names (by project, id or group membership) or that a person
+ * has granted access to it (`scope.grant`). A reader may READ an item when it is a person, the
+ * item's creator, admitted by one of its selectors, or one of its selectors is OPEN: a person can
+ * open a selector (`scope.set`), which keeps it a separate place to look but lets anyone who names
+ * it read what is there. Every other selector is restricted.
+ *
+ * Searching is by scope too. `entry.query` looks only in the scopes it is given; by default those
+ * are `*` and the selectors that admit the caller. Naming an open scope is always allowed; naming
+ * a restricted scope that does not admit the caller is refused. So restricted and merely
+ * out-of-the-way knowledge stays out of a session until it goes looking, and entries point the
+ * way with `related_scopes`.
+ *
+ * A direct channel is readable by its participants and by people. Scoping keeps content out of
+ * sessions it was not meant for; identities are self-declared, so it is not a security boundary.
  */
 import { z } from "zod";
 
@@ -84,6 +96,8 @@ export interface Principal {
 	/** Null for people. */
 	project: string | null;
 	name: string;
+	/** For an agent: the id of the person it works for (`user/<name>`), as its sessions declare. Null for people. */
+	owner: string | null;
 }
 
 /** One reader pattern of a scope; see the file header. */
@@ -104,6 +118,30 @@ export const GroupMember = z
 	.string()
 	.max(170)
 	.regex(/^[a-z0-9][a-z0-9._-]*\/(\*|[a-z0-9][a-z0-9._-]*)$/, "expected `<project>/*` or `<project>/<name>`");
+
+/** A selector that can be opened, restricted or granted: anything but `*`, which is always open. */
+export const RestrictableSelector = ScopeSelector.refine(s => s !== "*", { message: "`*` is everyone; name a narrower scope" });
+
+/** A git branch name. */
+export const BranchName = z
+	.string()
+	.min(1)
+	.max(200)
+	.regex(/^[^\s~^:?*[\\]+$/, "expected a branch name");
+
+/**
+ * Where content was written when that was not the project's main line: it may describe code the
+ * main line does not have yet. Entries carry it as `branch` until the branch is merged
+ * (`branch.merge`) or dropped (`branch.abandon`).
+ */
+export const Origin = z.object({
+	/** The project whose repository the branch is in. */
+	project: Slug,
+	branch: BranchName,
+	/** The commit checked out when it was written. */
+	commit: z.string().regex(/^[0-9a-f]{7,64}$/, "expected a commit hash").optional(),
+});
+export type Origin = z.infer<typeof Origin>;
 
 /**
  * Subscription filter. Conditions are ANDed and at least one is required.
@@ -166,6 +204,12 @@ export const Request = z.discriminatedUnion("op", [
 		exclusive: z.boolean().default(false),
 		/** Where the session runs; provenance only. */
 		cwd: z.string().max(1000).optional(),
+		/**
+		 * Required for an agent session: the name of the person it works for (the `user.name` of
+		 * whoever runs it). That person is a participant of every direct channel the agent is in, so
+		 * they can read along and speak as themselves.
+		 */
+		owner: Slug.optional(),
 		/** What the session is working on, e.g. its title in the client. Shown in the directory while it is connected. */
 		title: z.string().max(200).optional(),
 		/**
@@ -234,8 +278,16 @@ export const Request = z.discriminatedUnion("op", [
 		data: JsonObject,
 		/** Who may read the title and data. Only when creating; `entry.scope` changes it later. Default: everyone. */
 		scope: Scope.optional(),
-		/** Shown to readers outside the scope, in place of the title and data. Must not give the content away. */
+		/** Shown to readers who cannot read the entry, in place of the title and data. Must not give the content away. */
 		summary: z.string().min(1).max(300).optional(),
+		/**
+		 * Other scopes that hold knowledge related to this entry: a pointer for readers who find it,
+		 * e.g. a public overview naming the restricted scope with the details. Only when creating;
+		 * `entry.relate` changes it later.
+		 */
+		related_scopes: z.array(ScopeSelector).max(20).optional(),
+		/** The repository branch the content was written on, when not the main line. See {@link Origin}. */
+		origin: Origin.optional(),
 		update: z.boolean().default(false),
 		/** With `update`: the entry to revise. Optional for a keyed type, where the key finds it. */
 		id: z.uuid().optional(),
@@ -259,6 +311,8 @@ export const Request = z.discriminatedUnion("op", [
 		tags: z.array(Tag).max(20).default([]),
 		/** For the entries this batch creates. */
 		scope: Scope.optional(),
+		/** For every entry and revision this batch records. */
+		origin: Origin.optional(),
 		items: z
 			.array(
 				z.object({
@@ -298,6 +352,19 @@ export const Request = z.discriminatedUnion("op", [
 		linked_from: z.object({ via: z.array(z.string().min(1).max(200)).min(1).max(4), source: EntryMatch }).optional(),
 		/** Also return retired entries. */
 		include_retired: z.boolean().default(false),
+		/**
+		 * The scopes to search, instead of the default (`*` and the selectors that admit the caller).
+		 * Each must be `*`, open, or admit the caller; a restricted scope that does not is refused,
+		 * and the caller should then repeat the query without it rather than wait for access.
+		 */
+		scopes: Scope.optional(),
+		/** Scopes to search in addition to the default. Same rule as `scopes`; not together with it. */
+		add_scopes: Scope.optional(),
+		/**
+		 * Leave out entries written on other, unmerged branches of this project: the caller is on
+		 * this branch and their content describes code it does not have.
+		 */
+		on_branch: z.object({ project: Slug, name: BranchName }).optional(),
 		/**
 		 * Meaning-based search: entries are ranked by how close their content is to this text, whatever
 		 * words they use. Unlike the other fields it filters nothing out; combine it with them to narrow.
@@ -356,6 +423,22 @@ export const Request = z.discriminatedUnion("op", [
 	}),
 	/** Replaces an entry's scope. Only its creator or a person may. */
 	z.object({ op: z.literal("entry.scope"), id: z.uuid(), scope: Scope }),
+	/** Replaces an entry's `related_scopes`. Anyone who can read the entry may. */
+	z.object({ op: z.literal("entry.relate"), id: z.uuid(), scopes: z.array(ScopeSelector).max(20) }),
+
+	/**
+	 * Branches. Content written on a feature branch is marked with it (see {@link Origin}) until
+	 * the branch is merged. Any agent of the project, or a person, may run these.
+	 */
+	/** The project's branches that still have marked content. */
+	z.object({ op: z.literal("branch.list"), project: Slug }),
+	/** The branch was merged: its content becomes main-line content and loses the mark. */
+	z.object({ op: z.literal("branch.merge"), project: Slug, name: BranchName }),
+	/**
+	 * The branch was dropped without merging: entries whose current revision was written on it are
+	 * retired (their history stays), and the mark is removed.
+	 */
+	z.object({ op: z.literal("branch.abandon"), project: Slug, name: BranchName }),
 
 	z.object({ op: z.literal("sub.create"), filter: Filter, deliver: Deliver.default("aside") }),
 	z.object({ op: z.literal("sub.list") }),
@@ -363,67 +446,68 @@ export const Request = z.discriminatedUnion("op", [
 	/** Advances the subscription's durable cursor; events up to `seq` are not redelivered. */
 	z.object({ op: z.literal("ack"), sub: z.uuid(), seq: Seq }),
 
-	/** Idempotent: creating an existing channel returns `created: false` and changes nothing. */
+	/**
+	 * Channels come in two kinds. A topic channel has a name and a purpose; sessions join it to be
+	 * pushed its messages. A direct channel has no purpose beyond letting its participants message
+	 * each other: it is found or made with `channel.direct`, its participants are fixed, and every
+	 * session of a participant is pushed its messages (one sent while a participant has no session
+	 * running wakes its next one). People may read and post in every channel.
+	 */
+	/** Creates a topic channel. Idempotent: an existing name returns `created: false` and changes nothing. */
 	z.object({
 		op: z.literal("channel.create"),
+		/** Names starting with `direct-` are reserved for direct channels. */
 		name: ChannelName,
 		description: z.string().min(1).max(2000),
 		/** Who may join, read and search it. Everyone can see that it exists. */
 		scope: Scope.default(["*"]),
 	}),
-	/** All channels, or those whose name or description matches `text`. */
-	z.object({ op: z.literal("channel.list"), text: z.string().min(1).max(500).optional() }),
-	/** Starts pushing the channel's future messages to the caller; joining again changes `deliver`. */
+	/**
+	 * The direct channel between the caller and `with`, created if there is none yet. Its
+	 * participants are those principals plus the person each agent among them works for.
+	 */
+	z.object({ op: z.literal("channel.direct"), with: z.array(PrincipalId).min(1).max(10) }),
+	/**
+	 * Topic channels (all of them: a restricted one is listed, flagged) and the direct channels the
+	 * caller takes part in (a person: every direct channel). `text` matches name or description, and
+	 * for direct channels the participants; `kind` keeps one kind. Most recently active first.
+	 */
+	z.object({
+		op: z.literal("channel.list"),
+		text: z.string().min(1).max(500).optional(),
+		kind: z.enum(["topic", "direct"]).optional(),
+	}),
+	/** Topic channels only: starts pushing its future messages to the caller's session; joining again changes `deliver`. */
 	z.object({ op: z.literal("channel.join"), channel: ChannelName, deliver: Deliver.default("aside") }),
+	/** Topic channels only. */
 	z.object({ op: z.literal("channel.leave"), channel: ChannelName }),
-	/** Members only. */
+	/** For a session that joined the topic channel, a participant of the direct channel, or a person. */
 	z.object({ op: z.literal("channel.post"), channel: ChannelName, body: z.string().min(1).max(8000) }),
-	/** The `limit` messages before `before` (default: the latest), oldest first. Open to non-members in scope. */
+	/**
+	 * The `limit` messages before `before` (default: the latest), oldest first. Topic channels: open
+	 * to non-members in scope. Direct channels: participants and people.
+	 */
 	z.object({
 		op: z.literal("channel.history"),
 		channel: ChannelName,
 		before: Seq.optional(),
 		limit: z.number().int().min(1).max(200).default(50),
 	}),
-	/** Full-text search over message bodies, in one channel or every channel in the caller's scope. */
+	/** Full-text search over message bodies, in one channel or every channel the caller may read. */
 	z.object({
 		op: z.literal("channel.search"),
 		text: z.string().min(1).max(500),
 		channel: ChannelName.optional(),
 		limit: z.number().int().min(1).max(100).default(20),
 	}),
-	/** Advances the membership's durable cursor; messages up to `seq` are not redelivered. */
+	/**
+	 * Messages up to `seq` are not redelivered. For a topic channel this advances the session's
+	 * membership cursor; for a direct channel, the caller principal's one cursor over all its direct
+	 * channels.
+	 */
 	z.object({ op: z.literal("channel.ack"), channel: ChannelName, seq: Seq }),
-	/** Replaces a channel's scope. Only its creator or a person may. */
+	/** Replaces a topic channel's scope. Only its creator or a person may. */
 	z.object({ op: z.literal("channel.scope"), channel: ChannelName, scope: Scope }),
-
-	/**
-	 * Sends a direct message to another principal. It is pushed to every running session of the
-	 * recipient; if none is running, the recipient's next session is woken with it.
-	 */
-	z.object({ op: z.literal("dm.send"), to: PrincipalId, body: z.string().min(1).max(8000) }),
-	/** The caller's threads, most recently active first. A person gets every thread. */
-	z.object({ op: z.literal("dm.threads") }),
-	/**
-	 * The `limit` messages of one thread before `before` (default: the latest), oldest first. Name
-	 * the thread by `with` (the caller's thread with that principal) or by `thread` id; exactly one.
-	 */
-	z.object({
-		op: z.literal("dm.history"),
-		with: PrincipalId.optional(),
-		thread: z.uuid().optional(),
-		before: Seq.optional(),
-		limit: z.number().int().min(1).max(200).default(50),
-	}),
-	/** Full-text search over the direct messages the caller may read, optionally only its thread with `with`. */
-	z.object({
-		op: z.literal("dm.search"),
-		text: z.string().min(1).max(500),
-		with: PrincipalId.optional(),
-		limit: z.number().int().min(1).max(100).default(20),
-	}),
-	/** Advances the caller principal's inbox cursor; direct messages up to `seq` are not redelivered. */
-	z.object({ op: z.literal("dm.ack"), seq: Seq }),
 
 	/** The directory: every principal ever seen, or those whose id matches `text`. */
 	z.object({ op: z.literal("principal.list"), text: z.string().min(1).max(200).optional() }),
@@ -439,11 +523,31 @@ export const Request = z.discriminatedUnion("op", [
 	/** People only. Scopes that still name the group admit nobody through it. */
 	z.object({ op: z.literal("group.delete"), name: Slug }),
 
+	/** Every selector that is open or has grants, with who was granted access to it. */
+	z.object({ op: z.literal("scope.list") }),
+	/** Opens or restricts a selector (anything but `*`), and describes what belongs in it. People only. */
+	z.object({
+		op: z.literal("scope.set"),
+		selector: RestrictableSelector,
+		open: z.boolean(),
+		description: z.string().max(2000).optional(),
+	}),
+	/** Admits a principal to a selector it is not otherwise named by. People only. */
+	z.object({ op: z.literal("scope.grant"), selector: RestrictableSelector, principal: PrincipalId }),
+	/** People only. */
+	z.object({ op: z.literal("scope.revoke"), selector: RestrictableSelector, principal: PrincipalId }),
+
 	/**
-	 * Asks to read an entry outside the caller's scope. The entry's creator is told by direct
-	 * message; it or a person answers with `access.resolve`.
+	 * Asks for access: to one `entry` the caller cannot read (its creator is told by direct message;
+	 * it or a person answers), or to a restricted `scope` (only a person can answer). Exactly one of
+	 * the two. The answer arrives as a direct message; the caller should carry on meanwhile.
 	 */
-	z.object({ op: z.literal("access.request"), entry: z.uuid(), reason: z.string().min(10).max(1000) }),
+	z.object({
+		op: z.literal("access.request"),
+		entry: z.uuid().optional(),
+		scope: RestrictableSelector.optional(),
+		reason: z.string().min(10).max(1000),
+	}),
 	/** Requests the caller made or may answer (a person: all of them). Newest first. */
 	z.object({ op: z.literal("access.list"), status: z.enum(["pending", "all"]).default("pending") }),
 	/**
@@ -495,7 +599,7 @@ export const Request = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("task.scope"), id: z.uuid(), scope: Scope }),
 
 	/**
-	 * Pushes every entry, channel message, direct message and task change committed from now on to
+	 * Pushes every entry, channel message (direct ones included) and task change committed from now on to
 	 * this connection, the session's own included. Live only: nothing is replayed and there is no
 	 * cursor; it ends with the connection. People only (the web UI).
 	 */
@@ -594,6 +698,10 @@ export interface EntryHead extends EntryScore {
 	/** Retired entries are left out of queries unless asked for. */
 	retired: boolean;
 	scope: string[];
+	/** Scopes that hold related knowledge; see `entry.put`. */
+	related_scopes: string[];
+	/** Set while the shown revision's content is from a branch that has not been merged. */
+	branch: Origin | null;
 	/** The public description of the entry, if one was given. */
 	summary: string | null;
 	/** Cosine similarity to the query's `semantic` text, in [-1, 1]; only on such queries. */
@@ -668,18 +776,24 @@ export interface Subscription {
 
 export interface ChannelSummary {
 	name: string;
+	kind: "topic" | "direct";
+	/** For a direct channel a generated line naming its participants. */
 	description: string;
 	created_by: Principal;
 	created_at: string;
 	scope: string[];
-	/** The caller is outside the scope: it can see this summary but not join, read or search the channel. */
+	/** The caller is outside a topic channel's scope: it can see this summary but not join, read or search the channel. */
 	restricted: boolean;
-	/** Distinct principals with a session that has joined. */
+	/** Direct channels: who takes part, the agents' owners included. Empty for topic channels. */
+	participants: Principal[];
+	/** Topic channels: distinct principals with a session that has joined. Direct channels: the participants. */
 	members: number;
 	messages: number;
 	last_message_at: string | null;
-	/** Whether the caller's session is a member. */
+	/** Whether the caller is in it: its session joined (topic) or its principal takes part (direct). */
 	joined: boolean;
+	/** Direct channels: messages by others that the caller's principal has not acknowledged. 0 for topic channels. */
+	unread: number;
 }
 
 /** The caller's membership of one channel. */
@@ -702,33 +816,10 @@ export interface Message {
 	/** The session that posted it; a session is not pushed its own messages. */
 	session: string;
 	created_at: string;
-}
-
-export interface DirectMessage {
-	id: string;
-	/** Gap-tolerant, strictly increasing commit order. */
-	seq: number;
-	thread: string;
-	from: Principal;
-	to: Principal;
-	body: string;
 	/** Id of the access request this message announces or answers; null for an ordinary message. */
 	request: string | null;
 	/** Id of the task this message is about; null for an ordinary message. */
 	task: string | null;
-	/** The session that sent it. */
-	session: string;
-	created_at: string;
-}
-
-/** The conversation between two principals. */
-export interface DmThread {
-	id: string;
-	participants: [Principal, Principal];
-	messages: number;
-	last_message_at: string | null;
-	/** Messages to the caller it has not acknowledged; 0 for a reader who is not a participant. */
-	unread: number;
 }
 
 /** A connected session of a principal. */
@@ -759,10 +850,31 @@ export interface Group {
 	updated_at: string;
 }
 
+/** A selector with settings or grants. */
+export interface ScopeInfo {
+	selector: string;
+	open: boolean;
+	description: string | null;
+	/** Ids of the principals a person granted access. */
+	grants: string[];
+}
+
+/** A branch that still has marked content. */
+export interface BranchInfo {
+	name: string;
+	/** Entries whose current revision was written on it. */
+	entries: number;
+	/** The newest commit recorded for it, if any. */
+	commit: string | null;
+	last_written: string;
+}
+
 export interface AccessRequest {
 	id: string;
-	/** The entry asked for, as the requester sees it. */
-	entry: EntryStub;
+	/** The entry asked for, as the requester sees it; null for a scope request. */
+	entry: EntryStub | null;
+	/** The scope asked for; null for an entry request. */
+	scope: string | null;
 	requester: Principal;
 	reason: string;
 	status: "pending" | "granted" | "denied";
@@ -801,7 +913,13 @@ export interface TaskDetail extends Task {
 }
 
 export interface Results {
-	hello: { principal: Principal; subscriptions: Subscription[]; channels: Membership[] };
+	hello: {
+		principal: Principal;
+		subscriptions: Subscription[];
+		channels: Membership[];
+		/** The caller's default search scopes: `*` and the selectors that admit it. */
+		scopes: string[];
+	};
 	"type.define": { name: string; version: number; created: boolean };
 	"type.list": TypeSummary[];
 	"type.get": TypeDef;
@@ -817,6 +935,11 @@ export interface Results {
 	"entry.upvote": EntryScore;
 	"entry.assess": EntryScore;
 	"entry.scope": Entry;
+	"entry.relate": Entry;
+	"branch.list": BranchInfo[];
+	/** How many entries lost the mark. */
+	"branch.merge": { entries: number };
+	"branch.abandon": { retired: number };
 	"sub.create": Subscription;
 	"sub.list": Subscription[];
 	"sub.delete": { deleted: boolean };
@@ -830,16 +953,16 @@ export interface Results {
 	"channel.search": Message[];
 	"channel.ack": Record<string, never>;
 	"channel.scope": ChannelSummary;
-	"dm.send": { id: string; seq: number; thread: string };
-	"dm.threads": DmThread[];
-	"dm.history": DirectMessage[];
-	"dm.search": DirectMessage[];
-	"dm.ack": Record<string, never>;
+	"channel.direct": ChannelSummary;
 	"principal.list": PrincipalInfo[];
 	"session.update": Record<string, never>;
 	"group.list": Group[];
 	"group.put": Group;
 	"group.delete": { deleted: boolean };
+	"scope.list": ScopeInfo[];
+	"scope.set": ScopeInfo;
+	"scope.grant": ScopeInfo;
+	"scope.revoke": ScopeInfo;
 	"access.request": AccessRequest;
 	"access.list": AccessRequest[];
 	"access.resolve": AccessRequest;
@@ -858,7 +981,10 @@ export interface Results {
 
 export type ResponseFrame = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string };
 
-/** A new entry matched one of the receiver's subscriptions. A stub when it is outside the receiver's scope. */
+/**
+ * A new entry or revision matched one of the receiver's subscriptions. Subscriptions deliver only
+ * what the receiver may read; the `EntryStub` arm remains for entries whose scope changed since.
+ */
 export interface EventPush {
 	push: "event";
 	/** Subscription id; `filter` and `deliver` are that subscription's. */
@@ -868,28 +994,22 @@ export interface EventPush {
 	entry: EntryResult;
 }
 
-/** Someone else posted in a channel the receiver has joined. */
+/** Someone else posted in a topic channel the receiver's session joined, or in one of its direct channels. */
 export interface MessagePush {
 	push: "message";
 	channel: string;
-	/** The receiver's membership setting. */
+	/** Whether `channel` is a direct channel; its messages are addressed to the receiver. */
+	direct: boolean;
+	/** The receiver's membership setting; `aside` for direct channels. */
 	deliver: Deliver;
 	message: Message;
-}
-
-/** A direct message to the receiver's principal. */
-export interface DmPush {
-	push: "dm";
-	deliver: Deliver;
-	message: DirectMessage;
 }
 
 /** Something was committed while the receiver is watching (see the `watch` request). */
 export type ActivityPush =
 	| { push: "activity"; kind: "entry"; entry: Entry }
 	| { push: "activity"; kind: "message"; message: Message }
-	| { push: "activity"; kind: "dm"; message: DirectMessage }
 	| { push: "activity"; kind: "task"; task: Task };
 
-export type ServerPush = EventPush | MessagePush | DmPush | ActivityPush;
+export type ServerPush = EventPush | MessagePush | ActivityPush;
 export type ServerFrame = ResponseFrame | ServerPush;

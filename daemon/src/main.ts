@@ -9,9 +9,9 @@ import {
 } from "@know/protocol";
 import type { ServerWebSocket } from "bun";
 import * as access from "./access.ts";
+import * as branches from "./branches.ts";
 import * as channels from "./channels.ts";
 import { connect, migrate } from "./db.ts";
-import * as dms from "./dms.ts";
 import { startEmbedding } from "./embed.ts";
 import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, subscriptionKey } from "./feeds.ts";
 import { Hub, type Session } from "./hub.ts";
@@ -69,7 +69,12 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 				...memberships.map(membership => channelFeed(sql, caller, membership)),
 				await inboxFeed(sql, caller),
 			]);
-			return { principal: caller.principal, subscriptions, channels: memberships };
+			return {
+				principal: caller.principal,
+				subscriptions,
+				channels: memberships,
+				scopes: await scopes.searchScopes(sql, caller.principal),
+			};
 		} finally {
 			claiming.delete(claimed);
 		}
@@ -151,6 +156,9 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 				links_to: linksTo,
 				linked_from: linkedFrom,
 				include_retired: includeRetired,
+				scopes: searchIn,
+				add_scopes: addScopes,
+				on_branch: onBranch,
 				order,
 				...filter
 			} = req;
@@ -161,6 +169,10 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 				linksTo,
 				linkedFrom,
 				includeRetired,
+				// Which scopes are searched is the caller's choice here; replay and internal reads
+				// pass none and get everything the reader may read.
+				search: { scopes: searchIn, addScopes },
+				onBranch,
 				reader: caller.principal,
 				order: order ?? (ranked ? "relevance" : "newest"),
 			});
@@ -182,6 +194,19 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return store.assessEntry(sql, caller, req);
 		case "entry.scope":
 			return store.setEntryScope(sql, caller, req);
+		case "entry.relate":
+			return store.relateEntry(sql, caller, req);
+
+		case "branch.list":
+			return branches.listBranches(sql, caller, req);
+		case "branch.merge":
+			return branches.mergeBranch(sql, caller, req);
+		case "branch.abandon": {
+			// Each retirement is a revision: subscribers hear of it like any other.
+			const { result, published } = await branches.abandonBranch(sql, caller, req);
+			for (const entry of published) hub.publish({ kind: "entry", entry });
+			return result;
+		}
 
 		case "sub.create": {
 			const sub = await store.createSubscription(sql, caller, req);
@@ -213,10 +238,12 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			hub.unfollow(session, channelKey(req.channel));
 			return { left };
 		}
+		case "channel.direct":
+			return channels.directChannel(sql, caller, req);
 		case "channel.post": {
-			const message = await channels.postMessage(sql, caller, req);
-			hub.publish({ kind: "message", message });
-			return { id: message.id, seq: message.seq };
+			const posted = await channels.postMessage(sql, caller, req);
+			hub.publish({ kind: "message", ...posted });
+			return { id: posted.message.id, seq: posted.message.seq };
 		}
 		case "channel.history":
 			return channels.channelHistory(sql, caller, req);
@@ -227,21 +254,6 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return {};
 		case "channel.scope":
 			return channels.setChannelScope(sql, caller, req);
-
-		case "dm.send": {
-			const message = await dms.sendDirect(sql, caller, req.to, req.body);
-			hub.publish({ kind: "dm", message });
-			return { id: message.id, seq: message.seq, thread: message.thread };
-		}
-		case "dm.threads":
-			return dms.listThreads(sql, caller);
-		case "dm.history":
-			return dms.directHistory(sql, caller, req);
-		case "dm.search":
-			return dms.searchDirect(sql, caller, req);
-		case "dm.ack":
-			await dms.ackInbox(sql, caller, req.seq);
-			return {};
 
 		case "session.update":
 			if (req.title !== undefined) {
@@ -271,18 +283,28 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "group.delete":
 			return { deleted: await scopes.deleteGroup(sql, caller, req.name) };
 
+		case "scope.list":
+			return scopes.listScopes(sql);
+		case "scope.set":
+			return scopes.setScope(sql, caller, req);
+		case "scope.grant":
+			return scopes.grantScope(sql, caller, req);
+		case "scope.revoke":
+			return scopes.revokeScope(sql, caller, req);
+
 		// An access request and its answer are announced by direct message, so they reach the other
-		// party through its inbox like any other.
+		// party through their direct channel like any other message. A request for a scope has no
+		// creator to tell: only people answer those, and they see it in their own clients.
 		case "access.request": {
 			const { request, notice } = await access.requestAccess(sql, caller, req);
-			hub.publish({ kind: "dm", message: notice });
+			if (notice !== null) hub.publish({ kind: "message", ...notice });
 			return request;
 		}
 		case "access.list":
 			return access.listAccess(sql, caller, req);
 		case "access.resolve": {
 			const { request, notice } = await access.resolveAccess(sql, caller, req);
-			hub.publish({ kind: "dm", message: notice });
+			hub.publish({ kind: "message", ...notice });
 			return request;
 		}
 
@@ -317,9 +339,9 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 	}
 }
 
-/** Delivers what a committed task change owes: its direct-message notices, and the change itself to watchers. */
+/** Delivers what a committed task change owes: the notices posted to direct channels, and the change itself to watchers. */
 function settleTask(change: tasks.TaskChange): Task {
-	for (const message of change.notices) hub.publish({ kind: "dm", message });
+	for (const notice of change.notices) hub.publish({ kind: "message", ...notice });
 	hub.announce({ push: "activity", kind: "task", task: change.task });
 	return change.task;
 }

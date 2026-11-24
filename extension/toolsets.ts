@@ -27,8 +27,11 @@ export interface Toolset {
 	id: string;
 	/** The only part of the toolset in every session's context, so `description` must say when to call it. */
 	gateway: { name: string; label: string; description: string };
-	/** What the gateway returns: each tool with a one-line purpose, and how they fit together. */
-	guide: string;
+	/**
+	 * What the gateway returns: each tool with a one-line purpose, and how they fit together. Asked
+	 * for at each call, since part of it may depend on where the session works.
+	 */
+	guide(): string;
 	/** Registers the toolset's tools through `register`, which keeps them inactive until the toolset is loaded. */
 	tools(register: RegisterTool): void;
 }
@@ -43,7 +46,11 @@ export class Toolsets {
 	/** Changes to the active tools run one at a time: each reads the list and then replaces it. */
 	#changes: Promise<void> = Promise.resolve();
 
-	constructor(pi: ExtensionAPI, toolsets: readonly Toolset[]) {
+	/**
+	 * `ready` runs before a gateway loads its toolset and throws when the session cannot use Know at
+	 * all, so that the agent learns why from the first call rather than from the tools it just loaded.
+	 */
+	constructor(pi: ExtensionAPI, toolsets: readonly Toolset[], ready: (ctx: ExtensionContext) => void) {
 		this.#pi = pi;
 		// Hoisted into a const: written inline in the tool definition it infers `unknown` params.
 		const noParams = pi.zod.object({});
@@ -59,9 +66,10 @@ export class Toolsets {
 				loadMode: "essential",
 				approval: "read",
 				parameters: noParams,
-				execute: async () => {
+				execute: async (_id, _params, _signal, _onUpdate, ctx) => {
+					ready(ctx);
 					await this.load(toolset);
-					return { ...text(toolset.guide), details: { toolset: toolset.id, tools: names } };
+					return { ...text(toolset.guide()), details: { toolset: toolset.id, tools: names } };
 				},
 			});
 		}

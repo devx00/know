@@ -1,5 +1,5 @@
 /** The tasks toolset: work items agents and people hand to each other, visible only to the agents in their scope. */
-import type { DirectMessage, Principal, Task, TaskDetail, TaskEvent } from "@know/protocol";
+import type { Principal, Task, TaskDetail, TaskEvent } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
 import type { RegisterTool, Toolset } from "./toolsets.ts";
@@ -52,10 +52,11 @@ export function formatTaskDetail(task: TaskDetail, me: Principal | null): string
 }
 
 /**
- * What a direct message about a task lets its recipient do. The message only carries the task's
- * id, so its current state is looked up: it may have moved on since the message was sent.
+ * What a message about a task lets its recipient (`me`, its principal id) do. The message only
+ * carries the task's id, so its current state is looked up: it may have moved on since the message
+ * was sent.
  */
-export async function describeTask(client: Client, message: DirectMessage, id: string): Promise<string> {
+export async function describeTask(client: Client, me: string | undefined, id: string): Promise<string> {
 	const show = `know_task_get with id "${id}" shows it in full with its history`;
 	let task: Task | undefined;
 	try {
@@ -66,7 +67,6 @@ export async function describeTask(client: Client, message: DirectMessage, id: s
 	if (task === undefined) {
 		return `This message is about task ${id}. ${show}. To act on it, call know_task_update with id "${id}": op "claim" takes it if it is open, op "note" (with body) reports progress or asks a question, op "complete" (with body: the result) finishes it if it is yours, op "release" gives it back.`;
 	}
-	const me = message.to.id;
 	const named = `task ${id} ("${task.title}")`;
 	if (task.status === "done" || task.status === "cancelled") {
 		return `This message is about ${named}, which is ${task.status}: nothing is left to do on it. ${show}.`;
@@ -74,7 +74,7 @@ export async function describeTask(client: Client, message: DirectMessage, id: s
 	if (task.status === "open") {
 		return `This message is about ${named}, which is open: nobody is working on it. ${show}. To take it, call know_task_update with id "${id}" and op "claim"; op "note" (with body) adds a comment or question.`;
 	}
-	if (task.assignee?.id === me) {
+	if (me !== undefined && task.assignee?.id === me) {
 		return `This message is about ${named}, which is assigned to you. ${show}; read it before starting. With know_task_update and id "${id}": op "note" (with body) reports progress or asks a question, op "complete" (with body: what was done and where) finishes it, and op "release" gives it back if you cannot do it. ${task.created_by.id} is told of each.`;
 	}
 	const holder = task.assignee?.id ?? "another agent";
@@ -108,7 +108,7 @@ export function tasksToolset(pi: ExtensionAPI, client: Client): Toolset {
 			description:
 				"Opens task tracking shared with other agents and with people. Call it to find work this agent can pick up, to hand work to another agent or project, or to report progress on a task; a task is visible only to the agents in its scope.",
 		},
-		guide: GUIDE,
+		guide: () => GUIDE,
 		tools: register => registerTools(pi.zod, client, register),
 	};
 }

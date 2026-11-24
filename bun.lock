@@ -10,6 +10,21 @@
         "typescript": "^7.0.2",
       },
     },
+    "cli": {
+      "name": "@know/cli",
+      "bin": {
+        "know": "./src/main.ts",
+      },
+      "dependencies": {
+        "@know/config": "workspace:*",
+      },
+      "devDependencies": {
+        "@know/protocol": "workspace:*",
+      },
+    },
+    "config": {
+      "name": "@know/config",
+    },
     "daemon": {
       "name": "@know/daemon",
       "dependencies": {
@@ -58,6 +73,10 @@
     "@emnapi/runtime": ["@emnapi/runtime@2.0.0-beta.2", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-JcrSPzPvZuNZvJqPTF9Fw25LbOJ8avzFVlaf2grmH4Cku0oGP47tRgqPZadcfj3YoZMHkFVnCYFbQM8I+i5QEw=="],
 
     "@emnapi/wasi-threads": ["@emnapi/wasi-threads@2.2.0", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw=="],
+
+    "@know/cli": ["@know/cli@workspace:cli"],
+
+    "@know/config": ["@know/config@workspace:config"],
 
     "@know/daemon": ["@know/daemon@workspace:daemon"],
 

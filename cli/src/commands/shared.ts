@@ -1,0 +1,65 @@
+/** Flags and small conversions that several command groups share. */
+import { isRecord } from "@know/config";
+import type { Origin, RequestInput } from "@know/protocol";
+import { type FlagDef, UsageError } from "../args.ts";
+import type { Context } from "../context.ts";
+import { checkout, mainBranch, projectName } from "../git.ts";
+
+/** The request of one op, as a client writes it. */
+export type RequestOf<O extends RequestInput["op"]> = Extract<RequestInput, { op: O }>;
+
+export const SELECTORS = "`*` (everyone), `<project>/*`, `<project>/<name>` or `@<group>`";
+
+export function scopeFlag(description: string): FlagDef {
+	return { name: "scope", kind: "string", value: "selector", many: true, description: `${description} A selector is ${SELECTORS}.` };
+}
+
+export function limitFlag(max: number, fallback: number): FlagDef {
+	return { name: "limit", kind: "integer", value: "n", description: `How many to return, 1 to ${max}; ${fallback} when not given.` };
+}
+
+export const PROJECT_FLAG: FlagDef = {
+	name: "project",
+	kind: "string",
+	value: "name",
+	description: "The project whose branches are meant; by default `identity.project`, else the repository's name.",
+};
+
+/** The list, or undefined when it is empty: an optional request field is then left out. */
+export function given<T>(values: readonly T[]): T[] | undefined {
+	return values.length > 0 ? [...values] : undefined;
+}
+
+/** `value` as one of `allowed`; undefined when it is not given. The flag's `choices` already refused anything else. */
+export function choice<T extends string>(allowed: readonly T[], value: string | undefined): T | undefined {
+	return allowed.find(candidate => candidate === value);
+}
+
+export function asObject(value: unknown, what: string): Record<string, unknown> {
+	if (!isRecord(value)) throw new UsageError(`${what} must be a JSON object, e.g. '{"field": "value"}'.`);
+	return value;
+}
+
+export function project(ctx: Context, named: string | undefined): Promise<string> {
+	return named === undefined ? projectName(ctx.config, ctx.loaded.paths.root, ctx.cwd) : Promise.resolve(named);
+}
+
+/**
+ * Where content recorded from this directory was written, when that is a branch other than the
+ * main line. Undefined on the main line, outside a repository, on a detached HEAD, and when
+ * `branches.mode` is `off`.
+ */
+export async function originHere(ctx: Context): Promise<Origin | undefined> {
+	if (ctx.config.branches.mode === "off") return undefined;
+	const head = await checkout(ctx.cwd);
+	if (head === null || head.branch === null) return undefined;
+	const main = await mainBranch(ctx.cwd, ctx.config.branches.main);
+	if (main === null) {
+		ctx.note(
+			`know: cannot tell this repository's main line, so this is recorded without a branch mark. Name it with \`know config set branches.main <branch>\`.`,
+		);
+		return undefined;
+	}
+	if (head.branch === main) return undefined;
+	return { project: await project(ctx, undefined), branch: head.branch, commit: head.commit ?? undefined };
+}

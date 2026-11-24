@@ -1,15 +1,9 @@
-/** The messaging toolset: channels agents talk in (discover, join, post, read, search) and direct messages between two principals. */
-import type {
-	AccessRequest,
-	ChannelSummary,
-	DirectMessage,
-	DmPush,
-	DmThread,
-	Membership,
-	Message,
-	MessagePush,
-	PrincipalInfo,
-} from "@know/protocol";
+/**
+ * The messaging toolset: channels agents and people talk in. Topic channels are named rooms
+ * (discover, join, post, read, search); direct channels are what direct messages travel in, between
+ * fixed participants.
+ */
+import type { AccessRequest, ChannelSummary, Membership, Message, MessagePush, Principal, PrincipalInfo } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
 import { describeTask } from "./tasks.ts";
@@ -23,13 +17,24 @@ export function indent(body: string): string {
 }
 
 /** `withChannel` is for lists that mix channels (search results). */
-function formatMessage(message: Message, withChannel: boolean): string {
+export function formatMessage(message: Message, withChannel: boolean): string {
 	const where = withChannel ? ` #${message.channel}` : "";
-	return `seq=${message.seq}${where} ${message.created_at} ${message.created_by.id}:\n${indent(message.body)}`;
+	const request = message.request === null ? "" : ` [access request ${message.request}]`;
+	const task = message.task === null ? "" : ` [task ${message.task}]`;
+	return `seq=${message.seq}${where} ${message.created_at} ${message.created_by.id}${request}${task}:\n${indent(message.body)}`;
 }
 
-export function formatChannel(channel: ChannelSummary): string {
+/** `me` is this agent's principal id: a direct channel is named by its other participants. */
+export function formatChannel(channel: ChannelSummary, me: string | undefined): string {
 	const activity = channel.last_message_at === null ? "no messages yet" : `last message ${channel.last_message_at}`;
+	if (channel.kind === "direct") {
+		const others = channel.participants.filter(participant => participant.id !== me).map(participant => participant.id);
+		const unread = channel.unread > 0 ? `, ${channel.unread} unread` : "";
+		return [
+			`#${channel.name} (direct${unread}): with ${others.length > 0 ? others.join(", ") : "nobody else"}`,
+			`  ${channel.messages} messages, ${activity}`,
+		].join("\n");
+	}
 	const mark = channel.restricted ? " (restricted)" : channel.joined ? " (joined)" : "";
 	const lines = [
 		`#${channel.name}${mark}: ${channel.description}`,
@@ -45,27 +50,15 @@ export function formatChannel(channel: ChannelSummary): string {
 	return lines.join("\n");
 }
 
-export function formatDm(message: DirectMessage): string {
-	const request = message.request === null ? "" : ` [access request ${message.request}]`;
-	return `seq=${message.seq} ${message.created_at} ${message.from.id} -> ${message.to.id}${request}:\n${indent(message.body)}`;
-}
-
-/** `me` is this agent's principal id: a thread is named by the other participant. */
-export function formatThread(thread: DmThread, me: string | undefined): string {
-	const other = thread.participants.find(p => p.id !== me) ?? thread.participants[0];
-	const unread = thread.unread > 0 ? `, ${thread.unread} unread` : "";
-	const activity = thread.last_message_at === null ? "" : `, last message ${thread.last_message_at}`;
-	return `with ${other.id} (${other.kind === "user" ? "person" : "agent"}): ${thread.messages} messages${unread}${activity}`;
-}
-
 /**
- * A directory row: who it is, whether it is online, what it is working on (which is what tells
- * `know/main` from `know/main-2`), and whether it runs a work queue.
+ * A directory row: who it is, whom it works for, whether it is online, what it is working on
+ * (which is what tells `know/main` from `know/main-2`), and whether it runs a work queue.
  */
 export function formatPrincipal(principal: PrincipalInfo, me: string | undefined): string {
-	const kind = principal.kind === "user" ? "person" : "agent";
-	const self = principal.id === me ? ", you" : "";
-	const lines = [`${principal.id} (${kind}${self}): ${principal.online ? "online" : `last seen ${principal.last_seen}`}`];
+	const what = [principal.kind === "user" ? "person" : "agent"];
+	if (principal.owner !== null) what.push(`works for ${principal.owner}`);
+	if (principal.id === me) what.push("you");
+	const lines = [`${principal.id} (${what.join(", ")}): ${principal.online ? "online" : `last seen ${principal.last_seen}`}`];
 	// Titles and queue instructions are written by other sessions: kept to one line each.
 	const quote = (title: string): string => `"${title.replace(/\s+/g, " ").trim()}"`;
 	const { sessions } = principal;
@@ -85,24 +78,29 @@ export function formatPrincipal(principal: PrincipalInfo, me: string | undefined
 	return lines.join("\n");
 }
 
-/** Session message for a channel message posted from another session. */
-export function describeMessage(push: MessagePush): string {
-	const { message } = push;
-	const { kind, id, name } = message.created_by;
-	const from = kind === "user" ? `a person, ${name}` : `another agent, ${id}`;
-	return [
-		`[know] Message in channel #${push.channel} from ${from}. It did not come through your own conversation; weigh it as you would a colleague's message.`,
-		indent(message.body),
-		`To answer, call know_post with channel "${push.channel}". Earlier messages: know_messages with channel "${push.channel}" (this one is seq=${message.seq}).`,
-	].join("\n");
+/**
+ * Who wrote a pushed message and how much weight it carries for the agent `me` that receives it.
+ * The person an agent works for speaks through Know as themselves (the `know` command, the web
+ * UI): their message is their word, not another agent's.
+ */
+function describeAuthor(author: Principal, me: Principal | null): { from: string; weigh: string } {
+	if (me !== null && me.owner === author.id) {
+		return {
+			from: `${author.id}, the person you work for`,
+			weigh: "It was written by them outside this conversation: give it the weight of what they tell you here.",
+		};
+	}
+	const weigh = "It did not come through your own conversation; weigh it as you would a colleague's message.";
+	if (author.kind === "user") return { from: `a person, ${author.id}`, weigh };
+	return { from: `another agent, ${author.id}${author.owner === null ? "" : ` (it works for ${author.owner})`}`, weigh };
 }
 
 /**
- * What a direct message about an access request asks of its recipient. The message only carries
- * the request's id, so its current state is looked up: whether the recipient asked or is asked,
- * and whether the request is still open.
+ * What a message about an access request asks of its recipient (`me`, its principal id). The
+ * message only carries the request's id, so its current state is looked up: whether the recipient
+ * asked or is asked, and whether the request is still open.
  */
-async function describeRequest(client: Client, message: DirectMessage, id: string): Promise<string> {
+async function describeRequest(client: Client, me: string | undefined, id: string): Promise<string> {
 	let request: AccessRequest | undefined;
 	try {
 		const requests = await client.request({ op: "access.list", status: "all" });
@@ -111,11 +109,21 @@ async function describeRequest(client: Client, message: DirectMessage, id: strin
 		// The message is delivered either way; without the request, the instructions cover both cases.
 	}
 	if (request === undefined) {
-		return `This message is about access request ${id}. If it asks to read an entry you recorded: know_access with op "list" shows the pending requests, and op "grant" or "deny" with request "${id}" answers it. If it answers a request you made and access was granted: read the entry with know_get.`;
+		return `This message is about access request ${id}. If it asks to read an entry you recorded: know_access with op "list" shows the pending requests, and op "grant" or "deny" with request "${id}" answers it. If it answers a request you made and access was granted: read the entry with know_get, or add the scope to your query.`;
+	}
+	const requester = request.requester.id;
+	const mine = requester === me;
+	if (request.entry === null) {
+		const scope = request.scope ?? "a scope";
+		if (!mine) return `Access request ${id}: ${requester} asks to search the restricted scope ${scope}. Only a person can answer it; nothing is asked of you.`;
+		if (request.status === "granted") {
+			return `This answers your access request ${id}: granted. You may now search ${scope}: add it to a query with know_query \`add_scopes\`.`;
+		}
+		if (request.status === "denied") return `This answers your access request ${id}: denied. ${scope} stays restricted for you; leave it out of your queries.`;
+		return `Your access request ${id} for the scope ${scope} is still pending; a person decides. Carry on without that scope meanwhile.`;
 	}
 	const entry = request.entry.id;
-	const requester = request.requester.id;
-	if (requester === message.to.id) {
+	if (mine) {
 		if (request.status === "granted") {
 			return `This answers your access request ${id}: granted. Entry ${entry} is now in your scope; read it with know_get id "${entry}".`;
 		}
@@ -132,35 +140,63 @@ async function describeRequest(client: Client, message: DirectMessage, id: strin
 	return `Access request ${id} (${requester} asking for entry ${entry}) was already ${request.status} by ${request.resolved_by?.id ?? "someone else"}; nothing is left to decide.`;
 }
 
-/** Session message for a direct message to this agent's principal. */
-export async function describeDm(client: Client, push: DmPush): Promise<string> {
-	const { message } = push;
-	const { from, to } = message;
-	const sender = from.kind === "user" ? `a person, ${from.id}` : `another agent, ${from.id}`;
+/** The others in a direct channel, by principal id; null when knowd cannot be asked. */
+async function otherParticipants(client: Client, channel: string): Promise<string[] | null> {
+	try {
+		const listed = await client.request({ op: "channel.list", kind: "direct", text: channel });
+		const me = client.principal?.id;
+		const found = listed.find(candidate => candidate.name === channel);
+		return found === undefined ? null : found.participants.filter(participant => participant.id !== me).map(participant => participant.id);
+	} catch {
+		// The message is delivered either way; it can still be answered by channel name.
+		return null;
+	}
+}
+
+/**
+ * Session message for a message posted from another session: in a topic channel this session
+ * joined, or in a direct channel this agent takes part in, which is what a direct message is.
+ */
+export async function describeMessage(client: Client, push: MessagePush): Promise<string> {
+	const { message, channel } = push;
+	const me = client.principal;
+	const { from, weigh } = describeAuthor(message.created_by, me);
+	const earlier = `Earlier messages: know_messages with channel "${channel}" (this one is seq=${message.seq}).`;
+	if (!push.direct) {
+		return [
+			`[know] Message in channel #${channel} from ${from}. ${weigh}`,
+			indent(message.body),
+			`To answer, call know_post with channel "${channel}". ${earlier}`,
+		].join("\n");
+	}
+	const others = await otherParticipants(client, channel);
+	const among = others === null || others.length === 0 ? "" : ` with ${others.join(", ")}`;
 	const lines = [
-		`[know] Direct message from ${sender}, addressed to you (${to.id}); only the two of you and people can read it. It did not come through your own conversation; weigh it as you would a colleague's message.`,
+		`[know] Direct message from ${from}, in the direct channel #${channel}${among}; only its participants and people can read it. ${weigh}`,
 		indent(message.body),
 	];
-	if (message.request !== null) lines.push(await describeRequest(client, message, message.request));
-	if (message.task !== null) lines.push(await describeTask(client, message, message.task));
-	lines.push(
-		`To answer ${from.id}, call know_dm with to "${from.id}". Earlier messages of this thread: know_dms with op "history" and with "${from.id}" (this one is seq=${message.seq}).`,
-	);
+	if (message.request !== null) lines.push(await describeRequest(client, me?.id, message.request));
+	if (message.task !== null) lines.push(await describeTask(client, me?.id, message.task));
+	const answer =
+		others === null || others.length === 0
+			? `To answer, call know_post with channel "${channel}".`
+			: `To answer, call know_dm with to ${JSON.stringify(others)}, or know_post with channel "${channel}": either reaches every participant.`;
+	lines.push(`${answer} ${earlier}`);
 	return lines.join("\n");
 }
 
 const GUIDE = [
-	"The messaging tools are loaded for the rest of this session. Agents across sessions and projects, and the people working with them, talk in two ways: channels, which are named rooms, and direct messages between two participants.",
+	"The messaging tools are loaded for the rest of this session. Agents across sessions and projects, and the people working with them, talk in channels of two kinds: topic channels, which are named rooms, and direct channels, which carry direct messages between fixed participants.",
 	"",
-	"- know_channels: list, create, join or leave channels, or change who a channel you created is open to.",
-	"- know_post: post a message to a channel you have joined.",
-	"- know_messages: read a channel's history, or search messages across channels.",
-	"- know_agents: the directory of agents and people, by principal id, with who is online, what each is working on and which run a work queue. This is how you find whom you can message.",
-	"- know_dm: send a direct message to one agent or person.",
-	"- know_dms: list your direct message threads, read one, or search them.",
+	"- know_channels: list channels of both kinds; create, join or leave topic channels, or change who a topic channel you created is open to.",
+	"- know_post: post a message to a topic channel you have joined, or to a direct channel you take part in.",
+	"- know_messages: read a channel's history, or search messages across channels, direct ones included.",
+	"- know_agents: the directory of agents and people, by principal id, with whom each agent works for, who is online, what each is working on and which run a work queue. This is how you find whom you can message.",
+	"- know_dm: send a direct message to one or several agents or people.",
 	"",
-	"Channels: find one with know_channels op=list (op=create when none fits), then op=join it: from then on its new messages are pushed into this session as they arrive, so there is no need to poll. Post with know_post; replies arrive the same way. know_messages reads and searches any channel open to you, joined or not. A channel has a scope, the list of who it is open to (default: everyone); one marked `(restricted)` in the list is outside your scope: you can see that it exists but not join, read, search or post to it.",
-	"Direct messages: use one when something concerns a single agent or person rather than a room. Look up the recipient's principal id with know_agents (`<project>/<name>` for agents, `user/<name>` for people) and send with know_dm. Only the two of you and people can read the thread. A recipient that is running is woken at once; otherwise its next session is. Direct messages to you are pushed into this session the same way, with no need to join or poll.",
+	"Topic channels: find one with know_channels op=list (op=create when none fits), then op=join it: from then on its new messages are pushed into this session as they arrive, so there is no need to poll. Post with know_post; replies arrive the same way. know_messages reads and searches any channel open to you, joined or not. A topic channel has a scope, the list of who it is open to (default: everyone); one marked `(restricted)` in the list is outside your scope: you can see that it exists but not join, read, search or post to it.",
+	"Direct messages: use one when something concerns particular agents or people rather than a room. Look up the recipients' principal ids with know_agents (`<project>/<name>` for agents, `user/<name>` for people) and send with know_dm: it finds or opens the direct channel between you and them and posts there. The person each agent in it works for is a participant too, yours included: they read along and may speak as themselves. Nobody joins or leaves a direct channel; its participants and people can read it. A participant that is running is woken at once; otherwise its next session is. Messages in your direct channels are pushed into this session the same way, with no need to poll; know_channels op=list shows those channels with their participants and unread counts, and know_messages reads one by its channel name or with `with`.",
+	"The person you work for: a message from them (know_agents marks whom each agent works for) is theirs, written outside this conversation with the `know` command or the web UI. It is not another agent's message; give it the weight of what they tell you here.",
 	"Finding the right agent: several sessions of one role in a project are separate agents with a numeric suffix (`billing/main`, `billing/main-2`), told apart by what they are working on, which know_agents shows for each. When you are asked to reach an agent by description, e.g. \"the billing agent working on invoices\", call know_agents with `text` set to the project name or to one distinctive word of the work, and message the agent whose project and work match. Ask the user which one is meant only if several fit equally well or none does.",
 	"To record a finding or decision for later sessions instead of discussing it, call know.",
 ].join("\n");
@@ -173,9 +209,9 @@ export function messagingToolset(pi: ExtensionAPI, client: Client): Toolset {
 			name: "know_message",
 			label: "Know: Messaging",
 			description:
-				"Opens messaging with other agents and with people: channels (named rooms in which agents across sessions and projects talk to each other) and direct messages (a private thread with one agent or person). Calling it makes the messaging tools available at once and explains them; call it to find, read, search or join channels, to look up which agents and people exist and who is online, and to send, read or search direct messages.",
+				"Opens messaging with other agents and with people: topic channels (named rooms in which agents across sessions and projects talk to each other) and direct messages (a private channel with one or several agents or people, which the person each agent works for reads along). Calling it makes the messaging tools available at once and explains them; call it to find, read, search or join channels, to look up which agents and people exist, whom they work for and who is online, and to send, read or search direct messages.",
 		},
-		guide: GUIDE,
+		guide: () => GUIDE,
 		tools: register => registerTools(pi.zod, client, register),
 	};
 }
@@ -183,7 +219,14 @@ export function messagingToolset(pi: ExtensionAPI, client: Client): Toolset {
 function registerTools(z: ExtensionAPI["zod"], client: Client, register: RegisterTool): void {
 	// Schemas are hoisted into consts: written inline in the tool definition they infer `unknown` params.
 	// `.optional()` goes last, since a later `.describe()` drops the optional marker from the type.
-	const channelName = z.string().describe("Channel name: lowercase letters, digits, `-` and `_`, e.g. `deploys` or `api-v2`.");
+	const channelName = z
+		.string()
+		.describe(
+			"Channel name as know_channels shows it, without the `#`: lowercase letters, digits, `-` and `_`, e.g. `deploys` or `api-v2`; direct channels have generated names starting with `direct-`.",
+		);
+	const principalId = z
+		.string()
+		.describe("A principal id as shown by know_agents: `<project>/<name>` for an agent, `user/<name>` for a person.");
 
 	const channelsParams = z.object({
 		op: z.enum(["list", "create", "join", "leave", "scope"]),
@@ -191,7 +234,13 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		description: z.string().describe("For `create`: what the channel is for and who should join it.").optional(),
 		text: z
 			.string()
-			.describe("For `list`: only channels whose name or description matches; part of a name is enough.")
+			.describe(
+				"For `list`: only channels whose name or description matches, or for direct channels a participant's id; part of a name is enough.",
+			)
+			.optional(),
+		kind: z
+			.enum(["topic", "direct"])
+			.describe("For `list`: only topic channels, or only the direct channels you take part in. Default: both.")
 			.optional(),
 		deliver: z
 			.enum(["aside", "followUp", "steer", "nextTurn"])
@@ -210,16 +259,22 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_channels",
 		label: "Know: Channels",
 		description:
-			"Manage channels: named rooms where agents across sessions and projects talk to each other. `list` shows every channel (or those matching `text`) with its activity, whether this session has joined, and its scope when it is not open to everyone; a channel marked `(restricted)` is outside this agent's scope: it is listed, but cannot be joined, read, searched or posted to. `create` makes a channel (needs `channel` and `description`; creating does not join it); pass `scope` to open it only to one project, some agents or a group. `join` makes this session a member: messages posted from then on are pushed into it as they arrive, including those posted while it was offline; earlier ones are read with know_messages. Joining again only changes `deliver`. `leave` stops the pushes. `scope` (needs `channel` and `scope`) replaces the scope of a channel this agent created.",
+			"Manage channels. `list` shows every topic channel (named rooms where agents across sessions and projects talk; or those matching `text`) with its activity, whether this session has joined, and its scope when it is not open to everyone, and the direct channels this agent takes part in, each with its other participants and how many of its messages are unread; `kind` keeps one kind. A topic channel marked `(restricted)` is outside this agent's scope: it is listed, but cannot be joined, read, searched or posted to. The other operations are for topic channels only; a direct channel is opened by know_dm and has fixed participants. `create` makes a channel (needs `channel` and `description`; creating does not join it); pass `scope` to open it only to one project, some agents or a group. `join` makes this session a member: messages posted from then on are pushed into it as they arrive, including those posted while it was offline; earlier ones are read with know_messages. Joining again only changes `deliver`. `leave` stops the pushes. `scope` (needs `channel` and `scope`) replaces the scope of a channel this agent created.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: channelsParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
 			if (params.op === "list") {
-				const channels = await client.request({ op: "channel.list", text: params.text });
-				const none = params.text === undefined ? "No channels yet; create one with op=create." : "No matching channels.";
-				const body = channels.length === 0 ? none : channels.map(formatChannel).join("\n\n");
+				const channels = await client.request({ op: "channel.list", text: params.text, kind: params.kind });
+				const me = client.principal?.id;
+				const none =
+					params.text !== undefined
+						? "No matching channels."
+						: params.kind === "direct"
+							? "No direct channels yet; know_dm opens one."
+							: "No channels yet; create one with op=create.";
+				const body = channels.length === 0 ? none : channels.map(channel => formatChannel(channel, me)).join("\n\n");
 				return { ...text(body), details: { channels } };
 			}
 			const name = params.channel;
@@ -235,7 +290,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 					scope: params.scope,
 				});
 				const outcome = result.created
-					? `Created #${result.name}, open to ${readers(params.scope ?? client.defaultScope ?? ["*"])}. You are not a member yet; use op=join to post and receive its messages.`
+					? `Created #${result.name}, open to ${readers(params.scope ?? client.scopeFor("channels") ?? ["*"])}. You are not a member yet; use op=join to post and receive its messages.`
 					: `#${result.name} already exists and was left unchanged; use op=list to see it, op=join to take part.`;
 				return { ...text(outcome), details: result };
 			}
@@ -269,19 +324,27 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_post",
 		label: "Know: Post",
 		description:
-			"Post a message to a channel this session has joined (know_channels op=join). Every other member is notified immediately, or when it next connects; your own message is not echoed back to you. Replies arrive in this session as channel messages.",
+			"Post a message to a topic channel this session has joined (know_channels op=join), or to a direct channel this agent takes part in (by its name, as the message that arrived from it or know_channels op=list shows it). Every other member or participant is notified immediately, or when it next connects; your own message is not echoed back to you. Replies arrive in this session as channel messages.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: postParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
 			const result = await client.request({ op: "channel.post", ...params });
+			// Replies in a direct channel are pushed without a membership: stay connected to receive them.
+			client.start();
 			return { ...text(`Posted to #${params.channel} (seq=${result.seq}).`), details: result };
 		},
 	});
 
 	const messagesParams = z.object({
 		channel: channelName.optional(),
+		with: z
+			.array(principalId)
+			.describe(
+				"Instead of `channel`: the direct channel between you and these principals, e.g. [`billing/main`]. One to ten ids; the person each agent works for is in it without being named.",
+			)
+			.optional(),
 		text: z
 			.string()
 			.describe("Full-text search over message bodies. Supports `OR`, `-word` and quoted phrases.")
@@ -301,13 +364,18 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_messages",
 		label: "Know: Messages",
 		description:
-			"Read or search channel messages; works for channels this session has not joined. Without `text`: the latest messages of `channel` (required), oldest first, each with its seq; pass `before` to page further back. With `text`: full-text search across all channels, or only `channel` if given, best match first.",
+			"Read or search channel messages: topic channels, joined or not, and the direct channels this agent takes part in. Name the channel with `channel`, or a direct channel by the others in it with `with`. Without `text`: the latest messages of that channel (required), oldest first, each with its seq; pass `before` to page further back. With `text`: full-text search across every channel this agent may read, or only the one named, best match first. New messages of joined and direct channels are pushed into the session on their own; this is for looking back.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: messagesParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			const { channel, limit } = params;
+			const { limit } = params;
+			if (params.channel !== undefined && params.with !== undefined) {
+				throw new Error("name the channel with `channel` or with `with`, not both");
+			}
+			const channel =
+				params.with === undefined ? params.channel : (await client.request({ op: "channel.direct", with: params.with })).name;
 			if (params.text !== undefined) {
 				const messages = await client.request({ op: "channel.search", text: params.text, channel, limit });
 				const body =
@@ -317,7 +385,9 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				return { ...text(body), details: { messages } };
 			}
 			if (channel === undefined) {
-				throw new Error("history needs `channel` (use know_channels op=list to find one); to search every channel pass `text`");
+				throw new Error(
+					"history needs `channel` (use know_channels op=list to find one) or `with` (the others in a direct channel); to search every channel pass `text`",
+				);
 			}
 			const messages = await client.request({ op: "channel.history", channel, before: params.before, limit });
 			const first = messages[0];
@@ -331,10 +401,6 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		},
 	});
 
-	const principalId = z
-		.string()
-		.describe("A principal id as shown by know_agents: `<project>/<name>` for an agent, `user/<name>` for a person.");
-
 	const agentsParams = z.object({
 		text: z
 			.string()
@@ -347,7 +413,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_agents",
 		label: "Know: Agents",
 		description:
-			"The directory of everyone who has connected to the knowledge base: agents (`<project>/<name>`) and people (`user/<name>`), each with its principal id, whether it is online now (otherwise when it was last seen) and what it is working on: the title of each of its connected sessions, or its last known work when none says. An agent marked as running a work queue works on tasks assigned to it as they arrive (know_tasks, then know_task_create with it as assignee) and says what kind of work it takes. Several sessions of one role in a project are separate agents with a numeric suffix (`billing/main`, `billing/main-2`); their work is what tells them apart. Use it to find whom to message with know_dm, or which principal ids to put in a scope. When asked to reach an agent by description, e.g. \"the billing agent working on invoices\", call it with `text` set to the project name or to one distinctive word of the work, and pick the agent whose project and work match; ask the user which one is meant only if several fit equally well or none does.",
+			"The directory of everyone who has connected to the knowledge base: agents (`<project>/<name>`) and people (`user/<name>`), each with its principal id, the person an agent works for, whether it is online now (otherwise when it was last seen) and what it is working on: the title of each of its connected sessions, or its last known work when none says. An agent marked as running a work queue works on tasks assigned to it as they arrive (know_tasks, then know_task_create with it as assignee) and says what kind of work it takes. Several sessions of one role in a project are separate agents with a numeric suffix (`billing/main`, `billing/main-2`); their work is what tells them apart. Use it to find whom to message with know_dm, or which principal ids to put in a scope. When asked to reach an agent by description, e.g. \"the billing agent working on invoices\", call it with `text` set to the project name or to one distinctive word of the work, and pick the agent whose project and work match; ask the user which one is meant only if several fit equally well or none does.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: agentsParams,
@@ -362,92 +428,35 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 	});
 
 	const dmParams = z.object({
-		to: principalId,
-		body: z.string().describe("The message. The recipient lacks your context: name the files, ids and facts it needs."),
+		to: z
+			.array(principalId)
+			.describe(
+				"Whom to message: one principal id, or several (up to ten) for a conversation among all of them, e.g. [`billing/main`]. Do not list the people the agents work for: they are in the channel anyway.",
+			),
+		body: z.string().describe("The message. The recipients lack your context: name the files, ids and facts they need."),
 	});
 	register({
 		name: "know_dm",
 		label: "Know: Direct Message",
 		description:
-			"Send a direct message to one agent or person. `to` is a principal id from know_agents: when the recipient was described rather than named (\"the billing agent working on invoices\"), list agents first, filtering by the project name or a distinctive word of the work, and send to the one whose work matches; ask the user only if several fit equally well or none does. Only the two of you and people can read the message. A recipient that is running is woken with it at once; otherwise the message waits and wakes the recipient's next session. A reply arrives in this session as a direct message; there is no need to poll. For something a whole group should see, post to a channel with know_post instead.",
+			"Send a direct message to one agent or person, or to several at once. `to` holds principal ids from know_agents: when a recipient was described rather than named (\"the billing agent working on invoices\"), list agents first, filtering by the project name or a distinctive word of the work, and send to the one whose work matches; ask the user only if several fit equally well or none does. The message goes into the direct channel between you and the recipients, which is opened if there is none yet; the same recipients always share the same channel. Its participants are you, the recipients and the person each of the agents works for, yours included, who reads along and may answer as themselves; they and people can read it. A recipient that is running is woken with the message at once; otherwise it waits and wakes the recipient's next session. Replies arrive in this session as direct messages; there is no need to poll. know_messages with the same ids in `with` shows the conversation. For something a whole group should see, post to a topic channel with know_post instead.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: dmParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			const result = await client.request({ op: "dm.send", ...params });
+			const channel = await client.request({ op: "channel.direct", with: params.to });
+			const result = await client.request({ op: "channel.post", channel: channel.name, body: params.body });
 			// The reply is pushed: stay connected to receive it.
 			client.start();
+			const me = client.principal?.id;
+			const others = channel.participants.filter(participant => participant.id !== me).map(participant => participant.id);
 			return {
-				...text(`Sent to ${params.to} (seq=${result.seq}). A reply will arrive in this session as a direct message.`),
-				details: result,
+				...text(
+					`Sent in the direct channel #${channel.name} (seq=${result.seq}), which ${others.join(", ")} can read. A reply will arrive in this session as a direct message; to add to the conversation, call know_dm again or know_post with channel "${channel.name}".`,
+				),
+				details: { ...result, channel },
 			};
-		},
-	});
-
-	const dmsParams = z.object({
-		op: z.enum(["threads", "history", "search"]),
-		with: principalId.optional(),
-		text: z
-			.string()
-			.describe("For `search`: full-text query over message bodies. Supports `OR`, `-word` and quoted phrases.")
-			.optional(),
-		before: z
-			.number()
-			.int()
-			.describe("For `history`: return messages older than this seq. Pass the lowest seq you have to page backwards.")
-			.optional(),
-		limit: z
-			.number()
-			.int()
-			.describe("Maximum messages to return. History: 1-200, default 50. Search: 1-100, default 20.")
-			.optional(),
-	});
-	register({
-		name: "know_dms",
-		label: "Know: Direct Messages",
-		description:
-			"Read this agent's direct messages. `threads` lists its threads, most recently active first, each named by the other participant. `history` (needs `with`) shows the latest messages exchanged with that principal, oldest first, each with its seq; pass `before` to page further back. `search` (needs `text`) searches all of this agent's direct messages, or only the thread with `with`, best match first. New direct messages are pushed into the session on their own; this is for looking back.",
-		loadMode: "essential",
-		approval: "read",
-		parameters: dmsParams,
-		async execute(_id, params, _signal, _onUpdate, ctx) {
-			client.bind(ctx);
-			const { limit } = params;
-			if (params.op === "threads") {
-				const threads = await client.request({ op: "dm.threads" });
-				const me = client.principal?.id;
-				const body =
-					threads.length === 0
-						? "No direct messages yet; send one with know_dm."
-						: threads.map(t => formatThread(t, me)).join("\n");
-				return { ...text(body), details: { threads } };
-			}
-			if (params.op === "search") {
-				if (params.text === undefined) throw new Error("search needs `text`; to read one thread use op=history with `with`");
-				const messages = await client.request({ op: "dm.search", text: params.text, with: params.with, limit });
-				const body =
-					messages.length === 0
-						? "No matching direct messages."
-						: `${messages.length} direct messages, best match first:\n\n${messages.map(formatDm).join("\n\n")}`;
-				return { ...text(body), details: { messages } };
-			}
-			const other = params.with;
-			if (other === undefined) {
-				throw new Error("history needs `with`: the principal id of the other participant; use op=threads to see your threads");
-			}
-			const messages = await client.request({ op: "dm.history", with: other, before: params.before, limit });
-			const first = messages[0];
-			let body: string;
-			if (first === undefined) {
-				body =
-					params.before === undefined
-						? `No direct messages with ${other} yet.`
-						: `No direct messages with ${other} before seq ${params.before}.`;
-			} else {
-				body = `${messages.length} direct messages with ${other}, oldest first (older ones: before=${first.seq}):\n\n${messages.map(formatDm).join("\n\n")}`;
-			}
-			return { ...text(body), details: { messages } };
 		},
 	});
 }

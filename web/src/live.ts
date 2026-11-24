@@ -1,11 +1,10 @@
 /** What `watch` has pushed since the page loaded, newest first. */
-import type { ActivityPush, DirectMessage, Entry, Message, Task } from "@know/protocol";
+import type { ActivityPush, Entry, Message, Task } from "@know/protocol";
 
-/** One thing that happened: an entry was recorded, revised or retired, a channel or direct message was sent, or a task changed. */
+/** One thing that happened: an entry was recorded, revised or retired, a message was posted in a topic or direct channel, or a task changed. */
 export type ActivityItem =
 	| { kind: "entry"; entry: Entry }
 	| { kind: "message"; message: Message }
-	| { kind: "dm"; message: DirectMessage }
 	/** The task as the change left it. */
 	| { kind: "task"; task: Task };
 
@@ -20,8 +19,8 @@ export function activityKey(item: ActivityItem): string {
 		case "task":
 			// Each change to a task is an item of its own.
 			return `task:${item.task.id}:${item.task.updated_at}`;
-		default:
-			return `${item.kind}:${item.message.id}`;
+		case "message":
+			return `message:${item.message.id}`;
 	}
 }
 
@@ -31,7 +30,7 @@ export function activityTime(item: ActivityItem): string {
 			return item.entry.revised_at;
 		case "task":
 			return item.task.updated_at;
-		default:
+		case "message":
 			return item.message.created_at;
 	}
 }
@@ -42,8 +41,6 @@ function activityItem(push: ActivityPush): ActivityItem {
 			return { kind: "entry", entry: push.entry };
 		case "message":
 			return { kind: "message", message: push.message };
-		case "dm":
-			return { kind: "dm", message: push.message };
 		case "task":
 			return { kind: "task", task: push.task };
 	}

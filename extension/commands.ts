@@ -1,17 +1,28 @@
 /**
  * `/know`: commands for the person driving the session, to steer how it uses Know without asking
  * the agent to do it. What a command shows is drawn in the transcript and saved with the session
- * but never sent to the model; only `search --share` and `message` reach the agent, because that
- * is their purpose.
+ * but never sent to the model; only `search --share`, `message`, `ingest` and `routine` reach the
+ * agent, because that is their purpose.
  *
  * The identity and default scope a session is given, here or by knowd, are recorded as session entries
  * and re-applied whenever the session or its branch changes, as `toolsets.ts` does for loaded toolsets.
  */
+import { resolve } from "node:path";
 import type { AccessRequest, EntryResult, Filter, Principal, Subscription } from "@know/protocol";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { formatChannel, formatDm, formatPrincipal, formatThread, indent } from "./channels.ts";
-import { type AgentIdentity, type Assignment, type Client, type DeclaredIdentity, KNOWD_URL, readers } from "./client.ts";
-import { formatEntry, formatEntryDetail, formatHistory, formatLinks, formatRequestAsk, formatSubscription } from "./knowledge.ts";
+import type { Ingest, RoutineStatus } from "../config/index.ts";
+import { formatChannel, formatMessage, formatPrincipal, indent } from "./channels.ts";
+import { type AgentIdentity, type Assignment, type Client, type DeclaredIdentity, type OwnOrigin, readers, type ScopeKind } from "./client.ts";
+import {
+	formatEntry,
+	formatEntryDetail,
+	formatHistory,
+	formatLinks,
+	formatRequestAsk,
+	formatResolution,
+	formatSubscription,
+} from "./knowledge.ts";
+import { formatRoutine } from "./project.ts";
 import { formatTaskDetail, formatTaskLine } from "./tasks.ts";
 import type { Toolset, Toolsets } from "./toolsets.ts";
 
@@ -40,22 +51,27 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** `customType` of the context-only notes that tell the agent who it acts as. */
 const IDENTITY_TYPE = "know.identity";
 
+/** How a session comes by the identity it has when none is chosen for it or assigned to it. */
+const OWN_ORIGIN: Record<OwnOrigin, string> = {
+	derived: "derived from the repository name and the agent's role",
+	environment: "named by KNOW_PROJECT or KNOW_AGENT in the environment",
+	config: "named by identity.project or identity.name in the configuration",
+};
+
 /** How a session came by its identity, completing "it acts as <id>, ...". */
-function describeOrigin({ origin, wanted }: DeclaredIdentity): string {
-	switch (origin) {
-		case "derived":
-			return "derived from the repository name and the agent's role";
-		case "assigned":
-			return `assigned by knowd because ${wanted === null ? "its derived identity" : idOf(wanted)}, derived from the repository name and the agent's role, was held by another connected session`;
-		case "environment":
-			return "named by KNOW_PROJECT or KNOW_AGENT in the environment, and shared with any other session that names it";
-		case "chosen":
-			return "chosen for this session with /know identity, and shared with any other session that names it";
+function describeOrigin({ origin, wanted, exclusive }: DeclaredIdentity): string {
+	const shared = "and shared with any other session that names it";
+	if (origin === "chosen") return `chosen for this session with /know identity, ${shared}`;
+	if (origin === "assigned") {
+		const asked = wanted === null ? "the identity it asked for" : `${idOf(wanted.identity)}, ${OWN_ORIGIN[wanted.origin]},`;
+		return `assigned by knowd because ${asked} was held by another connected session`;
 	}
+	// A top-level session whose name was not given asks for an identity of its own.
+	return origin === "derived" || exclusive ? OWN_ORIGIN[origin] : `${OWN_ORIGIN[origin]}, ${shared}`;
 }
 
 const IDENTITY_EFFECT =
-	"What follows the identity: authorship of what this session records, its upvotes and assessments, the direct messages it sends and receives, and the tasks assigned to it. What stays with the session: its subscriptions and channel memberships.";
+	"What follows the identity: authorship of what this session records, its upvotes and assessments, the direct channels it takes part in and what it posts, and the tasks assigned to it. What stays with the session: its subscriptions and topic channel memberships.";
 
 /** Payload of a {@link STATE_ENTRY} session entry: the whole state, so the newest one on a branch is that branch's. */
 interface SessionState {
@@ -74,6 +90,8 @@ interface Known {
 	requests?: string[];
 	tasks?: string[];
 	entries?: string[];
+	branches?: string[];
+	ingests?: string[];
 }
 
 interface Subcommand {
@@ -113,6 +131,28 @@ export function showOutput(pi: ExtensionAPI, ctx: ExtensionCommandContext, comma
 	pi.sendMessage({ customType: OUTPUT_TYPE, content: `${command}\n\n${body}`, display: true, excludeFromContext: true });
 	// omp holds such a row back while the agent is running; without this the command would seem to do nothing.
 	if (!ctx.isIdle()) ctx.ui.notify("know: the output appears in the transcript when the current run ends", "info");
+}
+
+/**
+ * Asks for a command's missing parameters in one form. Resolves to the submitted fields, or to
+ * undefined when the person cancelled; where no form can be shown, `missing` is reported with
+ * the usage, before `html` asks for anything the form would show.
+ */
+export async function form(
+	ctx: ExtensionCommandContext,
+	missing: string,
+	html: () => string | Promise<string>,
+): Promise<Record<string, unknown> | undefined> {
+	const { ui } = ctx;
+	if (!ctx.hasUI || ui.formDialog === undefined) throw new UsageError(missing);
+	const result = await ui.formDialog(await html());
+	return result?.data;
+}
+
+/** One submitted field of a {@link form} as trimmed text; empty when it was left out. */
+export function field(data: Record<string, unknown>, name: string): string {
+	const value = data[name];
+	return typeof value === "string" ? value.trim() : "";
 }
 
 export function errorText(err: unknown): string {
@@ -181,9 +221,50 @@ function requiredArgs(usage: string): number {
 	return optional === -1 ? words.length : optional;
 }
 
-/** The web UI knowd serves from the origin of its WebSocket endpoint. */
-function webUrl(): string {
-	const url = new URL(KNOWD_URL);
+/** How long `know branches sync` may take when a routine runs it. */
+const SYNC_TIMEOUT_MS = 120_000;
+/** Most principals `channel.direct` takes in `with`. */
+const DIRECT_MAX = 10;
+
+/** One principal id, or several separated by commas: the others in a direct channel. */
+function principalsArg(value: string): string[] {
+	const ids = [...new Set(value.split(",").filter(id => id !== ""))].map(principalArg);
+	if (ids.length === 0) throw new UsageError("name a principal as <project>/<name>, or several separated by commas");
+	if (ids.length > DIRECT_MAX) throw new UsageError(`a direct channel is opened with at most ${DIRECT_MAX} others`);
+	return ids;
+}
+
+/** What the agent is told when the person has it run an ingestion; `brief` is the instruction set as `Project.brief` gives it. */
+function ingestPrompt(brief: string, what: string): string {
+	return [
+		"Bring this into the Know knowledge base by following the ingestion instructions below.",
+		"",
+		what === "" ? "What to ingest: what the instructions name as their source." : `What to ingest:\n${indent(what)}`,
+		"",
+		brief,
+		"",
+		"The knowledge base tools are loaded. Before recording, check what is already there (know_query), so that a repeated run updates entries (know_put with update: true, or know_put_many with mode update) instead of recording them twice. When you are done, tell me what you recorded, what you updated and what you left out.",
+	].join("\n");
+}
+
+/** What the agent is told when the person runs a routine that an agent carries out; `work` is what it has to do. */
+function routinePrompt(routine: RoutineStatus, work: string): string {
+	const last =
+		routine.last_run === null
+			? "It has not run on this machine yet."
+			: `It last ran at ${routine.last_run}${routine.result === null ? "." : `, with this result:\n${indent(routine.result)}`}`;
+	return [
+		`Run the Know routine \`${routine.name}\` of this project now: ${routine.description} (it recurs every ${routine.every}). ${last}`,
+		"",
+		work,
+		"",
+		`The knowledge base tools are loaded. When the routine's work is complete, record that with know_routine_done: name "${routine.name}" and a result that says in a sentence or two what this run did. If you cannot complete it, do not record it as done; tell me what stopped you.`,
+	].join("\n");
+}
+
+/** The web UI knowd serves from the origin of its WebSocket endpoint, `knowd`. */
+function webUrl(knowd: string): string {
+	const url = new URL(knowd);
 	return `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}/`;
 }
 
@@ -234,6 +315,26 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 	pi.on("session_switch", restore);
 	pi.on("session_branch", restore);
 	pi.on("session_tree", restore);
+	// Routines are the user's to start: a session that begins where some are due says so once and runs nothing.
+	pi.on("session_start", (_event, ctx) => {
+		if (ctx.agent.kind !== "main") return;
+		client.bind(ctx);
+		let due: string[];
+		try {
+			due = client.project
+				.routines()
+				.filter(routine => routine.due)
+				.map(routine => routine.name);
+		} catch (err) {
+			pi.logger.warn(`know: the routines could not be checked: ${errorText(err)}`);
+			return;
+		}
+		if (due.length === 0) return;
+		ctx.ui.notify(
+			`know: ${due.length === 1 ? "a routine is" : `${due.length} routines are`} due here: ${due.join(", ")}. /know routine <name> runs one; /know routines shows them all.`,
+			"info",
+		);
+	});
 
 	/** The identity the user was last told knowd assigned: a branch change that ends in the same assignment is not news. */
 	let announced: string | null = null;
@@ -270,10 +371,11 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 
 	/** A pending access request, with what the user can do about it. */
 	const describeRequest = (request: AccessRequest, me: string): string => {
-		const next =
-			request.requester.id === me
-				? `asked by ${me}: waiting for ${request.entry.created_by.id} or a person`
-				: `to answer: /know grant ${request.id} or /know deny ${request.id} (/know get ${request.entry.id} shows the entry)`;
+		const { entry } = request;
+		let next: string;
+		if (request.requester.id === me) next = `asked by ${me}: waiting for ${entry === null ? "a person" : `${entry.created_by.id} or a person`}`;
+		else if (entry === null) next = "to answer: only a person can, e.g. in the web UI (/know open)";
+		else next = `to answer: /know grant ${request.id} or /know deny ${request.id} (/know get ${entry.id} shows the entry)`;
 		return `${formatRequestAsk(request)}\n  ${next}`;
 	};
 
@@ -288,16 +390,58 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 	const principals = (index: number): readonly string[] => (index === 0 ? (known.principals ?? []) : []);
 	const channels = (index: number): readonly string[] => (index === 0 ? channelNames() : []);
 
+	/** The scope each kind of thing this session creates gets when none is given, as a line for `status` and `scope`. */
+	const describeDefaults = (): string => {
+		const session = client.defaultScope;
+		if (session !== null) {
+			return `${session.join(", ")}, set for this session: entries, channels and tasks it creates without a scope of their own are readable by ${readers(session)}`;
+		}
+		const { scope } = client.project.config;
+		const kinds: ScopeKind[] = ["entries", "tasks", "channels"];
+		const configured = kinds.flatMap(kind => {
+			const selectors = scope[kind];
+			return selectors === null ? [] : [`${kind}: ${selectors.join(", ")}`];
+		});
+		const daemon = "the daemon's default (entries and channels: everyone; tasks: this identity's project)";
+		if (configured.length === 0) return `not set; what this session creates without a scope gets ${daemon}`;
+		return `from the configuration, ${configured.join("; ")}${configured.length < kinds.length ? `; the other kinds get ${daemon}` : ""}`;
+	};
+
+	/** Where this session's searches look; `defaults` is what `hello` answered, null while that is unknown. */
+	const describeSearch = (defaults: readonly string[] | null): string => {
+		const { added, refused } = client.searchScopes();
+		const parts = [
+			defaults === null
+				? "by default, public knowledge and the scopes that include this identity"
+				: `${defaults.join(", ")} (the default: public knowledge and the scopes that include this identity)`,
+		];
+		if (added.length > 0) parts.push(`added by the configuration (scope.search): ${added.join(", ")}`);
+		if (refused.size > 0) parts.push(`left out for this session because knowd refused them: ${[...refused.keys()].join(", ")}`);
+		return `Search scopes: ${parts.join("; ")}`;
+	};
+
+	/** What happens to what this session writes on a feature branch; nothing to say where branches are not handled. */
+	const describeBranch = async (): Promise<string[]> => {
+		const { project } = client;
+		const { mode } = project.config.branches;
+		if (!project.configured || mode === "off") return [];
+		const origin = await client.origin();
+		if (origin === null) return [`Branches: mode ${mode}; this session is on the main line or outside a repository, so nothing it records is marked`];
+		const isolated = mode === "isolate" ? ", and its searches leave out what other unmerged branches wrote" : "";
+		return [
+			`Branches: mode ${mode}; on branch ${origin.branch} of ${origin.project}: what this session records is marked with it until the branch is merged${isolated} (/know branches)`,
+		];
+	};
+
 	const status = async (): Promise<string> => {
 		const wasConnected = client.connected;
-		const scope = client.defaultScope;
 		const toolsetState = toolsets.state();
 		const loaded = toolsetState.filter(toolset => toolset.loaded).map(toolset => toolset.id);
 		const unloaded = toolsetState.filter(toolset => !toolset.loaded).map(toolset => toolset.id);
+		const files = client.project.files();
 		const local = [
-			scope === null
-				? "Default scope: not set; what this session creates without a scope gets the daemon's default"
-				: `Default scope: ${scope.join(", ")}; what this session creates without a scope is readable by ${readers(scope)}`,
+			`Default scope: ${describeDefaults()}`,
+			...(files.length === 0 ? [] : [`Configuration: ${files.join(", ")}`]),
 			`Toolsets loaded: ${loaded.length > 0 ? loaded.join(", ") : "none"}${unloaded.length > 0 ? ` (not loaded: ${unloaded.join(", ")})` : ""}`,
 			...deps.work.describe(),
 		];
@@ -309,28 +453,29 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			const declared = await client.declared();
 			return [
 				`Identity: ${idOf(declared.identity)}, ${describeOrigin(declared)}`,
-				`Connection: not connected to ${KNOWD_URL}: ${errorText(err)}`,
+				`Connection: not connected to ${client.url}: ${errorText(err)}`,
 				...(last === null
 					? []
 					: [
 							`  last connected as ${last.principal.id}, with ${last.subscriptions.length} subscriptions and ${last.channels.length} joined channels`,
 						]),
+				describeSearch(null),
 				...local,
 			].join("\n");
 		}
-		const [subscriptions, channelList, threads, requests, tasks] = await Promise.all([
+		const [subscriptions, channelList, requests, tasks, branch] = await Promise.all([
 			client.request({ op: "sub.list" }),
 			client.request({ op: "channel.list" }),
-			client.request({ op: "dm.threads" }),
 			client.request({ op: "access.list" }),
 			client.request({ op: "task.list", assignee: me.id }),
+			describeBranch(),
 		]);
-		const joined = channelList.filter(channel => channel.joined).map(channel => `#${channel.name}`);
+		const joined = channelList.filter(channel => channel.kind === "topic" && channel.joined).map(channel => `#${channel.name}`);
 		const answerable = requests.filter(request => request.requester.id !== me.id);
-		const unread = threads.flatMap(thread => {
-			if (thread.unread === 0) return [];
-			const other = thread.participants.find(participant => participant.id !== me.id) ?? thread.participants[0];
-			return [`${thread.unread} from ${other.id}`];
+		const unread = channelList.flatMap(channel => {
+			if (channel.kind !== "direct" || channel.unread === 0) return [];
+			const others = channel.participants.filter(participant => participant.id !== me.id).map(participant => participant.id);
+			return [`${channel.unread} in #${channel.name} (with ${others.join(", ")})`];
 		});
 		known.subscriptions = subscriptions;
 		known.channels = channelList.map(channel => channel.name);
@@ -339,10 +484,12 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		// Read once connected: only knowd's answer says whether the derived identity was free.
 		const declared = await client.declared();
 		return [
-			`Identity: ${me.id}, ${describeOrigin(declared)}`,
+			`Identity: ${me.id}, ${describeOrigin(declared)}${me.owner === null ? "" : `; it works for ${me.owner}`}`,
 			wasConnected
-				? `Connection: connected to ${KNOWD_URL}`
-				: `Connection: was not connected; connected to ${KNOWD_URL} for this command`,
+				? `Connection: connected to ${client.url}`
+				: `Connection: was not connected; connected to ${client.url} for this command`,
+			describeSearch(client.lastHello?.scopes ?? null),
+			...branch,
 			...local,
 			section("Subscriptions", subscriptions.map(formatSubscription)),
 			`Joined channels: ${joined.length > 0 ? joined.join(", ") : "none"}`,
@@ -405,24 +552,20 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				? []
 				: ["A resume of this session keeps the identity; /know identity reset returns to the derived one."]),
 			connection,
-			`From here on, as ${now}: what this session records, its upvotes and assessments, the direct messages it sends and receives, and the tasks assigned to it. What it did as ${was} stays with ${was}, whose inbox and tasks this session no longer sees.`,
-			"Unchanged, because they belong to the session: its subscriptions and channel memberships.",
+			`From here on, as ${now}: what this session records, its upvotes and assessments, the direct channels it takes part in and what it posts, and the tasks assigned to it. What it did as ${was} stays with ${was}, whose direct channels and tasks this session no longer sees.`,
+			"Unchanged, because they belong to the session: its subscriptions and topic channel memberships.",
 		].join("\n");
 	};
 
 	const setScope = async (args: string): Promise<string> => {
 		const value = args.trim();
 		const current = client.defaultScope;
-		if (value === "") {
-			return current === null
-				? "No session default scope: what this session creates without a scope gets the daemon's default (entries and channels: everyone; tasks: this identity's project)."
-				: `Session default scope: ${current.join(", ")}. Entries, channels and tasks this session creates without a scope of their own are readable by ${readers(current)}.`;
-		}
+		if (value === "") return `Default scope: ${describeDefaults()}.`;
 		if (value === "reset") {
-			if (current === null) return "No session default scope is set.";
+			if (current === null) return `No session default scope is set. Default scope: ${describeDefaults()}.`;
 			client.defaultScope = null;
 			save({ ...state, scope: null });
-			return `Cleared the session default scope (was ${current.join(", ")}). What this session creates without a scope gets the daemon's default again; what it already created keeps its scope.`;
+			return `Cleared the session default scope (was ${current.join(", ")}). Default scope now: ${describeDefaults()}. What this session already created keeps its scope.`;
 		}
 		const next = parseScope(value);
 		const named = next.filter(selector => selector.startsWith("@"));
@@ -434,11 +577,16 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		}
 		client.defaultScope = next;
 		save({ ...state, scope: next });
-		return `Session default scope: ${next.join(", ")}. From here on, entries, channels and tasks this session creates without a scope of their own, from the agent's tools or from /know, are readable by ${readers(next)}. A resume of this session keeps it; what already exists keeps its scope (/know rescope changes one item).`;
+		const { entries, tasks, channels: channelScope } = client.project.config.scope;
+		const overrides =
+			entries === null && tasks === null && channelScope === null
+				? ""
+				: " While it is set it stands in for the scopes the configuration gives each kind (scope.entries, scope.tasks, scope.channels).";
+		return `Session default scope: ${next.join(", ")}. From here on, entries, channels and tasks this session creates without a scope of their own, from the agent's tools or from /know, are readable by ${readers(next)}.${overrides} A resume of this session keeps it; what already exists keeps its scope (/know rescope changes one item).`;
 	};
 
 	const open = async (_args: string, ctx: ExtensionCommandContext): Promise<undefined> => {
-		const url = webUrl();
+		const url = webUrl(client.url);
 		const [command, args] = opener(url);
 		let failure: string | null = null;
 		try {
@@ -553,11 +701,11 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			? "online now"
 			: `offline, last seen ${recipient.last_seen}; a message wakes its next session`;
 		const prompt = [
-			`Exchange direct messages through Know with ${to} (${presence}) about this. You act as ${me.id} there; that is who ${to} sees the messages come from.`,
+			`Exchange direct messages through Know with ${to} (${presence}) about this. You act as ${me.id} there; that is who ${to} sees the messages come from.${me.owner === null ? "" : ` I am in that channel too, as ${me.owner}, and can read along.`}`,
 			"",
 			matter,
 			"",
-			`The messaging tools are loaded. Send with know_dm (to "${to}"): ${to} has none of this conversation's context, so give it the files, ids and facts it needs. Its replies are pushed into this session as direct messages and wake you, so do not poll; know_dms with op "history" and with "${to}" shows the thread so far. Keep the exchange going until the matter is settled or ${to} stops answering, then report back to me: what was said, and what was agreed or learned.`,
+			`The messaging tools are loaded. Send with know_dm (to ["${to}"]): ${to} has none of this conversation's context, so give it the files, ids and facts it needs. Its replies are pushed into this session as direct messages and wake you, so do not poll; know_messages with ["${to}"] in \`with\` shows the conversation so far. Keep the exchange going until the matter is settled or ${to} stops answering, then report back to me: what was said, and what was agreed or learned.`,
 		].join("\n");
 		// Not awaited: it settles only when the turn it starts is over, and omp reports a prompt it dropped itself.
 		void pi.sendUserMessage(prompt).catch(err => pi.logger.warn(`know: /know message could not start a turn: ${err}`));
@@ -580,6 +728,156 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		return `Created task ${task.id} ("${task.title}"), visible to ${readers(task.scope)}. It is assigned to ${task.assignee?.id ?? assignee}, who was told by direct message.`;
 	};
 
+	/** Starts an agent turn. Not awaited: it settles only when that turn is over, and omp reports a prompt it dropped itself. */
+	const startTurn = (command: string, prompt: string): void => {
+		void pi.sendUserMessage(prompt).catch(err => pi.logger.warn(`know: /know ${command} could not start a turn: ${err}`));
+	};
+
+	/** The names of the ingestions available here, for completions; none when they cannot be listed. */
+	const ingestNames = (): string[] => {
+		try {
+			return client.project.ingests().ingests.map(candidate => candidate.name);
+		} catch {
+			return [];
+		}
+	};
+
+	/** Asks which ingestion to run and on what; undefined when the person cancelled. */
+	const askIngest = async (ctx: ExtensionCommandContext): Promise<{ ingest: Ingest; what: string } | undefined> => {
+		const data = await form(ctx, "name the ingestion instructions to follow", () => {
+			const { ingests } = client.project.ingests();
+			if (ingests.length === 0) {
+				throw new Error(
+					"No ingestion instructions are available here. They are markdown files in the project's .know/ingest/ directory or, for every project, in ~/.know/ingest/; `know ingest new <name>` creates one.",
+				);
+			}
+			const options = ingests
+				.map(
+					candidate =>
+						`<option value="${Bun.escapeHTML(candidate.name)}">${Bun.escapeHTML(`${candidate.name} (${candidate.layer}): ${candidate.description}`)}</option>`,
+				)
+				.join("");
+			return `<form><p>This session's agent will bring the material into the knowledge base by following the instruction set you pick.</p><label>Instructions <select name="name" required>${options}</select></label><label>What to ingest <textarea name="what" placeholder="The material: files, a directory, a URL, or what to look at. Leave empty when the instructions say where it is."></textarea></label></form>`;
+		});
+		if (data === undefined) return undefined;
+		const name = field(data, "name");
+		return name === "" ? undefined : { ingest: client.project.ingest(name), what: field(data, "what") };
+	};
+
+	const ingest = async (args: string, ctx: ExtensionCommandContext): Promise<undefined> => {
+		const [name, rest] = shift(args);
+		const chosen = name === "" ? await askIngest(ctx) : { ingest: client.project.ingest(name), what: rest };
+		if (chosen === undefined) return undefined;
+		// Checked here rather than left to the agent's first tool call: a turn spent on an unreachable knowd is wasted.
+		await client.identify();
+		await toolsets.load(deps.knowledge);
+		startTurn("ingest", ingestPrompt(client.project.brief(chosen.ingest), chosen.what));
+		return undefined;
+	};
+
+	const listRoutines = async (): Promise<string> => {
+		const listed = client.project.routines();
+		if (listed.length === 0) {
+			return "No routines are configured here. A routine is recurring work the configuration defines under `routines.<name>`: a description, how often it is due (`every`) and what to `run`.";
+		}
+		const due = listed.filter(routine => routine.due).length;
+		return `${listed.length} routines, ${due} due; /know routine <name> runs one:\n\n${listed.map(formatRoutine).join("\n\n")}`;
+	};
+
+	/** Carries out a `branches-sync` routine: the `know` command does that work, not an agent. */
+	const syncBranches = async (routine: RoutineStatus, ctx: ExtensionCommandContext): Promise<string> => {
+		const know = Bun.which("know");
+		if (know === null) {
+			return [
+				`The routine \`${routine.name}\` reconciles the knowledge base's branch marks with this repository. The \`know\` command does that (\`know branches sync\`), and it is not on the PATH.`,
+				`It is built from the Know repository into ${resolve(import.meta.dir, "..", "dist", "know")}. Put that file, or a link to it, on the PATH and run /know routine ${routine.name} again, or run \`know branches sync\` in ${ctx.cwd} yourself.`,
+			].join("\n");
+		}
+		const result = await pi.exec(know, ["branches", "sync"], { cwd: ctx.cwd, timeout: SYNC_TIMEOUT_MS });
+		const output = [result.stdout.trim(), result.stderr.trim()].filter(part => part !== "").join("\n") || "(it printed nothing)";
+		if (result.code !== 0) {
+			const how = result.killed ? `was stopped after ${SYNC_TIMEOUT_MS / 1000}s` : `failed with exit code ${result.code}`;
+			return `\`know branches sync\` ${how}; the routine \`${routine.name}\` is not recorded as run.\n\n${output}`;
+		}
+		const marked = client.project.routineDone(routine.name, output);
+		const next = marked.next_due === null ? "" : `; it is due again from ${marked.next_due}`;
+		return `Ran \`know branches sync\` for the routine \`${routine.name}\`${next}.\n\n${output}`;
+	};
+
+	const runRoutine = async (args: string, ctx: ExtensionCommandContext): Promise<string | undefined> => {
+		const [name, extra] = shift(args);
+		if (name === "" || extra !== "") throw new UsageError("give one routine name; /know routines lists them");
+		const { project } = client;
+		const listed = project.routines();
+		const routine = listed.find(candidate => candidate.name === name);
+		if (routine === undefined) {
+			const names = listed.map(candidate => candidate.name);
+			throw new UsageError(`there is no routine \`${name}\` here; ${names.length === 0 ? "none are configured" : `the routines are ${names.join(", ")}`}`);
+		}
+		const { action } = routine;
+		if (action.kind === "branches-sync") return syncBranches(routine, ctx);
+		let work: string;
+		if (action.kind === "ingest") {
+			work = project.brief(project.ingest(action.name));
+		} else {
+			const recording = project.section();
+			work = `Its instructions:\n${indent(action.text)}${recording === null ? "" : `\n\n${recording}`}`;
+		}
+		// Checked here rather than left to the agent's first tool call: a turn spent on an unreachable knowd is wasted.
+		await client.identify();
+		await toolsets.load(deps.knowledge);
+		startTurn("routine", routinePrompt(routine, work));
+		return undefined;
+	};
+
+	const branches = async (args: string, ctx: ExtensionCommandContext): Promise<string> => {
+		const [verb, rest] = shift(args);
+		const [name, extra] = shift(rest);
+		const { project } = await client.identify();
+		if (project === null) throw new Error("this session acts as a person, who has no project of its own");
+		if (verb === "") {
+			const listed = await client.request({ op: "branch.list", project });
+			known.branches = listed.map(branch => branch.name);
+			const here = await describeBranch();
+			const lines =
+				here.length > 0
+					? here
+					: ["Branches: not handled here (branches.mode is off, or Know is not set up in this directory); this session marks nothing"];
+			if (listed.length === 0) return [...lines, `No branch of ${project} has content that is marked as not merged.`].join("\n");
+			return [
+				...lines,
+				`${listed.length} branches of ${project} have content marked as not merged, most recently written first:`,
+				...listed.map(
+					branch =>
+						`  ${branch.name}: ${branch.entries} entries, last written ${branch.last_written}${branch.commit === null ? "" : `, newest commit ${branch.commit.slice(0, 12)}`}`,
+				),
+				"/know branches merge <name> makes a branch's content main-line content; /know branches abandon <name> retires it.",
+			].join("\n");
+		}
+		if ((verb !== "merge" && verb !== "abandon") || name === "" || extra !== "") {
+			throw new UsageError("give nothing to list the branches, or `merge` or `abandon` and one branch name");
+		}
+		if (verb === "merge") {
+			const { entries } = await client.request({ op: "branch.merge", project, name });
+			return entries === 0
+				? `No content is marked with branch ${name} of ${project}; nothing changed.`
+				: `Merged ${name} of ${project}: ${entries} entries are main-line content now and no longer carry the mark.`;
+		}
+		const listed = await client.request({ op: "branch.list", project });
+		const branch = listed.find(candidate => candidate.name === name);
+		if (branch === undefined) {
+			return `No content is marked with branch ${name} of ${project}; there is nothing to abandon. /know branches lists the branches that have some.`;
+		}
+		if (!ctx.hasUI) throw new Error("abandoning a branch retires entries and has to be confirmed, which cannot be asked for here");
+		const confirmed = await ctx.ui.confirm(
+			`Abandon branch ${name} of ${project}?`,
+			`The ${branch.entries} entries whose current revision was written on it are retired: they leave search results, their history stays, and updating one brings it back. If the branch was merged, use /know branches merge ${name} instead.`,
+		);
+		if (!confirmed) return `Left branch ${name} of ${project} as it is.`;
+		const { retired } = await client.request({ op: "branch.abandon", project, name });
+		return `Abandoned ${name} of ${project}: ${retired} entries were retired, and nothing is marked with the branch any more.`;
+	};
+
 	const groups: { title: string; commands: Subcommand[] }[] = [
 		{
 			title: "Session",
@@ -588,14 +886,14 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					name: "status",
 					usage: "",
 					description:
-						"who this session is and how it came by that identity, its connection, subscriptions, channels, unread direct messages, access requests to answer, assigned tasks, loaded toolsets and default scope",
+						"who this session is, whom it works for and how it came by that identity, its connection, where its searches look, subscriptions, channels, unread direct messages, access requests to answer, assigned tasks, loaded toolsets and default scope",
 					run: status,
 				},
 				{
 					name: "identity",
 					usage: "[<name>|<project>/<name>|reset]",
 					description:
-						"show who this session acts as and why (derived, assigned by knowd, named by the environment, or chosen), switch it to an identity of your choosing (a bare name stays in the current project; other sessions may share it), or return to the derived one",
+						"show who this session acts as and why (derived, assigned by knowd, named by the environment or the configuration, or chosen), switch it to an identity of your choosing (a bare name stays in the current project; other sessions may share it), or return to the one it has by itself",
 					run: switchIdentity,
 					complete: index => (index === 0 ? ["reset"] : []),
 				},
@@ -603,7 +901,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					name: "scope",
 					usage: "[<selector>...|reset]",
 					description:
-						"show, set or clear the scope given to what this session creates without one; selectors are `*`, `<project>/*`, `<project>/<name>`, `@<group>`",
+						"show, set or clear the scope given to whatever this session creates without one, in place of the configuration's scope.entries, scope.tasks and scope.channels; selectors are `*`, `<project>/*`, `<project>/<name>`, `@<group>`",
 					run: setScope,
 					complete: index => (index === 0 ? ["reset", ...selectors()] : selectors()),
 				},
@@ -614,7 +912,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					description: "this list",
 					run: async () =>
 						[
-							"/know steers how this session uses Know. What a subcommand shows stays in this transcript and is not sent to the model, except for `search --share` and `message`. Two more commands set up standing work: /workqueue (work on the tasks assigned to this session as they arrive) and /delegate (have the agent hand work to another agent).",
+							"/know steers how this session uses Know. What a subcommand shows stays in this transcript and is not sent to the model, except for `search --share`, `message`, `ingest` and `routine`. Two more commands set up standing work: /workqueue (work on the tasks assigned to this session as they arrive) and /delegate (have the agent hand work to another agent).",
 							...groups.flatMap(group => [
 								"",
 								group.title,
@@ -623,6 +921,45 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 								),
 							]),
 						].join("\n"),
+				},
+			],
+		},
+		{
+			title: "Project",
+			commands: [
+				{
+					name: "ingest",
+					usage: "[<name>] [<what-to-ingest>]",
+					description:
+						"have the agent bring material into the knowledge base by following one of this project's ingestion instruction sets (starts an agent turn); without a name, pick one in a form",
+					run: ingest,
+					complete: index => {
+						if (index !== 0) return [];
+						known.ingests ??= ingestNames();
+						return known.ingests;
+					},
+				},
+				{
+					name: "routines",
+					usage: "",
+					description: "the routines the configuration defines here, with when each last ran and whether it is due",
+					run: listRoutines,
+				},
+				{
+					name: "routine",
+					usage: "<name>",
+					description:
+						"run a routine: one that ingests or gives instructions starts an agent turn, and the agent records its completion; a branch sync runs `know branches sync`",
+					run: runRoutine,
+					complete: index => (index === 0 ? Object.keys(client.project.config.routines) : []),
+				},
+				{
+					name: "branches",
+					usage: "[merge|abandon] [<branch>]",
+					description:
+						"this project's branches whose content is marked as not merged; `merge <branch>` makes that content main-line content, `abandon <branch>` retires it (after you confirm)",
+					run: branches,
+					complete: index => (index === 0 ? ["merge", "abandon"] : index === 1 ? (known.branches ?? []) : []),
 				},
 			],
 		},
@@ -739,17 +1076,13 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 						usage: "<request-id>",
 						description:
 							verdict === "grant"
-								? "grant an access request: the requester is added to the entry's scope and told"
+								? "grant an access request: the requester is added to the entry's scope (or admitted to the scope asked for) and told"
 								: "deny an access request: the requester is told",
 						run: async args => {
 							const [id, extra] = shift(args);
 							if (id === "" || extra !== "") throw new UsageError("give one access request id; /know access lists them");
 							const request = await client.request({ op: "access.resolve", id, grant: verdict === "grant" });
-							const outcome =
-								request.status === "granted"
-									? `Granted: ${request.requester.id} can now read entry ${request.entry.id}`
-									: `Denied: entry ${request.entry.id} stays outside the scope of ${request.requester.id}`;
-							return `${outcome}. ${request.requester.id} was told by direct message.`;
+							return formatResolution(request);
 						},
 						complete: index => (index === 0 ? (known.requests ?? []) : []),
 					}),
@@ -778,61 +1111,69 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					name: "message",
 					usage: "<principal> <matter>",
 					description:
-						"have the agent exchange direct messages with that principal about what you say or ask, and report back (starts an agent turn)",
+						"have the agent exchange direct messages with that principal about what you say or ask, and report back (starts an agent turn); you are in that channel too",
 					run: message,
 					complete: principals,
 				},
 				{
 					name: "dm",
-					usage: "<principal> <text>",
-					description: "send the text as it is, as a direct message from this session's identity, without involving the model",
+					usage: "<principal>[,<principal>...] <text>",
+					description:
+						"send the text as it is, from this session's identity, in the direct channel with that principal (or those, separated by commas), without involving the model",
 					run: async args => {
 						const [word, body] = shift(args);
-						const to = principalArg(word);
+						const to = principalsArg(word);
 						if (body === "") throw new UsageError("give the text to send");
-						const result = await client.request({ op: "dm.send", to, body });
+						const channel = await client.request({ op: "channel.direct", with: to });
+						const result = await client.request({ op: "channel.post", channel: channel.name, body });
 						// The reply is pushed: stay connected to receive it.
 						client.start();
-						return `Sent to ${to} as ${client.principal?.id ?? "this session"} (seq=${result.seq}). A reply is pushed into this session as a direct message, where the agent sees it.`;
+						const me = client.principal?.id;
+						const others = channel.participants.filter(participant => participant.id !== me).map(participant => participant.id);
+						return `Sent as ${me ?? "this session"} in the direct channel #${channel.name}, which ${others.join(", ")} can read (seq=${result.seq}). A reply is pushed into this session as a direct message, where the agent sees it.`;
 					},
 					complete: principals,
 				},
 				{
 					name: "inbox",
-					usage: "[<principal>]",
-					description: "direct message threads with their unread counts, or the thread with one principal",
+					usage: "[<principal>[,<principal>...]]",
+					description:
+						"this identity's direct channels with their participants and unread counts, or the latest messages of the one with the principals named",
 					run: async args => {
 						const [word, extra] = shift(args);
-						if (extra !== "") throw new UsageError("give one principal");
+						if (extra !== "") throw new UsageError("give one principal, or several separated by commas");
 						const me = (await client.identify()).id;
 						if (word === "") {
-							const threads = await client.request({ op: "dm.threads" });
-							return threads.length === 0
+							const direct = await client.request({ op: "channel.list", kind: "direct" });
+							return direct.length === 0
 								? `No direct messages for ${me} yet.`
-								: `Direct message threads of ${me}, most recently active first:\n${threads.map(thread => formatThread(thread, me)).join("\n")}`;
+								: `Direct channels of ${me}, most recently active first:\n\n${direct.map(listed => formatChannel(listed, me)).join("\n\n")}`;
 						}
-						const other = principalArg(word);
-						const messages = await client.request({ op: "dm.history", with: other });
+						const channel = await client.request({ op: "channel.direct", with: principalsArg(word) });
+						const messages = await client.request({ op: "channel.history", channel: channel.name });
+						const others = channel.participants.filter(participant => participant.id !== me).map(participant => participant.id);
+						const where = `#${channel.name}, the direct channel of ${me} with ${others.join(", ")}`;
 						return messages.length === 0
-							? `No direct messages between ${me} and ${other} yet.`
-							: `The latest ${messages.length} direct messages between ${me} and ${other}, oldest first:\n\n${messages.map(formatDm).join("\n\n")}`;
+							? `No messages yet in ${where}.`
+							: `The latest ${messages.length} messages in ${where}, oldest first:\n\n${messages.map(posted => formatMessage(posted, false)).join("\n\n")}`;
 					},
 					complete: principals,
 				},
 				{
 					name: "channels",
 					usage: "",
-					description: "every channel, with its activity and whether this session has joined",
+					description: "every topic channel, with its activity and whether this session has joined, and this identity's direct channels",
 					run: async () => {
 						const listed = await client.request({ op: "channel.list" });
+						const me = client.principal?.id;
 						known.channels = listed.map(channel => channel.name);
-						return listed.length === 0 ? "No channels yet." : listed.map(formatChannel).join("\n\n");
+						return listed.length === 0 ? "No channels yet." : listed.map(channel => formatChannel(channel, me)).join("\n\n");
 					},
 				},
 				{
 					name: "join",
 					usage: "<channel>",
-					description: "join a channel: its new messages are pushed into this session",
+					description: "join a topic channel: its new messages are pushed into this session",
 					run: async args => {
 						const [word, extra] = shift(args);
 						if (word === "" || extra !== "") throw new UsageError("give one channel name");
@@ -846,7 +1187,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				{
 					name: "leave",
 					usage: "<channel>",
-					description: "leave a channel",
+					description: "leave a topic channel",
 					run: async args => {
 						const [word, extra] = shift(args);
 						if (word === "" || extra !== "") throw new UsageError("give one channel name");
@@ -859,12 +1200,15 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				{
 					name: "post",
 					usage: "<channel> <text>",
-					description: "post the text to a channel this session has joined, as this session's identity",
+					description:
+						"post the text, as this session's identity, to a topic channel this session has joined or a direct channel this identity takes part in",
 					run: async args => {
 						const [word, body] = shift(args);
 						if (word === "" || body === "") throw new UsageError("give a channel name and the text to post");
 						const channel = word.replace(/^#/, "");
 						const result = await client.request({ op: "channel.post", channel, body });
+						// Replies in a direct channel are pushed without a membership: stay connected to receive them.
+						client.start();
 						return `Posted to #${channel} as ${client.principal?.id ?? "this session"} (seq=${result.seq}).`;
 					},
 					complete: channels,
@@ -918,7 +1262,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 	);
 
 	pi.registerCommand("know", {
-		description: "Steer how this session uses Know: identity, scope, search, subscriptions, messages, tasks (/know help)",
+		description: "Steer how this session uses Know: identity, scope, search, subscriptions, messages, tasks, ingestion, routines, branches (/know help)",
 		getArgumentCompletions: prefix => {
 			const space = prefix.search(/\s/);
 			if (space === -1) {

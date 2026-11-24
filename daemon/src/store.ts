@@ -27,7 +27,7 @@ import { ENTRY_LOCK } from "./db.ts";
 import { EmbeddingUnavailable, embedQuery, nudgeEmbedding } from "./embed.ts";
 import { checkKey, dataLinks, describeKey, sameKey, schemaRefs } from "./refs.ts";
 import { type Content, type Draft, type Outcome, record } from "./recording.ts";
-import { normalizeScope } from "./scopes.ts";
+import { normalizeRelated, normalizeScope, type ScopeSearch, searchedScopes } from "./scopes.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
@@ -59,36 +59,61 @@ function validatorFor(type: TypeDef): ValidateFunction {
 
 /**
  * The `principals` columns as every read path selects them:
- * `p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name`.
+ * `p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
+ * p.owner as principal_owner`.
  */
 export interface PrincipalColumns {
 	principal_id: string;
 	principal_kind: Principal["kind"];
 	principal_project: string | null;
 	principal_name: string;
+	principal_owner: string | null;
 }
 
 export function toPrincipal(r: PrincipalColumns): Principal {
-	return { id: r.principal_id, kind: r.principal_kind, project: r.principal_project, name: r.principal_name };
+	return {
+		id: r.principal_id,
+		kind: r.principal_kind,
+		project: r.principal_project,
+		name: r.principal_name,
+		owner: r.principal_owner,
+	};
 }
 
 /**
  * Records who is behind a connection. The principal is created on first sight; the session is
- * created or, when it was seen before, re-pointed at the principal it now declares.
+ * created or, when it was seen before, re-pointed at the principal it now declares. An agent
+ * session also says whom it works for: that person becomes the agent's owner, replacing whoever
+ * an earlier session named.
  */
 export async function identify(sql: SQL, req: Req<"hello">): Promise<Caller> {
 	const { identity } = req;
+	const worksFor = identity.kind === "agent" ? req.owner : undefined;
+	if (identity.kind === "agent" && worksFor === undefined) {
+		throw new KnowError(
+			"an agent session has to name the person it works for: the client must send `owner` with hello, the name of whoever runs this agent. Clients take it from `user.name` in the global Know config (`know config set --global user.name <name>`) or from the KNOW_USER environment variable; set one of them and connect again",
+		);
+	}
+	const owner = worksFor === undefined ? null : principalId({ kind: "user", name: worksFor });
 	const principal: Principal = {
 		id: principalId(identity),
 		kind: identity.kind,
 		project: identity.kind === "agent" ? identity.project : null,
 		name: identity.name,
+		owner,
 	};
 	await sql.begin(async tx => {
+		if (worksFor !== undefined) {
+			// The person need not have connected: their agent's word makes them a principal, so that
+			// they can take part in its direct channels from the start.
+			await tx`
+				insert into principals (id, kind, project, name) values (${owner}, 'user', null, ${worksFor})
+				on conflict (id) do nothing`;
+		}
 		await tx`
-			insert into principals (id, kind, project, name)
-			values (${principal.id}, ${principal.kind}, ${principal.project}, ${principal.name})
-			on conflict (id) do update set last_seen = now()`;
+			insert into principals (id, kind, project, name, owner)
+			values (${principal.id}, ${principal.kind}, ${principal.project}, ${principal.name}, ${owner})
+			on conflict (id) do update set last_seen = now(), owner = excluded.owner`;
 		await tx`
 			insert into sessions (id, principal_id, cwd) values (${req.session}, ${principal.id}, ${req.cwd ?? null})
 			on conflict (id) do update
@@ -247,6 +272,17 @@ async function readableRevisions(sql: SQL, reader: Principal, seqs: number[]): P
 }
 
 /**
+ * The revisions at these log positions in full, oldest first, whoever may read them. Only for the
+ * hub, which uses them to wake the feeds they concern: every feed reads what it delivers itself,
+ * as its own reader.
+ */
+export async function committedRevisions(sql: SQL, reader: Principal, seqs: number[]): Promise<Entry[]> {
+	if (seqs.length === 0) return [];
+	const found = await selectEntries(sql, { seqs, reader, unrestricted: true, order: "newest", limit: seqs.length });
+	return found.filter((entry): entry is Entry => !entry.restricted).reverse();
+}
+
+/**
  * Records a new entry or, with `update`, a new revision of the entry named by `id` or found by the
  * key in `data`. Never both by accident: without `update` an existing key is refused, and with it
  * a missing entry is. `notify` is whether the type wants its revisions pushed.
@@ -269,6 +305,11 @@ export async function putEntry(
 			"an update does not change who may read the entry: leave `scope` out, and replace the entry's scope separately (entry.scope) if it should change",
 		);
 	}
+	if (req.update && req.related_scopes !== undefined) {
+		throw new KnowError(
+			"an update does not change where the entry points: leave `related_scopes` out, and replace them separately (entry.relate) if they should change",
+		);
+	}
 	const type = await recordingType(sql, req.type, req.version);
 	if (req.update && req.id === undefined && type.key === null) {
 		throw new KnowError(`${type.name} has no key that could find the entry to update; name it with \`id\``);
@@ -280,14 +321,17 @@ export async function putEntry(
 		tags: req.tags,
 		summary: req.summary ?? null,
 	});
-	// A single update never creates, so it needs no scope.
+	// A single update never creates, so it needs neither.
 	const scope = req.update ? [] : await normalizeScope(sql, req.scope ?? ["*"]);
+	const relatedScopes = req.update ? [] : await normalizeRelated(sql, req.related_scopes ?? []);
 	const [written] = await record(sql, caller, {
 		type,
 		update: req.update,
 		createMissing: false,
 		change: req.change ?? null,
 		scope,
+		relatedScopes,
+		origin: req.origin ?? null,
 		toUpdate: "repeat this with `update: true` and a `change` note",
 		drafts: [draft],
 	});
@@ -353,6 +397,8 @@ export async function putEntries(
 		createMissing: true,
 		change: req.change ?? null,
 		scope,
+		relatedScopes: [],
+		origin: req.origin ?? null,
 		toUpdate: 'send the batch with `mode: "update"` and a `change` note',
 		drafts,
 	});
@@ -387,10 +433,16 @@ export interface EntryHeadRow extends PrincipalColumns {
 	reviser_kind: Principal["kind"];
 	reviser_project: string | null;
 	reviser_name: string;
+	reviser_owner: string | null;
 	revised_at: Date;
 	session_id: string;
 	retired: boolean;
 	scope: string[];
+	related_scopes: string[];
+	/** The revision's branch mark; all null once merged or when written on the main line. */
+	branch_project: string | null;
+	branch_name: string | null;
+	branch_commit: string | null;
 	summary: string | null;
 	upvotes: number;
 	verified: number;
@@ -409,11 +461,22 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 		tags: r.tags,
 		created_by: toPrincipal(r),
 		created_at: r.created_at.toISOString(),
-		revised_by: { id: r.reviser_id, kind: r.reviser_kind, project: r.reviser_project, name: r.reviser_name },
+		revised_by: {
+			id: r.reviser_id,
+			kind: r.reviser_kind,
+			project: r.reviser_project,
+			name: r.reviser_name,
+			owner: r.reviser_owner,
+		},
 		revised_at: r.revised_at.toISOString(),
 		session: r.session_id,
 		retired: r.retired,
 		scope: r.scope,
+		related_scopes: r.related_scopes,
+		branch:
+			r.branch_project !== null && r.branch_name !== null
+				? { project: r.branch_project, branch: r.branch_name, commit: r.branch_commit ?? undefined }
+				: null,
 		summary: r.summary,
 		upvotes: r.upvotes,
 		verified: r.verified,
@@ -465,8 +528,24 @@ export interface EntrySelect extends Filter {
 	notSession?: string;
 	/** Only entries whose derived confidence is at least this. */
 	minConfidence?: number;
-	/** Whose view this is: entries outside this principal's scope come back as stubs. */
+	/**
+	 * Where to look, for a search: only entries whose scope has one of the searched selectors match,
+	 * and with the default scopes also what the reader itself recorded (see {@link searchedScopes};
+	 * a restricted selector the reader names is refused). Absent for replay and lookups by id, which
+	 * are not limited by scope.
+	 */
+	search?: ScopeSearch;
+	/**
+	 * Leave out entries whose revision is marked with another branch of this project: the reader is
+	 * on this one, and their content describes code it does not have.
+	 */
+	onBranch?: { project: string; name: string };
+	/** Whose view this is: entries this principal cannot read come back as stubs. */
 	reader: Principal;
+	/** Drop what the reader cannot read instead of returning stubs. */
+	readableOnly?: boolean;
+	/** The daemon's own view, for what never leaves it: nothing is restricted, whoever `reader` is. */
+	unrestricted?: boolean;
 	/**
 	 * log: the event log, seq ascending (subscription replay): every revision of a type that
 	 * notifies, superseded and retired ones too, each at its own position. Every other order
@@ -505,8 +584,9 @@ async function checkVia(sql: SQL, via: string[]): Promise<void> {
 
 /**
  * The one entry filter, shared by ad-hoc queries and subscription replay so both match identically.
- * Scope does not filter: every condition applies to all entries, so a reader can discover what it
- * may not read. Scope decides only what is returned for each match, and it is decided in the
+ * Scope filters in two cases only: a search (`search`) looks in the scopes it names and nowhere
+ * else, and `readableOnly` drops what the reader cannot read. Otherwise every condition applies to
+ * all entries, and scope decides only what is returned for each match; that is decided in the
  * database, after the page is cut: title and data of an unreadable entry are never selected.
  */
 export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResult[]> {
@@ -526,6 +606,15 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 	const byRank = q.order === "relevance";
 	const byWeight = q.order === "top";
 	const currentOnly = !byLog && q.seqs === undefined && q.revision === undefined;
+	const readableOnly = q.readableOnly ?? false;
+	const unrestricted = q.unrestricted ?? false;
+	const branchProject = q.onBranch?.project ?? null;
+	const branchName = q.onBranch?.name ?? null;
+	// Refused before anything is searched or embedded when it names a scope the reader may not search.
+	const searchIn = q.search ? await searchedScopes(sql, q.reader, q.search) : null;
+	const searched = searchIn ? sql.array(searchIn.scopes, "TEXT") : null;
+	const searchOwn = searchIn?.own ?? false;
+	const byScope = searched !== null || readableOnly;
 	// The far end of each link filter and the fields that lead there; `hops` null switches a filter off.
 	const to = q.linksTo;
 	const toHops = to ? to.via.length : null;
@@ -582,20 +671,21 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			where w.hop < ${fromHops}::int
 		)
 		select m.entry_id as id, m.seq, m.revision, m.type_name, m.type_version, m.topic, m.tags,
-			m.created_at, m.revised_at, m.session_id, m.retired, m.scope, m.summary,
-			m.principal_id, m.principal_kind, m.principal_project, m.principal_name,
-			m.reviser_id, m.reviser_kind, m.reviser_project, m.reviser_name,
+			m.created_at, m.revised_at, m.session_id, m.retired, m.scope, m.related_scopes,
+			m.branch_project, m.branch_name, m.branch_commit, m.summary,
+			m.principal_id, m.principal_kind, m.principal_project, m.principal_name, m.principal_owner,
+			m.reviser_id, m.reviser_kind, m.reviser_project, m.reviser_name, m.reviser_owner,
 			m.upvotes, m.verified, m.refuted, m.confidence,
 			m.readable,
 			case when m.readable then m.title end as title,
 			case when m.readable then m.data end as data,
 			case when ${vector}::text is not null then 1 - (m.embedding <=> ${vector}::text::vector) end as similarity
 		from (
-			select e.*, en.scope, en.created_at,
+			select e.*, en.scope, en.related_scopes, en.created_at,
 				p.id as principal_id, p.kind as principal_kind, p.project as principal_project,
-				p.name as principal_name,
+				p.name as principal_name, p.owner as principal_owner,
 				rp.id as reviser_id, rp.kind as reviser_kind, rp.project as reviser_project,
-				rp.name as reviser_name,
+				rp.name as reviser_name, rp.owner as reviser_owner,
 				s.upvotes, s.verified, s.refuted, s.confidence,
 				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
 				-- weight, as for text rank, would let one upvote outrank a far better match. Weight
@@ -605,10 +695,11 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 					when ${byRank}::boolean then e.rank * s.weight
 					when ${byWeight}::boolean then s.weight
 				end as score,
-				know_can_read(en.scope, en.created_by, ${q.reader.id}) as readable
+				(${unrestricted}::boolean or know_can_read(en.scope, en.created_by, ${q.reader.id})) as readable
 			from (
 				select e.entry_id, e.seq, e.revision, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data,
 					e.revised_by, e.revised_at, e.session_id, e.retired, e.summary, e.embedding,
+					e.branch_project, e.branch_name, e.branch_commit,
 					case when ${byRank}::boolean then
 						case when ${vector}::text is null then ts_rank(e.search, websearch_to_tsquery('english', ${text}))
 							else 1 - (e.embedding <=> ${vector}::text::vector) end
@@ -627,6 +718,17 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 					and (${afterSeq}::bigint is null or e.seq > ${afterSeq})
 					and (${notSession}::text is null or e.session_id <> ${notSession})
 					and (not ${byRank}::boolean or ${vector}::text is null or e.embedding is not null)
+					and (${branchProject}::text is null or e.branch_project is distinct from ${branchProject}
+						or e.branch_name = ${branchName})
+					-- The entry is visited here only when its scope decides whether it matches; otherwise
+					-- the page is cut first and the join below reads the scopes of what is left.
+					and (not ${byScope}::boolean or exists (
+						select 1 from entries en
+						where en.id = e.entry_id
+							and (${searched}::text[] is null or en.scope && ${searched}::text[]
+								or (${searchOwn}::boolean and en.created_by = ${q.reader.id}))
+							and (not ${readableOnly}::boolean
+								or know_can_read(en.scope, en.created_by, ${q.reader.id}))))
 					-- As arrays, so that the walks' results can drive the scan through the entry_id indexes;
 					-- an IN (subquery) under these ORs would only ever filter rows found some other way.
 					and (${toHops}::int is null
@@ -719,7 +821,7 @@ export async function getEntry(sql: SQL, caller: Caller, id: string, revision?: 
 	const [assessments, links, latest]: [AssessmentRow[], EntryLink[], number] = await Promise.all([
 		sql`
 			select p.id as principal_id, p.kind as principal_kind, p.project as principal_project,
-				p.name as principal_name, a.verdict, a.confidence, a.evidence, a.at
+				p.name as principal_name, p.owner as principal_owner, a.verdict, a.confidence, a.evidence, a.at
 			from entry_assessments a join principals p on p.id = a.principal_id
 			where a.entry_id = ${id} and a.revision = ${entry.revision}
 			order by a.at desc`,
@@ -771,6 +873,7 @@ export async function entryHistory(sql: SQL, caller: Caller, id: string): Promis
 			case when v.readable then r.change end as change,
 			case when v.readable then r.title end as title,
 			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
+			p.owner as principal_owner,
 			s.upvotes, s.verified, s.refuted, s.confidence
 		from entries en
 		cross join lateral (select know_can_read(en.scope, en.created_by, ${caller.principal.id}) as readable) v
@@ -794,24 +897,69 @@ export async function entryHistory(sql: SQL, caller: Caller, id: string): Promis
 	}));
 }
 
-/** Row shape of the revision insert in {@link retireEntry}. */
-interface RetiredRow {
+/** Row shape of the revision insert in {@link retireRevisions}. */
+export interface Retirement {
 	seq: string;
+	/** Whether the entry's type wants the retirement pushed. */
 	notify: boolean;
 }
 
 /**
- * Marks the entry as no longer holding, as a new revision that repeats the content of the one
- * before, references included, with `reason` as its change note. `notify` is whether the entry's
- * type wants the retirement pushed.
+ * The one retirement: each target, the current revision of an entry that is not retired, is
+ * followed by a revision that repeats its content, references and branch mark included, with
+ * `reason` as its change note. Call it in a transaction that holds ENTRY_LOCK and has just read
+ * the targets. Returns the new revisions in log order.
+ */
+export async function retireRevisions(
+	tx: SQL,
+	caller: Caller,
+	targets: { id: string; revision: number }[],
+	reason: string,
+): Promise<Retirement[]> {
+	const v = JSON.stringify(targets);
+	await tx`
+		update entry_revisions r set current = false
+		from jsonb_to_recordset(${v}::text::jsonb) as v (id uuid, revision int)
+		where r.entry_id = v.id and r.revision = v.revision`;
+	// The text that is embedded does not change, so the embedding moves on instead of being computed again.
+	const inserted: Retirement[] = await tx`
+		insert into entry_revisions (entry_id, revision, type_name, type_version, topic, tags, title, data, summary,
+			embedding, embed, notify, branch_project, branch_name, branch_commit, retired, change, revised_by, session_id)
+		select r.entry_id, r.revision + 1, r.type_name, r.type_version, r.topic, r.tags, r.title, r.data, r.summary,
+			r.embedding, r.embed, r.notify, r.branch_project, r.branch_name, r.branch_commit,
+			true, ${reason}::text, ${caller.principal.id}::text, ${caller.session}::text
+		from entry_revisions r
+		join jsonb_to_recordset(${v}::text::jsonb) as v (id uuid, revision int)
+			on r.entry_id = v.id and r.revision = v.revision
+		order by r.seq
+		returning seq, notify`;
+	await tx`
+		update entry_revisions r set embedding = null
+		from jsonb_to_recordset(${v}::text::jsonb) as v (id uuid, revision int)
+		where r.entry_id = v.id and r.revision = v.revision and r.embedding is not null`;
+	await tx`
+		update entry_links l set current = false
+		from jsonb_to_recordset(${v}::text::jsonb) as v (id uuid, revision int)
+		where l.entry_id = v.id and l.current`;
+	await tx`
+		insert into entry_links (entry_id, revision, field, target_id)
+		select l.entry_id, l.revision + 1, l.field, l.target_id
+		from entry_links l
+		join jsonb_to_recordset(${v}::text::jsonb) as v (id uuid, revision int)
+			on l.entry_id = v.id and l.revision = v.revision`;
+	return inserted;
+}
+
+/**
+ * Marks the entry as no longer holding, with `reason` kept in its history. `notify` is whether the
+ * entry's type wants the retirement pushed.
  */
 export async function retireEntry(
 	sql: SQL,
 	caller: Caller,
 	req: Req<"entry.retire">,
 ): Promise<{ entry: Entry; notify: boolean }> {
-	const me = caller.principal.id;
-	const retired: RetiredRow = await sql.begin(async tx => {
+	const retired: Retirement = await sql.begin(async tx => {
 		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
 		const current = await currentRevision(tx, req.id, caller.principal);
 		if (!current.readable) {
@@ -824,29 +972,7 @@ export async function retireEntry(
 				`entry ${req.id} is already retired (revision ${current.revision}), so nothing changed; updating it would bring it back`,
 			);
 		}
-		const next = current.revision + 1;
-		await tx`
-			update entry_revisions set current = false
-			where entry_id = ${req.id} and revision = ${current.revision}`;
-		// The text that is embedded does not change, so the embedding moves on instead of being computed again.
-		const inserted: RetiredRow[] = await tx`
-			insert into entry_revisions (entry_id, revision, type_name, type_version, topic, tags, title, data, summary,
-				embedding, embed, notify, retired, change, revised_by, session_id)
-			select entry_id, ${next}::int, type_name, type_version, topic, tags, title, data, summary,
-				embedding, embed, notify, true, ${req.reason}::text, ${me}::text, ${caller.session}::text
-			from entry_revisions
-			where entry_id = ${req.id} and revision = ${current.revision}
-			returning seq, notify`;
-		await tx`
-			update entry_revisions set embedding = null
-			where entry_id = ${req.id} and revision = ${current.revision} and embedding is not null`;
-		await tx`update entry_links set current = false where entry_id = ${req.id} and current`;
-		await tx`
-			insert into entry_links (entry_id, revision, field, target_id)
-			select entry_id, ${next}::int, field, target_id
-			from entry_links
-			where entry_id = ${req.id} and revision = ${current.revision}`;
-		const [row] = inserted;
+		const [row] = await retireRevisions(tx, caller, [{ id: req.id, revision: current.revision }], req.reason);
 		if (!row) throw new Error(`retiring entry ${req.id} inserted no revision`);
 		return row;
 	});
@@ -935,6 +1061,13 @@ function outsideScope(id: string, action: string): KnowError {
 	);
 }
 
+/** The entry as of its current revision, for a reader that was just found able to read it. */
+async function readableEntry(sql: SQL, reader: Principal, id: string): Promise<Entry> {
+	const [entry] = await selectEntries(sql, { ids: [id], includeRetired: true, reader, order: "newest", limit: 1 });
+	if (!entry || entry.restricted) throw new Error(`entry ${id} is not readable by ${reader.id}`);
+	return entry;
+}
+
 /** Replaces who may read the entry, all its revisions alike. Only the principal that first recorded it or a person may. */
 export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.scope">): Promise<Entry> {
 	const { created_by: author } = await entryAccess(sql, req.id, caller.principal);
@@ -945,15 +1078,19 @@ export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.sc
 	}
 	const scope = await normalizeScope(sql, req.scope);
 	await sql`update entries set scope = ${sql.array(scope, "TEXT")} where id = ${req.id}`;
-	const [entry] = await selectEntries(sql, {
-		ids: [req.id],
-		includeRetired: true,
-		reader: caller.principal,
-		order: "newest",
-		limit: 1,
-	});
-	if (!entry || entry.restricted) throw new Error(`entry ${req.id} is not readable by ${caller.principal.id}`);
-	return entry;
+	return readableEntry(sql, caller.principal, req.id);
+}
+
+/**
+ * Replaces the entry's pointers to other scopes. They are advice to readers and give nothing away
+ * about what those scopes hold, so anyone who can read the entry may set them.
+ */
+export async function relateEntry(sql: SQL, caller: Caller, req: Req<"entry.relate">): Promise<Entry> {
+	const { readable } = await entryAccess(sql, req.id, caller.principal);
+	if (!readable) throw outsideScope(req.id, "saying what it relates to");
+	const related = await normalizeRelated(sql, req.scopes);
+	await sql`update entries set related_scopes = ${sql.array(related, "TEXT")} where id = ${req.id}`;
+	return readableEntry(sql, caller.principal, req.id);
 }
 
 /**

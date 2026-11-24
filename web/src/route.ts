@@ -18,6 +18,8 @@ export interface KnowledgeFilter {
 	limit: number;
 	/** Retired entries too. */
 	retired: boolean;
+	/** The selectors to search, separated by commas or spaces; empty for everything a person can read. */
+	scopes: string;
 }
 
 export const LIMITS = [20, 50, 100];
@@ -31,6 +33,7 @@ export const NO_FILTER: KnowledgeFilter = {
 	order: "default",
 	limit: 50,
 	retired: false,
+	scopes: "",
 };
 
 /** What `task.list` can be asked for; `active` is open and claimed. */
@@ -46,6 +49,10 @@ export interface TaskFilter {
 }
 
 export const NO_TASK_FILTER: TaskFilter = { status: "active", assignee: null, text: "" };
+
+/** Which channels the Channels view lists: both kinds, or one. */
+export const CHANNEL_KINDS = ["all", "topic", "direct"] as const;
+export type ChannelKind = (typeof CHANNEL_KINDS)[number];
 
 export type Route =
 	| {
@@ -70,14 +77,9 @@ export type Route =
 			search: string;
 			/** Search only the selected channel. */
 			here: boolean;
-	  }
-	| {
-			view: "dms";
-			/** Thread id. */
-			thread: string | null;
-			/** Message search text; empty when not searching. */
-			search: string;
-			/** Principal id: list only the threads it takes part in. */
+			/** Which channels are listed. */
+			kind: ChannelKind;
+			/** Principal id: list only the direct channels it takes part in. */
 			involving: string | null;
 	  }
 	| {
@@ -98,6 +100,12 @@ export type Route =
 			/** The form for a new group is open. */
 			create: boolean;
 	  }
+	| { view: "scopes" }
+	| {
+			view: "branches";
+			/** The project whose branches are listed. */
+			project: string | null;
+	  }
 	| {
 			view: "types";
 			type: string | null;
@@ -111,11 +119,12 @@ export const HOME: Record<View, Route> = {
 	knowledge: { view: "knowledge", filter: NO_FILTER, entry: null, revision: null },
 	tasks: { view: "tasks", filter: NO_TASK_FILTER, task: null, create: false },
 	activity: { view: "activity" },
-	channels: { view: "channels", channel: null, search: "", here: false },
-	dms: { view: "dms", thread: null, search: "", involving: null },
+	channels: { view: "channels", channel: null, search: "", here: false, kind: "all", involving: null },
 	agents: { view: "agents", text: "" },
 	access: { view: "access", all: false, request: null },
 	groups: { view: "groups", group: null, create: false },
+	scopes: { view: "scopes" },
+	branches: { view: "branches", project: null },
 	types: { view: "types", type: null, version: null },
 };
 
@@ -147,21 +156,28 @@ export function parseRoute(hash: string): Route {
 			};
 		case "activity":
 			return HOME.activity;
-		case "channels":
+		case "channels": {
+			const involving = params.get("with");
 			return {
 				view: "channels",
 				channel: selected,
 				search: params.get("q") ?? "",
 				here: selected !== null && params.get("in") === "channel",
+				// Only direct channels have participants.
+				kind: involving !== null ? "direct" : (CHANNEL_KINDS.find(kind => kind === params.get("kind")) ?? "all"),
+				involving,
 			};
-		case "dms":
-			return { view: "dms", thread: selected, search: params.get("q") ?? "", involving: params.get("with") };
+		}
 		case "agents":
 			return { view: "agents", text: params.get("q") ?? "" };
 		case "access":
 			return { view: "access", all: params.get("show") === "all", request: selected };
 		case "groups":
 			return { view: "groups", group: selected, create: selected === null && params.has("new") };
+		case "scopes":
+			return HOME.scopes;
+		case "branches":
+			return { view: "branches", project: selected };
 		case "types": {
 			const version = Number(params.get("v"));
 			return {
@@ -187,6 +203,7 @@ export function parseRoute(hash: string): Route {
 					order: order === "newest" || order === "top" ? order : "default",
 					limit: LIMITS.includes(limit) ? limit : NO_FILTER.limit,
 					retired: params.get("retired") === "1",
+					scopes: params.get("scopes") ?? "",
 				},
 				entry,
 				revision: entry !== null && Number.isInteger(revision) && revision > 0 ? revision : null,
@@ -202,7 +219,7 @@ export function href(route: Route): string {
 	switch (route.view) {
 		case "knowledge": {
 			const { filter } = route;
-			for (const key of ["text", "semantic", "topic", "type", "tags", "min"] as const) {
+			for (const key of ["text", "semantic", "topic", "type", "tags", "min", "scopes"] as const) {
 				if (filter[key] !== "") params.set(key, filter[key]);
 			}
 			if (filter.order !== "default") params.set("order", filter.order);
@@ -218,11 +235,8 @@ export function href(route: Route): string {
 			if (route.channel !== null) path += `/${encodeURIComponent(route.channel)}`;
 			if (route.search !== "") params.set("q", route.search);
 			if (route.here && route.channel !== null) params.set("in", "channel");
-			break;
-		case "dms":
-			if (route.thread !== null) path += `/${encodeURIComponent(route.thread)}`;
-			if (route.search !== "") params.set("q", route.search);
 			if (route.involving !== null) params.set("with", route.involving);
+			else if (route.kind !== "all") params.set("kind", route.kind);
 			break;
 		case "agents":
 			if (route.text !== "") params.set("q", route.text);
@@ -234,6 +248,11 @@ export function href(route: Route): string {
 		case "groups":
 			if (route.group !== null) path += `/${encodeURIComponent(route.group)}`;
 			else if (route.create) params.set("new", "1");
+			break;
+		case "scopes":
+			break;
+		case "branches":
+			if (route.project !== null) path += `/${encodeURIComponent(route.project)}`;
 			break;
 		case "types":
 			if (route.type !== null) {
@@ -253,6 +272,11 @@ export function href(route: Route): string {
 	}
 	const query = params.toString();
 	return `#/${path}${query && `?${query}`}`;
+}
+
+/** The link to one channel, topic or direct. */
+export function channelHref(name: string): string {
+	return href({ view: "channels", channel: name, search: "", here: false, kind: "all", involving: null });
 }
 
 /** The link to one task. Every status is listed, so the task is in the list beside it whatever became of it. */

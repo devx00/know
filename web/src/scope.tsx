@@ -1,7 +1,7 @@
 /** Who may read an entry or a channel, or see a task: how a scope is shown, checked and edited. */
 import type { Group } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useGroups } from "./data.ts";
 import { Problem } from "./ui.tsx";
 
@@ -22,10 +22,9 @@ export function splitLines(text: string): string[] {
 	return [...new Set(text.split("\n").map(line => line.trim()))].filter(line => line !== "");
 }
 
-/** Why `selectors` cannot be sent as a scope, or null when it can. `groups`: the existing ones, once known. */
-export function scopeProblem(selectors: string[], groups: Group[] | undefined): string | null {
-	if (selectors.length === 0) return "Name at least one reader. `*` is everyone.";
-	if (selectors.length > SCOPE_MAX) return `A scope holds at most ${SCOPE_MAX} selectors.`;
+/** Why `selectors` cannot be sent as a list of scopes, or null when they can. `groups`: the existing ones, once known. */
+export function selectorsProblem(selectors: string[], groups: Group[] | undefined): string | null {
+	if (selectors.length > SCOPE_MAX) return `At most ${SCOPE_MAX} selectors.`;
 	for (const selector of selectors) {
 		if (selector.length > SELECTOR_MAX || !SELECTOR.test(selector)) {
 			return `\`${selector}\` is not a selector. Use \`*\`, \`<project>/*\`, \`<project>/<name>\` or \`@<group>\`, in lowercase.`;
@@ -35,6 +34,19 @@ export function scopeProblem(selectors: string[], groups: Group[] | undefined): 
 		}
 	}
 	return null;
+}
+
+/** Why `selectors` cannot be sent as a scope, or null when it can. `groups`: the existing ones, once known. */
+export function scopeProblem(selectors: string[], groups: Group[] | undefined): string | null {
+	if (selectors.length === 0) return "Name at least one reader. `*` is everyone.";
+	return selectorsProblem(selectors, groups);
+}
+
+/** Why `selector` cannot be opened, restricted or granted, or null when it can. */
+export function restrictableProblem(selector: string, groups: Group[] | undefined): string | null {
+	if (selector === "") return "Name a selector.";
+	if (selector === "*") return "`*` is everyone and always open. Name a narrower scope.";
+	return selectorsProblem([selector], groups);
 }
 
 /** Why `members` cannot be a group's members, or null when they can. */
@@ -76,14 +88,30 @@ export function ScopeEditor({ scope, save }: { scope: readonly string[]; save(sc
 	);
 }
 
-/** The scope as typed, one selector per line, with the shortcuts for filling it in. Goes inside a form. */
-export function ScopeField({ text, onChange, groups }: { text: string; onChange(text: string): void; groups: Group[] | undefined }) {
+/**
+ * Selectors as typed, one per line, with the shortcuts for filling them in. Goes inside a form.
+ * `label` and `hint` default to those of a scope (who may read an item); a list with a `hint` of
+ * its own is not one, so it gets no shortcut to "everyone".
+ */
+export function ScopeField({
+	text,
+	onChange,
+	groups,
+	label = "Readers, one selector per line",
+	hint,
+}: {
+	text: string;
+	onChange(text: string): void;
+	groups: Group[] | undefined;
+	label?: string;
+	hint?: ReactNode;
+}) {
 	const selectors = splitLines(text);
 	const unused = groups?.filter(group => !selectors.includes(`@${group.name}`)) ?? [];
 	return (
 		<>
 			<label>
-				Readers, one selector per line
+				{label}
 				<textarea
 					rows={Math.min(Math.max(selectors.length + 1, 3), 8)}
 					value={text}
@@ -93,12 +121,16 @@ export function ScopeField({ text, onChange, groups }: { text: string; onChange(
 				/>
 			</label>
 			<p className="hint">
-				<code>*</code> everyone, <code>project/*</code> every agent of a project, <code>project/name</code> one principal,{" "}
-				<code>@group</code> the members of a group. The creator and people can always read it. A scope that contains{" "}
-				<code>*</code> is stored as just <code>*</code>.
+				{hint ?? (
+					<>
+						<code>*</code> everyone, <code>project/*</code> every agent of a project, <code>project/name</code> one principal,{" "}
+						<code>@group</code> the members of a group. The creator and people can always read it. A scope that contains{" "}
+						<code>*</code> is stored as just <code>*</code>.
+					</>
+				)}
 			</p>
 			<div className="actions">
-				{!selectors.includes("*") && (
+				{hint === undefined && !selectors.includes("*") && (
 					<button type="button" onClick={() => onChange("*")}>
 						Everyone
 					</button>

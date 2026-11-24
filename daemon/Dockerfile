@@ -6,6 +6,8 @@ COPY protocol/package.json protocol/
 COPY daemon/package.json daemon/
 COPY extension/package.json extension/
 COPY web/package.json web/
+COPY config/package.json config/
+COPY cli/package.json cli/
 
 # Bundles the web UI. Everything it depends on is a devDependency of `web`, so none of it is
 # installed into the image below, which only receives `web/dist`.

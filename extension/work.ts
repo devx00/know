@@ -13,11 +13,11 @@
  * reminded of them wherever its context may have lost them: when the session is resumed, after a
  * compaction, and in every pushed message about a task they cover.
  */
-import type { DmPush, PrincipalInfo, TaskDetail } from "@know/protocol";
+import type { MessagePush, PrincipalInfo, TaskDetail } from "@know/protocol";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { formatPrincipal, indent } from "./channels.ts";
 import type { Client } from "./client.ts";
-import { errorText, principalArg, section, shift, showOutput, UsageError } from "./commands.ts";
+import { errorText, field, form, principalArg, section, shift, showOutput, UsageError } from "./commands.ts";
 import { formatTaskLine } from "./tasks.ts";
 import type { Toolset, Toolsets } from "./toolsets.ts";
 
@@ -64,8 +64,8 @@ export interface WorkDeps {
 export interface Work {
 	/** This session's work queue and delegations, as lines for `/know status`. */
 	describe(): string[];
-	/** Adds what this session's queue or delegations say about the task a pushed direct message is about. */
-	annotate(push: DmPush, text: string): Promise<string>;
+	/** Adds what this session's queue or delegations say about the task a pushed message is about. */
+	annotate(push: MessagePush, text: string): Promise<string>;
 }
 
 /** One line of at most `CLIP` characters: titles and instructions are written by other sessions. */
@@ -100,7 +100,7 @@ function queuePrompt(me: string, instructions: string, replaced: boolean): strin
 		"",
 		"How to run the queue:",
 		"- The task tools are loaded. Look at the tasks already assigned to you (know_task_list with mine: true) and work through them oldest first; the list shows the most recently updated first.",
-		"- New assignments arrive on their own, as direct messages that wake you. Do not poll and do not wait in a loop.",
+		"- New assignments arrive on their own, as messages in the direct channel you share with whoever assigned them, and wake you. Do not poll and do not wait in a loop.",
 		'- For each task: read it in full with know_task_get, do the work under the instructions above, use know_task_update with op "note" for progress worth reporting or a question to its creator, and finish with op "complete" and a result that says what was done and where to find it. If you cannot do a task, say why in a note and give it back with op "release".',
 		"- Finish one task before starting the next, unless the instructions above say otherwise.",
 		"- When no task is left, say so in a sentence and stop. The next assignment wakes you.",
@@ -127,7 +127,7 @@ function delegationPrompt(target: PrincipalInfo, what: string, replaced: boolean
 		"",
 		"How to delegate:",
 		`- The task tools are loaded. Create one task per separable piece of work with know_task_create and assignee "${to}". ${to} has none of this conversation's context: every description must stand on its own, with the repository, files, ids and facts it needs, and how to tell that the task is done.`,
-		`- You are told by direct message when ${to} completes a task, adds a note to it or releases it. The message wakes you, so do not poll. On completion, read the result with know_task_get, check it, and use it. Answer its questions with know_task_update op "note".`,
+		`- You are told by a message in the direct channel you share with ${to} when it completes a task, adds a note to it or releases it. The message wakes you, so do not poll. On completion, read the result with know_task_get, check it, and use it. Answer its questions with know_task_update op "note".`,
 		`- Do not do delegated work yourself unless ${to} releases or refuses it.`,
 		"- This stays in force for the rest of this session, until I end it.",
 		"",
@@ -173,7 +173,7 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 		const lines = [`[know] ${why} What the user set up for this session earlier is still in force:`];
 		if (queue !== undefined) {
 			lines.push(
-				`- You run a work queue: tasks assigned to you arrive as direct messages that wake you, and you work through them one at a time (know_task_get to read one, know_task_update to note progress and to complete it with what was done and where), then stop and wait for the next. The user's instructions for every task:\n${indent(indent(queue.instructions))}`,
+				`- You run a work queue: tasks assigned to you are announced by messages in your direct channels that wake you, and you work through them one at a time (know_task_get to read one, know_task_update to note progress and to complete it with what was done and where), then stop and wait for the next. The user's instructions for every task:\n${indent(indent(queue.instructions))}`,
 			);
 		}
 		for (const delegation of state.delegations) {
@@ -224,26 +224,6 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 			if (err instanceof UsageError) ctx.ui.notify(`${err.message}. Usage: ${usage}`, "warning");
 			else ctx.ui.notify(errorText(err), "error");
 		}
-	};
-
-	/**
-	 * Asks for a command's missing parameters in one form. Resolves to the submitted fields, or to
-	 * undefined when the person cancelled; where no form can be shown, `missing` is reported with
-	 * the usage, before `html` asks knowd for anything the form would show.
-	 */
-	const form = async (
-		ctx: ExtensionCommandContext,
-		missing: string,
-		html: () => string | Promise<string>,
-	): Promise<Record<string, unknown> | undefined> => {
-		const { ui } = ctx;
-		if (!ctx.hasUI || ui.formDialog === undefined) throw new UsageError(missing);
-		const result = await ui.formDialog(await html());
-		return result?.data;
-	};
-	const field = (data: Record<string, unknown>, name: string): string => {
-		const value = data[name];
-		return typeof value === "string" ? value.trim() : "";
 	};
 
 	/** The directory, remembering the other agents in it for completions. */
@@ -492,7 +472,9 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 			const { message } = push;
 			const queue = state.queues[0];
 			if (message.task === null || (queue === undefined && state.delegations.length === 0)) return text;
-			const me = message.to.id;
+			const me = client.principal?.id;
+			// Pushed to a connected session, which knows who it is.
+			if (me === undefined) return text;
 			let task: TaskDetail | null = null;
 			try {
 				task = await client.request({ op: "task.get", id: message.task });
@@ -509,7 +491,7 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 			const assignee = task?.assignee?.id;
 			const delegation =
 				task !== null && task.created_by.id === me
-					? state.delegations.find(candidate => candidate.to === assignee || candidate.to === message.from.id)
+					? state.delegations.find(candidate => candidate.to === assignee || candidate.to === message.created_by.id)
 					: undefined;
 			if (delegation !== undefined) {
 				lines.push(

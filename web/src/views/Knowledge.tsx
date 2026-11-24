@@ -7,16 +7,18 @@ import {
 	useEntry,
 	useEntryChanged,
 	useEntryHistory,
+	useEntryRelated,
 	useEntryRescoped,
+	useGroups,
 	useReferrers,
 	useScored,
 	useTypes,
 } from "../data.ts";
-import { count, fullTime } from "../format.ts";
+import { count, fullTime, splitTags } from "../format.ts";
 import { useConnectionState, useKnowd } from "../knowd.tsx";
 import { entryHref, href, type KnowledgeFilter, LIMITS, NO_FILTER, navigate, type Order, type Route } from "../route.ts";
-import { isPublic, ScopeChips, ScopeEditor } from "../scope.tsx";
-import { Problem, QueryNote, Score, Time } from "../ui.tsx";
+import { isPublic, ScopeChips, ScopeEditor, ScopeField, selectorsProblem, splitLines } from "../scope.tsx";
+import { BranchMark, Problem, QueryNote, Score, Time } from "../ui.tsx";
 
 const EVIDENCE_MIN = 20;
 const EVIDENCE_MAX = 4000;
@@ -91,12 +93,14 @@ function FilterForm({
 	// A type named by the link stays selectable before the list has loaded, or if it no longer exists.
 	if (draft.type !== "" && !names.includes(draft.type)) names.unshift(draft.type);
 	const set = (change: Partial<KnowledgeFilter>) => setDraft(current => ({ ...current, ...change }));
+	// Whether a named group exists is left to the daemon: its answer is shown with the results.
+	const scopesProblem = selectorsProblem(splitTags(draft.scopes), undefined);
 	return (
 		<form
 			className="filter"
 			onSubmit={event => {
 				event.preventDefault();
-				onSubmit(draft);
+				if (scopesProblem === null) onSubmit(draft);
 			}}
 		>
 			<label className="wide">
@@ -181,8 +185,21 @@ function FilterForm({
 					))}
 				</select>
 			</label>
+			<label className="wide">
+				Scopes
+				<input
+					value={draft.scopes}
+					onChange={event => set({ scopes: event.target.value })}
+					placeholder="Everything. Or only: billing/*, @reviewers, *"
+					spellCheck={false}
+					autoCapitalize="off"
+				/>
+			</label>
+			{scopesProblem !== null && <p className="problem wide">{scopesProblem}</p>}
 			<div className="actions wide">
-				<button type="submit">Search</button>
+				<button type="submit" disabled={scopesProblem !== null}>
+					Search
+				</button>
 				<label className="choice">
 					<input type="checkbox" checked={draft.retired} onChange={event => set({ retired: event.target.checked })} />
 					Include retired entries
@@ -214,6 +231,7 @@ function EntryRow({ entry, selected, to }: { entry: EntryResult; selected: boole
 						{tag}
 					</span>
 				))}
+				{entry.branch !== null && <BranchMark branch={entry.branch} />}
 			</span>
 			<span className="row-meta">
 				<span className="who">{entry.created_by.id}</span>
@@ -255,8 +273,16 @@ function EntryPane({ id, revision, filter }: { id: string; revision: number | nu
 function EntryFacts({ entry }: { entry: EntryHead }) {
 	const { connection } = useKnowd();
 	const rescoped = useEntryRescoped();
+	const related = useEntryRelated();
 	return (
 		<>
+			{entry.branch !== null && (
+				<p className="banner" role="status">
+					Written on branch <span className="mono">{entry.branch.branch}</span> of {entry.branch.project}, which has not
+					been merged: it may describe code the main line does not have yet. The mark goes when the branch is merged; if the
+					branch is abandoned, the entry is retired. <a href={href({ view: "branches", project: entry.branch.project })}>Branches of {entry.branch.project}</a>
+				</p>
+			)}
 			{entry.summary !== null && <p className="prose summary">{entry.summary}</p>}
 			<dl className="facts">
 				<dt>Topic</dt>
@@ -305,6 +331,29 @@ function EntryFacts({ entry }: { entry: EntryHead }) {
 				<dd>
 					<ScopeChips scope={entry.scope} />
 				</dd>
+				{entry.branch !== null && (
+					<>
+						<dt>Branch</dt>
+						<dd>
+							<BranchMark branch={entry.branch} />
+						</dd>
+					</>
+				)}
+				<dt>Related scopes</dt>
+				<dd className="tags">
+					{entry.related_scopes.length === 0
+						? "none"
+						: entry.related_scopes.map(selector => (
+								<a
+									key={selector}
+									className="tag mono"
+									title={`Search only ${selector}`}
+									href={href({ view: "knowledge", filter: { ...NO_FILTER, scopes: selector }, entry: entry.id, revision: null })}
+								>
+									{selector}
+								</a>
+							))}
+				</dd>
 				<dt>Id</dt>
 				<dd className="mono">{entry.id}</dd>
 			</dl>
@@ -312,7 +361,57 @@ function EntryFacts({ entry }: { entry: EntryHead }) {
 				scope={entry.scope}
 				save={async scope => rescoped(await connection.request({ op: "entry.scope", id: entry.id, scope }))}
 			/>
+			<details className="scope-edit">
+				<summary>Change related scopes</summary>
+				{/* Keyed by the stored list, so the form starts from it again once a change is saved. */}
+				<RelatedForm
+					key={entry.related_scopes.join("\n")}
+					scopes={entry.related_scopes}
+					save={async scopes => related(await connection.request({ op: "entry.relate", id: entry.id, scopes }))}
+				/>
+			</details>
 		</>
+	);
+}
+
+/** Replaces an entry's pointers to other scopes. `save` sends them and resolves once the daemon has accepted them. */
+function RelatedForm({ scopes, save }: { scopes: readonly string[]; save(scopes: string[]): Promise<unknown> }) {
+	const groups = useGroups();
+	const [text, setText] = useState(scopes.join("\n"));
+	const selectors = splitLines(text);
+	const problem = selectorsProblem(selectors, groups.data);
+	const changed = selectors.join("\n") !== scopes.join("\n");
+	const change = useMutation({ mutationFn: () => save(selectors) });
+	return (
+		<form
+			className="scope-form"
+			onSubmit={event => {
+				event.preventDefault();
+				if (problem === null && changed) change.mutate();
+			}}
+		>
+			<ScopeField
+				text={text}
+				onChange={setText}
+				groups={groups.data}
+				label="Related scopes, one selector per line"
+				hint={
+					<>
+						Other scopes that hold knowledge related to this entry, so a reader who finds it knows where else to look: e.g.
+						the restricted scope with the details behind a public overview. Naming a scope here gives nobody access to it.
+						Leave empty for none.
+					</>
+				}
+			/>
+			<div className="actions">
+				<button type="submit" disabled={problem !== null || !changed || change.isPending}>
+					Save related scopes
+				</button>
+				{problem !== null && <span className="problem">{problem}</span>}
+			</div>
+			<Problem error={groups.error} />
+			<Problem error={change.error} />
+		</form>
 	);
 }
 

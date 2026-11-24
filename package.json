@@ -1,10 +1,11 @@
 {
   "name": "know",
   "private": true,
-  "workspaces": ["protocol", "daemon", "extension", "web"],
+  "workspaces": ["protocol", "config", "daemon", "extension", "cli", "web"],
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p web",
-    "build:web": "bun run --cwd web build"
+    "build:web": "bun run --cwd web build",
+    "build:cli": "bun build --compile cli/src/main.ts --outfile dist/know"
   },
   "devDependencies": {
     "@oh-my-pi/pi-coding-agent": "19.1.1",

@@ -1,7 +1,6 @@
 /** What the views read from knowd, and how pushes and the user's own actions keep it current. */
 import type {
 	ChannelSummary,
-	DirectMessage,
 	Entry,
 	EntryDetail,
 	EntryHead,
@@ -34,8 +33,6 @@ import type { KnowledgeFilter, TaskFilter } from "./route.ts";
 type EntryQuery = Extract<RequestInput, { op: "entry.query" }>;
 type HistoryRequest = Extract<RequestInput, { op: "channel.history" }>;
 type SearchRequest = Extract<RequestInput, { op: "channel.search" }>;
-type DmHistoryRequest = Extract<RequestInput, { op: "dm.history" }>;
-type DmSearchRequest = Extract<RequestInput, { op: "dm.search" }>;
 type PrincipalsRequest = Extract<RequestInput, { op: "principal.list" }>;
 type TaskListRequest = Extract<RequestInput, { op: "task.list" }>;
 export type AccessStatus = "pending" | "all";
@@ -43,8 +40,7 @@ export type AccessStatus = "pending" | "all";
 const HISTORY_PAGE = 50;
 const SEARCH_LIMIT = 50;
 const BACKFILL_ENTRIES = 30;
-const BACKFILL_CHANNELS = 5;
-const BACKFILL_THREADS = 5;
+const BACKFILL_CHANNELS = 10;
 const BACKFILL_MESSAGES = 10;
 const BACKFILL_TASKS = 30;
 /** The most `task.list` returns. */
@@ -54,15 +50,15 @@ const DIRECTORY_REFRESH_MS = 15_000;
 /** The most `entry.links` returns. */
 export const REFERRERS_LIMIT = 200;
 
-/** One `channel.history` or `dm.history` answer, oldest message first. */
-export interface HistoryPage<M> {
-	messages: M[];
+/** One `channel.history` answer, oldest message first. */
+export interface HistoryPage {
+	messages: Message[];
 	/** `before` for the page of older messages; null once the conversation's start is reached. */
 	older: number | null;
 }
 
 /** A conversation as far as it is loaded: pages run latest first. */
-export type History<M> = InfiniteData<HistoryPage<M>, number | null>;
+export type History = InfiniteData<HistoryPage, number | null>;
 
 const keys = {
 	types: ["types"],
@@ -84,11 +80,12 @@ const keys = {
 	channels: ["channels"],
 	history: (channel: string) => ["history", channel],
 	search: (req: SearchRequest) => ["search", req],
-	threads: ["threads"],
-	dmHistory: (thread: string) => ["dm-history", thread],
-	dmSearch: (req: DmSearchRequest) => ["dm-search", req],
 	principals: (text: string) => ["principals", text],
 	groups: ["groups"],
+	scopes: ["scopes"],
+	/** Prefix of every `branch.list` result. */
+	branches: ["branches"],
+	branchesOf: (project: string) => ["branches", project],
 	/** Prefix of both `access.list` results. */
 	access: ["access"],
 	/** Prefix of every `task.list` result. */
@@ -103,6 +100,7 @@ export function entryQuery(filter: KnowledgeFilter): EntryQuery {
 	const semantic = filter.semantic.trim();
 	const topic = filter.topic.trim();
 	const tags = splitTags(filter.tags);
+	const scopes = splitTags(filter.scopes);
 	if (text !== "") req.text = text;
 	if (semantic !== "") req.semantic = semantic;
 	if (topic !== "") req.topic = topic;
@@ -111,6 +109,8 @@ export function entryQuery(filter: KnowledgeFilter): EntryQuery {
 	if (filter.min.trim() !== "") req.min_confidence = Number(filter.min);
 	if (filter.order !== "default") req.order = filter.order;
 	if (filter.retired) req.include_retired = true;
+	// Without `scopes` a person's query looks everywhere.
+	if (scopes.length > 0) req.scopes = scopes;
 	return req;
 }
 
@@ -189,12 +189,15 @@ export function useChannels() {
 	});
 }
 
-/** A conversation's messages, latest page first; `fetchNextPage` loads the page before the oldest loaded. */
-function useHistoryPages<M extends { seq: number }>(queryKey: QueryKey, fetch: (before: number | null) => Promise<M[]>) {
-	return useInfiniteQuery<HistoryPage<M>, Error, History<M>, QueryKey, number | null>({
-		queryKey,
+/** A channel's messages, latest page first; `fetchNextPage` loads the page before the oldest loaded. */
+export function useHistory(channel: string) {
+	const { connection } = useKnowd();
+	return useInfiniteQuery<HistoryPage, Error, History, QueryKey, number | null>({
+		queryKey: keys.history(channel),
 		queryFn: async ({ pageParam }) => {
-			const messages = await fetch(pageParam);
+			const req: HistoryRequest = { op: "channel.history", channel, limit: HISTORY_PAGE };
+			if (pageParam !== null) req.before = pageParam;
+			const messages = await connection.request(req);
 			return { messages, older: messages.length === HISTORY_PAGE ? (messages[0]?.seq ?? null) : null };
 		},
 		initialPageParam: null,
@@ -203,38 +206,19 @@ function useHistoryPages<M extends { seq: number }>(queryKey: QueryKey, fetch: (
 	});
 }
 
-export function useHistory(channel: string) {
-	const { connection } = useKnowd();
-	return useHistoryPages<Message>(keys.history(channel), before => {
-		const req: HistoryRequest = { op: "channel.history", channel, limit: HISTORY_PAGE };
-		if (before !== null) req.before = before;
-		return connection.request(req);
-	});
-}
-
-/** `thread`: a thread id. */
-export function useDmHistory(thread: string) {
-	const { connection } = useKnowd();
-	return useHistoryPages<DirectMessage>(keys.dmHistory(thread), before => {
-		const req: DmHistoryRequest = { op: "dm.history", thread, limit: HISTORY_PAGE };
-		if (before !== null) req.before = before;
-		return connection.request(req);
-	});
-}
-
 /**
  * A conversation oldest first: what is loaded, then what was pushed after it (`pushed` runs newest
  * first). A message pushed while a fetch was in flight can be missing from its answer, which then
  * replaces the copy that was appended to the cache; the live buffer still has it.
  */
-export function conversation<M extends { seq: number }>(history: History<M> | undefined, pushed: readonly M[]): M[] {
+export function conversation(history: History | undefined, pushed: readonly Message[]): Message[] {
 	if (!history) return [];
 	const loaded = [...history.pages].reverse().flatMap(page => page.messages);
 	const latest = loaded.at(-1)?.seq ?? -1;
 	return [...loaded, ...pushed.filter(message => message.seq > latest).reverse()];
 }
 
-/** Full-text search over message bodies; `channel` null searches every channel. Idle while `text` is empty. */
+/** Full-text search over message bodies; `channel` null searches every channel, direct ones included. Idle while `text` is empty. */
 export function useMessageSearch(text: string, channel: string | null) {
 	const { connection } = useKnowd();
 	const req: SearchRequest = { op: "channel.search", text: text.trim(), limit: SEARCH_LIMIT };
@@ -242,28 +226,6 @@ export function useMessageSearch(text: string, channel: string | null) {
 	const online = useOnline();
 	return useQuery({
 		queryKey: keys.search(req),
-		queryFn: () => connection.request(req),
-		enabled: online && req.text !== "",
-	});
-}
-
-/** Every direct-message thread (the page acts as a person), most recently active first. */
-export function useThreads() {
-	const { connection } = useKnowd();
-	return useQuery({
-		queryKey: keys.threads,
-		queryFn: () => connection.request({ op: "dm.threads" }),
-		enabled: useOnline(),
-	});
-}
-
-/** Full-text search over every direct message. Idle while `text` is empty. */
-export function useDmSearch(text: string) {
-	const { connection } = useKnowd();
-	const req: DmSearchRequest = { op: "dm.search", text: text.trim(), limit: SEARCH_LIMIT };
-	const online = useOnline();
-	return useQuery({
-		queryKey: keys.dmSearch(req),
 		queryFn: () => connection.request(req),
 		enabled: online && req.text !== "",
 	});
@@ -293,7 +255,50 @@ export function useGroups() {
 	});
 }
 
-/** Access requests, newest first: the pending ones, or all of them. */
+/** Every selector that is open or has grants. */
+export function useScopes() {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: keys.scopes,
+		queryFn: () => connection.request({ op: "scope.list" }),
+		enabled: useOnline(),
+	});
+}
+
+/** Reports the user's own `scope.set`, `scope.grant` or `scope.revoke`: what a search may name changed with it. */
+export function useScopesChanged(): () => void {
+	const queryClient = useQueryClient();
+	return useCallback(() => {
+		void queryClient.invalidateQueries({ queryKey: keys.scopes });
+		void queryClient.invalidateQueries({ queryKey: keys.entries });
+	}, [queryClient]);
+}
+
+/** A project's branches that still have marked content. */
+export function useBranches(project: string) {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: keys.branchesOf(project),
+		queryFn: () => connection.request({ op: "branch.list", project }),
+		enabled: useOnline(),
+	});
+}
+
+/** Reports the user's own `branch.merge` or `branch.abandon`: entries lost the mark or were retired. */
+export function useBranchesChanged(): () => void {
+	const queryClient = useQueryClient();
+	return useCallback(() => {
+		void queryClient.invalidateQueries({ queryKey: keys.branches });
+		void queryClient.invalidateQueries({ queryKey: keys.entries });
+		void queryClient.invalidateQueries({ queryKey: keys.entryDetails });
+		void queryClient.invalidateQueries({ queryKey: keys.referrers });
+	}, [queryClient]);
+}
+
+/**
+ * Access requests, newest first: the pending ones, or all of them. Asked again on an interval:
+ * a request for a scope is announced to nobody, so no push tells the page of it.
+ */
 export function useAccessRequests(status: AccessStatus) {
 	const { connection } = useKnowd();
 	return useQuery({
@@ -301,6 +306,7 @@ export function useAccessRequests(status: AccessStatus) {
 		queryFn: () => connection.request({ op: "access.list", status }),
 		enabled: useOnline(),
 		placeholderData: keepPreviousData,
+		refetchInterval: DIRECTORY_REFRESH_MS,
 	});
 }
 
@@ -330,30 +336,20 @@ export function useTask(id: string) {
 }
 
 async function backfill(connection: Connection): Promise<ActivityItem[]> {
-	const [entries, channels, threads, tasks] = await Promise.all([
+	const [entries, channels, tasks] = await Promise.all([
 		// Retired entries too: a retirement is the latest thing that happened to them.
 		connection.request({ op: "entry.query", order: "newest", include_retired: true, limit: BACKFILL_ENTRIES }),
 		connection.request({ op: "channel.list" }),
-		connection.request({ op: "dm.threads" }),
 		connection.request({ op: "task.list", status: "all", limit: BACKFILL_TASKS }),
 	]);
 	// `channel.list` is ordered by activity, with never-used channels ranked by when they were created.
 	const active = channels.filter(channel => !channel.restricted && channel.last_message_at !== null).slice(0, BACKFILL_CHANNELS);
-	const [histories, directs] = await Promise.all([
-		Promise.all(
-			active.map(channel => connection.request({ op: "channel.history", channel: channel.name, limit: BACKFILL_MESSAGES })),
-		),
-		Promise.all(
-			threads
-				.filter(thread => thread.last_message_at !== null)
-				.slice(0, BACKFILL_THREADS)
-				.map(thread => connection.request({ op: "dm.history", thread: thread.id, limit: BACKFILL_MESSAGES })),
-		),
-	]);
+	const histories = await Promise.all(
+		active.map(channel => connection.request({ op: "channel.history", channel: channel.name, limit: BACKFILL_MESSAGES })),
+	);
 	return [
 		...entries.flatMap((entry): ActivityItem[] => (entry.restricted ? [] : [{ kind: "entry", entry }])),
 		...histories.flat().map((message): ActivityItem => ({ kind: "message", message })),
-		...directs.flat().map((message): ActivityItem => ({ kind: "dm", message })),
 		...tasks.map((task): ActivityItem => ({ kind: "task", task })),
 	];
 }
@@ -374,6 +370,8 @@ function entryChanged(queryClient: QueryClient, id: string): void {
 	void queryClient.invalidateQueries({ queryKey: keys.entry(id) });
 	// A revision can add or drop references to any entry, and a retired entry no longer counts as referring.
 	void queryClient.invalidateQueries({ queryKey: keys.referrers });
+	// A revision written on a branch marks the entry with it; one written on the main line can end a branch's list.
+	void queryClient.invalidateQueries({ queryKey: keys.branches });
 }
 
 /** Reports the user's own `entry.retire`. */
@@ -421,13 +419,16 @@ export function useEntryRescoped(): (entry: Entry) => void {
 	);
 }
 
-/** Reports `channel.scope`'s answer. */
-export function useChannelRescoped(): (channel: ChannelSummary) => void {
+/**
+ * Reports a channel as the daemon now has it: `channel.scope`'s answer, or `channel.direct`'s,
+ * which can be a channel the list does not have yet.
+ */
+export function useChannelChanged(): (channel: ChannelSummary) => void {
 	const queryClient = useQueryClient();
 	return useCallback(
 		(channel: ChannelSummary) => {
 			queryClient.setQueryData<ChannelSummary[]>(keys.channels, list =>
-				list?.map(known => (known.name === channel.name ? channel : known)),
+				list && (list.some(known => known.name === channel.name) ? list.map(known => (known.name === channel.name ? channel : known)) : [channel, ...list]),
 			);
 			void queryClient.invalidateQueries({ queryKey: keys.channels });
 		},
@@ -474,6 +475,8 @@ function accessChanged(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: keys.entries });
 	void queryClient.invalidateQueries({ queryKey: keys.entryDetails });
 	void queryClient.invalidateQueries({ queryKey: keys.referrers });
+	// Granting a request for a scope adds the requester to that scope's grants.
+	void queryClient.invalidateQueries({ queryKey: keys.scopes });
 }
 
 /** Reports the user's own `access.resolve`. */
@@ -482,9 +485,24 @@ export function useAccessResolved(): () => void {
 	return useCallback(() => accessChanged(queryClient), [queryClient]);
 }
 
-/** Adds a pushed message to its conversation's loaded history. */
-function appendMessage<M extends { id: string }>(queryClient: QueryClient, key: QueryKey, message: M): void {
-	queryClient.setQueryData<History<M>>(key, history => {
+/** Reports `entry.relate`'s answer: the entry as it is now stored. */
+export function useEntryRelated(): (entry: Entry) => void {
+	const queryClient = useQueryClient();
+	return useCallback(
+		({ id, related_scopes }: Entry) => {
+			const relate = <E extends EntryHead>(entry: E): E => (entry.id === id ? { ...entry, related_scopes } : entry);
+			queryClient.setQueriesData<EntryResult[]>({ queryKey: keys.entries }, list => list?.map(relate));
+			// The pointers are the entry's, whichever of its revisions is shown.
+			queryClient.setQueriesData<EntryDetail | EntryStub>({ queryKey: keys.entryRevisions(id) }, detail => detail && relate(detail));
+			void queryClient.invalidateQueries({ queryKey: keys.entry(id) });
+		},
+		[queryClient],
+	);
+}
+
+/** Adds a pushed message to its channel's loaded history. */
+function appendMessage(queryClient: QueryClient, message: Message): void {
+	queryClient.setQueryData<History>(keys.history(message.channel), history => {
 		const [latest, ...older] = history?.pages ?? [];
 		if (!history || !latest || latest.messages.some(m => m.id === message.id)) return history;
 		return { ...history, pages: [{ ...latest, messages: [...latest.messages, message] }, ...older] };
@@ -505,12 +523,8 @@ export function followDaemon(connection: Connection, live: LiveFeed, queryClient
 		live.add(push);
 		switch (push.kind) {
 			case "message":
-				appendMessage(queryClient, keys.history(push.message.channel), push.message);
+				appendMessage(queryClient, push.message);
 				void queryClient.invalidateQueries({ queryKey: keys.channels });
-				return;
-			case "dm":
-				appendMessage(queryClient, keys.dmHistory(push.message.thread), push.message);
-				void queryClient.invalidateQueries({ queryKey: keys.threads });
 				// Access requests are not pushed themselves; the message announcing or answering one is.
 				if (push.message.request !== null) accessChanged(queryClient);
 				return;

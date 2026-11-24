@@ -1,7 +1,7 @@
 /** Small pieces shared by the views. */
-import type { EntryScore } from "@know/protocol";
+import type { ChannelSummary, EntryScore, Message, Origin, Principal } from "@know/protocol";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
-import { count, fullTime, shortTime } from "./format.ts";
+import { count, fullTime, shortCommit, shortTime } from "./format.ts";
 import { useConnectionState } from "./knowd.tsx";
 
 /** How close to the end of a conversation still counts as following it. */
@@ -12,6 +12,69 @@ export function Time({ at }: { at: string }) {
 		<time className="time" dateTime={at} title={fullTime(at)}>
 			{shortTime(at)}
 		</time>
+	);
+}
+
+/** Marks content written on a branch that has not been merged: the main line may not have what it describes. */
+export function BranchMark({ branch }: { branch: Origin }) {
+	return (
+		<span className="branch" title={`Written on branch ${branch.branch} of ${branch.project}, which has not been merged`}>
+			<span className="mono">{branch.branch}</span>
+			<span>{branch.project}</span>
+			{/* Absent when no commit was recorded; a daemon may also send it as null. */}
+			{branch.commit && (
+				<span className="mono" title={branch.commit}>
+					{shortCommit(branch.commit)}
+				</span>
+			)}
+		</span>
+	);
+}
+
+/** What a principal is: a person, or an agent and the person it works for. */
+export function principalRole(principal: Principal): string {
+	if (principal.kind === "user") return "person";
+	return principal.owner === null ? "agent" : `agent of ${principal.owner}`;
+}
+
+/** Who takes part in a direct channel, each marked as a person or as an agent with its owner. */
+export function Participants({ participants }: { participants: readonly Principal[] }) {
+	return (
+		<span className="participants">
+			{participants.map(principal => (
+				<span key={principal.id}>
+					<span className="who">{principal.id}</span> <span className="role">{principalRole(principal)}</span>
+				</span>
+			))}
+		</span>
+	);
+}
+
+/**
+ * Who posted a message and where: in its topic channel, or to the other participants of its direct
+ * channel. `channel`: as the channel list knows it, which it may not yet. Goes inside a meta line.
+ */
+export function MessagePlace({ message, channel }: { message: Message; channel: ChannelSummary | undefined }) {
+	if (channel?.kind !== "direct") {
+		return (
+			<>
+				<span className="channel">#{message.channel}</span>
+				<span className="who">{message.created_by.id}</span>
+			</>
+		);
+	}
+	return (
+		<>
+			<span className="who">{message.created_by.id}</span>
+			<span>to</span>
+			{channel.participants
+				.filter(principal => principal.id !== message.created_by.id)
+				.map(principal => (
+					<span key={principal.id} className="who">
+						{principal.id}
+					</span>
+				))}
+		</>
 	);
 }
 

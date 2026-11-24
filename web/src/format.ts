@@ -19,7 +19,12 @@ export function count(n: number, one: string, many = `${one}s`): string {
 	return `${n} ${n === 1 ? one : many}`;
 }
 
-/** Tags as typed in a form: separated by commas or spaces. */
+/** A commit hash as short as git shows it. */
+export function shortCommit(commit: string): string {
+	return commit.slice(0, 7);
+}
+
+/** Tags or selectors as typed in a form: separated by commas or spaces. */
 export function splitTags(tags: string): string[] {
 	return tags.split(/[\s,]+/).filter(tag => tag !== "");
 }
