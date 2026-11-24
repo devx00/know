@@ -92,14 +92,14 @@ const WHERE: Record<GuideLayer, { title: string; reach: string; topics: string; 
 	global: {
 		title: "Conventions for agents recording in Know",
 		reach: "Agents you start read this file at the beginning of a session, in every project. A project adds its own in <root>/.know/guide.md.",
-		topics: "- Topics start with the project's name, then the area: `billing.invoices`, `billing.api.auth`.",
+		topics: "- Topics start with the project's name, then the area: `accounts.invoices`, `accounts.api.auth`.",
 		scope: "- Anything about my own machines and accounts is recorded for me alone: scope `user/<my name>`.",
 	},
 	project: {
 		title: "Conventions for agents recording in Know for this project",
 		reach: "Agents working in this project read this file at the beginning of a session, after the conventions of the person who started them (~/.know/guide.md). Commit it.",
-		topics: "- Topics start with `billing.` and name the area, not the task: `billing.invoices`, `billing.api.auth`.",
-		scope: "- Everything else is for the project's agents only: scope `billing/*`.",
+		topics: "- Topics start with `accounts.` and name the area, not the task: `accounts.invoices`, `accounts.api.auth`.",
+		scope: "- Everything else is for the project's agents only: scope `accounts/*`.",
 	},
 };
 

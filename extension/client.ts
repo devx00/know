@@ -65,7 +65,7 @@ export function readers(scope: readonly string[]): string {
 
 /** The selector forms of a scope, for tool parameter descriptions. */
 export const SCOPE_SELECTORS =
-	"`*` (everyone), `<project>/*` (every agent of a project, e.g. `billing/*`), `<project>/<name>` (one agent, by the principal id know_agents shows, e.g. `billing/main`), `@<group>` (a named group; know_access op=groups lists them)";
+	"`*` (everyone), `<project>/*` (every agent of a project, e.g. `accounts/*`), `<project>/<name>` (one agent, by the principal id know_agents shows, e.g. `accounts/main`), `@<group>` (a named group; know_access op=groups lists them)";
 
 interface Pending {
 	resolve(result: unknown): void;

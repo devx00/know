@@ -328,7 +328,7 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 
 	/** Asks for whichever of the two parameters of `/delegate` is missing; undefined when the person cancelled. */
 	const askDelegation = async (ctx: ExtensionCommandContext, me: string, to: string, what: string): Promise<Delegation | undefined> => {
-		const whatField = `<label>What to delegate <textarea name="what" required placeholder="A kind of work, e.g. every change to the billing API and its tests">${Bun.escapeHTML(what)}</textarea></label>`;
+		const whatField = `<label>What to delegate <textarea name="what" required placeholder="A kind of work, e.g. every change to the accounts API and its tests">${Bun.escapeHTML(what)}</textarea></label>`;
 		const data = await form(
 			ctx,
 			to === "" ? "name the agent to delegate to and what to delegate" : "say what to delegate",

@@ -110,7 +110,7 @@ export const TASKS: readonly Command[] = [
 	{
 		path: ["tasks", "assign"],
 		summary: "Give an open or claimed task to a principal in its scope.",
-		args: [ID, { name: "principal", description: "The new assignee, e.g. billing/main." }],
+		args: [ID, { name: "principal", description: "The new assignee, e.g. accounts/main." }],
 		run: assign,
 	},
 	{ path: ["tasks", "claim"], summary: "Take an open task yourself.", args: [ID], run: claim },

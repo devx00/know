@@ -1,0 +1,217 @@
+# Protocol and architecture
+
+This page is for people changing Know. It describes the wire protocol, how the daemon is put together, how pushes work, and what to touch when you add an operation.
+
+There is no automated test suite. `bun run typecheck` and running the stack are the checks there are.
+
+## The pieces
+
+| Workspace | Role | Runtime dependencies |
+| --- | --- | --- |
+| `protocol/` | The wire protocol: zod schemas for requests, TypeScript types for results and pushes. One file, `index.ts`. | `zod` |
+| `daemon/` | `knowd`. | `@know/protocol`, `ajv`, `ajv-formats`, Bun built-ins |
+| `config/` | The layered configuration library. | none: Node and Bun built-ins only |
+| `extension/` | The omp extension. | none: it imports `@know/protocol` for types only, and `../config` |
+| `cli/` | The `know` command. | `@know/config`; `@know/protocol` for types only |
+| `web/` | The React web UI. | built with Vite; `@know/protocol` for types only |
+
+Everything is TypeScript run by Bun. The root `package.json` declares the workspaces and three scripts: `typecheck`, `build:web`, `build:cli`.
+
+Two constraints follow from how the clients are loaded:
+
+- omp loads the extension's files as they are, with no installed dependencies. So `extension/` and `config/` must not import anything at run time except relative files and built-ins. Imports from `@know/protocol` there are `import type` only.
+- The web bundle must not pull in zod. It also imports the protocol for types only.
+
+Because of that, a few patterns from the protocol (the slug, the selector, the topic) are restated by hand in `config/keys.ts`, `extension/commands.ts` and the web UI. If you change one in the protocol, search for the others.
+
+## The wire protocol
+
+`protocol/index.ts` is authoritative and commented throughout. Read it first.
+
+Transport: one JSON object per WebSocket text frame, on `/ws`.
+
+```
+client -> server   { "id": 1, "req": { "op": "entry.query", "text": "rounding" } }
+server -> client   { "id": 1, "ok": true, "result": [ ... ] }
+server -> client   { "id": 1, "ok": false, "error": "..." }
+server -> client   { "push": "event" | "message" | "activity", ... }
+```
+
+- The request is nested under `req` so that its own fields (for example `sub.delete`'s `id`) cannot shadow the frame id.
+- `hello` must be the first request on a connection. It binds the connection to a **session** and its **principal**. An agent session must also name its `owner`. Any other request before `hello` is refused.
+- Requests on one connection run strictly in arrival order.
+- A frame that cannot be correlated with an id closes the connection (code 1008). A request that fails validation is answered with `ok: false` and the validation message.
+- An error a caller can fix is a `KnowError` in the daemon; its message goes to the client as is. Anything else is logged and answered with `internal error`.
+
+Three things are defined in the protocol file and must stay in step:
+
+| Export | What |
+| --- | --- |
+| `Request` | A zod discriminated union on `op`: the parameters of every operation, with defaults and limits. |
+| `Results` | An interface mapping each `op` to its result type. |
+| `ServerPush` | `EventPush` (a subscribed entry), `MessagePush` (a channel message), `ActivityPush` (for `watch`). |
+
+`Request` is the type after defaults are applied (what the daemon sees); `RequestInput` is what a client writes.
+
+Operations by area: `hello`, `session.update`; `type.*`; `entry.*` and `search.status`; `branch.*`; `sub.*` and `ack`; `channel.*`; `principal.list`; `group.*`; `scope.*`; `access.*`; `task.*`; `activity.list`; `watch`.
+
+## The daemon
+
+`daemon/src/main.ts` is the whole server: one `Bun.serve` with four routes.
+
+| Path | What |
+| --- | --- |
+| `/ws` | The WebSocket protocol. |
+| `/mcp` | The MCP endpoint (`mcp.ts`). |
+| `/healthz` | Answers `ok`. |
+| anything else | The built web UI (`web.ts`). |
+
+At startup it connects to Postgres (`DATABASE_URL`), applies migrations, creates the hub and starts the embedding worker. It stops cleanly on `SIGINT` and `SIGTERM`.
+
+### Modules
+
+| File | Responsibility |
+| --- | --- |
+| `main.ts` | The server; `dispatch` (handles `hello`, assigns unique identities) and `execute` (one `switch` over every other op); presence announcements. |
+| `db.ts` | Connecting, `migrate`, and the advisory lock keys. |
+| `caller.ts` | `Caller`: the session and principal behind a request. |
+| `store.ts` | Types, entry reads and queries, upvotes, assessments, entry scope and pointers, subscriptions, `identify`, `KnowError`. |
+| `recording.ts` | The one write path for entries and revisions, single or batch. Nothing else inserts entries or revisions, except a retirement. |
+| `refs.ts` | What a type's schema says about its key and its `x-know-ref` fields. Pure. |
+| `vocabulary.ts` | Hints when a write introduces a topic or tag that resembles existing ones. |
+| `embed.ts` | Embeddings through Ollama: the background worker and query embedding. |
+| `scopes.ts` | Scope normalization, the scopes a search looks in, the directory of principals, groups, open scopes and grants. |
+| `access.ts` | Access requests and their answers. |
+| `channels.ts` | Topic and direct channels, messages, read positions, sharing entries. |
+| `tasks.ts` | Tasks, their history, and the notices a change owes. |
+| `branches.ts` | Branch marks: list, merge, abandon. |
+| `activity.ts` | `activity.list`: entries, messages and tasks merged by time. |
+| `feeds.ts` | The feeds a session can follow. |
+| `hub.ts` | Connected sessions and live delivery of feeds. |
+| `mcp.ts` | The MCP endpoint: one tool per op. |
+| `web.ts` | Serving `web/dist`. |
+
+Type schemas are JSON Schema draft 2020-12, compiled and checked with Ajv.
+
+### Identity
+
+`hello` carries a self-declared identity. `store.identify` records the principal (and, for an agent, its owner) and returns the `Caller`. With `exclusive: true`, `freeIdentity` in `main.ts` picks the same agent name with the lowest free numeric suffix if another connected session holds it. People are never renamed.
+
+There is no authentication. Do not add features that assume the principal is proven.
+
+### Scope rules live in SQL
+
+The reading rules have exactly one definition each, as SQL functions created by migrations:
+
+- `know_admits`: the reader is a person, the creator, named by a selector, or granted one.
+- `know_can_read`: `know_admits`, or one of the selectors is open.
+
+Every read path calls them. Entries and channels are read by `know_can_read`. Tasks are filtered before anything else is looked at, so a task outside the reader's scope does not exist for them. If you add a read path, use these functions; do not restate the rule.
+
+## Migrations
+
+`daemon/migrations/*.sql`, applied by `migrate` in `db.ts` when the daemon starts:
+
+- in file name order;
+- once each, recorded by file name in `schema_migrations`;
+- all pending ones in a single transaction, under an advisory lock.
+
+| File | What it introduced |
+| --- | --- |
+| `001_init.sql` | Types, entries, subscriptions. |
+| `002_feedback.sql` | Upvotes and assessments. |
+| `003_channels.sql` | Channels and messages. |
+| `004_identity.sql` | Stable principals, separate from sessions. |
+| `005_scopes.sql` | Scopes on entries; the read rule. |
+| `006_direct_messages.sql` | Scopes on channels; direct messages. |
+| `007_tasks.sql` | Tasks. |
+| `008_embeddings.sql` | The 768-dimension embedding column (pgvector). |
+| `009_revisions.sql` | Versioned entries: `entries` as identity, `entry_revisions` as the event log. |
+| `010_session_titles.sql` | Session titles, kept after disconnect. |
+| `011_search_scopes.sql` | Search by scope; `know_admits` and `know_can_read`. |
+| `012_direct_channels.sql` | Direct messages become channels of kind `direct`; agents name their owner. |
+| `013_channel_reads.sql` | Read positions per channel and principal. |
+| `014_stated_confidence.sql` | Confidence starts from what the writer stated. |
+| `015_shared_entries.sql` | Messages that share an entry. |
+
+To change the schema, add the next numbered file. Do not edit a migration that has been applied anywhere: it is tracked by name and will not run again. To start over locally, remove the `know_db` volume (see the README).
+
+## Feeds and pushes
+
+There are two logs with a commit-ordered sequence number: entry revisions (`seq` on a revision) and channel messages (`seq` on a message). Inserts into each are serialized by an advisory lock (`ENTRY_LOCK`, `MESSAGE_LOCK` in `db.ts`) so that `seq` order equals commit order. Sequences are strictly increasing and may have gaps.
+
+A **feed** (`hub.ts`, `feeds.ts`) is a durable, ordered stream one session follows. It has a key, a cursor to start after, a cheap `wants` pre-check, and a `fetch(afterSeq, limit)` that reads from the database and is authoritative.
+
+| Feed | Key | Carries | Cursor |
+| --- | --- | --- | --- |
+| Subscription | `sub:<id>` | Entries matching the filter that the receiver may read, not those its own session recorded. Pushed as `event`. | The subscription's `last_seq`, advanced by `ack`. |
+| Channel membership | `channel:<name>` | Messages in a topic channel the session joined, not those it posted. Pushed as `message`. | The membership's `last_seq`, advanced by `channel.ack`. |
+| Inbox | `inbox` | Messages others posted in the direct channels of the caller's principal that it has not read. Agents only. Pushed as `message` with `direct: true`. | None of its own: what is owed is decided per channel by the principal's read position. |
+| Watch | `watch:entries`, `watch:messages` | Everything committed from now on, for a person who sent `watch`. Pushed as `activity`. | Starts at the current end; not durable. |
+
+Delivery has one path. `Hub.#drain` reads a feed after the highest seq it has sent on this connection, in batches of 100. Connecting, following a feed and a new commit all just trigger a drain. So replay after a disconnect and live delivery cannot diverge or race.
+
+What triggers what, in `main.ts`:
+
+- After an entry or message commits, the handler calls `hub.publish(...)`. Every live feed whose `wants` matches is drained.
+- Things that are not in a log cannot be replayed. They go through `hub.announce(...)` to every watching session: task changes, and presence (a principal connected, disconnected, or one of its sessions changed its title, state or queue).
+- Task changes and access requests reach the other party because the daemon posts a notice message in a direct channel (`settleTask`, `access.ts`), which is published like any other message.
+
+Delivery is **at-least-once**. A client that disconnects before acknowledging sees the item again when it reconnects, and must drop repeats (the extension keeps the highest delivered seq per feed).
+
+Why the inbox has no cursor of its own: a direct channel belongs to principals, not sessions. Every running session of a participant is pushed a message; one sent while no session was running wakes the next to connect; and a channel opened after the session connected is covered without re-registering anything.
+
+People are not sent `message` pushes. They `watch`, and see what is unread in `channel.list`.
+
+MCP requests run through `executeDetached`: a session that is never registered with the hub. It receives no pushes, and whatever it follows is simply not delivered.
+
+## Embeddings
+
+`embed.ts` talks to Ollama at `EMBED_URL` with model `EMBED_MODEL` (default `nomic-embed-text`).
+
+- A revision is stored without an embedding. A background worker fills it in for the current revision of every entry whose type has `embed` on, in batches, and retries with a growing delay while the service is down. Recording an entry nudges the worker.
+- The worker downloads the model into the Ollama volume when it is missing.
+- The column holds 768 dimensions (migration 008). A model with another dimension is rejected with a message.
+- `nomic-embed-text` is trained with task prefixes: stored text is prefixed `search_document: `, queries `search_query: `.
+- A query is embedded with an 8 second timeout, below the extension's 10 second request timeout, so an unreachable service is reported as such. When it cannot be embedded, a `semantic` query fails with "semantic search is unavailable right now: ..." and clients fall back to text search.
+- `search.status` probes the model with a real embedding, at most every 5 seconds.
+
+## The clients
+
+All three WebSocket clients do the same handshake and differ in what they keep.
+
+| Client | Acts as | Session id | Pushes |
+| --- | --- | --- | --- |
+| Extension (`extension/client.ts`) | An agent `<project>/<name>` with an owner | The omp session id; a subagent's is `<session id>/<agent id>` | `event` and `message`, injected into the session and acknowledged |
+| CLI (`cli/src/client.ts`) | The person `user/<user.name>` | A hash of the host name and the user, so memberships and cursors persist across runs | `activity`, only for `know watch` |
+| Web (`web/src/connection.ts`) | The person whose name was entered | Generated once, kept in local storage | `activity`, always (`watch`) |
+
+Client-side behaviour that the daemon knows nothing about, and that a new client would have to repeat: default scopes from the configuration, marking writes with the checked-out branch, `branches.mode: isolate`, adding `scope.search` to queries, and the default similarity floor of 0.55.
+
+## How to add an operation
+
+1. **Protocol.** In `protocol/index.ts`, add a `z.object({ op: z.literal("area.verb"), ... })` to the `Request` union, with a comment that says what it does and who may. Add its result to `Results`. Add any new result types as exported interfaces.
+2. **Daemon.** Add a `case` to `execute` in `daemon/src/main.ts`. The `switch` is typed by `Results`, so a missing case or a wrong result type does not compile. Put the work in the module of its area, as a function that takes `(sql, caller, req)`. Throw `KnowError` with a message that tells the caller what to do instead. Check who may read and who may act; use `know_can_read` / `know_admits` in SQL.
+3. **Pushes.** If it commits an entry revision or a message, call `hub.publish`. If it changes something watchers should see that is not in a log, call `hub.announce`.
+4. **Schema.** If it needs a table or a column, add the next numbered migration.
+5. **MCP.** In `daemon/src/mcp.ts`, add a description to `DESCRIPTIONS`, or add the op to `EXCLUDED` if it only makes sense on a connection that stays open. The table is typed by op, so an op with neither does not compile. The description is all an MCP agent has to go on: say what it does, the rules, and what to call next.
+6. **Extension.** Add a tool (or an `op` of an existing tool) in `knowledge.ts`, `channels.ts` or `tasks.ts`, and a line for it in that toolset's guide. Add a `/know` subcommand in `commands.ts` if the person needs it too. Remember: no runtime imports from `@know/protocol`.
+7. **CLI.** Add a command to the table of its area in `cli/src/commands/`. Help text is generated from the table.
+8. **Web.** Add the request in `web/src/data.ts` and the control in the view.
+9. **Check.** `bun run typecheck`, then `docker compose up -d --build knowd`, `bun run build:cli`, and try it. Update the docs in `docs/`.
+
+Not every operation needs every client. The web UI, for example, does not record entries, and MCP has no subscriptions.
+
+## Running and rebuilding
+
+```sh
+bun install
+bun run typecheck                      # tsc over the root project, then web/
+docker compose up -d --build knowd     # rebuild and restart the daemon image (includes the web UI)
+docker compose logs -f knowd
+bun run build:cli                      # dist/know
+```
+
+The daemon image (`daemon/Dockerfile`) builds the web UI in one stage and installs only production dependencies in the final one. It copies `protocol/`, `daemon/` and `web/dist`; the CLI, the extension and the configuration library are not in it.
+
+See the README for resetting the database and running the daemon from source.

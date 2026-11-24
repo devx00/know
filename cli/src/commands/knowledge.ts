@@ -435,7 +435,7 @@ const FILTER_FLAGS: readonly FlagDef[] = [
 	{ name: "topic", kind: "string", value: "topic", description: "Only entries under this topic." },
 	{ ...TAG_FLAG, description: "Only entries with this tag." },
 	{ name: "where", kind: "json", value: "json", description: "Only entries whose data contains this JSON object." },
-	{ name: "by", kind: "string", value: "principal", description: "Only entries first recorded or last revised by this principal, e.g. billing/main." },
+	{ name: "by", kind: "string", value: "principal", description: "Only entries first recorded or last revised by this principal, e.g. accounts/main." },
 	...ownerFlags("entries", "first recorded or last revised by"),
 	scopeFlag("Search these scopes instead of the default ones."),
 	{ name: "add-scope", kind: "string", value: "selector", many: true, description: "Search this scope in addition to the default ones." },

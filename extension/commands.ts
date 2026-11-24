@@ -207,7 +207,7 @@ function parseScope(value: string): string[] {
 export function principalArg(value: string): string {
 	if (value === "") throw new UsageError("name a principal as <project>/<name>");
 	if (value.length > PRINCIPAL_ID_MAX || !PRINCIPAL_ID.test(value)) {
-		throw new UsageError(`"${value}" is not a principal id; expected <project>/<name>, e.g. billing/main (/know agents lists them)`);
+		throw new UsageError(`"${value}" is not a principal id; expected <project>/<name>, e.g. accounts/main (/know agents lists them)`);
 	}
 	return value;
 }

@@ -79,11 +79,11 @@ export function principalId(identity: Identity): string {
 	return identity.kind === "agent" ? `${identity.project}/${identity.name}` : `user/${identity.name}`;
 }
 
-/** A principal id as written by a client, e.g. `billing/main` or `user/sam`. */
+/** A principal id as written by a client, e.g. `accounts/main` or `user/sam`. */
 export const PrincipalId = z
 	.string()
 	.max(170)
-	.regex(/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/, "expected <project>/<name>, e.g. billing/main");
+	.regex(/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/, "expected <project>/<name>, e.g. accounts/main");
 
 /**
  * The stable author of entries, messages, upvotes and assessments. "One per agent" and "not on

@@ -120,7 +120,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 	// Schemas are hoisted into consts: written inline in the tool definition they infer `unknown` params.
 	// `.optional()` goes last, since a later `.describe()` drops the optional marker from the type.
 	const taskId = z.string().describe("Task id (a UUID), as shown by know_task_list.");
-	const principalId = "principal id as know_agents shows it, `<project>/<name>`, e.g. `billing/main`";
+	const principalId = "principal id as know_agents shows it, `<project>/<name>`, e.g. `accounts/main`";
 
 	const listParams = z.object({
 		status: z
@@ -134,8 +134,8 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 			.string()
 			.describe("Only tasks created by or assigned to this person or an agent that works for them: the person's name, e.g. `sam` for `user/sam`.")
 			.optional(),
-		project: z.string().describe("Only tasks created by or assigned to an agent of this project, e.g. `billing`.").optional(),
-		scope: z.string().describe("Only tasks whose scope names this selector, e.g. `billing/*`.").optional(),
+		project: z.string().describe("Only tasks created by or assigned to an agent of this project, e.g. `accounts`.").optional(),
+		scope: z.string().describe("Only tasks whose scope names this selector, e.g. `accounts/*`.").optional(),
 		text: z.string().describe("Full-text search over title and description.").optional(),
 		limit: z.number().int().describe("Maximum tasks to return, 1-200, default 50.").optional(),
 	});
@@ -212,7 +212,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		name: "know_task_create",
 		label: "Know: Task Create",
 		description:
-			"Record a task for another agent, a project, or anyone able to do it. Scope it to the agents able to act on it, e.g. the project whose repository it concerns (`billing/*`): a task is invisible to everyone outside its scope, who can neither list, find nor read it. Without `scope` it is visible to this agent's own project only, so a task for another project needs `scope`. Selector forms: `*`, `<project>/*`, `<project>/<name>`, `@<group>`. Without `assignee` the task is open for any agent in scope to claim; with it, that agent (which must be in scope) is assigned the task and woken with a direct message about it.",
+			"Record a task for another agent, a project, or anyone able to do it. Scope it to the agents able to act on it, e.g. the project whose repository it concerns (`accounts/*`): a task is invisible to everyone outside its scope, who can neither list, find nor read it. Without `scope` it is visible to this agent's own project only, so a task for another project needs `scope`. Selector forms: `*`, `<project>/*`, `<project>/<name>`, `@<group>`. Without `assignee` the task is open for any agent in scope to claim; with it, that agent (which must be in scope) is assigned the task and woken with a direct message about it.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: createParams,
@@ -300,7 +300,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 					outcome = `Task ${id} is assigned to ${task.assignee?.id ?? params.assignee}.${others(task.assignee)}`;
 					break;
 				case "scope":
-					if (params.scope === undefined) throw new Error("scope needs `scope`: the complete new list of selectors, e.g. [`billing/*`]");
+					if (params.scope === undefined) throw new Error("scope needs `scope`: the complete new list of selectors, e.g. [`accounts/*`]");
 					task = await client.request({ op: "task.scope", id, scope: params.scope });
 					outcome = `Task ${id} is now visible to ${readers(task.scope)}.`;
 					break;

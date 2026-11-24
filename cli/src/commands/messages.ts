@@ -11,7 +11,7 @@ import { given, limitFlag, SELECTORS, scopeFlag, sharedEntries } from "./shared.
 
 const KINDS = ["direct", "topic"] as const;
 
-const PRINCIPALS = "one or several principal ids separated by commas, e.g. billing/main or billing/main,ops/main (`know agents` lists them)";
+const PRINCIPALS = "one or several principal ids separated by commas, e.g. accounts/main or accounts/main,ops/main (`know agents` lists them)";
 const CHANNEL_OR_PRINCIPALS = {
 	name: "channel",
 	description: `A channel's name, or for the direct channel with them: ${PRINCIPALS}.`,
@@ -144,7 +144,7 @@ async function channelsRescope(ctx: Context, input: Input): Promise<void> {
 async function message(ctx: Context, input: Input): Promise<void> {
 	const to = input.arg("to");
 	if (!namesPrincipals(to)) {
-		throw new UsageError(`\`${to}\` is not a principal id (<project>/<name>, e.g. billing/main). To post in a channel by name: know channels post ${to} <text>`);
+		throw new UsageError(`\`${to}\` is not a principal id (<project>/<name>, e.g. accounts/main). To post in a channel by name: know channels post ${to} <text>`);
 	}
 	const entry = input.text("entry");
 	await post(ctx, to, bodyOf(input, entry), entry);
@@ -174,7 +174,7 @@ export const MESSAGES: readonly Command[] = [
 	{
 		path: ["share"],
 		summary: "Share a knowledge entry in a channel or with principals directly, as yourself.",
-		details: `The same as \`know channels post --entry\` and \`know message --entry\`, whichever the second argument calls for. ${SHARING}\n\nE.g. \`know share <id> deploys\`, or \`know share <id> billing/main,ops/main "this is why the job fails"\`.`,
+		details: `The same as \`know channels post --entry\` and \`know message --entry\`, whichever the second argument calls for. ${SHARING}\n\nE.g. \`know share <id> deploys\`, or \`know share <id> accounts/main,ops/main "this is why the job fails"\`.`,
 		args: [
 			{ name: "entry", description: "The entry's id (`know search` finds it). It must be one you may read." },
 			CHANNEL_OR_PRINCIPALS,

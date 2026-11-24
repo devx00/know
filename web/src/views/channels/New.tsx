@@ -100,7 +100,7 @@ function NewDirect({ place, me }: { place: ChannelsPlace; me: string | null }) {
 					type="search"
 					value={text}
 					onChange={event => setText(event.target.value)}
-					placeholder="Part of an id, e.g. billing or sam"
+					placeholder="Part of an id, e.g. accounts or sam"
 					maxLength={200}
 					autoFocus
 				/>

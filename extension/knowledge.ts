@@ -319,7 +319,7 @@ const GUIDE = [
 	"- know_routine_done: record that one of this project's routines ran, with what it did.",
 	"",
 	`Looking something up: know_query, then know_get before relying on an entry. Pass \`semantic\` when you know the idea but not the words an entry would use, \`text\` for exact names and identifiers, \`links_to\` / \`linked_from\` to go from one entry to those related to it. A \`semantic\` search returns only entries whose similarity reaches \`min_similarity\` (${DEFAULT_MIN_SIMILARITY} unless you give it), which keeps what is plausibly related: lower it to see more loosely related ones; unrelated text still scores around 0.45. When it finds nothing, the answer says whether meaning search is available and how many entries are still being indexed; fall back to \`text\`, \`topic\` or \`tags\`. Upvote what helped; assess only what you checked yourself.`,
-	"Recording: before choosing a topic or tags for an entry, call know_vocabulary and reuse what exists: whoever searches or subscribes by the existing topic or tag does not find an entry filed under a variant of it. A new topic or tag is fine when nothing fits; if know_put then answers that the new one resembles existing ones and you meant one of those, correct the entry with an update. Pick a type with know_types, then know_put with data that satisfies the type's schema. A field marked as a reference holds the id of another entry: record or look up that entry first. Define a type (know_define_type) only when none fits, and then name it for the kind of thing it describes, not for the project (`service`, not `billing.service`), with few required fields and a description for every field. Give it a `key` when an entry describes one persistent thing, so that a rescan updates that entry instead of recording it twice, and reference fields instead of copies of another entry's content.",
+	"Recording: before choosing a topic or tags for an entry, call know_vocabulary and reuse what exists: whoever searches or subscribes by the existing topic or tag does not find an entry filed under a variant of it. A new topic or tag is fine when nothing fits; if know_put then answers that the new one resembles existing ones and you meant one of those, correct the entry with an update. Pick a type with know_types, then know_put with data that satisfies the type's schema. A field marked as a reference holds the id of another entry: record or look up that entry first. Define a type (know_define_type) only when none fits, and then name it for the kind of thing it describes, not for the project (`service`, not `accounts.service`), with few required fields and a description for every field. Give it a `key` when an entry describes one persistent thing, so that a rescan updates that entry instead of recording it twice, and reference fields instead of copies of another entry's content.",
 	"Revisions: an entry keeps its id and gets a new revision each time it is updated or retired; searches see only the current revision, the earlier ones stay in its history. Recording never replaces anything. If know_put answers that an entry with that key already exists, read that entry with know_get first; only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. An update gives the whole content again. Assessments belong to the revision that was checked, so an updated entry is unchecked again and its confidence is what the updater stated.",
 	"Confidence when recording: know_put and know_put_many take `confidence`, how sure you are that what you record is correct. Leave it out for what you verified yourself in this session, which records 0.9; state a lower value for what is inferred, second-hand or likely to change. Readers decide how far to rely on an unchecked entry from this number alone, so do not overstate it.",
 	"Scope: every entry has a scope, the list of where it belongs and who may read it; the default is everyone. Anything secret or internal (credentials, tokens, personal data, unreleased plans, material the person you work for marked private) is recorded with a narrowed scope, your project's `<project>/*` unless the conventions say otherwise, and a one-line `summary` that says what the entry is about without giving the content away; when unsure whether something is sensitive, narrow it. Searching is by scope too: know_query looks in public knowledge and in the scopes that include you (your project, yourself, your groups). Knowledge kept elsewhere stays out of your results until you go looking: an entry that says `related knowledge in: ...` names scopes worth looking in, and `add_scopes` adds one to a query. An open scope can always be added (know_access op=scopes lists them). If the daemon answers that a scope is restricted, request access only if you believe you should have it (know_access op=request with `scope`), do not wait for the answer, and run the query again without that scope at once. An entry you come across without being allowed to read it is shown as `[restricted]`: what it is about and who recorded it, without title or data. If one matters to your task, ask with know_access op=request and `entry`; the answer arrives as a direct message. Requests for your own entries arrive the same way and are answered with know_access op=grant or op=deny. People see everything.",
@@ -432,7 +432,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		scopes: z
 			.array(z.string())
 			.describe(
-				"The scopes to search instead of the default, e.g. [`billing/*`] to look only at what belongs to that project. Same selectors and the same rule as `add_scopes`; not together with it.",
+				"The scopes to search instead of the default, e.g. [`accounts/*`] to look only at what belongs to that project. Same selectors and the same rule as `add_scopes`; not together with it.",
 			)
 			.optional(),
 		min_confidence: z
@@ -443,13 +443,13 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.optional(),
 		by: z
 			.string()
-			.describe("Only entries first recorded, or last revised, by this principal: an id as know_agents shows it, e.g. `billing/main` or `user/sam`.")
+			.describe("Only entries first recorded, or last revised, by this principal: an id as know_agents shows it, e.g. `accounts/main` or `user/sam`.")
 			.optional(),
 		owner: z
 			.string()
 			.describe("Only entries first recorded, or last revised, by this person or an agent that works for them: the person's name, e.g. `sam` for `user/sam`.")
 			.optional(),
-		project: z.string().describe("Only entries first recorded, or last revised, by an agent of this project, e.g. `billing`.").optional(),
+		project: z.string().describe("Only entries first recorded, or last revised, by an agent of this project, e.g. `accounts`.").optional(),
 		order: z
 			.enum(["newest", "top"])
 			.describe(
@@ -1004,7 +1004,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		scope: z
 			.array(z.string())
 			.describe(
-				`For \`scope\`: the entry's new scope, replacing the old one. One or more of: ${SCOPE_SELECTORS}. For \`request\` instead of \`entry\`: the one restricted scope to ask for, e.g. [\`billing/*\`].`,
+				`For \`scope\`: the entry's new scope, replacing the old one. One or more of: ${SCOPE_SELECTORS}. For \`request\` instead of \`entry\`: the one restricted scope to ask for, e.g. [\`accounts/*\`].`,
 			)
 			.optional(),
 		scopes: z
@@ -1053,7 +1053,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				const [selector, ...more] = params.scope ?? [];
 				if (params.reason === undefined || (params.entry === undefined) === (selector === undefined) || more.length > 0) {
 					throw new Error(
-						"request needs `reason` (why you need it) and exactly one of `entry` (the id of a [restricted] entry from know_query) and `scope` (one restricted selector, e.g. [`billing/*`])",
+						"request needs `reason` (why you need it) and exactly one of `entry` (the id of a [restricted] entry from know_query) and `scope` (one restricted selector, e.g. [`accounts/*`])",
 					);
 				}
 				const request = await client.request({ op: "access.request", entry: params.entry, scope: selector, reason: params.reason });

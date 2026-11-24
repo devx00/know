@@ -138,7 +138,7 @@ function GroupForm({ group, known }: { group: Group | null; known: readonly Grou
 						rows={Math.min(Math.max(members.length + 1, 4), 16)}
 						value={text}
 						onChange={event => setText(event.target.value)}
-						placeholder={"billing/*\nknow/main"}
+						placeholder={"accounts/*\nknow/main"}
 						spellCheck={false}
 						autoCapitalize="off"
 					/>

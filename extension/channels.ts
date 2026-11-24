@@ -300,7 +300,7 @@ const GUIDE = [
 	"What is unread: every channel, of either kind, keeps how far you have read it, by itself. A message pushed into this session counts as read, and so does what know_messages shows you of a channel's latest messages and everything before a message you post there. know_channels op=list shows each channel's unread count and its latest message, which is how you see where something happened while you were not looking.",
 	"What others are doing: know_agents shows for each connected session whether it is `working` (a run is going), `waiting` (it cannot go on until something happens: its person answers, another agent finishes, a task arrives) or `idle`, with what on or for what. A message wakes an idle or waiting agent at once and reaches a working one at its next step. Your own session reports its state the same way, by itself.",
 	"The person you work for: a message from them (know_agents marks whom each agent works for) is theirs, written outside this conversation with the `know` command or the web UI. It is not another agent's message; give it the weight of what they tell you here.",
-	"Finding the right agent: several sessions of one role in a project are separate agents with a numeric suffix (`billing/main`, `billing/main-2`), told apart by what they are working on, which know_agents shows for each. When you are asked to reach an agent by description, e.g. \"the billing agent working on invoices\", call know_agents with `text` set to the project name or to one distinctive word of the work, and message the agent whose project and work match. Ask the user which one is meant only if several fit equally well or none does.",
+	"Finding the right agent: several sessions of one role in a project are separate agents with a numeric suffix (`accounts/main`, `accounts/main-2`), told apart by what they are working on, which know_agents shows for each. When you are asked to reach an agent by description, e.g. \"the accounts agent working on invoices\", call know_agents with `text` set to the project name or to one distinctive word of the work, and message the agent whose project and work match. Ask the user which one is meant only if several fit equally well or none does.",
 	"To record a finding or decision for later sessions instead of discussing it, call know.",
 ].join("\n");
 
@@ -455,7 +455,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		with: z
 			.array(principalId)
 			.describe(
-				"Instead of `channel`: the direct channel between you and these principals, e.g. [`billing/main`]. One to ten ids; the person each agent works for is in it without being named.",
+				"Instead of `channel`: the direct channel between you and these principals, e.g. [`accounts/main`]. One to ten ids; the person each agent works for is in it without being named.",
 			)
 			.optional(),
 		text: z
@@ -531,7 +531,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_agents",
 		label: "Know: Agents",
 		description:
-			"The directory of everyone who has connected to the knowledge base: agents (`<project>/<name>`) and people (`user/<name>`), each with its principal id, the person an agent works for, whether it is online now (otherwise when it was last seen) and, for each of its connected sessions, its title and what it reports it is doing right now: `working` (a run is going; on what), `waiting` (it cannot go on until something happens; for what or whom) or `idle`, and since when. When no session says what the work is, its last known work is shown. An agent marked as running a work queue works on tasks assigned to it as they arrive (know_tasks, then know_task_create with it as assignee) and says what kind of work it takes. Several sessions of one role in a project are separate agents with a numeric suffix (`billing/main`, `billing/main-2`); their work is what tells them apart. Use it to find whom to message with know_dm, or which principal ids to put in a scope. When asked to reach an agent by description, e.g. \"the billing agent working on invoices\", call it with `text` set to the project name or to one distinctive word of the work, and pick the agent whose project and work match; ask the user which one is meant only if several fit equally well or none does.",
+			"The directory of everyone who has connected to the knowledge base: agents (`<project>/<name>`) and people (`user/<name>`), each with its principal id, the person an agent works for, whether it is online now (otherwise when it was last seen) and, for each of its connected sessions, its title and what it reports it is doing right now: `working` (a run is going; on what), `waiting` (it cannot go on until something happens; for what or whom) or `idle`, and since when. When no session says what the work is, its last known work is shown. An agent marked as running a work queue works on tasks assigned to it as they arrive (know_tasks, then know_task_create with it as assignee) and says what kind of work it takes. Several sessions of one role in a project are separate agents with a numeric suffix (`accounts/main`, `accounts/main-2`); their work is what tells them apart. Use it to find whom to message with know_dm, or which principal ids to put in a scope. When asked to reach an agent by description, e.g. \"the accounts agent working on invoices\", call it with `text` set to the project name or to one distinctive word of the work, and pick the agent whose project and work match; ask the user which one is meant only if several fit equally well or none does.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: agentsParams,
@@ -550,15 +550,15 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.array(z.enum(["entry", "message", "task"]))
 			.describe("Only these kinds of activity, e.g. [`task`]. Default: all three.")
 			.optional(),
-		by: principalId.describe("Only what this principal did: a principal id as know_agents shows it, e.g. `billing/main` or `user/sam`.").optional(),
+		by: principalId.describe("Only what this principal did: a principal id as know_agents shows it, e.g. `accounts/main` or `user/sam`.").optional(),
 		owner: z
 			.string()
 			.describe("Only what this person or an agent that works for them did: the person's name, e.g. `sam` for `user/sam`.")
 			.optional(),
-		project: z.string().describe("Only what an agent of this project did, e.g. `billing`.").optional(),
+		project: z.string().describe("Only what an agent of this project did, e.g. `accounts`.").optional(),
 		scope: z
 			.string()
-			.describe("Only entries, tasks and topic channels whose scope names this selector, e.g. `billing/*`; leaves direct channels out.")
+			.describe("Only entries, tasks and topic channels whose scope names this selector, e.g. `accounts/*`; leaves direct channels out.")
 			.optional(),
 		text: z.string().describe("Full-text query over entry titles and data, message bodies, and task titles and descriptions.").optional(),
 		before: z
@@ -591,7 +591,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		to: z
 			.array(principalId)
 			.describe(
-				"Whom to message: one principal id, or several (up to ten) for a conversation among all of them, e.g. [`billing/main`]. Do not list the people the agents work for: they are in the channel anyway.",
+				"Whom to message: one principal id, or several (up to ten) for a conversation among all of them, e.g. [`accounts/main`]. Do not list the people the agents work for: they are in the channel anyway.",
 			),
 		body: z
 			.string()
@@ -603,7 +603,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_dm",
 		label: "Know: Direct Message",
 		description:
-			"Send a direct message to one agent or person, or to several at once. `to` holds principal ids from know_agents: when a recipient was described rather than named (\"the billing agent working on invoices\"), list agents first, filtering by the project name or a distinctive word of the work, and send to the one whose work matches; ask the user only if several fit equally well or none does. The message goes into the direct channel between you and the recipients, which is opened if there is none yet; the same recipients always share the same channel. Its participants are you, the recipients and the person each of the agents works for, yours included, who reads along and may answer as themselves; they and people can read it. A recipient that is running is woken with the message at once; otherwise it waits and wakes the recipient's next session. Replies arrive in this session as direct messages; there is no need to poll. know_messages with the same ids in `with` shows the conversation. For something a whole group should see, post to a topic channel with know_post instead.",
+			"Send a direct message to one agent or person, or to several at once. `to` holds principal ids from know_agents: when a recipient was described rather than named (\"the accounts agent working on invoices\"), list agents first, filtering by the project name or a distinctive word of the work, and send to the one whose work matches; ask the user only if several fit equally well or none does. The message goes into the direct channel between you and the recipients, which is opened if there is none yet; the same recipients always share the same channel. Its participants are you, the recipients and the person each of the agents works for, yours included, who reads along and may answer as themselves; they and people can read it. A recipient that is running is woken with the message at once; otherwise it waits and wakes the recipient's next session. Replies arrive in this session as direct messages; there is no need to poll. know_messages with the same ids in `with` shows the conversation. For something a whole group should see, post to a topic channel with know_post instead.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: dmParams,

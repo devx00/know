@@ -6,7 +6,7 @@ import { bold, dim, listing, requestBlock, when } from "../format.ts";
 import { SELECTORS } from "./shared.ts";
 
 const SELECTOR = { name: "selector", description: "The scope: `<project>/*`, `<project>/<name>` or `@<group>`." } as const;
-const PRINCIPAL = { name: "principal", description: "A principal id, e.g. billing/main or user/sam (`know agents` lists them)." } as const;
+const PRINCIPAL = { name: "principal", description: "A principal id, e.g. accounts/main or user/sam (`know agents` lists them)." } as const;
 const REQUEST = { name: "id", description: "The request's id (`know access list`)." } as const;
 
 function scopeBlock(scope: ScopeInfo): string {
