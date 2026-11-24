@@ -428,6 +428,8 @@ export const Request = z.discriminatedUnion("op", [
 	 * topics below it), in topic order. What a topic tree is built from.
 	 */
 	z.object({ op: z.literal("entry.topics"), ...entryFilter }),
+	/** How many entries matching the filters carry each tag, most used first. With `entry.topics`, the vocabulary in use. */
+	z.object({ op: z.literal("entry.tags"), ...entryFilter }),
 	/**
 	 * The entries matching the filters, newest first, and the references between them: an edge for
 	 * each reference field of a returned entry that points at another returned entry.
@@ -853,6 +855,23 @@ export interface TopicCount {
 	entries: number;
 }
 
+export interface TagCount {
+	tag: string;
+	entries: number;
+}
+
+/**
+ * A topic or tag that no other live entry used before this one, with the existing ones it
+ * resembles: the writer may have meant one of those. Nothing is refused; an explicit update
+ * with the intended value corrects it.
+ */
+export interface VocabularyHint {
+	kind: "topic" | "tag";
+	value: string;
+	/** Closest first; never empty. */
+	similar: string[];
+}
+
 /** A reference from one entry to another: `from`'s field `via` holds `to`'s id. */
 export interface EntryEdge {
 	from: string;
@@ -1038,11 +1057,19 @@ export interface Results {
 	"type.define": { name: string; version: number; created: boolean };
 	"type.list": TypeSummary[];
 	"type.get": TypeDef;
-	"entry.put": { id: string; seq: number; revision: number; outcome: "created" | "updated" | "unchanged" };
-	/** `ids` are in the order of `items`. */
-	"entry.bulk": { created: number; updated: number; unchanged: number; ids: string[] };
+	"entry.put": {
+		id: string;
+		seq: number;
+		revision: number;
+		outcome: "created" | "updated" | "unchanged";
+		/** Empty unless this entry introduced a topic or tag that resembles existing ones. */
+		hints: VocabularyHint[];
+	};
+	/** `ids` are in the order of `items`; `hints` cover the whole batch, each value once. */
+	"entry.bulk": { created: number; updated: number; unchanged: number; ids: string[]; hints: VocabularyHint[] };
 	"entry.query": EntryResult[];
 	"entry.topics": TopicCount[];
+	"entry.tags": TagCount[];
 	"entry.graph": EntryGraph;
 	"entry.get": EntryDetail | EntryStub;
 	"entry.history": EntryRevision[];

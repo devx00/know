@@ -167,10 +167,10 @@ async function announcePresence(id: string): Promise<void> {
 	hub.announce({ push: "activity", kind: "presence", principal: directoryRow(principal, hub.online().get(id) ?? []) });
 }
 
-/** The filters `entry.query`, `entry.topics` and `entry.graph` share, as the store takes them. */
+/** The filters `entry.query`, `entry.topics`, `entry.tags` and `entry.graph` share, as the store takes them. */
 async function entryFilter(
 	caller: Caller,
-	req: Extract<Request, { op: "entry.query" | "entry.topics" | "entry.graph" }>,
+	req: Extract<Request, { op: "entry.query" | "entry.topics" | "entry.tags" | "entry.graph" }>,
 ): Promise<store.EntryFilter> {
 	return {
 		type: req.type,
@@ -204,9 +204,9 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		// A revision is an event like a new entry: it is published unless nothing changed or the
 		// type is quiet (`notify: false`), which the store reports.
 		case "entry.put": {
-			const { entry, outcome, notify } = await store.putEntry(sql, caller, req);
+			const { entry, outcome, notify, hints } = await store.putEntry(sql, caller, req);
 			if (notify && outcome !== "unchanged") hub.publish({ kind: "entry", entry });
-			return { id: entry.id, seq: entry.seq, revision: entry.revision, outcome };
+			return { id: entry.id, seq: entry.seq, revision: entry.revision, outcome, hints };
 		}
 		case "entry.bulk": {
 			const { result, published } = await store.putEntries(sql, caller, req);
@@ -224,6 +224,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		}
 		case "entry.topics":
 			return store.topicCounts(sql, await entryFilter(caller, req));
+		case "entry.tags":
+			return store.tagCounts(sql, await entryFilter(caller, req));
 		case "entry.graph":
 			return store.entryGraph(sql, { ...(await entryFilter(caller, req)), limit: req.limit });
 		case "entry.get":

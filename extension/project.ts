@@ -13,6 +13,7 @@ import {
 	ConfigError,
 	type ConfigProblem,
 	DEFAULT_DAEMON_URL,
+	type Guide,
 	type Ingest,
 	type LoadedConfig,
 	listIngests,
@@ -20,6 +21,7 @@ import {
 	loadConfig,
 	markRoutine,
 	type RoutineStatus,
+	readGuides,
 	readIngest,
 	requireUser,
 	type TypeMapping,
@@ -257,10 +259,10 @@ export class Project {
 	}
 
 	/**
-	 * What this project's configuration tells an agent that records knowledge here: the topic root,
-	 * the types in use and the concept-to-type mapping. Null when it says none of that.
+	 * What this project's configuration says about recording knowledge here: the topic root, the
+	 * types in use and the concept-to-type mapping. Null when it says none of that.
 	 */
-	section(): string | null {
+	#section(): string | null {
 		const { topics, types } = this.config;
 		const lines: string[] = [];
 		if (topics.root !== null) {
@@ -284,6 +286,38 @@ export class Project {
 		return [`This project${where} configures how its knowledge is recorded. Follow this whenever you record something about it:`, ...lines].join("\n");
 	}
 
+	/**
+	 * The conventions files in use here, the person's before the project's, as they read right now:
+	 * they are edited while sessions run. A file that cannot be read is reported, not thrown.
+	 */
+	guides(): { guides: Guide[]; problem: string | null } {
+		if (this.#loaded === null) return { guides: [], problem: null };
+		try {
+			return { guides: readGuides(this.#loaded), problem: null };
+		} catch (err) {
+			return { guides: [], problem: err instanceof Error ? err.message : String(err) };
+		}
+	}
+
+	/**
+	 * Everything that says how knowledge is recorded here: what the configuration sets, then the
+	 * conventions of the person and of the project as they wrote them, each introduced by whose they
+	 * are and nothing more: when to record is theirs to say. Null when nothing says anything.
+	 */
+	recording(): string | null {
+		const { guides, problem } = this.guides();
+		const section = this.#section();
+		const parts = [
+			...(section === null ? [] : [section]),
+			...guides.map(
+				guide =>
+					`${guide.layer === "global" ? "Conventions of the person you work for" : "Conventions of this project"} (${guide.path}):\n${indent(guide.text, "  ")}`,
+			),
+			...(problem === null ? [] : [`The conventions written for this place could not be read, so they are not shown: ${problem}`]),
+		];
+		return parts.length === 0 ? null : parts.join("\n\n");
+	}
+
 	/** The ingestion instructions available here, the project's first, and the files that cannot be used. */
 	ingests(): { ingests: Ingest[]; problems: ConfigProblem[] } {
 		return listIngests(this.#require().paths);
@@ -294,14 +328,14 @@ export class Project {
 		return readIngest(this.#require().paths, name);
 	}
 
-	/** One ingestion as an agent is to follow it: its instructions, with what the project configures for recording. */
+	/** One ingestion as an agent is to follow it: its instructions, with what the project and its conventions say about recording. */
 	brief(ingest: Ingest): string {
 		const lines = [`Ingestion \`${ingest.name}\` (${ingest.layer === "project" ? "this project's" : "global"}, ${ingest.path}): ${ingest.description}`];
 		if (ingest.types.length > 0) lines.push(`It records these types: ${ingest.types.join(", ")}.`);
 		if (ingest.sources.length > 0) lines.push(`It reads from: ${ingest.sources.join(", ")}.`);
 		lines.push("", "Its instructions:", indent(ingest.instructions === "" ? "(the file gives none beyond its description)" : ingest.instructions, "  "));
-		const section = this.section();
-		if (section !== null) lines.push("", section);
+		const recording = this.recording();
+		if (recording !== null) lines.push("", recording);
 		return lines.join("\n");
 	}
 

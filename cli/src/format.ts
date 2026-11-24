@@ -13,6 +13,7 @@ import type {
 	Task,
 	TaskDetail,
 	TopicCount,
+	VocabularyHint,
 } from "@know/protocol";
 
 const styled = process.stdout.isTTY === true && process.env.NO_COLOR === undefined;
@@ -211,6 +212,15 @@ export function topicTree(counts: readonly TopicCount[]): string {
 			return [`${"  ".repeat(segments.length - 1)}${bold(segments.at(-1) ?? "")}`, String(node.total), dim(here)];
 		}),
 	);
+}
+
+/**
+ * What knowd noticed about the vocabulary of what was just recorded: a topic or tag nobody used
+ * before that resembles existing ones. `fix` is how to record the intended value instead.
+ */
+export function hintLines(hints: readonly VocabularyHint[], fix: string): string {
+	const lines = hints.map(hint => `new ${hint.kind} \`${hint.value}\`: did you mean ${hint.similar.map(value => `\`${value}\``).join(" or ")}?`);
+	return [...lines, `If so, change it: ${fix}.`].join("\n");
 }
 
 export function taskLine(task: Task): string {

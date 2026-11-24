@@ -1,9 +1,11 @@
 /** Knowledge: searching, reading, recording and assessing entries, and the types they have. */
+import { type ConfigPaths, getValue, isStringList, readLayer, setValue } from "@know/config";
 import type { EntryResult, EntryScore, LinkedEntry } from "@know/protocol";
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
-import { bold, count, dim, entryBlock, entryDetail, indent, listing, table, topicTree, when, yaml } from "../format.ts";
+import { bold, count, dim, entryBlock, entryDetail, hintLines, indent, listing, table, topicTree, when, yaml } from "../format.ts";
 import { checkout } from "../git.ts";
+import { STARTER_TYPES } from "../starter.ts";
 import { asObject, choice, given, limitFlag, originHere, ownerFlags, ownerOf, project, type RequestOf, SELECTORS, scopeFlag } from "./shared.ts";
 
 const ORDERS = ["newest", "top"] as const;
@@ -16,7 +18,7 @@ function score(result: EntryScore): string {
 	return `confidence ${result.confidence.toFixed(2)} (${result.verified} verified, ${result.refuted} refuted) · ${count(result.upvotes, "upvote")}`;
 }
 
-/** What `search` and `topics` both narrow by. */
+/** What `search`, `topics` and `tags` all narrow by. */
 type EntryFilter = Omit<RequestOf<"entry.topics">, "op" | "text">;
 
 /** The filter the `FILTER_FLAGS` given stand for, and the scopes it makes knowd look in, given the caller's default ones. */
@@ -89,6 +91,18 @@ async function topics(ctx: Context, input: Input): Promise<void> {
 			dim(`${count(entries, "entry", "entries")} in ${count(counts.length, "topic")}. Searched in: ${searched(knowd.hello.scopes).join(", ")}.`),
 		].join("\n\n");
 	});
+}
+
+async function tags(ctx: Context, input: Input): Promise<void> {
+	const { filter, searched } = await narrowing(ctx, input);
+	const knowd = await ctx.knowd();
+	const counts = await knowd.request({ op: "entry.tags", ...filter, text: input.text("text") });
+	ctx.show(counts, () =>
+		[
+			counts.length === 0 ? "No tagged entries match." : table(counts.map(tag => [bold(tag.tag), count(tag.entries, "entry", "entries")])),
+			dim(`${count(counts.length, "tag")}, most used first. Searched in: ${searched(knowd.hello.scopes).join(", ")}.`),
+		].join("\n\n"),
+	);
 }
 
 async function get(ctx: Context, input: Input): Promise<void> {
@@ -179,7 +193,9 @@ async function put(ctx: Context, input: Input): Promise<void> {
 	const result = await knowd.request(request);
 	ctx.show(result, () => {
 		const branch = request.origin === undefined ? "" : `, marked as written on branch ${request.origin.branch}`;
-		return `${result.outcome} ${result.id} (revision ${result.revision}${result.outcome === "unchanged" ? "" : branch})`;
+		const done = `${result.outcome} ${result.id} (revision ${result.revision}${result.outcome === "unchanged" ? "" : branch})`;
+		const fix = `know put --update --id ${result.id} --change "<what you corrected>", with the rest of this command and the --topic or --tag you meant`;
+		return result.hints.length === 0 ? done : `${done}\n\n${hintLines(result.hints, fix)}`;
 	});
 }
 
@@ -202,7 +218,11 @@ async function bulk(ctx: Context, input: Input): Promise<void> {
 		// The daemon checks each item; here it only has to be a list.
 		items: items as RequestOf<"entry.bulk">["items"],
 	});
-	ctx.show(result, () => `${result.created} created, ${result.updated} updated, ${result.unchanged} unchanged`);
+	ctx.show(result, () => {
+		const done = `${result.created} created, ${result.updated} updated, ${result.unchanged} unchanged`;
+		const fix = "`know put --update --id <id> ...` for each entry concerned, or for a keyed type this batch again with `--mode update` and the value you meant";
+		return result.hints.length === 0 ? done : `${done}\n\n${hintLines(result.hints, fix)}`;
+	});
 }
 
 async function upvote(ctx: Context, input: Input): Promise<void> {
@@ -284,6 +304,61 @@ async function typesDefine(ctx: Context, input: Input): Promise<void> {
 	ctx.show(result, () => `${result.created ? "Defined" : "Unchanged:"} ${result.name} v${result.version}`);
 }
 
+/** What became of the starter types. */
+export interface StarterResult {
+	/** `exists`: knowd already had a type of that name, which was left as it is. */
+	types: { name: string; outcome: "defined" | "exists"; version: number }[];
+	/** The project file whose `types.use` lists them now; null outside a project. */
+	config: string | null;
+	/** The names `types.use` did not have yet. */
+	added: string[];
+}
+
+/** Defines the starter types knowd lacks, and lists the whole set in `types.use` of the project at `paths`. */
+export async function defineStarter(ctx: Context, paths: ConfigPaths): Promise<StarterResult> {
+	const knowd = await ctx.knowd();
+	const existing = new Map((await knowd.request({ op: "type.list" })).map(type => [type.name, type.version]));
+	const types: StarterResult["types"] = [];
+	for (const type of STARTER_TYPES) {
+		const version = existing.get(type.name);
+		// A type of that name is somebody's own design: defining over it would give it a new version with another schema.
+		if (version !== undefined) {
+			types.push({ name: type.name, outcome: "exists", version });
+			continue;
+		}
+		const defined = await knowd.request({ op: "type.define", ...type });
+		types.push({ name: type.name, outcome: "defined", version: defined.version });
+	}
+	if (paths.root === null) return { types, config: null, added: [] };
+	const layer = readLayer(paths, "project");
+	const held = getValue(layer.entries, "types.use")?.value;
+	const used = isStringList(held) ? held : [];
+	const added = STARTER_TYPES.map(type => type.name).filter(name => !used.includes(name));
+	if (added.length > 0) setValue(paths, "project", "types.use", [...used, ...added]);
+	return { types, config: layer.path, added };
+}
+
+export function starterText(result: StarterResult): string {
+	const lines = [
+		table(
+			result.types.map(type => [
+				type.outcome,
+				`${bold(type.name)} v${type.version}`,
+				type.outcome === "defined" ? "" : `already there, left as it is: \`know types show ${type.name}\` shows what it holds`,
+			]),
+		),
+	];
+	if (result.config === null) lines.push("No project here, so no `types.use` to list them in.");
+	else if (result.added.length === 0) lines.push(`\`types.use\` in ${result.config} lists them already.`);
+	else lines.push(`Added to \`types.use\` in ${result.config}: ${result.added.join(", ")}`);
+	return lines.join("\n");
+}
+
+async function typesStarter(ctx: Context): Promise<void> {
+	const result = await defineStarter(ctx, ctx.loaded.paths);
+	ctx.show(result, () => starterText(result));
+}
+
 const TAG_FLAG = { name: "tag", kind: "string", value: "tag", many: true } as const;
 const NO_BRANCH = {
 	name: "no-branch",
@@ -328,6 +403,13 @@ export const KNOWLEDGE: readonly Command[] = [
 		details: `Takes the filters of \`know search\`, so the tree can be of one type, one author, one scope. \`know search --topic <topic>\` lists what is under one of them.\n\n${SCOPES_NOTE}`,
 		flags: [{ name: "text", kind: "string", value: "words", description: "Only entries containing these words (web-search syntax)." }, ...FILTER_FLAGS],
 		run: topics,
+	},
+	{
+		path: ["tags"],
+		summary: "Show the tags in use and how many entries carry each, most used first.",
+		details: `Takes the filters of \`know search\`. With \`know topics\`, the vocabulary to reuse when recording.\n\n${SCOPES_NOTE}`,
+		flags: [{ name: "text", kind: "string", value: "words", description: "Only entries containing these words (web-search syntax)." }, ...FILTER_FLAGS],
+		run: tags,
 	},
 	{
 		path: ["get"],
@@ -453,5 +535,11 @@ export const KNOWLEDGE: readonly Command[] = [
 			{ name: "no-notify", kind: "boolean", description: "Do not push its entries to subscribers and watchers." },
 		],
 		run: typesDefine,
+	},
+	{
+		path: ["types", "starter"],
+		summary: "Define the starter types where knowd lacks them, and list them in the project's `types.use`.",
+		details: `The set: ${STARTER_TYPES.map(type => `\`${type.name}\``).join(", ")}. Notes (decision, finding, how-to) refer to the components they are about; components and facts are keyed, so recording one again is an update. A type that already exists under one of these names is left as it is and reported. \`know init\` does the same for a new project.`,
+		run: typesStarter,
 	},
 ];

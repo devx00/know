@@ -439,9 +439,16 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		const loaded = toolsetState.filter(toolset => toolset.loaded).map(toolset => toolset.id);
 		const unloaded = toolsetState.filter(toolset => !toolset.loaded).map(toolset => toolset.id);
 		const files = client.project.files();
+		const conventions = client.project.guides();
 		const local = [
 			`Default scope: ${describeDefaults()}`,
 			...(files.length === 0 ? [] : [`Configuration: ${files.join(", ")}`]),
+			...(conventions.guides.length === 0
+				? []
+				: [
+						`Conventions for recording, shown to the agent with the knowledge base guide: ${conventions.guides.map(guide => `${guide.path} (${guide.layer === "global" ? "yours" : "the project's"})`).join(", ")}`,
+					]),
+			...(conventions.problem === null ? [] : [`Conventions for recording: could not be read: ${conventions.problem}`]),
 			`Toolsets loaded: ${loaded.length > 0 ? loaded.join(", ") : "none"}${unloaded.length > 0 ? ` (not loaded: ${unloaded.join(", ")})` : ""}`,
 			...deps.work.describe(),
 		];
@@ -824,7 +831,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		if (action.kind === "ingest") {
 			work = project.brief(project.ingest(action.name));
 		} else {
-			const recording = project.section();
+			const recording = project.recording();
 			work = `Its instructions:\n${indent(action.text)}${recording === null ? "" : `\n\n${recording}`}`;
 		}
 		// Checked here rather than left to the agent's first tool call: a turn spent on an unreachable knowd is wasted.

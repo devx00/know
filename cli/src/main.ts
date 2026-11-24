@@ -5,7 +5,7 @@
  * Exit codes: 0 done; 1 the command line was wrong or knowd refused the request (message on
  * standard error); 2 knowd cannot be reached.
  */
-import { commandHelp, isLeadingFlag, parseInput } from "./args.ts";
+import { isLeadingFlag, parseInput } from "./args.ts";
 import { Unreachable } from "./client.ts";
 import { findCommand, helpFor } from "./commands/index.ts";
 import { createContext } from "./context.ts";
@@ -27,7 +27,7 @@ async function main(argv: readonly string[]): Promise<void> {
 	const { command } = found;
 	const input = await parseInput(command, [...lead, ...found.rest]);
 	if (input.on("help")) {
-		process.stdout.write(`${commandHelp(command)}\n`);
+		process.stdout.write(`${helpFor(command.path)}\n`);
 		return;
 	}
 	const { ctx, close } = createContext({ cwd: process.cwd(), json: input.on("json"), yes: input.on("yes"), help: helpFor });

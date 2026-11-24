@@ -1,5 +1,5 @@
 /** The one table of commands: `main.ts` finds, checks and runs them from it, and every help text is made from it. */
-import { type Command, commandHelp, groupHelp, type Input, UsageError } from "../args.ts";
+import { type Command, commandHelp, groupHelp, type Input, UsageError, usageLine } from "../args.ts";
 import type { Context } from "../context.ts";
 import { ACCESS } from "./access.ts";
 import { ACTIVITY } from "./activity.ts";
@@ -104,28 +104,34 @@ function overview(): string {
 	].join("\n\n");
 }
 
-/** The command `words` name and the words that follow it; `group` instead when they stop at a group of verbs. */
+/**
+ * The command `words` name and the words that follow it; `group` instead when they stop at a group
+ * of verbs. A verb is looked for first: `know guide` is a command, and `know guide edit` another.
+ */
 export function findCommand(words: readonly string[]): { command: Command; rest: readonly string[] } | { group: string } {
 	const [first, second] = words;
+	const verbs = first === undefined ? [] : verbsOf(first);
+	const verb = verbs.find(candidate => candidate.path[1] === second);
+	if (verb !== undefined) return { command: verb, rest: words.slice(2) };
 	const single = COMMANDS.find(command => command.path.length === 1 && command.path[0] === first);
 	if (single !== undefined) return { command: single, rest: words.slice(1) };
-	const verbs = first === undefined ? [] : verbsOf(first);
 	if (first === undefined || verbs.length === 0) {
 		throw new UsageError(`There is no command \`${first ?? ""}\`. \`know help\` lists the commands.`);
 	}
 	if (second === undefined || second.startsWith("-")) return { group: first };
-	const command = verbs.find(candidate => candidate.path[1] === second);
-	if (command === undefined) {
-		throw new UsageError(`\`know ${first}\` has no \`${second}\`. It has: ${verbs.map(candidate => candidate.path[1]).join(", ")}. \`know ${first} --help\` describes them.`);
-	}
-	return { command, rest: words.slice(2) };
+	throw new UsageError(`\`know ${first}\` has no \`${second}\`. It has: ${verbs.map(candidate => candidate.path[1]).join(", ")}. \`know ${first} --help\` describes them.`);
 }
 
 /** The help text for the words after `know`: none, a group, or a command. */
 export function helpFor(words: readonly string[]): string {
 	if (words.length === 0) return overview();
 	const found = findCommand(words);
-	if ("command" in found) return commandHelp(found.command);
+	if ("command" in found) {
+		const { command } = found;
+		const verbs = command.path.length === 1 ? verbsOf(command.path[0] ?? "") : [];
+		if (verbs.length === 0) return commandHelp(command);
+		return `${commandHelp(command)}\n\nAlso:\n${verbs.map(verb => `  ${usageLine(verb)}\n      ${verb.summary}`).join("\n")}`;
+	}
 	const group = GROUPS[found.group];
 	return groupHelp(found.group, group?.summary ?? "", verbsOf(found.group), group?.details);
 }

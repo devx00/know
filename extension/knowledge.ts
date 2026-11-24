@@ -18,12 +18,59 @@ import type {
 	LinkedEntry,
 	ScopeInfo,
 	Subscription,
+	TopicCount,
 	TypeDef,
+	VocabularyHint,
 } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
 import { formatIngestLine } from "./project.ts";
 import type { RegisterTool, Toolset } from "./toolsets.ts";
+
+/** How many topics, and how many tags, one answer of know_vocabulary lists; beyond that the agent narrows it. */
+const VOCABULARY_MAX = 300;
+
+/**
+ * The topics in use as an indented tree. knowd counts what is filed exactly at a topic; a topic
+ * that only has entries below it is listed too, since it is a place to file under.
+ */
+function formatTopicTree(topics: readonly TopicCount[]): string[] {
+	const nodes = new Map<string, { segments: string[]; own: number; below: number }>();
+	for (const { topic, entries } of topics) {
+		const segments = topic.split(".");
+		for (let depth = 1; depth <= segments.length; depth++) {
+			const path = segments.slice(0, depth).join(".");
+			const node = nodes.get(path) ?? { segments: segments.slice(0, depth), own: 0, below: 0 };
+			if (depth === segments.length) node.own += entries;
+			else node.below += entries;
+			nodes.set(path, node);
+		}
+	}
+	return [...nodes]
+		.sort(([, a], [, b]) => {
+			// Segment by segment: as plain text `a-b` would sort between `a` and its child `a.b`.
+			for (let index = 0; index < Math.min(a.segments.length, b.segments.length); index++) {
+				const left = a.segments[index] ?? "";
+				const right = b.segments[index] ?? "";
+				if (left !== right) return left < right ? -1 : 1;
+			}
+			return a.segments.length - b.segments.length;
+		})
+		.map(([path, node]) => `${"  ".repeat(node.segments.length - 1)}${path}: ${node.own}${node.below > 0 ? ` (and ${node.below} below)` : ""}`);
+}
+
+/**
+ * What knowd noticed about the topics and tags a write introduced, appended to the answer of that
+ * write; empty when it noticed nothing. `correct` completes "If you meant one of the existing values, ...".
+ */
+function formatHints(hints: readonly VocabularyHint[], correct: string): string {
+	if (hints.length === 0) return "";
+	const lines = hints.map(
+		hint =>
+			`- ${hint.kind} \`${hint.value}\` is new: no other entry uses it. Existing ${hint.kind}s it resembles, closest first: ${hint.similar.map(value => `\`${value}\``).join(", ")}.`,
+	);
+	return `\n\nVocabulary:\n${lines.join("\n")}\nIf you meant one of the existing values, ${correct}. If the new value is what you meant, leave it: nothing was refused.`;
+}
 
 function formatFilter(filter: Filter): string {
 	const parts: string[] = [];
@@ -233,6 +280,7 @@ const GUIDE = [
 	"- know_query: search entries by meaning, text, topic, type, tags, data, or what they reference and are referenced by. Start here.",
 	"- know_get: show one entry in full: its references, the evidence behind its confidence, optionally an earlier revision or its history.",
 	"- know_links: list the entries an entry references, or the entries that reference it.",
+	"- know_vocabulary: the topics, tags and types in use. Look here before choosing a topic or tags.",
 	"- know_put: record an entry, or with `update: true` a new revision of an existing one.",
 	"- know_put_many: record or re-scan many entries of one type at once, e.g. an inventory.",
 	"- know_retire: mark an entry whose subject no longer exists or holds.",
@@ -246,9 +294,9 @@ const GUIDE = [
 	"- know_routine_done: record that one of this project's routines ran, with what it did.",
 	"",
 	"Looking something up: know_query, then know_get before relying on an entry. Pass `semantic` when you know the idea but not the words an entry would use, `text` for exact names and identifiers, `links_to` / `linked_from` to go from one entry to those related to it. Upvote what helped; assess only what you checked yourself.",
-	"Recording: pick a type with know_types (know_define_type only when none fits), then know_put with data that satisfies the type's schema. A field marked as a reference holds the id of another entry: record or look up that entry first.",
+	"Recording: before choosing a topic or tags for an entry, call know_vocabulary and reuse what exists: whoever searches or subscribes by the existing topic or tag does not find an entry filed under a variant of it. A new topic or tag is fine when nothing fits; if know_put then answers that the new one resembles existing ones and you meant one of those, correct the entry with an update. Pick a type with know_types, then know_put with data that satisfies the type's schema. A field marked as a reference holds the id of another entry: record or look up that entry first. Define a type (know_define_type) only when none fits, and then name it for the kind of thing it describes, not for the project (`service`, not `billing.service`), with few required fields and a description for every field. Give it a `key` when an entry describes one persistent thing, so that a rescan updates that entry instead of recording it twice, and reference fields instead of copies of another entry's content.",
 	"Revisions: an entry keeps its id and gets a new revision each time it is updated or retired; searches see only the current revision, the earlier ones stay in its history. Recording never replaces anything. If know_put answers that an entry with that key already exists, read that entry with know_get first; only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. An update gives the whole content again. Assessments belong to the revision that was checked, so an updated entry starts unchecked.",
-	"Scope: every entry has a scope, the list of where it belongs and who may read it; the default is everyone. Searching is by scope too: know_query looks in public knowledge and in the scopes that include you (your project, yourself, your groups). Knowledge kept elsewhere stays out of your results until you go looking: an entry that says `related knowledge in: ...` names scopes worth looking in, and `add_scopes` adds one to a query. An open scope can always be added (know_access op=scopes lists them). If the daemon answers that a scope is restricted, request access only if you believe you should have it (know_access op=request with `scope`), do not wait for the answer, and run the query again without that scope at once. An entry you come across without being allowed to read it is shown as `[restricted]`: what it is about and who recorded it, without title or data. If one matters to your task, ask with know_access op=request and `entry`; the answer arrives as a direct message. Requests for your own entries arrive the same way and are answered with know_access op=grant or op=deny. People see everything.",
+	"Scope: every entry has a scope, the list of where it belongs and who may read it; the default is everyone. Anything secret or internal (credentials, tokens, personal data, unreleased plans, material the person you work for marked private) is recorded with a narrowed scope, your project's `<project>/*` unless the conventions say otherwise, and a one-line `summary` that says what the entry is about without giving the content away; when unsure whether something is sensitive, narrow it. Searching is by scope too: know_query looks in public knowledge and in the scopes that include you (your project, yourself, your groups). Knowledge kept elsewhere stays out of your results until you go looking: an entry that says `related knowledge in: ...` names scopes worth looking in, and `add_scopes` adds one to a query. An open scope can always be added (know_access op=scopes lists them). If the daemon answers that a scope is restricted, request access only if you believe you should have it (know_access op=request with `scope`), do not wait for the answer, and run the query again without that scope at once. An entry you come across without being allowed to read it is shown as `[restricted]`: what it is about and who recorded it, without title or data. If one matters to your task, ask with know_access op=request and `entry`; the answer arrives as a direct message. Requests for your own entries arrive the same way and are answered with know_access op=grant or op=deny. People see everything.",
 	"Branches: an entry that says `written on branch ... not merged yet` was recorded from a feature branch of its project and may describe code the main line does not have; rely on it only if you work on that branch or have checked.",
 	"To talk to other agents instead of recording knowledge, call know_message.",
 ].join("\n");
@@ -263,9 +311,10 @@ export function knowledgeToolset(pi: ExtensionAPI, client: Client): Toolset {
 			description:
 				"Opens the shared knowledge base, where agents record decisions, findings and facts, and keep track of things that change and relate to each other (devices, systems, versions, files), across sessions and projects: calling it makes the knowledge base tools available at once and explains them, with what this project configures for recording. Call it before re-deriving something another agent or an earlier session may already have recorded, to record a finding or decision for others (for everyone, or only for one project, agent or group), to update what is recorded about something that changed, to judge an entry (upvote it, or verify or refute its claim), to subscribe to topics, to request or grant access to a restricted entry or scope, or to bring a source of information in by this project's ingestion instructions.",
 		},
+		// Asked for at each call: the conventions are files the person edits while sessions run.
 		guide: () => {
-			const section = client.project.section();
-			return section === null ? GUIDE : `${GUIDE}\n\n${section}`;
+			const recording = client.project.recording();
+			return recording === null ? GUIDE : `${GUIDE}\n\n${recording}`;
 		},
 		tools: register => registerTools(pi.zod, client, register),
 	};
@@ -588,7 +637,11 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			} else {
 				outcome = `Unchanged: entry ${result.id} already says exactly this in its current revision ${result.revision}; no new revision was made and nobody was notified.`;
 			}
-			return { ...text(outcome), details: result };
+			const hints = formatHints(
+				result.hints,
+				`correct entry ${result.id}: call know_put again with \`update: true\`, id "${result.id}", a \`change\` that says so, and the whole content with the intended topic or tags`,
+			);
+			return { ...text(`${outcome}${hints}`), details: result };
 		},
 	});
 
@@ -645,9 +698,13 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				throw new Error("mode `update` needs `change`: say what this batch is, e.g. which scan and when; it is kept in the history of every entry it revises");
 			}
 			const result = await client.request({ op: "entry.bulk", ...params });
+			const hints = formatHints(
+				result.hints,
+				"correct the entries that carry it with an update that gives the intended topic or tags: know_put with `update: true` for one entry, or for a keyed type this batch again with mode `update`",
+			);
 			return {
 				...text(
-					`Recorded ${params.items.length} ${params.type} items: ${result.created} created, ${result.updated} updated (new revision), ${result.unchanged} unchanged. Entry ids, in the order of \`items\`:\n${result.ids.join("\n")}`,
+					`Recorded ${params.items.length} ${params.type} items: ${result.created} created, ${result.updated} updated (new revision), ${result.unchanged} unchanged. Entry ids, in the order of \`items\`:\n${result.ids.join("\n")}${hints}`,
 				),
 				details: result,
 			};
@@ -701,6 +758,51 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			}
 			const type = await client.request({ op: "type.get", name: params.name, version: params.version });
 			return { ...text(formatType(type)), details: { types: [type] } };
+		},
+	});
+
+	const vocabularyParams = z.object({
+		topic: z
+			.string()
+			.describe("Only this branch of the topic tree: the topics at and below this one, and the tags used there, e.g. `myproject.auth`.")
+			.optional(),
+		type: typeName.describe("Only the topics and tags of entries of this type, e.g. `decision`.").optional(),
+	});
+	register({
+		name: "know_vocabulary",
+		label: "Know: Vocabulary",
+		description:
+			"The vocabulary the knowledge base uses, counted where this agent's searches look: its topics as an indented tree, each with how many entries are filed exactly there and how many below it; its tags, most used first, with how many entries carry each; and its entry types with what each is for. `topic` narrows topics and tags to one branch of the tree, `type` to the entries of one type. Call it before choosing a topic or tags for an entry and reuse what exists: whoever searches or subscribes by an existing topic or tag does not find an entry filed under a variant of it. A new topic or tag is fine when nothing fits.",
+		loadMode: "essential",
+		approval: "read",
+		parameters: vocabularyParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const [topics, tags, types] = await Promise.all([
+				client.request({ op: "entry.topics", topic: params.topic, type: params.type }),
+				client.request({ op: "entry.tags", topic: params.topic, type: params.type }),
+				client.request({ op: "type.list" }),
+			]);
+			const narrowed = [params.topic === undefined ? null : `under \`${params.topic}\``, params.type === undefined ? null : `of type \`${params.type}\``]
+				.filter(part => part !== null)
+				.join(" ");
+			const among = narrowed === "" ? "" : ` among entries ${narrowed}`;
+			const tree = formatTopicTree(topics);
+			const lines = [
+				tree.length === 0
+					? `Topics in use${among}: none.`
+					: `Topics in use${among}, as a tree: each with the entries filed exactly there, and those below it.`,
+				...tree.slice(0, VOCABULARY_MAX),
+				...(tree.length > VOCABULARY_MAX ? [`(${tree.length - VOCABULARY_MAX} more topics; pass \`topic\` to see one branch)`] : []),
+				"",
+				tags.length === 0 ? `Tags in use${among}: none.` : `Tags in use${among}, most used first, with the entries that carry each:`,
+				...tags.slice(0, VOCABULARY_MAX).map(tag => `${tag.tag}: ${tag.entries}`),
+				...(tags.length > VOCABULARY_MAX ? [`(${tags.length - VOCABULARY_MAX} more tags; pass \`topic\` or \`type\` to narrow)`] : []),
+				"",
+				types.length === 0 ? "Entry types: none defined yet." : "Entry types (know_types with `name` shows one in full):",
+				...types.map(type => `${type.name}: ${type.description}`),
+			];
+			return { ...text(lines.join("\n")), details: { topics, tags, types } };
 		},
 	});
 

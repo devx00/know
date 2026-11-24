@@ -542,7 +542,8 @@ export class Client {
 	async request<R extends RequestInput>(req: R): Promise<Results[R["op"]]> {
 		await this.#connect();
 		const scoped = this.#scoped(req);
-		if (req.op === "entry.query") return this.#query(scoped);
+		// The vocabulary in use is counted where the session's searches look.
+		if (req.op === "entry.query" || req.op === "entry.topics" || req.op === "entry.tags") return this.#query(scoped);
 		if (req.op === "entry.put" || req.op === "entry.bulk") return this.#send(await this.#marked(scoped));
 		return this.#send(scoped);
 	}
@@ -585,7 +586,7 @@ export class Client {
 		return origin === null ? req : { ...req, origin };
 	}
 
-	/** `req`, an `entry.query`, kept off what other unmerged branches wrote when `branches.mode` is `isolate`. */
+	/** `req`, a search, kept off what other unmerged branches wrote when `branches.mode` is `isolate`. */
 	async #isolated<R extends RequestInput>(req: R): Promise<R> {
 		if (this.project.config.branches.mode !== "isolate") return req;
 		if ("on_branch" in req && req.on_branch !== undefined) return req;
@@ -603,9 +604,10 @@ export class Client {
 	}
 
 	/**
-	 * Sends an `entry.query` that also searches the configured scopes, unless it names its scopes
-	 * itself. A configured selector knowd refuses is not the asker's mistake: it is left out for the
-	 * rest of the session, the user is told once, and the query runs again without it.
+	 * Sends a search (`entry.query`, `entry.topics`, `entry.tags`) that also looks in the configured
+	 * scopes, unless it names its scopes itself. A configured selector knowd refuses is not the
+	 * asker's mistake: it is left out for the rest of the session, the user is told once, and the
+	 * search runs again without it.
 	 */
 	async #query<R extends RequestInput>(req: R): Promise<Results[R["op"]]> {
 		const query = await this.#isolated(req);

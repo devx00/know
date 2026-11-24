@@ -1,4 +1,4 @@
-/** The project on disk: `know init`, configuration, ingestion instructions, routines, and `know status`. */
+/** The project on disk: `know init`, configuration, conventions for agents, ingestion instructions, routines, and `know status`. */
 import { resolve } from "node:path";
 import {
 	ConfigError,
@@ -7,13 +7,16 @@ import {
 	createIngest,
 	describeKeys,
 	ensureConfigFile,
+	ensureGuide,
 	FILE_LAYERS,
 	type FileLayer,
+	type GuideFile,
 	getValue,
 	initProject,
 	isStringList,
 	LAYERS,
 	lastBranchSync,
+	listGuides,
 	listIngests,
 	listRoutines,
 	loadConfig,
@@ -33,6 +36,7 @@ import type { Context } from "../context.ts";
 import { bold, count, dim, indent, listing, requestBlock, table, when, yaml } from "../format.ts";
 import { checkout, mainBranch, projectName, topLevel } from "../git.ts";
 import { syncBranches, syncSummary, syncText } from "./branches.ts";
+import { defineStarter, type StarterResult, starterText } from "./knowledge.ts";
 
 const LAYER_FLAGS: readonly FlagDef[] = [
 	{ name: "global", kind: "boolean", description: "The global configuration: ~/.know/config.yaml." },
@@ -68,6 +72,9 @@ function inline(value: unknown): string {
 	return typeof value === "string" ? value : Bun.YAML.stringify(value);
 }
 
+/** The starter types of a new project, or why they could not be defined now. */
+type InitTypes = ({ defined: true } & StarterResult) | { defined: false; reason: string };
+
 async function init(ctx: Context, input: Input): Promise<void> {
 	const dir = input.optionalArg("dir");
 	const result = initProject(dir === undefined ? await topLevel(ctx.cwd) : resolve(ctx.cwd, dir));
@@ -75,15 +82,33 @@ async function init(ctx: Context, input: Input): Promise<void> {
 	if (outer !== null && outer !== result.root) {
 		ctx.note(`know: ${result.root} is inside the project at ${outer}; from here down the new project applies instead.`);
 	}
-	ctx.show(result, () =>
-		[
-			...result.created.map(path => `created  ${path}`),
-			...result.kept.map(path => `kept     ${path}`),
+	let types: InitTypes | null = null;
+	if (!input.on("no-types")) {
+		// The project is made whether or not knowd can be asked: only the types need it.
+		const refusal = await ctx.knowd().then(
+			() => null,
+			(err: unknown) => (err instanceof Error ? err.message : String(err)),
+		);
+		types =
+			refusal === null
+				? { defined: true, ...(await defineStarter(ctx, { home: ctx.loaded.paths.home, root: result.root })) }
+				: { defined: false, reason: refusal };
+	}
+	ctx.show({ ...result, types }, () => {
+		const lines = [...result.created.map(path => `created  ${path}`), ...result.kept.map(path => `kept     ${path}`)];
+		if (types !== null) {
+			lines.push("", "Starter types:");
+			if (types.defined) lines.push(indent(starterText(types), "  "));
+			else lines.push(`  not defined, because knowd could not be asked: ${types.reason.split("\n")[0]}`, "  Define them later with `know types starter`.");
+		}
+		lines.push(
 			"",
-			"Commit .know/config.yaml, .know/.gitignore and what you add under .know/ingest/.",
-			"Then set what the project needs, e.g. `know config set topics.root <topic>`; `know config --help` lists the keys.",
-		].join("\n"),
-	);
+			"Commit .know/config.yaml, .know/guide.md, .know/.gitignore and what you add under .know/ingest/.",
+			"Next: write the project's conventions for agents with `know guide edit`, and set what the project needs,",
+			"e.g. `know config set topics.root <topic>`; `know config --help` lists the keys.",
+		);
+		return lines.join("\n");
+	});
 }
 
 async function configList(ctx: Context, input: Input): Promise<void> {
@@ -131,10 +156,8 @@ async function configUnset(ctx: Context, input: Input): Promise<void> {
 	ctx.show({ key, layer, ...result }, () => `Removed \`${key}\` from ${result.path}`);
 }
 
-async function configEdit(ctx: Context, input: Input): Promise<void> {
-	if (!ctx.interactive) throw new UsageError("`know config edit` opens an editor, which needs a terminal. Change values with `know config set <key> <value>` instead.");
-	const layer = writeLayer(ctx, input);
-	const path = ensureConfigFile(ctx.loaded.paths, layer);
+/** Opens `path` in the person's editor and returns once the editor has exited normally. */
+async function openEditor(path: string): Promise<void> {
 	const editor = (process.env.VISUAL || process.env.EDITOR || "vi").split(/\s+/).filter(word => word !== "");
 	let code: number;
 	try {
@@ -143,10 +166,61 @@ async function configEdit(ctx: Context, input: Input): Promise<void> {
 		throw new Error(`Could not start the editor \`${editor.join(" ")}\` (${err instanceof Error ? err.message : String(err)}). Set EDITOR, or edit ${path} yourself.`);
 	}
 	if (code !== 0) throw new Error(`The editor exited with code ${code}; ${path} may not have been saved.`);
+}
+
+async function configEdit(ctx: Context, input: Input): Promise<void> {
+	if (!ctx.interactive) throw new UsageError("`know config edit` opens an editor, which needs a terminal. Change values with `know config set <key> <value>` instead.");
+	const layer = writeLayer(ctx, input);
+	const { path } = ensureConfigFile(ctx.loaded.paths, layer);
+	await openEditor(path);
 	const { problems } = readLayer(ctx.loaded.paths, layer);
 	noteProblems(ctx, problems);
 	if (problems.length > 0) throw new Error(`${path} has ${count(problems.length, "problem")}: what is at fault is ignored until it is fixed.`);
 	ctx.print(`Saved ${path}`);
+}
+
+/** How a guide file stands, in a few words. */
+function guideState(file: GuideFile): string {
+	if (!file.exists) return "not there";
+	return file.text === "" ? "nothing written yet: agents are given nothing from it" : `given to agents (${count(file.text.split("\n").length, "line")})`;
+}
+
+async function guideShow(ctx: Context): Promise<void> {
+	const files = listGuides(ctx.loaded.paths);
+	ctx.show(files, () => {
+		const blocks = files.map(file => {
+			const head = `${bold(`${file.layer} conventions`)}  ${dim(file.path)}`;
+			if (file.text !== "") return `${head}\n\n${file.text}`;
+			const start = `know guide edit${file.layer === "global" ? " --global" : ""}`;
+			return `${head}\n  ${file.exists ? `Nothing is written under its headings yet, so agents are given nothing from it. \`${start}\` opens it.` : `Not there. \`${start}\` starts it from a template.`}`;
+		});
+		if (ctx.loaded.paths.root === null) blocks.push("No project here (no .know/ directory in the working directory or above it), so no project conventions.");
+		return blocks.join("\n\n");
+	});
+}
+
+async function guideEdit(ctx: Context, input: Input): Promise<void> {
+	const layer = input.on("global") ? "global" : "project";
+	if (!ctx.interactive) {
+		throw new UsageError("`know guide edit` opens an editor, which needs a terminal. `know guide path` says where the files are, to write them by other means.");
+	}
+	const { path, created } = ensureGuide(ctx.loaded.paths, layer);
+	if (created) ctx.note(`know: created ${path} from the template.`);
+	await openEditor(path);
+	const file = listGuides(ctx.loaded.paths).find(candidate => candidate.layer === layer);
+	ctx.print(
+		file === undefined || file.text === ""
+			? `Saved ${path}. Agents are given nothing from it yet: write under its headings, outside the <!-- comments -->.`
+			: `Saved ${path}. \`know guide\` shows what agents are given; sessions read it when they start.`,
+	);
+}
+
+async function guidePath(ctx: Context): Promise<void> {
+	const files = listGuides(ctx.loaded.paths);
+	ctx.show(
+		files.map(({ layer, path, exists }) => ({ layer, path, exists })),
+		() => table(files.map(file => [file.layer, file.path, `(${guideState(file)})`])),
+	);
 }
 
 async function configPath(ctx: Context, input: Input): Promise<void> {
@@ -317,6 +391,7 @@ async function status(ctx: Context): Promise<void> {
 			branches: { mode: config.branches.mode, last_sync: lastBranchSync(loaded.paths) },
 		},
 		config: { files: loaded.files, problems: loaded.problems },
+		guides: listGuides(loaded.paths).map(({ layer, path, exists, text }) => ({ layer, path, exists, applies: text !== "" })),
 		routines,
 	};
 	ctx.show(report, () => {
@@ -338,6 +413,7 @@ async function status(ctx: Context): Promise<void> {
 		lines.push(`  branches: mode ${config.branches.mode}, last synced ${report.project.branches.last_sync === null ? "never" : when(report.project.branches.last_sync)}`);
 		lines.push("", "Configuration:", table(loaded.files.map(file => [`  ${file.layer}`, file.path, file.exists ? "" : "(not there)"])));
 		for (const problem of loaded.problems) lines.push(`  problem: ${problem.key === null ? "" : `\`${problem.key}\` in `}${problem.source}: ${problem.message}`);
+		lines.push("", "Conventions for agents (`know guide`):", table(listGuides(loaded.paths).map(file => [`  ${file.layer}`, file.path, `(${guideState(file)})`])));
 		lines.push("");
 		const due = routines.filter(routine => routine.due);
 		if (routines.length === 0) lines.push("Routines: none configured");
@@ -363,15 +439,31 @@ async function status(ctx: Context): Promise<void> {
 export const PROJECT: readonly Command[] = [
 	{
 		path: ["init"],
-		summary: "Make a directory a Know project: .know/ with config.yaml, ingest/ and a .gitignore.",
-		details: "Safe to repeat: what is already there is kept.",
+		summary: "Make a directory a Know project: .know/ with config.yaml, guide.md, ingest/ and a .gitignore; and define the starter types.",
+		details:
+			"Safe to repeat: what is already there is kept. The starter types (`know types starter`) are defined in knowd where it lacks them and listed in the project's `types.use`; when knowd cannot be reached the project is made all the same, and the types can be defined later.",
+		flags: [{ name: "no-types", kind: "boolean", description: "Do not define the starter types." }],
 		args: [{ name: "dir", description: "The project's root; the top of the working copy, else the working directory, when not given.", optional: true }],
 		run: init,
 	},
 	{
+		path: ["guide"],
+		summary: "Show the conventions agents are given here: yours for every project, then this project's.",
+		details:
+			"Conventions are free text written by you for agents: when to record, what must be restricted, which topics and tags to use. They live in ~/.know/guide.md and <root>/.know/guide.md, and sessions read them when they start. Agents are given what you wrote, without comments and without headings that have nothing under them: an untouched template gives them nothing.",
+		run: guideShow,
+	},
+	{
+		path: ["guide", "edit"],
+		summary: "Open the project's conventions in $VISUAL or $EDITOR, starting them from a template when there are none.",
+		flags: [{ name: "global", kind: "boolean", description: "Your conventions for every project (~/.know/guide.md) instead of this project's." }],
+		run: guideEdit,
+	},
+	{ path: ["guide", "path"], summary: "Print where the conventions files are, and whether each gives agents anything.", run: guidePath },
+	{
 		path: ["status"],
 		summary:
-			"Show who you are, whether knowd is reachable, the project and its configuration files, routines that are due, access requests waiting, and channels with unread messages.",
+			"Show who you are, whether knowd is reachable, the project with its configuration and conventions files, routines that are due, access requests waiting, and channels with unread messages.",
 		run: status,
 	},
 

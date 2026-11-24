@@ -11,6 +11,8 @@ export interface SceneNode {
 	/** Index into the scene's groups. */
 	group: number;
 	r: number;
+	/** How solid it is drawn, from 0 to 1. */
+	opacity: number;
 	/** An entry the reader cannot read. */
 	stub: boolean;
 	retired: boolean;
@@ -62,9 +64,11 @@ const FIT_MARGIN = 48;
 const CLICK_SLOP = 4;
 /** From this zoom on every node on screen is named. */
 const LABEL_ZOOM = 1.1;
-/** Zoomed out, only this many of the weightiest nodes are named. */
+/** Zoomed out, only this many of the largest nodes are named; among nodes of one size, the most solid. */
 const PROMINENT = 14;
 const LABEL_MAX = 34;
+/** How much is left of what does not belong to the highlighted node or group. */
+const FADED = 0.14;
 const KEY_PAN = 60;
 const KEY_ZOOM = 1.25;
 /** Time a new graph may spend settling before it is first shown. */
@@ -103,7 +107,7 @@ export class Scene {
 	#frame: number | null = null;
 	#pointers = new Map<number, Point>();
 	#gesture: Gesture | null = null;
-	#theme = { text: "", muted: "", line: "", panel: "", accent: "", font: "" };
+	#theme = { text: "", muted: "", line: "", panel: "", accent: "", bad: "", font: "" };
 
 	constructor(canvas: HTMLCanvasElement, onSelect: (id: string | null) => void) {
 		const context = canvas.getContext("2d");
@@ -162,7 +166,9 @@ export class Scene {
 			this.#link(source, target);
 			this.#link(target, source);
 		}
-		this.#prominent = new Set([...this.#items].sort((a, b) => b.spec.r - a.spec.r).slice(0, PROMINENT));
+		this.#prominent = new Set(
+			[...this.#items].sort((a, b) => b.spec.r - a.spec.r || b.spec.opacity - a.spec.opacity).slice(0, PROMINENT),
+		);
 		// The items are new objects for the same nodes: what the pointer is on or holds carries over by id.
 		this.#hoverNode = (this.#hoverNode && this.#byId.get(this.#hoverNode.spec.id)) ?? null;
 		this.#hoverEdge = null;
@@ -218,6 +224,7 @@ export class Scene {
 			line: token("--line", "#d8dadf"),
 			panel: token("--panel", "#ffffff"),
 			accent: token("--accent", "#2f5fb3"),
+			bad: token("--bad", "#b23a2a"),
 			font: style.fontFamily || "sans-serif",
 		};
 		this.#request();
@@ -328,13 +335,18 @@ export class Scene {
 
 		for (const item of this.#items) {
 			const color = this.#groups[item.spec.group]?.color ?? theme.muted;
-			context.globalAlpha = faded(item) ? 0.14 : item.spec.retired ? 0.5 : 1;
+			const dim = faded(item);
 			context.beginPath();
 			context.arc(item.sx, item.sy, item.sr, 0, Math.PI * 2);
-			if (item.spec.stub) {
-				// Outside the reader's scope: an outline with nothing in it.
+			if (!dim) {
+				// The background first, at full strength: a pale node is a tint, not a window onto the references behind it.
+				context.globalAlpha = 1;
 				context.fillStyle = theme.panel;
 				context.fill();
+			}
+			context.globalAlpha = dim ? FADED : item.spec.opacity;
+			if (item.spec.stub) {
+				// Outside the reader's scope: an outline with nothing in it.
 				context.setLineDash([3, 2]);
 				context.lineWidth = 1.5;
 				context.strokeStyle = color;
@@ -345,6 +357,17 @@ export class Scene {
 				context.fill();
 				context.lineWidth = 1;
 				context.strokeStyle = theme.panel;
+				context.stroke();
+			}
+			if (item.spec.retired) {
+				// Struck through at full strength: retired is not the same as little trusted, and paleness says only the latter.
+				const reach = (item.sr + 2.5) * Math.SQRT1_2;
+				context.globalAlpha = dim ? FADED : 1;
+				context.beginPath();
+				context.moveTo(item.sx - reach, item.sy + reach);
+				context.lineTo(item.sx + reach, item.sy - reach);
+				context.lineWidth = 1.75;
+				context.strokeStyle = theme.bad;
 				context.stroke();
 			}
 			if (item.spec.id === this.#selected || item === this.#hoverNode) {

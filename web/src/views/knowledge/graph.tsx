@@ -12,6 +12,16 @@ import { Scene, type SceneData } from "./scene.ts";
 /** How many of the most connected entries the overview lists. */
 const HUBS = 8;
 const ZOOM_STEP = 1.4;
+/** The radius of an entry that nothing shown refers to: still easy to hit. */
+const RADIUS_MIN = 5;
+/** Added per square root of the references to an entry, so a hub stands out without dwarfing the rest. */
+const RADIUS_STEP = 3.2;
+const RADIUS_MAX = 22;
+/** How solid the least weighty entry is drawn: pale, but plainly there. */
+const OPACITY_MIN = 0.35;
+/** The least an entry can weigh (no upvotes, confidence near 0), and the weight from which it is drawn solid. */
+const WEIGHT_MIN = 0.5;
+const WEIGHT_SOLID = 3;
 
 interface Group {
 	key: string;
@@ -57,9 +67,12 @@ function modelOf(graph: EntryGraph, grouping: Grouping): Model {
 		}));
 	const indexOf = new Map<string, number>(groups.map((group, index) => [group.key, index]));
 	const degree = new Map<string, number>();
+	// References to an entry from the others shown: what its node is sized by.
+	const referrers = new Map<string, number>();
 	for (const edge of graph.edges) {
 		degree.set(edge.from, (degree.get(edge.from) ?? 0) + 1);
 		degree.set(edge.to, (degree.get(edge.to) ?? 0) + 1);
+		if (edge.from !== edge.to) referrers.set(edge.to, (referrers.get(edge.to) ?? 0) + 1);
 	}
 	return {
 		scene: {
@@ -67,8 +80,11 @@ function modelOf(graph: EntryGraph, grouping: Grouping): Model {
 				id: node.id,
 				label: entryLabel(node),
 				group: indexOf.get(keys[index] ?? "") ?? 0,
-				// Sized by weight: an unassessed entry nobody upvoted is small, a trusted and useful one large.
-				r: Math.min(16, Math.max(4, 3 + 2.4 * weight(node))),
+				r: Math.min(RADIUS_MAX, RADIUS_MIN + RADIUS_STEP * Math.sqrt(referrers.get(node.id) ?? 0)),
+				// An unassessed entry nobody upvoted is pale; upvotes and confidence together make it solid.
+				opacity:
+					OPACITY_MIN +
+					(1 - OPACITY_MIN) * Math.min(1, Math.max(0, (weight(node) - WEIGHT_MIN) / (WEIGHT_SOLID - WEIGHT_MIN))),
 				stub: node.restricted,
 				retired: node.retired,
 			})),
@@ -202,9 +218,10 @@ function Overview({ model, focused, onFocus }: { model: Model; focused: string |
 		<div className="knowledge-entry">
 			<h2>Graph</h2>
 			<p className="hint">
-				Each node is an entry, larger the more it weighs (upvotes and confidence); each arrow points from an entry to one it
-				refers to. A dashed outline is an entry outside your scope, a faded node a retired one. Drag the background to pan,
-				scroll to zoom, drag a node to move it, and select a node to read its entry and see what it is connected to.
+				Each node is an entry: larger the more of the entries shown refer to it, and more solid the more it weighs (upvotes
+				and confidence together; an entry nobody has upvoted or assessed is pale). Each arrow points from an entry to one it
+				refers to. A dashed outline is an entry outside your scope; a node struck through is retired. Drag the background to
+				pan, scroll to zoom, drag a node to move it, and select a node to read its entry and see what it is connected to.
 			</p>
 			<h3>Grouped by {nav.spot.group}</h3>
 			<ul className="knowledge-legend">

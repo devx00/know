@@ -18,9 +18,11 @@ import {
 	type Request,
 	type Results,
 	type Subscription,
+	type TagCount,
 	type TopicCount,
 	type TypeDef,
 	type TypeRef,
+	type VocabularyHint,
 } from "@know/protocol";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020";
 import addFormats from "ajv-formats";
@@ -29,8 +31,9 @@ import type { Caller } from "./caller.ts";
 import { ENTRY_LOCK } from "./db.ts";
 import { EmbeddingUnavailable, embedQuery, nudgeEmbedding } from "./embed.ts";
 import { checkKey, dataLinks, describeKey, sameKey, schemaRefs } from "./refs.ts";
-import { type Content, type Draft, type Outcome, record } from "./recording.ts";
+import { type Content, type Draft, type Outcome, type Recorded, record } from "./recording.ts";
 import { normalizeRelated, normalizeScope, type ScopeSearch, searchedScopes } from "./scopes.ts";
+import { vocabularyHints } from "./vocabulary.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
@@ -286,15 +289,36 @@ export async function committedRevisions(sql: SQL, reader: Principal, seqs: numb
 }
 
 /**
+ * The vocabulary hints owed for a recording: `recorded` is what became of `drafts`, in the same
+ * order. The recording has committed by now, so a failure here is logged and not thrown: reported
+ * to the writer it would read as "nothing was recorded", and a repeat would be refused as a duplicate.
+ */
+async function hintsFor(sql: SQL, drafts: Draft[], recorded: Recorded[]): Promise<VocabularyHint[]> {
+	const filed = recorded.flatMap((made, i) => {
+		const draft = drafts[i];
+		return draft === undefined || made.outcome === "unchanged"
+			? []
+			: [{ id: made.id, revision: made.revision, topic: draft.topic, tags: draft.tags }];
+	});
+	try {
+		return await vocabularyHints(sql, filed);
+	} catch (err) {
+		console.error("vocabulary hints failed:", err);
+		return [];
+	}
+}
+
+/**
  * Records a new entry or, with `update`, a new revision of the entry named by `id` or found by the
  * key in `data`. Never both by accident: without `update` an existing key is refused, and with it
- * a missing entry is. `notify` is whether the type wants its revisions pushed.
+ * a missing entry is. `notify` is whether the type wants its revisions pushed; `hints` name
+ * existing topics and tags that a newly introduced one resembles.
  */
 export async function putEntry(
 	sql: SQL,
 	caller: Caller,
 	req: Req<"entry.put">,
-): Promise<{ entry: Entry; outcome: Outcome; notify: boolean }> {
+): Promise<{ entry: Entry; outcome: Outcome; notify: boolean; hints: VocabularyHint[] }> {
 	if (!req.update && (req.id !== undefined || req.change !== undefined)) {
 		throw new KnowError(
 			"`id` and `change` belong to an update: add `update: true` to revise that entry, or leave both out to record a new one. Nothing was recorded",
@@ -341,7 +365,12 @@ export async function putEntry(
 	if (!written) throw new Error("recording one draft returned no result");
 	const [entry] = await readableRevisions(sql, caller.principal, [written.seq]);
 	if (!entry) throw new Error(`revision at seq ${written.seq} was not read back`);
-	return { entry, outcome: written.outcome, notify: type.notify };
+	return {
+		entry,
+		outcome: written.outcome,
+		notify: type.notify,
+		hints: await hintsFor(sql, [draft], [written]),
+	};
 }
 
 /**
@@ -413,6 +442,7 @@ export async function putEntries(
 			updated: count("updated"),
 			unchanged: count("unchanged"),
 			ids: recorded.map(r => r.id),
+			hints: await hintsFor(sql, drafts, recorded),
 		},
 		published: type.notify && fresh.length > 0 ? await readableRevisions(sql, caller.principal, fresh) : [],
 	};
@@ -856,6 +886,22 @@ export async function topicCounts(sql: SQL, q: EntryFilter): Promise<TopicCount[
 		where ${m.where}
 		group by e.topic
 		order by e.topic collate "C"`;
+	return rows;
+}
+
+/**
+ * How many current entries matching the filter carry each tag, most used first; unreadable
+ * entries count as for {@link topicCounts}.
+ */
+export async function tagCounts(sql: SQL, q: EntryFilter): Promise<TagCount[]> {
+	const m = await matching(sql, q, { everyRevision: false, embedded: false });
+	const rows: TagCount[] = await sql`
+		with recursive ${m.walks}
+		select t.tag, count(distinct e.entry_id)::int as entries
+		from entry_revisions e cross join lateral unnest(e.tags) as t (tag)
+		where ${m.where}
+		group by t.tag
+		order by entries desc, t.tag collate "C"`;
 	return rows;
 }
 

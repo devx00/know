@@ -4,7 +4,6 @@
  * project-local file (`<root>/.know/config.local.yaml`, personal) and the environment. A higher
  * layer's value replaces a lower one's; keyed maps (`routines`, `types.map`) merge by name.
  */
-import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { errorText, isDirectory, parseYaml, readText, toYaml, writeAtomic } from "./files.ts";
@@ -48,7 +47,8 @@ export interface ConfigPaths {
 	root: string | null;
 }
 
-function globalDir(env: Env): string {
+/** The global directory: `~/.know`, or what `KNOW_HOME` names. */
+export function globalDir(env: Env = process.env): string {
 	return resolve(env.KNOW_HOME || join(homedir(), DIR));
 }
 
@@ -651,63 +651,9 @@ function fileTemplate(layer: FileLayer): string {
 }
 
 /** The file of a layer, created with its explanatory comments when it is not there yet: something to open in an editor. */
-export function ensureConfigFile(paths: ConfigPaths, layer: FileLayer): string {
+export function ensureConfigFile(paths: ConfigPaths, layer: FileLayer): { path: string; created: boolean } {
 	const path = requireConfigFile(paths, layer);
-	if (readText(path) === null) writeAtomic(path, fileTemplate(layer));
-	return path;
-}
-
-/** What must stay out of the repository: personal settings and machine-local state. */
-const IGNORED = ["config.local.yaml", "state.yaml"];
-
-export interface InitResult {
-	root: string;
-	/** Paths this call made. */
-	created: string[];
-	/** Paths that were already there and were left as they are. */
-	kept: string[];
-}
-
-/**
- * Makes `dir` a project: `.know/` with `config.yaml`, `ingest/` and a `.gitignore` for the files
- * that are not to be committed. Safe to repeat: what exists is kept.
- */
-export function initProject(dir: string, env: Env = process.env): InitResult {
-	const root = resolve(dir);
-	const know = join(root, DIR);
-	if (know === globalDir(env)) {
-		throw new ConfigError(`${know} is the global configuration directory, so ${root} cannot be a project. Run this in the project's own directory.`);
-	}
-	const result: InitResult = { root, created: [], kept: [] };
-	const ingest = join(know, "ingest");
-	if (isDirectory(ingest)) {
-		result.kept.push(ingest);
-	} else {
-		try {
-			mkdirSync(ingest, { recursive: true });
-		} catch (err) {
-			throw new ConfigError(`Cannot create ${ingest}: ${errorText(err)}. Check that ${root} exists and is writable.`);
-		}
-		result.created.push(ingest);
-	}
-	const config = join(know, "config.yaml");
-	if (readText(config) === null) {
-		writeAtomic(config, fileTemplate("project"));
-		result.created.push(config);
-	} else {
-		result.kept.push(config);
-	}
-	const gitignore = join(know, ".gitignore");
-	const existing = readText(gitignore);
-	const lines = existing === null ? [] : existing.split(/\r?\n/).map(line => line.trim());
-	const missing = IGNORED.filter(name => !lines.includes(name));
-	if (missing.length === 0) {
-		result.kept.push(gitignore);
-	} else {
-		const before = existing === null || existing === "" ? "" : existing.endsWith("\n") ? existing : `${existing}\n`;
-		writeAtomic(gitignore, `${before}${missing.join("\n")}\n`);
-		if (existing === null) result.created.push(gitignore);
-		else result.kept.push(gitignore);
-	}
-	return result;
+	const created = readText(path) === null;
+	if (created) writeAtomic(path, fileTemplate(layer));
+	return { path, created };
 }
