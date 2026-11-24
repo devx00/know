@@ -12,7 +12,11 @@ const DIMENSIONS = 768;
 /** nomic-embed-text is trained with task prefixes: stored text and queries must each carry theirs. */
 const DOCUMENT_PREFIX = "search_document: ";
 const QUERY_PREFIX = "search_query: ";
-const BATCH = 16;
+/**
+ * Small on purpose: Ollama embeds one request at a time, so a search query waits for the batch in
+ * flight, and that wait has to stay well inside {@link QUERY_TIMEOUT_MS} on a machine without a GPU.
+ */
+const BATCH = 4;
 /** Bounds the work one entry can cause; the model would cut it off at its context window anyway. */
 const MAX_TEXT_CHARS = 8000;
 const RETRY_MIN_MS = 2_000;
@@ -41,6 +45,9 @@ class ServiceError extends Error {
 
 let downloading = false;
 let wake = Promise.withResolvers<void>();
+/** Search queries being embedded right now; the worker starts no batch while there are any. */
+let queries = 0;
+let quiet = Promise.withResolvers<void>();
 
 /** Tells the worker that an entry was just recorded. */
 export function nudgeEmbedding(): void {
@@ -79,16 +86,30 @@ async function embed(inputs: string[], timeoutMs: number): Promise<string[]> {
  */
 export async function embedQuery(query: string): Promise<string> {
 	if (downloading) throw new EmbeddingUnavailable(`the embedding model ${EMBED_MODEL} is still being downloaded`);
+	queries++;
 	try {
 		const [vector] = await embed([QUERY_PREFIX + query], QUERY_TIMEOUT_MS);
 		if (vector === undefined) throw new Error("no embedding returned");
+		// A query that just worked answers the status question too, without asking the model again.
+		probe = { at: Date.now(), problem: Promise.resolve(null) };
 		return vector;
 	} catch (err) {
 		if (err instanceof ServiceError && err.status === 404) {
 			throw new EmbeddingUnavailable(`the embedding model ${EMBED_MODEL} is not downloaded yet`);
 		}
 		if (err instanceof ServiceError) throw new EmbeddingUnavailable(`the embedding service answered ${err.status}`);
+		if (err instanceof DOMException && err.name === "TimeoutError") {
+			throw new EmbeddingUnavailable(
+				`the embedding service did not answer within ${QUERY_TIMEOUT_MS / 1000} seconds; it is probably busy indexing newly recorded entries`,
+			);
+		}
 		throw new EmbeddingUnavailable("the embedding service is not reachable");
+	} finally {
+		queries--;
+		if (queries === 0) {
+			quiet.resolve();
+			quiet = Promise.withResolvers<void>();
+		}
 	}
 }
 
@@ -240,6 +261,7 @@ async function work(sql: SQL): Promise<never> {
 			for (;;) {
 				// Renewed before the scan: a nudge that arrives during it must cause another one.
 				wake = Promise.withResolvers<void>();
+				while (queries > 0) await quiet.promise;
 				const found = await embedBacklog(sql, rejected);
 				if (failing) console.log("embedding: working again");
 				failing = false;
