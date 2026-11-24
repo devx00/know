@@ -1,11 +1,15 @@
 import { Fragment } from "react";
 import { useType, useTypes } from "../data.ts";
 import { fullTime } from "../format.ts";
-import { HOME, href, NO_FILTER, type Route } from "../route.ts";
+import { placeHref, typeHref, usePlace } from "../route.ts";
 import { QueryNote } from "../ui.tsx";
 
-export function Types({ route }: { route: Extract<Route, { view: "types" }> }) {
-	const { type, version } = route;
+export function Types() {
+	const { path, params } = usePlace();
+	const type = path[1] ?? null;
+	const asked = Number(params.get("v"));
+	/** Null for the latest. */
+	const version = type !== null && Number.isInteger(asked) && asked > 0 ? asked : null;
 	const types = useTypes();
 	const list = types.data ?? [];
 	return (
@@ -17,7 +21,7 @@ export function Types({ route }: { route: Extract<Route, { view: "types" }> }) {
 						<li key={summary.name}>
 							<a
 								className={summary.name === type ? "row current" : "row"}
-								href={href({ view: "types", type: summary.name, version: null })}
+								href={typeHref(summary.name)}
 								aria-current={summary.name === type || undefined}
 							>
 								<span className="row-head">
@@ -32,7 +36,7 @@ export function Types({ route }: { route: Extract<Route, { view: "types" }> }) {
 			</section>
 			<section className="detail">
 				{type === null ? (
-					<p className="note">Select a type to see its JSON Schema.</p>
+					<p className="empty">Select a type to see its JSON Schema.</p>
 				) : (
 					<TypePane name={type} version={version} latest={list.find(summary => summary.name === type)?.version ?? 0} />
 				)}
@@ -47,7 +51,7 @@ function TypePane({ name, version, latest }: { name: string; version: number | n
 	const type = definition.data;
 	return (
 		<article className="entry">
-			<a className="back" href={href(HOME.types)}>
+			<a className="back" href={placeHref("config", ["types"])}>
 				All types
 			</a>
 			<QueryNote query={definition} />
@@ -62,7 +66,7 @@ function TypePane({ name, version, latest }: { name: string; version: number | n
 								v === type.version ? (
 									<strong key={v}>v{v}</strong>
 								) : (
-									<a key={v} href={href({ view: "types", type: name, version: v })}>
+									<a key={v} href={typeHref(name, v)}>
 										v{v}
 									</a>
 								),
@@ -90,9 +94,7 @@ function TypePane({ name, version, latest }: { name: string; version: number | n
 						</dd>
 						<dt>Entries</dt>
 						<dd>
-							<a href={href({ view: "knowledge", filter: { ...NO_FILTER, type: name }, entry: null, revision: null })}>
-								Entries of this type
-							</a>
+							<a href={placeHref("knowledge", [], { type: name })}>Entries of this type</a>
 						</dd>
 					</dl>
 					<h3>Reference fields</h3>
@@ -105,7 +107,7 @@ function TypePane({ name, version, latest }: { name: string; version: number | n
 									<dt className="mono">{ref.field}</dt>
 									<dd>
 										{ref.many ? "entries of " : "an entry of "}
-										<a className="mono" href={href({ view: "types", type: ref.type, version: null })}>
+										<a className="mono" href={typeHref(ref.type)}>
 											{ref.type}
 										</a>
 									</dd>

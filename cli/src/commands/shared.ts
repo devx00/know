@@ -1,7 +1,7 @@
 /** Flags and small conversions that several command groups share. */
 import { isRecord } from "@know/config";
 import type { Origin, RequestInput } from "@know/protocol";
-import { type FlagDef, UsageError } from "../args.ts";
+import { type FlagDef, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
 import { checkout, mainBranch, projectName } from "../git.ts";
 
@@ -24,6 +24,19 @@ export const PROJECT_FLAG: FlagDef = {
 	value: "name",
 	description: "The project whose branches are meant; by default `identity.project`, else the repository's name.",
 };
+
+/** `--owner` and `--project`: only the `things` that `did` names a person (or an agent of theirs), or an agent of a project. */
+export function ownerFlags(things: string, did: string): FlagDef[] {
+	return [
+		{ name: "owner", kind: "string", value: "person", description: `Only ${things} ${did} this person or an agent that works for them; a name, e.g. sam.` },
+		{ name: "project", kind: "string", value: "project", description: `Only ${things} ${did} an agent of this project.` },
+	];
+}
+
+/** What `ownerFlags` were given, as requests take it: a person by name, however it was written. */
+export function ownerOf(input: Input): { owner: string | undefined; project: string | undefined } {
+	return { owner: input.text("owner")?.replace(/^user\//, ""), project: input.text("project") };
+}
 
 /** The list, or undefined when it is empty: an optional request field is then left out. */
 export function given<T>(values: readonly T[]): T[] | undefined {

@@ -3,7 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useGroups, usePrincipals, useScopes, useScopesChanged } from "../data.ts";
 import { useKnowd } from "../knowd.tsx";
-import { href, NO_FILTER } from "../route.ts";
+import { placeHref } from "../route.ts";
 import { restrictableProblem } from "../scope.tsx";
 import { Problem, QueryNote } from "../ui.tsx";
 
@@ -131,7 +131,7 @@ function ScopeCard({ scope, agents }: { scope: ScopeInfo; agents: readonly Princ
 				<span>
 					{scope.open ? "anyone who names it in a search may read what is there" : "only the readers it names, and those granted access"}
 				</span>
-				<a href={href({ view: "knowledge", filter: { ...NO_FILTER, scopes: selector }, entry: null, revision: null })}>
+				<a href={placeHref("knowledge", [], { scope: selector })}>
 					Search this scope
 				</a>
 			</div>

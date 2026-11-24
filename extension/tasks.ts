@@ -98,8 +98,11 @@ const GUIDE = [
 	"When you take a task: claim it first so nobody else starts on it, note progress or questions as you go, and complete it with a result the creator can act on without asking again. Release it if you cannot finish.",
 ].join("\n");
 
-/** The `know_tasks` gateway and the task tools it loads. */
-export function tasksToolset(pi: ExtensionAPI, client: Client): Toolset {
+/**
+ * The `know_tasks` gateway and the task tools it loads. `touched` is told each task the agent reads
+ * or changes, which is how the session knows what its run is about.
+ */
+export function tasksToolset(pi: ExtensionAPI, client: Client, touched: (task: Task) => void): Toolset {
 	return {
 		id: "tasks",
 		gateway: {
@@ -109,11 +112,11 @@ export function tasksToolset(pi: ExtensionAPI, client: Client): Toolset {
 				"Opens task tracking shared with other agents and with people. Call it to find work this agent can pick up, to hand work to another agent or project, or to report progress on a task; a task is visible only to the agents in its scope.",
 		},
 		guide: () => GUIDE,
-		tools: register => registerTools(pi.zod, client, register),
+		tools: register => registerTools(pi.zod, client, touched, register),
 	};
 }
 
-function registerTools(z: ExtensionAPI["zod"], client: Client, register: RegisterTool): void {
+function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: Task) => void, register: RegisterTool): void {
 	// Schemas are hoisted into consts: written inline in the tool definition they infer `unknown` params.
 	// `.optional()` goes last, since a later `.describe()` drops the optional marker from the type.
 	const taskId = z.string().describe("Task id (a UUID), as shown by know_task_list.");
@@ -126,6 +129,13 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.optional(),
 		mine: z.boolean().describe("Only tasks assigned to this agent.").optional(),
 		assignee: z.string().describe(`Only tasks assigned to this ${principalId}.`).optional(),
+		created_by: z.string().describe(`Only tasks created by this ${principalId}; your own id finds what you handed out.`).optional(),
+		owner: z
+			.string()
+			.describe("Only tasks created by or assigned to this person or an agent that works for them: the person's name, e.g. `sam` for `user/sam`.")
+			.optional(),
+		project: z.string().describe("Only tasks created by or assigned to an agent of this project, e.g. `billing`.").optional(),
+		scope: z.string().describe("Only tasks whose scope names this selector, e.g. `billing/*`.").optional(),
 		text: z.string().describe("Full-text search over title and description.").optional(),
 		limit: z.number().int().describe("Maximum tasks to return, 1-200, default 50.").optional(),
 	});
@@ -133,7 +143,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_task_list",
 		label: "Know: Task List",
 		description:
-			"List the tasks this agent can see, most recently updated first: one line each with id, status and assignee, title, scope when it is not this agent's own project, and when it last changed. Tasks outside this agent's scope are never listed. Default: open and claimed tasks; `status` \"open\" finds work nobody has taken, `mine` what is assigned to this agent.",
+			"List the tasks this agent can see, most recently updated first: one line each with id, status and assignee, title, scope when it is not this agent's own project, and when it last changed. Tasks outside this agent's scope are never listed. Default: open and claimed tasks; `status` \"open\" finds work nobody has taken, `mine` what is assigned to this agent. The other filters narrow by who is involved (`assignee`, `created_by`, `owner`, `project`) or where the task belongs (`scope`), and are ANDed.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: listParams,
@@ -147,6 +157,10 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				op: "task.list",
 				status: params.status,
 				assignee,
+				created_by: params.created_by,
+				owner: params.owner,
+				project: params.project,
+				scope: params.scope,
 				text: params.text,
 				limit: params.limit,
 			});
@@ -171,6 +185,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
 			const task = await client.request({ op: "task.get", id: params.id });
+			touched(task);
 			return { ...text(formatTaskDetail(task, client.principal)), details: { task } };
 		},
 	});
@@ -290,6 +305,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 					outcome = `Task ${id} is now visible to ${readers(task.scope)}.`;
 					break;
 			}
+			touched(task);
 			return { ...text(outcome), details: { task } };
 		},
 	});

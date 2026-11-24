@@ -271,8 +271,8 @@ type DaemonStatus =
 			principal: string;
 			search_scopes: string[];
 			access_requests: AccessRequest[];
-			/** The direct channels with messages you have not read. */
-			unread: { channel: string; participants: string[]; unread: number }[];
+			/** The channels with messages you have not read. */
+			unread: { channel: string; kind: "topic" | "direct"; participants: string[]; unread: number }[];
 	  }
 	/** `error` says why and what to do about it: knowd is not running, or nobody is set to ask as. */
 	| { connected: false; error: string };
@@ -284,15 +284,20 @@ async function status(ctx: Context): Promise<void> {
 	let daemon: DaemonStatus;
 	try {
 		const knowd = await ctx.knowd();
-		const direct = await knowd.request({ op: "channel.list", kind: "direct" });
+		const channels = await knowd.request({ op: "channel.list" });
 		daemon = {
 			connected: true,
 			principal: knowd.hello.principal.id,
 			search_scopes: knowd.hello.scopes,
 			access_requests: await knowd.request({ op: "access.list", status: "pending" }),
-			unread: direct
-				.filter(channel => channel.joined && channel.unread > 0)
-				.map(channel => ({ channel: channel.name, participants: channel.participants.map(participant => participant.id), unread: channel.unread })),
+			unread: channels
+				.filter(channel => channel.unread > 0)
+				.map(channel => ({
+					channel: channel.name,
+					kind: channel.kind,
+					participants: channel.participants.map(participant => participant.id),
+					unread: channel.unread,
+				})),
 		};
 	} catch (err) {
 		// The rest is still worth showing; the exit code says what was wrong.
@@ -343,8 +348,13 @@ async function status(ctx: Context): Promise<void> {
 			if (daemon.access_requests.length === 0) lines.push("Access requests: none waiting");
 			else lines.push(`Access requests waiting (\`know access grant|deny <id>\`):`, ...daemon.access_requests.map(request => indent(requestBlock(request), "  ")));
 			lines.push("");
-			if (daemon.unread.length === 0) lines.push("Direct messages: none unread");
-			else lines.push("Direct messages unread (`know channels show <channel>`):", ...daemon.unread.map(channel => `  ${channel.unread} in ${channel.channel} (${channel.participants.join(", ")})`));
+			if (daemon.unread.length === 0) lines.push("Messages: none unread");
+			else {
+				lines.push(
+					"Unread messages (`know channels show <channel>` reads them):",
+					...daemon.unread.map(channel => `  ${channel.unread} in ${channel.channel}${channel.kind === "direct" ? ` (${channel.participants.join(", ")})` : ""}`),
+				);
+			}
 		}
 		return lines.join("\n");
 	});
@@ -360,7 +370,8 @@ export const PROJECT: readonly Command[] = [
 	},
 	{
 		path: ["status"],
-		summary: "Show who you are, whether knowd is reachable, the project and its configuration files, routines that are due, and access requests waiting.",
+		summary:
+			"Show who you are, whether knowd is reachable, the project and its configuration files, routines that are due, access requests waiting, and channels with unread messages.",
 		run: status,
 	},
 

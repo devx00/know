@@ -10,8 +10,9 @@
  *   belong to the session's principal: their messages reach whichever of its sessions are connected.
  * - Gives every top-level session a principal of its own: it asks knowd for its identity
  *   exclusively, and keeps the one knowd assigns when another session holds that (`main-2`). It
- *   also tells knowd its title, which is how other agents and people tell such sessions apart, and
- *   the person it works for, without whom it does not connect.
+ *   also tells knowd its title, which is how other agents and people tell such sessions apart, the
+ *   person it works for, without whom it does not connect, and what it is doing right now
+ *   (`presence.ts`): working, waiting for someone, or idle.
  * - Reads the layered configuration of the directory the session works in (`project.ts`, on top of
  *   `../config`): where knowd is, who the session is, the scopes of what it creates and where it
  *   searches, how the project records its knowledge, what to do on feature branches, and the
@@ -34,6 +35,7 @@ import { describeMessage, messagingToolset } from "./channels.ts";
 import { Client } from "./client.ts";
 import { registerCommands } from "./commands.ts";
 import { describeEvent, knowledgeToolset } from "./knowledge.ts";
+import { Presence } from "./presence.ts";
 import { tasksToolset } from "./tasks.ts";
 import { Toolsets } from "./toolsets.ts";
 import { registerWork, type Work } from "./work.ts";
@@ -56,9 +58,12 @@ export default function know(pi: ExtensionAPI): void {
 		// A message about a task this session's work queue or delegations cover carries what they say.
 		message: async push => work.annotate(push, await describeMessage(client, push)),
 	});
+	// Created first: its handlers run before the others', so the state a session is in is known by
+	// the time it connects.
+	const presence = new Presence(pi, client);
 	const knowledge = knowledgeToolset(pi, client);
 	const messaging = messagingToolset(pi, client);
-	const tasks = tasksToolset(pi, client);
+	const tasks = tasksToolset(pi, client, task => presence.touchTask(task));
 	// Created before `attach` is registered: a session's loaded toolsets are restored before it connects.
 	const toolsets = new Toolsets(pi, [knowledge, messaging, tasks], ctx => {
 		client.bind(ctx);
@@ -67,7 +72,7 @@ export default function know(pi: ExtensionAPI): void {
 	});
 	// Likewise registered before `attach`: what the user set up for a session (its identity, default
 	// scope, work queue) is restored before it connects.
-	const work: Work = registerWork(pi, { client, toolsets, tasks });
+	const work: Work = registerWork(pi, { client, toolsets, tasks, presence });
 	registerCommands(pi, { client, toolsets, knowledge, messaging, work });
 
 	const attach = (_event: unknown, ctx: ExtensionContext): void => {

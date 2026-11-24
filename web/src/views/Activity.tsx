@@ -1,117 +1,250 @@
-import type { ChannelSummary } from "@know/protocol";
-import { useMemo } from "react";
-import { useBackfill, useChannels } from "../data.ts";
+import type { ChannelSummary, Message, Principal } from "@know/protocol";
+import { useEffect, useMemo, useRef } from "react";
+import { type ActivityFilter, useActivity, useChannels } from "../data.ts";
+import { FilterBar, readWho, type Who, whoParams, whoRequest } from "../filters.tsx";
 import { useLiveActivity } from "../knowd.tsx";
-import { ACTIVITY_LIMIT, type ActivityItem, activityKey, activityTime } from "../live.ts";
-import { channelHref, entryHref, taskHref } from "../route.ts";
-import { MessagePlace, Problem, QueryNote, Time } from "../ui.tsx";
+import { type ActivityItem, activityKey } from "../live.ts";
+import { channelHref, entryHref, go, placeHref, taskHref, usePlace } from "../route.ts";
+import { Avatar, Problem, QueryNote, Time } from "../ui.tsx";
 
-/** Live pushes over the backfill, newest first; an item present in both appears once. */
-function merge(live: readonly ActivityItem[], backfill: readonly ActivityItem[]): ActivityItem[] {
-	const byKey = new Map<string, ActivityItem>();
-	for (const item of [...live, ...backfill]) {
-		const key = activityKey(item);
-		if (!byKey.has(key)) byKey.set(key, item);
-	}
-	// `created_at` is always ISO 8601 in UTC, which sorts as text.
-	return [...byKey.values()]
-		.sort((a, b) => (activityTime(a) < activityTime(b) ? 1 : activityTime(a) > activityTime(b) ? -1 : 0))
-		.slice(0, ACTIVITY_LIMIT);
+const KINDS = ["entry", "message", "task"] as const;
+type Kind = (typeof KINDS)[number];
+const KIND_LABELS: Record<Kind, string> = { entry: "Entries", message: "Messages", task: "Tasks" };
+/** How long live items that only the daemon can place are collected before it is asked: one question for a burst. */
+const ASK_AFTER_MS = 400;
+
+/** The `kinds` parameter: the kinds shown, separated by commas; all of them when absent or empty of known ones. */
+function readKinds(param: string | null): readonly Kind[] {
+	const named = KINDS.filter(kind => param?.split(",").includes(kind));
+	return named.length === 0 ? KINDS : named;
 }
 
+/** Whether a principal passes the conditions on who did something. */
+function passes(principal: Principal, { by, owner, project }: ActivityFilter): boolean {
+	return (
+		(by === undefined || principal.id === by) &&
+		(owner === undefined || principal.id === `user/${owner}` || principal.owner === `user/${owner}`) &&
+		(project === undefined || principal.project === project)
+	);
+}
+
+/** Whether a pushed item belongs in the stream under `filter`; null when only the daemon can tell. */
+function belongs(item: ActivityItem, filter: ActivityFilter): boolean | null {
+	if (filter.kinds && !filter.kinds.includes(item.kind)) return false;
+	if (item.kind === "task") {
+		const { created_by, assignee } = item.task;
+		const involved = assignee === null ? [created_by] : [created_by, assignee];
+		if (!involved.some(principal => passes(principal, filter))) {
+			const { by, owner, project } = filter;
+			const alone: ActivityFilter[] = [{ by }, { owner }, { project }];
+			// A condition neither of them meets rules the task out. Each condition met by a different one of them does not settle it.
+			return alone.some(condition => !involved.some(principal => passes(principal, condition))) ? false : null;
+		}
+	} else if (!passes(item.kind === "entry" ? item.entry.revised_by : item.message.created_by, filter)) {
+		return false;
+	}
+	// Which scopes name the selector and what a text query finds are the daemon's to say.
+	return filter.scope === undefined && filter.text === undefined ? true : null;
+}
+
+/** History under the pushed items that belong, newest first; an item in both appears once, as its latest state. */
+function merge(pushed: readonly ActivityItem[], loaded: readonly ActivityItem[]): ActivityItem[] {
+	const byKey = new Map<string, ActivityItem>();
+	for (const item of [...pushed, ...loaded]) {
+		const known = byKey.get(activityKey(item));
+		// `at` is always ISO 8601 in UTC, which sorts as text.
+		if (!known || item.at > known.at) byKey.set(activityKey(item), item);
+	}
+	return [...byKey.values()].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+}
+
+/** Everything committed, newest first: `#/activity?scope=&owner=&agent=&project=&q=&kinds=`. */
 export function Activity() {
-	const backfill = useBackfill();
+	const { params } = usePlace();
+	const who = readWho(params);
+	const kinds = readKinds(params.get("kinds"));
+	const scope = who.scope.trim();
+	const text = who.q.trim();
+	const filter: ActivityFilter = whoRequest(who);
+	if (kinds.length < KINDS.length) filter.kinds = [...kinds];
+	if (scope !== "") filter.scope = scope;
+	if (text !== "") filter.text = text;
+
+	const history = useActivity(filter);
 	const live = useLiveActivity();
 	const channels = useChannels();
-	const items = useMemo(() => merge(live, backfill.data ?? []), [live, backfill.data]);
+	const loaded = useMemo(() => history.data?.pages.flatMap(page => page.items) ?? [], [history.data]);
+	const filterKey = JSON.stringify(filter);
+	const items = useMemo(
+		() =>
+			merge(
+				live.filter(item => belongs(item, filter) === true),
+				loaded,
+			),
+		// `filter` is rebuilt on every render; its text says when it changed.
+		[live, loaded, filterKey],
+	);
 	const byName = useMemo(
 		() => new Map(channels.data?.map((channel): [string, ChannelSummary] => [channel.name, channel])),
 		[channels.data],
 	);
+
+	// The newest pushed item already looked at, and the question to the daemon that is waiting to be asked.
+	const judged = useRef(live[0]);
+	const asking = useRef<number | null>(null);
+	useEffect(() => {
+		const last = judged.current;
+		judged.current = live[0];
+		const known = last ? live.indexOf(last) : -1;
+		const arrived = known === -1 ? live : live.slice(0, known);
+		if (asking.current !== null || !arrived.some(item => belongs(item, filter) === null)) return;
+		asking.current = window.setTimeout(() => {
+			asking.current = null;
+			void history.refetch();
+		}, ASK_AFTER_MS);
+		// Only a push asks; a changed filter is a new query, fetched in its own right.
+	}, [live]);
+	useEffect(
+		() => () => {
+			if (asking.current !== null) window.clearTimeout(asking.current);
+			asking.current = null;
+		},
+		[],
+	);
+
+	const href = (next: Who, shown: readonly Kind[]) =>
+		placeHref("activity", [], { ...whoParams(next), kinds: shown.length < KINDS.length ? shown.join(",") : null });
 	return (
-		<section className="stream">
+		<section className="stream activity">
+			<div className="toolbar">
+				<FilterBar value={who} onChange={next => go(href(next, kinds), { replace: true })} searchLabel="Search titles, messages and tasks">
+					<fieldset className="activity-kinds">
+						<legend>Show</legend>
+						{KINDS.map(kind => {
+							const shown = kinds.includes(kind);
+							return (
+								<label key={kind} className="choice">
+									<input
+										type="checkbox"
+										checked={shown}
+										// Showing nothing is not a filter: the last kind stays.
+										disabled={shown && kinds.length === 1}
+										onChange={() => go(href(who, KINDS.filter(known => (known === kind ? !shown : kinds.includes(known)))))}
+									/>
+									{KIND_LABELS[kind]}
+								</label>
+							);
+						})}
+					</fieldset>
+				</FilterBar>
+			</div>
 			<p className="hint">
-				New entries, messages in topic and direct channels, and task changes appear here as they are committed, newest
-				first.
-				{live.length > 0 && ` ${live.length} since this page opened.`}
+				New entries and revisions, messages in topic and direct channels, and tasks by their latest change, newest first.
+				What is committed while this is open appears at the top. User, agent and project narrow by who revised the entry,
+				posted the message, or created or is assigned the task; a scope leaves out direct channels, which have none.
 			</p>
-			<QueryNote query={backfill} empty={items.length === 0 && "Nothing has been recorded or posted yet."} />
+			<QueryNote query={history} empty={items.length === 0 && "Nothing matches these filters."} />
 			<Problem error={channels.error} />
-			<ol className="rows">
+			<ol className={history.isPlaceholderData ? "rows stale" : "rows"}>
 				{items.map(item => (
 					<li key={activityKey(item)}>
 						<ActivityRow item={item} channels={byName} />
 					</li>
 				))}
 			</ol>
+			{history.hasNextPage && (
+				<button type="button" className="activity-older" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>
+					{history.isFetchingNextPage ? "Loading." : "Load older"}
+				</button>
+			)}
 		</section>
+	);
+}
+
+/** Where a message was posted: its topic channel, or the other participants of its direct channel. */
+function MessagePlace({ message, channel }: { message: Message; channel: ChannelSummary | undefined }) {
+	if (channel?.kind !== "direct") return <span className="channel">#{message.channel}</span>;
+	return (
+		<>
+			<span>to</span>
+			{channel.participants
+				.filter(principal => principal.id !== message.created_by.id)
+				.map(principal => (
+					<span key={principal.id} className="who">
+						{principal.id}
+					</span>
+				))}
+		</>
 	);
 }
 
 /** `channels`: the known channels by name, which tell a direct channel's message from a topic channel's. */
 function ActivityRow({ item, channels }: { item: ActivityItem; channels: ReadonlyMap<string, ChannelSummary> }) {
 	switch (item.kind) {
-		case "entry":
+		case "entry": {
+			const { entry } = item;
 			return (
-				<a className="row event" href={entryHref(item.entry.id, item.entry.revision)}>
-					<Time at={item.entry.revised_at} />
-					<span className="kind">entry</span>
-					<span className="event-body">
-						<span className="row-title">{item.entry.title}</span>
+				<a className="row activity-row" href={entryHref(entry.id, entry.revision)}>
+					<Avatar principal={entry.revised_by} />
+					<span className="activity-body">
 						<span className="row-meta">
-							{item.entry.retired ? (
-								<span className="retired">retired</span>
+							<span className="who">{entry.revised_by.id}</span>
+							{entry.retired ? (
+								<span className="retired">retired an entry</span>
 							) : (
-								<span>{item.entry.revision === 1 ? "new entry" : `revision ${item.entry.revision}`}</span>
+								<span>{entry.revision === 1 ? "recorded an entry" : `made revision ${entry.revision} of an entry`}</span>
 							)}
-							<span className="topic">{item.entry.topic}</span>
-							<span>{item.entry.type}</span>
-							<span>
-								by <span className="who">{item.entry.revised_by.id}</span>
-							</span>
+							<span className="topic">{entry.topic}</span>
+							<span>{entry.type}</span>
 						</span>
+						<span className="row-title">{entry.title}</span>
 					</span>
-				</a>
-			);
-		case "message": {
-			const channel = channels.get(item.message.channel);
-			return (
-				<a className="row event" href={channelHref(item.message.channel)}>
-					<Time at={item.message.created_at} />
-					<span className="kind">{channel?.kind === "direct" ? "direct" : "message"}</span>
-					<span className="event-body">
-						<span className="row-meta">
-							<MessagePlace message={item.message} channel={channel} />
-							{item.message.request !== null && <span>about an access request</span>}
-							{item.message.task !== null && <span>about a task</span>}
-						</span>
-						<span className="excerpt">{item.message.body}</span>
-					</span>
+					<Time at={item.at} />
 				</a>
 			);
 		}
-		case "task":
+		case "message": {
+			const { message } = item;
 			return (
-				<a className="row event" href={taskHref(item.task.id)}>
-					<Time at={item.task.updated_at} />
-					<span className="kind">task</span>
-					<span className="event-body">
-						<span className="row-title">{item.task.title}</span>
+				<a className="row activity-row" href={channelHref(message.channel)}>
+					<Avatar principal={message.created_by} />
+					<span className="activity-body">
 						<span className="row-meta">
-							<span className={`status ${item.task.status}`}>{item.task.status}</span>
-							{item.task.assignee ? (
+							<span className="who">{message.created_by.id}</span>
+							<MessagePlace message={message} channel={channels.get(message.channel)} />
+							{message.request !== null && <span>about an access request</span>}
+							{message.task !== null && <span>about a task</span>}
+						</span>
+						<span className="excerpt">{message.body}</span>
+					</span>
+					<Time at={item.at} />
+				</a>
+			);
+		}
+		case "task": {
+			const { task } = item;
+			return (
+				<a className="row activity-row" href={taskHref(task.id)}>
+					<Avatar principal={task.assignee ?? task.created_by} />
+					<span className="activity-body">
+						<span className="row-meta">
+							<span className="pill">task {task.status}</span>
+							{task.assignee ? (
 								<span>
-									assigned to <span className="who">{item.task.assignee.id}</span>
+									assigned to <span className="who">{task.assignee.id}</span>
 								</span>
 							) : (
 								<span>unassigned</span>
 							)}
 							<span>
-								by <span className="who">{item.task.created_by.id}</span>
+								created by <span className="who">{task.created_by.id}</span>
 							</span>
 						</span>
+						<span className="row-title">{task.title}</span>
 					</span>
+					<Time at={item.at} />
 				</a>
 			);
+		}
 	}
 }

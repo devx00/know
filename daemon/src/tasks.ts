@@ -3,8 +3,8 @@ import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { sendDirect } from "./channels.ts";
 import type { Posted } from "./hub.ts";
-import { normalizeScope } from "./scopes.ts";
-import { KnowError } from "./store.ts";
+import { normalizeScope, principalsMatching } from "./scopes.ts";
+import { KnowError, type Recent } from "./store.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
@@ -254,15 +254,47 @@ export async function listTasks(sql: SQL, caller: Caller, req: Req<"task.list">)
 				? ["open", "claimed"]
 				: [req.status];
 	const assignee = req.assignee ?? null;
+	const creator = req.created_by ?? null;
+	const scope = req.scope ?? null;
 	const text = req.text ?? null;
+	const party = await principalsMatching(sql, { owner: req.owner, project: req.project });
+	const parties = party ? sql.array(party, "TEXT") : null;
 	const rows: TaskRow[] = await sql`
 		select * from task_details
 		where know_admits(scope, creator_id, ${caller.principal.id})
 			and status = any (${sql.array(statuses, "TEXT")})
 			and (${assignee}::text is null or assignee_id = ${assignee})
+			and (${creator}::text is null or creator_id = ${creator})
+			and (${parties}::text[] is null or creator_id = any(${parties}::text[])
+				or assignee_id = any(${parties}::text[]))
+			and (${scope}::text is null or ${scope}::text = any (scope))
 			and (${text}::text is null or search @@ websearch_to_tsquery('english', ${text}))
 		order by updated_at desc, id
 		limit ${req.limit}`;
+	return rows.map(toTask);
+}
+
+/**
+ * Tasks as `activity.list` shows them: by their latest change, newest first, of every status, and
+ * only those whose scope admits `reader`. `by` matches the creator or the assignee.
+ */
+export async function recentTasks(sql: SQL, reader: Principal, q: Recent): Promise<Task[]> {
+	const by = q.by ? sql.array(q.by, "TEXT") : null;
+	const scope = q.scope ?? null;
+	const text = q.text ?? null;
+	const before = q.when.before ?? null;
+	const instant = q.when.instant ?? null;
+	const rows: TaskRow[] = await sql`
+		select * from task_details
+		where know_admits(scope, creator_id, ${reader.id})
+			and (${before}::text is null or updated_at < ${before}::text::timestamptz)
+			and (${instant}::text is null or (updated_at >= ${instant}::text::timestamptz
+				and updated_at < ${instant}::text::timestamptz + interval '1 millisecond'))
+			and (${by}::text[] is null or creator_id = any(${by}::text[]) or assignee_id = any(${by}::text[]))
+			and (${scope}::text is null or ${scope}::text = any (scope))
+			and (${text}::text is null or search @@ websearch_to_tsquery('english', ${text}))
+		order by updated_at desc, id
+		limit ${q.limit}`;
 	return rows.map(toTask);
 }
 

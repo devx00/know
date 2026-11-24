@@ -1,5 +1,6 @@
 import {
 	type Identity,
+	type PrincipalInfo,
 	parseRequest,
 	principalId,
 	type Request,
@@ -9,12 +10,14 @@ import {
 } from "@know/protocol";
 import type { ServerWebSocket } from "bun";
 import * as access from "./access.ts";
+import { listActivity } from "./activity.ts";
 import * as branches from "./branches.ts";
+import type { Caller } from "./caller.ts";
 import * as channels from "./channels.ts";
 import { connect, migrate } from "./db.ts";
 import { startEmbedding } from "./embed.ts";
 import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, subscriptionKey } from "./feeds.ts";
-import { Hub, type Session } from "./hub.ts";
+import { Hub, type Session, sessionState } from "./hub.ts";
 import { handleMcp } from "./mcp.ts";
 import * as scopes from "./scopes.ts";
 import * as store from "./store.ts";
@@ -51,11 +54,14 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 			const caller = await store.identify(sql, { ...req, identity });
 			const subscriptions = await store.listSubscriptions(sql, caller);
 			const memberships = await channels.listMemberships(sql, caller);
+			const now = new Date().toISOString();
 			const session: Session = {
 				caller,
 				title: req.title || null,
 				cwd: req.cwd ?? null,
 				workqueue: req.workqueue ?? null,
+				state: sessionState(req.state, null, now),
+				connectedAt: now,
 				send: push => ws.send(JSON.stringify(push)),
 				feeds: new Map(),
 				closed: false,
@@ -67,8 +73,10 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 			hub.add(session, [
 				...subscriptions.map(sub => subscriptionFeed(sql, caller, sub)),
 				...memberships.map(membership => channelFeed(sql, caller, membership)),
-				await inboxFeed(sql, caller),
+				// People are not pushed direct messages: they watch, and see what is unread in the channel list.
+				...(caller.principal.kind === "agent" ? [inboxFeed(sql, caller)] : []),
 			]);
+			await announcePresence(caller.principal.id);
 			return {
 				principal: caller.principal,
 				subscriptions,
@@ -114,17 +122,73 @@ function freeIdentity(identity: Identity, session: string): Identity {
  */
 async function executeDetached(hello: Extract<Request, { op: "hello" }>, req: SessionRequest): Promise<unknown> {
 	const caller = await store.identify(sql, hello);
+	const now = new Date().toISOString();
 	const detached: Session = {
 		caller,
 		title: null,
 		cwd: null,
 		workqueue: null,
+		state: sessionState(undefined, null, now),
+		connectedAt: now,
 		send: () => {},
 		feeds: new Map(),
 		closed: true,
 		watching: false,
 	};
 	return execute(detached, req);
+}
+
+/** A principal's row of the directory: what is recorded of it, and its sessions connected right now. */
+function directoryRow(principal: scopes.DirectoryRow, sessions: Session[]): PrincipalInfo {
+	return {
+		...principal,
+		online: sessions.length > 0,
+		sessions: sessions.map(({ title, cwd, workqueue, state, connectedAt }) => ({
+			title,
+			cwd,
+			workqueue,
+			state,
+			connected_at: connectedAt,
+		})),
+	};
+}
+
+/**
+ * Tells the watching how a principal's row of the directory reads now. Call it after one of its
+ * sessions connected or disconnected or changed what it shows; an offline principal is announced
+ * without sessions.
+ */
+async function announcePresence(id: string): Promise<void> {
+	if (!hub.watched()) return;
+	const [principal] = await scopes.listPrincipals(sql, { id });
+	if (!principal) return;
+	// The sessions are read after the lookup, not before: of two announcements under way, the one
+	// sent last then never shows an older state than the one sent first.
+	hub.announce({ push: "activity", kind: "presence", principal: directoryRow(principal, hub.online().get(id) ?? []) });
+}
+
+/** The filters `entry.query`, `entry.topics` and `entry.graph` share, as the store takes them. */
+async function entryFilter(
+	caller: Caller,
+	req: Extract<Request, { op: "entry.query" | "entry.topics" | "entry.graph" }>,
+): Promise<store.EntryFilter> {
+	return {
+		type: req.type,
+		topic: req.topic,
+		tags: req.tags,
+		text: req.text,
+		where: req.where,
+		linksTo: req.links_to,
+		linkedFrom: req.linked_from,
+		includeRetired: req.include_retired,
+		minConfidence: req.min_confidence,
+		writers: await scopes.principalsMatching(sql, req),
+		// Which scopes are searched is the caller's choice here; replay and internal reads pass
+		// none and get everything the reader may read.
+		search: { scopes: req.scopes, addScopes: req.add_scopes },
+		onBranch: req.on_branch,
+		reader: caller.principal,
+	};
 }
 
 async function execute(session: Session, req: SessionRequest): Promise<Results[SessionRequest["op"]]> {
@@ -150,33 +214,18 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return result;
 		}
 		case "entry.query": {
-			const {
-				op: _op,
-				min_confidence: minConfidence,
-				links_to: linksTo,
-				linked_from: linkedFrom,
-				include_retired: includeRetired,
-				scopes: searchIn,
-				add_scopes: addScopes,
-				on_branch: onBranch,
-				order,
-				...filter
-			} = req;
-			const ranked = filter.semantic !== undefined || filter.text !== undefined;
+			const ranked = req.semantic !== undefined || req.text !== undefined;
 			return store.selectEntries(sql, {
-				...filter,
-				minConfidence,
-				linksTo,
-				linkedFrom,
-				includeRetired,
-				// Which scopes are searched is the caller's choice here; replay and internal reads
-				// pass none and get everything the reader may read.
-				search: { scopes: searchIn, addScopes },
-				onBranch,
-				reader: caller.principal,
-				order: order ?? (ranked ? "relevance" : "newest"),
+				...(await entryFilter(caller, req)),
+				semantic: req.semantic,
+				order: req.order ?? (ranked ? "relevance" : "newest"),
+				limit: req.limit,
 			});
 		}
+		case "entry.topics":
+			return store.topicCounts(sql, await entryFilter(caller, req));
+		case "entry.graph":
+			return store.entryGraph(sql, { ...(await entryFilter(caller, req)), limit: req.limit });
 		case "entry.get":
 			return store.getEntry(sql, caller, req.id, req.revision);
 		case "entry.history":
@@ -261,19 +310,14 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 				await scopes.setSessionTitle(sql, caller.session, session.title);
 			}
 			if (req.workqueue !== undefined) session.workqueue = req.workqueue;
+			if (req.state !== undefined) session.state = sessionState(req.state, session.state, new Date().toISOString());
+			await announcePresence(caller.principal.id);
 			return {};
 
 		case "principal.list": {
 			const online = hub.online();
-			const principals = await scopes.listPrincipals(sql, req);
-			return principals.map(principal => {
-				const sessions = online.get(principal.id) ?? [];
-				return {
-					...principal,
-					online: sessions.length > 0,
-					sessions: sessions.map(({ title, cwd, workqueue }) => ({ title, cwd, workqueue })),
-				};
-			});
+			const principals = await scopes.listPrincipals(sql, { text: req.text });
+			return principals.map(principal => directoryRow(principal, online.get(principal.id) ?? []));
 		}
 
 		case "group.list":
@@ -328,6 +372,9 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return settleTask(await tasks.cancelTask(sql, caller, req));
 		case "task.scope":
 			return settleTask(await tasks.setTaskScope(sql, caller, req));
+
+		case "activity.list":
+			return listActivity(sql, caller, req);
 
 		case "watch":
 			if (caller.principal.kind !== "user") {
@@ -393,7 +440,12 @@ const server = Bun.serve<Conn>({
 				.catch(err => console.error("connection handler failed:", err));
 		},
 		close(ws) {
-			if (ws.data.session) hub.remove(ws.data.session);
+			const session = ws.data.session;
+			if (!session) return;
+			hub.remove(session);
+			announcePresence(session.caller.principal.id).catch(err =>
+				console.error("presence announcement failed:", err),
+			);
 		},
 	},
 });

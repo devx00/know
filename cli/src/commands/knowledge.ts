@@ -1,10 +1,10 @@
 /** Knowledge: searching, reading, recording and assessing entries, and the types they have. */
 import type { EntryResult, EntryScore, LinkedEntry } from "@know/protocol";
-import { type Command, type Input, UsageError } from "../args.ts";
+import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
-import { bold, count, dim, entryBlock, entryDetail, indent, listing, table, when, yaml } from "../format.ts";
+import { bold, count, dim, entryBlock, entryDetail, indent, listing, table, topicTree, when, yaml } from "../format.ts";
 import { checkout } from "../git.ts";
-import { asObject, choice, given, limitFlag, originHere, project, type RequestOf, SELECTORS, scopeFlag } from "./shared.ts";
+import { asObject, choice, given, limitFlag, originHere, ownerFlags, ownerOf, project, type RequestOf, SELECTORS, scopeFlag } from "./shared.ts";
 
 const ORDERS = ["newest", "top"] as const;
 const VERDICTS = ["verified", "refuted"] as const;
@@ -16,8 +16,11 @@ function score(result: EntryScore): string {
 	return `confidence ${result.confidence.toFixed(2)} (${result.verified} verified, ${result.refuted} refuted) · ${count(result.upvotes, "upvote")}`;
 }
 
-async function search(ctx: Context, input: Input): Promise<void> {
-	const text = input.optionalArg("text");
+/** What `search` and `topics` both narrow by. */
+type EntryFilter = Omit<RequestOf<"entry.topics">, "op" | "text">;
+
+/** The filter the `FILTER_FLAGS` given stand for, and the scopes it makes knowd look in, given the caller's default ones. */
+async function narrowing(ctx: Context, input: Input): Promise<{ filter: EntryFilter; searched(defaults: readonly string[]): string[] }> {
 	const only = input.texts("scope");
 	if (only.length > 0 && input.texts("add-scope").length > 0) {
 		throw new UsageError("--scope names the only scopes to search and --add-scope adds to the default ones: give one or the other.");
@@ -26,20 +29,26 @@ async function search(ctx: Context, input: Input): Promise<void> {
 	const where = input.json("where");
 	// `isolate`: what other unmerged branches wrote describes code this checkout does not have.
 	const head = ctx.config.branches.mode === "isolate" ? await checkout(ctx.cwd) : null;
-	const query: RequestOf<"entry.query"> = {
-		op: "entry.query",
+	const filter: EntryFilter = {
 		type: input.text("type"),
 		topic: input.text("topic"),
 		tags: given(input.texts("tag")),
 		where: where === undefined ? undefined : asObject(where, "--where"),
 		include_retired: input.on("include-retired"),
 		min_confidence: input.number("min-confidence"),
-		order: choice(ORDERS, input.text("order")),
-		limit: input.number("limit"),
 		on_branch: head === null || head.branch === null ? undefined : { project: await project(ctx, undefined), name: head.branch },
+		by: input.text("by"),
+		...ownerOf(input),
 	};
-	if (only.length > 0) query.scopes = only;
-	else if (added.length > 0) query.add_scopes = added;
+	if (only.length > 0) filter.scopes = only;
+	else if (added.length > 0) filter.add_scopes = added;
+	return { filter, searched: defaults => (only.length > 0 ? only : [...new Set([...defaults, ...added])]) };
+}
+
+async function search(ctx: Context, input: Input): Promise<void> {
+	const text = input.optionalArg("text");
+	const { filter, searched } = await narrowing(ctx, input);
+	const query: RequestOf<"entry.query"> = { op: "entry.query", ...filter, order: choice(ORDERS, input.text("order")), limit: input.number("limit") };
 
 	const knowd = await ctx.knowd();
 	let results: EntryResult[];
@@ -61,13 +70,25 @@ async function search(ctx: Context, input: Input): Promise<void> {
 		}
 	}
 	if (query.order !== undefined) how = query.order === "top" ? "highest weight first" : "newest first";
-	const searched = only.length > 0 ? only : [...new Set([...knowd.hello.scopes, ...added])];
 	ctx.show(results, () =>
 		[
 			listing(results.map(entryBlock), "No entries match."),
-			dim(`${count(results.length, "entry", "entries")}, ${how}. Searched in: ${searched.join(", ")}.`),
+			dim(`${count(results.length, "entry", "entries")}, ${how}. Searched in: ${searched(knowd.hello.scopes).join(", ")}.`),
 		].join("\n\n"),
 	);
+}
+
+async function topics(ctx: Context, input: Input): Promise<void> {
+	const { filter, searched } = await narrowing(ctx, input);
+	const knowd = await ctx.knowd();
+	const counts = await knowd.request({ op: "entry.topics", ...filter, text: input.text("text") });
+	ctx.show(counts, () => {
+		const entries = counts.reduce((sum, topic) => sum + topic.entries, 0);
+		return [
+			counts.length === 0 ? "No entries match." : topicTree(counts),
+			dim(`${count(entries, "entry", "entries")} in ${count(counts.length, "topic")}. Searched in: ${searched(knowd.hello.scopes).join(", ")}.`),
+		].join("\n\n");
+	});
 }
 
 async function get(ctx: Context, input: Input): Promise<void> {
@@ -270,27 +291,43 @@ const NO_BRANCH = {
 	description: "Record it as main-line content even though a feature branch is checked out.",
 } as const;
 
+/** What narrows `search` and `topics` alike; `narrowing` reads them. */
+const FILTER_FLAGS: readonly FlagDef[] = [
+	{ name: "type", kind: "string", value: "name", description: "Only entries of this type." },
+	{ name: "topic", kind: "string", value: "topic", description: "Only entries under this topic." },
+	{ ...TAG_FLAG, description: "Only entries with this tag." },
+	{ name: "where", kind: "json", value: "json", description: "Only entries whose data contains this JSON object." },
+	{ name: "by", kind: "string", value: "principal", description: "Only entries first recorded or last revised by this principal, e.g. billing/main." },
+	...ownerFlags("entries", "first recorded or last revised by"),
+	scopeFlag("Search these scopes instead of the default ones."),
+	{ name: "add-scope", kind: "string", value: "selector", many: true, description: "Search this scope in addition to the default ones." },
+	{ name: "min-confidence", kind: "number", value: "0..1", description: "Only entries at least this likely to be correct." },
+	{ name: "include-retired", kind: "boolean", description: "Retired entries too." },
+];
+
+const SCOPES_NOTE =
+	"It looks only in the scopes it names: by default everyone's (`*`) and those that admit you, plus the project's `scope.search`. An open scope can always be added. A restricted scope that does not admit you is refused: leave it out and run it again; `know access request --scope` asks for it meanwhile.";
+
 export const KNOWLEDGE: readonly Command[] = [
 	{
 		path: ["search"],
 		summary: "Search the knowledge base.",
-		details:
-			"By meaning unless --exact; when knowd cannot search by meaning it searches for the exact words and says so. Without text, the filters alone select, newest first.\n\nA search looks only in the scopes it names: by default everyone's (`*`) and those that admit you, plus the project's `scope.search`. An open scope can always be added. A restricted scope that does not admit you is refused: leave it out and search again; `know access request --scope` asks for it meanwhile.",
+		details: `By meaning unless --exact; when knowd cannot search by meaning it searches for the exact words and says so. Without text, the filters alone select, newest first.\n\n${SCOPES_NOTE}`,
 		args: [{ name: "text", description: "What to look for.", optional: true, text: true }],
 		flags: [
 			{ name: "exact", kind: "boolean", description: "Search for these words (web-search syntax) instead of by meaning." },
-			{ name: "type", kind: "string", value: "name", description: "Only entries of this type." },
-			{ name: "topic", kind: "string", value: "topic", description: "Only entries under this topic." },
-			{ ...TAG_FLAG, description: "Only entries with this tag." },
-			{ name: "where", kind: "json", value: "json", description: "Only entries whose data contains this JSON object." },
-			scopeFlag("Search these scopes instead of the default ones."),
-			{ name: "add-scope", kind: "string", value: "selector", many: true, description: "Search this scope in addition to the default ones." },
-			{ name: "min-confidence", kind: "number", value: "0..1", description: "Only entries at least this likely to be correct." },
+			...FILTER_FLAGS,
 			{ name: "order", kind: "string", choices: ORDERS, description: "`newest`, or `top` for the most upvoted and trusted first." },
-			{ name: "include-retired", kind: "boolean", description: "Also return retired entries." },
 			limitFlag(100, 20),
 		],
 		run: search,
+	},
+	{
+		path: ["topics"],
+		summary: "Show the topic tree: how many entries are filed under each topic.",
+		details: `Takes the filters of \`know search\`, so the tree can be of one type, one author, one scope. \`know search --topic <topic>\` lists what is under one of them.\n\n${SCOPES_NOTE}`,
+		flags: [{ name: "text", kind: "string", value: "words", description: "Only entries containing these words (web-search syntax)." }, ...FILTER_FLAGS],
+		run: topics,
 	},
 	{
 		path: ["get"],

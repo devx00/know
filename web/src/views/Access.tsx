@@ -4,23 +4,26 @@ import { useEffect, useRef } from "react";
 import { useAccessRequests, useAccessResolved, useScopes } from "../data.ts";
 import { count } from "../format.ts";
 import { useKnowd } from "../knowd.tsx";
-import { HOME, href, NO_FILTER, type Route } from "../route.ts";
+import { accessHref, entryHref, placeHref, scopesHref, usePlace } from "../route.ts";
 import { ScopeChips } from "../scope.tsx";
 import { Problem, QueryNote, Time } from "../ui.tsx";
 
-type AccessRoute = Extract<Route, { view: "access" }>;
-
-export function Access({ route }: { route: AccessRoute }) {
-	const requests = useAccessRequests(route.all ? "all" : "pending");
+export function Access() {
+	const { path, params } = usePlace();
+	/** The request to point out, e.g. the one a message is about. */
+	const pointed = path[1] ?? null;
+	// A request that is pointed out may have been answered since, and only the full list has those.
+	const all = pointed !== null || params.get("show") === "all";
+	const requests = useAccessRequests(all ? "all" : "pending");
 	const list = requests.data ?? [];
 	return (
 		<section className="stream">
 			<div className="toolbar">
-				<nav className="tabs" aria-label="Which requests">
-					<a href={href({ ...route, all: false })} aria-current={!route.all || undefined}>
+				<nav className="segmented" aria-label="Which requests">
+					<a href={accessHref()} aria-current={!all ? "true" : undefined}>
 						Pending
 					</a>
-					<a href={href({ ...route, all: true })} aria-current={route.all || undefined}>
+					<a href={placeHref("config", pointed === null ? ["access"] : ["access", pointed], { show: "all" })} aria-current={all ? "true" : undefined}>
 						All requests
 					</a>
 				</nav>
@@ -28,17 +31,17 @@ export function Access({ route }: { route: AccessRoute }) {
 			<p className="hint">
 				An agent that finds an entry it cannot read can ask to read it: granting adds the requester to the entry's scope.
 				An agent can also ask for a whole restricted scope: granting admits it to that scope, as a grant under{" "}
-				<a href={href(HOME.scopes)}>Scopes</a> does, so it may search there and read what it finds. The requester is told
+				<a href={scopesHref()}>Scopes</a> does, so it may search there and read what it finds. The requester is told
 				by direct message either way.
 			</p>
 			<QueryNote
 				query={requests}
-				empty={list.length === 0 && (route.all ? "Nobody has asked for access yet." : "No requests are waiting for an answer.")}
+				empty={list.length === 0 && (all ? "Nobody has asked for access yet." : "No requests are waiting for an answer.")}
 			/>
 			<ul className={requests.isPlaceholderData ? "cards stale" : "cards"}>
 				{list.map(request => (
 					<li key={request.id}>
-						<RequestCard request={request} current={request.id === route.request} />
+						<RequestCard request={request} current={request.id === pointed} />
 					</li>
 				))}
 			</ul>
@@ -103,7 +106,7 @@ function RequestCard({ request, current }: { request: AccessRequest; current: bo
 function RequestedEntry({ entry }: { entry: EntryStub }) {
 	return (
 		<div className="card-entry">
-			<a href={href({ view: "knowledge", filter: NO_FILTER, entry: entry.id, revision: null })}>
+			<a href={entryHref(entry.id)}>
 				{entry.summary ?? "Entry without a summary"}
 			</a>
 			<span className="row-meta">
@@ -130,7 +133,7 @@ function RequestedScope({ selector }: { selector: string }) {
 	const known = scopes.data?.find(info => info.selector === selector);
 	return (
 		<div className="card-entry">
-			<a className="mono" href={href({ view: "knowledge", filter: { ...NO_FILTER, scopes: selector }, entry: null, revision: null })}>
+			<a className="mono" href={placeHref("knowledge", [], { scope: selector })}>
 				{selector}
 			</a>
 			{scopes.data && (
@@ -141,7 +144,7 @@ function RequestedScope({ selector }: { selector: string }) {
 							? "anyone who names it may already read what is there"
 							: `${count(known?.grants.length ?? 0, "principal")} granted access so far`}
 					</span>
-					<a href={href(HOME.scopes)}>Scopes</a>
+					<a href={scopesHref()}>Scopes</a>
 				</span>
 			)}
 			{known?.description && <span className="excerpt">{known.description}</span>}

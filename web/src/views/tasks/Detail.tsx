@@ -1,0 +1,301 @@
+/** One task beside the board: what it asks, who it is with, what happened to it, and everything that can be done to it. */
+import type { PrincipalInfo, Task, TaskDetail, TaskEvent } from "@know/protocol";
+import { useMutation } from "@tanstack/react-query";
+import { useState } from "react";
+import { useTask, useTaskChanged } from "../../data.ts";
+import { fullTime } from "../../format.ts";
+import { useKnowd } from "../../knowd.tsx";
+import { go } from "../../route.ts";
+import { ScopeChips, ScopeEditor } from "../../scope.tsx";
+import { Problem, QueryNote, Time } from "../../ui.tsx";
+import { Person, Presence, PrincipalSelect } from "./people.tsx";
+import type { Act, Links } from "./place.ts";
+
+const TEXT_MAX = 8000;
+const REASON_MAX = 2000;
+const ACT_LABELS: Record<Act, string> = { assign: "Assign", note: "Note", complete: "Complete", cancel: "Cancel" };
+
+interface PanelProps {
+	/** The form that is open. */
+	act: Act | null;
+	links: Links;
+	directory: ReadonlyMap<string, PrincipalInfo>;
+	now: number;
+}
+
+export function TaskPanel({ id, ...rest }: PanelProps & { id: string }) {
+	const detail = useTask(id);
+	return (
+		<article className="tasks-detail">
+			<QueryNote query={detail} />
+			{detail.data && <TaskBody task={detail.data} {...rest} />}
+		</article>
+	);
+}
+
+/** The forms a task in this state takes; none once it is finished. */
+function actsFor(task: Task): Act[] {
+	if (task.status === "open") return ["assign", "note", "cancel"];
+	if (task.status === "claimed") return ["assign", "note", "complete", "cancel"];
+	return [];
+}
+
+function TaskBody({ task, act, links, directory, now }: PanelProps & { task: TaskDetail }) {
+	const { connection } = useKnowd();
+	const changed = useTaskChanged();
+	const { id, status } = task;
+	const acts = actsFor(task);
+	const open = act !== null && acts.includes(act) ? act : null;
+	const closeForm = () => go(links.task(id), { replace: true });
+	const quick = useMutation({
+		mutationFn: (kind: "claim" | "release") =>
+			kind === "claim" ? connection.request({ op: "task.claim", id }) : connection.request({ op: "task.release", id }),
+		onSuccess: changed,
+	});
+	return (
+		<>
+			<h2>{task.title}</h2>
+			<p className="tasks-prose">{task.description}</p>
+			<dl className="tasks-facts">
+				<dt>Status</dt>
+				<dd>
+					<span className={`pill tasks-status ${status}`}>{status}</span>
+				</dd>
+				<dt>Assignee</dt>
+				<dd>
+					{task.assignee ? (
+						<>
+							<Person principal={task.assignee} />
+							{status === "claimed" && <Presence info={directory.get(task.assignee.id)} task={id} now={now} />}
+						</>
+					) : (
+						<span className="tasks-nobody">nobody yet</span>
+					)}
+				</dd>
+				<dt>Created by</dt>
+				<dd>
+					<Person principal={task.created_by} />
+				</dd>
+				<dt>Created</dt>
+				<dd>{fullTime(task.created_at)}</dd>
+				<dt>Updated</dt>
+				<dd>{fullTime(task.updated_at)}</dd>
+				<dt>Scope</dt>
+				<dd>
+					<ScopeChips scope={task.scope} />
+				</dd>
+				<dt>Id</dt>
+				<dd className="tasks-id">{id}</dd>
+			</dl>
+			<p className="hint">
+				Only the principals in the scope, its creator and people can see this task; to everyone else it does not exist.
+			</p>
+			<ScopeEditor scope={task.scope} save={async scope => changed(await connection.request({ op: "task.scope", id, scope }))} />
+
+			<section className="tasks-actions" aria-label="Actions">
+				{acts.length === 0 ? (
+					<p className="hint">This task is {status === "done" ? "done" : "cancelled"}: only its scope can still change.</p>
+				) : (
+					<div className="tasks-buttons">
+						{status === "open" ? (
+							<button
+								type="button"
+								className="primary"
+								disabled={quick.isPending}
+								title="You become its assignee"
+								onClick={() => quick.mutate("claim")}
+							>
+								Claim
+							</button>
+						) : (
+							<button
+								type="button"
+								disabled={quick.isPending}
+								title="Takes it from the assignee, who is told, and leaves it open for anyone in scope to claim"
+								onClick={() => quick.mutate("release")}
+							>
+								Release
+							</button>
+						)}
+						<nav className="segmented" aria-label="Forms">
+							{acts.map(other => (
+								<a key={other} href={links.task(id, other === open ? null : other)} aria-current={other === open ? "true" : undefined}>
+									{other === "assign" && task.assignee ? "Reassign" : ACT_LABELS[other]}
+								</a>
+							))}
+						</nav>
+					</div>
+				)}
+				<Problem error={quick.error} />
+				{act !== null && open === null && acts.length > 0 && (
+					<p className="hint">Only a claimed task can be completed: claim or assign it first.</p>
+				)}
+				{open === "assign" && <AssignForm key="assign" task={task} directory={directory} onDone={closeForm} />}
+				{open === "note" && (
+					<TextAction
+						key="note"
+						label="Note"
+						placeholder="Progress, a question or an answer. The creator and the assignee are told."
+						submit="Add note"
+						max={TEXT_MAX}
+						send={body => connection.request({ op: "task.note", id, body })}
+						onDone={closeForm}
+					/>
+				)}
+				{open === "complete" && (
+					<TextAction
+						key="complete"
+						label="Result"
+						placeholder="What was done and where to find it. The creator is told."
+						submit="Complete task"
+						max={TEXT_MAX}
+						send={result => connection.request({ op: "task.complete", id, result })}
+						onDone={closeForm}
+					/>
+				)}
+				{open === "cancel" && (
+					<TextAction
+						key="cancel"
+						label="Reason"
+						placeholder="Why the task is abandoned. The assignee is told."
+						submit="Cancel task"
+						max={REASON_MAX}
+						send={reason => connection.request({ op: "task.cancel", id, reason })}
+						onDone={closeForm}
+					/>
+				)}
+			</section>
+
+			<h3>History</h3>
+			<ol className="tasks-history">
+				{task.events.map(event => (
+					// Events have no id; a principal does not record the same kind twice in one instant.
+					<li key={`${event.at} ${event.kind} ${event.by.id}`}>
+						<div className="tasks-byline">
+							<Person principal={event.by} />
+							<span>{deed(event)}</span>
+							<Time at={event.at} />
+						</div>
+						{event.body !== null && event.kind !== "assigned" && <p className="tasks-prose">{event.body}</p>}
+					</li>
+				))}
+			</ol>
+		</>
+	);
+}
+
+/** What `event.by` did. The new assignee's id, which `assigned` carries as its body, is part of it. */
+function deed(event: TaskEvent): string {
+	switch (event.kind) {
+		case "created":
+			return "created the task";
+		case "claimed":
+			return "claimed it";
+		case "released":
+			return "released it";
+		case "assigned":
+			return event.body === null ? "assigned it" : `assigned it to ${event.body}`;
+		case "note":
+			return "added a note";
+		case "completed":
+			return "completed it";
+		case "cancelled":
+			return "cancelled it";
+		case "scope":
+			return "changed the scope";
+	}
+}
+
+function AssignForm({ task, directory, onDone }: { task: Task; directory: ReadonlyMap<string, PrincipalInfo>; onDone(): void }) {
+	const { connection } = useKnowd();
+	const changed = useTaskChanged();
+	const [assignee, setAssignee] = useState("");
+	const current = task.assignee?.id ?? null;
+	const assign = useMutation({
+		mutationFn: () => connection.request({ op: "task.assign", id: task.id, assignee }),
+		onSuccess: assigned => {
+			changed(assigned);
+			onDone();
+		},
+	});
+	return (
+		<form
+			className="tasks-form"
+			onSubmit={event => {
+				event.preventDefault();
+				if (assignee !== "") assign.mutate();
+			}}
+		>
+			<div className="tasks-buttons">
+				<PrincipalSelect
+					value={assignee}
+					onChange={setAssignee}
+					known={[...directory.values()].filter(principal => principal.id !== current)}
+					none="Choose a principal"
+					label={current === null ? "Assign to" : "Reassign to"}
+				/>
+				<button type="submit" disabled={assignee === "" || assign.isPending}>
+					{current === null ? "Assign" : "Reassign"}
+				</button>
+			</div>
+			<p className="hint">The assignee must be in the task's scope, and is told by direct message.</p>
+			<Problem error={assign.error} />
+		</form>
+	);
+}
+
+/** A change to a task that consists of one text: a note, the result or the reason. */
+function TextAction({
+	label,
+	placeholder,
+	submit,
+	max,
+	send,
+	onDone,
+}: {
+	label: string;
+	placeholder: string;
+	submit: string;
+	max: number;
+	send(text: string): Promise<Task>;
+	onDone(): void;
+}) {
+	const changed = useTaskChanged();
+	const [text, setText] = useState("");
+	const ready = text.trim() !== "";
+	const act = useMutation({
+		mutationFn: () => send(text.trim()),
+		onSuccess: task => {
+			changed(task);
+			onDone();
+		},
+	});
+	return (
+		<form
+			className="tasks-form"
+			onSubmit={event => {
+				event.preventDefault();
+				if (ready) act.mutate();
+			}}
+		>
+			<label>
+				{label}
+				<textarea
+					rows={4}
+					maxLength={max}
+					value={text}
+					onChange={event => setText(event.target.value)}
+					placeholder={placeholder}
+					// Opened by a button or by dropping the card on a column: the next thing to do is type.
+					autoFocus
+				/>
+			</label>
+			<div className="tasks-buttons">
+				<button type="submit" disabled={!ready || act.isPending}>
+					{submit}
+				</button>
+			</div>
+			<Problem error={act.error} />
+		</form>
+	);
+}

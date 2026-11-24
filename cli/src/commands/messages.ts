@@ -1,13 +1,12 @@
 /**
- * Agents, channels, and the live stream of everything that happens. Messaging is channels only: a
- * topic channel has a name and a purpose, and a direct channel is simply the one between some
- * principals (and the people their agents work for).
+ * Agents and channels. Messaging is channels only: a topic channel has a name and a purpose, and a
+ * direct channel is simply the one between some principals (and the people their agents work for).
  */
-import type { ChannelSummary, Message, ServerPush } from "@know/protocol";
+import type { ChannelSummary } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
-import { type Client, Unreachable } from "../client.ts";
+import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
-import { channelBlock, dim, entryBlock, isDirect, listing, messageLine, principalBlock, taskLine } from "../format.ts";
+import { channelBlock, listing, messageLine, principalBlock } from "../format.ts";
 import { given, limitFlag, SELECTORS, scopeFlag } from "./shared.ts";
 
 const KINDS = ["direct", "topic"] as const;
@@ -39,24 +38,9 @@ function directWith(knowd: Client, to: string): Promise<ChannelSummary> {
 	return knowd.request({ op: "channel.direct", with: ids });
 }
 
-/** The channel a reference stands for: the name itself, or the direct channel with the principals it lists. */
-async function channelOf(knowd: Client, reference: string): Promise<{ name: string; summary: ChannelSummary | null }> {
-	if (!namesPrincipals(reference)) return { name: reference, summary: null };
-	const summary = await directWith(knowd, reference);
-	return { name: summary.name, summary };
-}
-
-/**
- * Reading the latest of a direct channel one takes part in acknowledges it; otherwise knowd would
- * push those messages again to every later run. The cursor is one for all of a principal's direct
- * channels, so this also covers older messages in the others.
- */
-async function markRead(knowd: Client, channel: string, known: ChannelSummary | null, messages: readonly Message[]): Promise<void> {
-	const me = knowd.hello.principal.id;
-	const newest = messages.findLast(message => message.created_by.id !== me);
-	if (!isDirect(channel) || newest === undefined) return;
-	const summary = known ?? (await knowd.request({ op: "channel.list", kind: "direct" })).find(candidate => candidate.name === channel);
-	if (summary !== undefined && summary.joined && summary.unread > 0) await knowd.request({ op: "channel.ack", channel, seq: newest.seq });
+/** The name of the channel a reference stands for: itself, or the direct channel with the principals it lists. */
+async function channelName(knowd: Client, reference: string): Promise<string> {
+	return namesPrincipals(reference) ? (await directWith(knowd, reference)).name : reference;
 }
 
 async function channelsList(ctx: Context, input: Input): Promise<void> {
@@ -70,10 +54,14 @@ async function channelsList(ctx: Context, input: Input): Promise<void> {
 async function channelsShow(ctx: Context, input: Input): Promise<void> {
 	const before = input.number("before");
 	const knowd = await ctx.knowd();
-	const channel = await channelOf(knowd, input.arg("channel"));
-	const messages = await knowd.request({ op: "channel.history", channel: channel.name, before, limit: input.number("limit") });
-	if (before === undefined) await markRead(knowd, channel.name, channel.summary, messages);
-	ctx.show(messages, () => listing(messages.map(messageLine), `No messages in ${channel.name}.`, "\n"));
+	const channel = await channelName(knowd, input.arg("channel"));
+	const messages = await knowd.request({ op: "channel.history", channel, before, limit: input.number("limit") });
+	const newest = messages.at(-1);
+	// Only the latest page reaches the end of the channel, and only this channel was read.
+	if (before === undefined && newest !== undefined && !input.on("keep-unread")) {
+		await knowd.request({ op: "channel.ack", channel, seq: newest.seq });
+	}
+	ctx.show(messages, () => listing(messages.map(messageLine), `No messages in ${channel}.`, "\n"));
 }
 
 async function channelsSearch(ctx: Context, input: Input): Promise<void> {
@@ -82,7 +70,7 @@ async function channelsSearch(ctx: Context, input: Input): Promise<void> {
 	const messages = await knowd.request({
 		op: "channel.search",
 		text: input.arg("text"),
-		channel: within === undefined ? undefined : (await channelOf(knowd, within)).name,
+		channel: within === undefined ? undefined : await channelName(knowd, within),
 		limit: input.number("limit"),
 	});
 	ctx.show(messages, () => listing(messages.map(messageLine), "No messages match.", "\n"));
@@ -130,47 +118,12 @@ async function message(ctx: Context, input: Input): Promise<void> {
 	});
 }
 
-async function watch(ctx: Context): Promise<void> {
-	const knowd = await ctx.knowd();
-	// A message of a direct channel one takes part in arrives twice: as activity, and addressed to this person.
-	const shown = new Set<string>();
-	const print = (id: string | null, push: ServerPush, text: () => string): void => {
-		if (id !== null) {
-			if (shown.has(id)) return;
-			shown.add(id);
-		}
-		ctx.print(ctx.json ? JSON.stringify(push) : text());
-	};
-	knowd.onPush(push => {
-		switch (push.push) {
-			case "activity":
-				if (push.kind === "entry") print(null, push, () => `${dim("entry")} ${entryBlock(push.entry)}`);
-				else if (push.kind === "message") print(push.message.id, push, () => messageLine(push.message));
-				else print(null, push, () => `${dim(`task ${push.task.status}`)} ${taskLine(push.task)}`);
-				break;
-			case "message":
-				print(push.message.id, push, () => messageLine(push.message));
-				// Shown, so not to be sent again. An acknowledgement that fails only means knowd sends it once more.
-				knowd.request({ op: "channel.ack", channel: push.channel, seq: push.message.seq }).catch(() => {});
-				break;
-			case "event":
-				// The command line has no subscriptions.
-				break;
-		}
-	});
-	await knowd.request({ op: "watch" });
-	ctx.note(`Watching knowd at ${knowd.url} as ${knowd.hello.principal.id}. Ctrl-C stops.`);
-	const interrupted = Promise.withResolvers<null>();
-	process.once("SIGINT", () => interrupted.resolve(null));
-	process.once("SIGTERM", () => interrupted.resolve(null));
-	const lost = await Promise.race([knowd.ended, interrupted.promise]);
-	if (lost !== null) throw new Unreachable(lost);
-}
-
 export const MESSAGES: readonly Command[] = [
 	{
 		path: ["agents"],
-		summary: "List the agents and people knowd has seen: who is online, what they work on, whom they work for, who runs a work queue.",
+		summary: "List the agents and people knowd has seen: who is online, and for each connected session what it is doing and for how long.",
+		details:
+			"A session is `working` (a turn is running), `waiting` (it cannot go on until something happens: an answer, a reply, a task) or `idle`, with what it is working on or waiting for when its client says. Also shown: whom an agent works for, and which sessions run a work queue.",
 		args: [{ name: "filter", description: "Only those whose id contains this.", optional: true }],
 		run: agents,
 	},
@@ -188,21 +141,20 @@ export const MESSAGES: readonly Command[] = [
 
 	{
 		path: ["channels", "list"],
-		summary: "List the channels, most recently active first: topic channels, and the direct ones between principals.",
+		summary: "List the channels, most recently active first, with what is unread in each and its latest message.",
 		args: [{ name: "filter", description: "Only those whose name, description or participants match.", optional: true, text: true }],
 		flags: [
-			{ name: "direct", kind: "boolean", description: "Only direct channels." },
+			{ name: "direct", kind: "boolean", description: "Only direct channels: the ones between principals." },
 			{ name: "topic", kind: "boolean", description: "Only topic channels." },
 		],
 		run: channelsList,
 	},
 	{
 		path: ["channels", "show"],
-		summary: "Show a channel's messages, oldest first.",
-		details:
-			"Showing the latest messages of a direct channel you take part in marks them as read, together with any older unread ones in your other direct channels (knowd keeps one position for all of them).",
+		summary: "Show a channel's messages, oldest first, and mark the channel as read.",
+		details: "Showing the latest messages marks this channel, and no other, as read up to the newest one shown. Older pages (--before) change nothing.",
 		args: [CHANNEL_OR_PRINCIPALS],
-		flags: [BEFORE, limitFlag(200, 50)],
+		flags: [BEFORE, limitFlag(200, 50), { name: "keep-unread", kind: "boolean", description: "Do not mark the channel as read." }],
 		run: channelsShow,
 	},
 	{
@@ -239,12 +191,5 @@ export const MESSAGES: readonly Command[] = [
 			{ name: "selector", description: `The new scope: ${SELECTORS}.`, rest: true },
 		],
 		run: channelsRescope,
-	},
-
-	{
-		path: ["watch"],
-		summary: "Stream new entries, channel messages (direct ones included) and task changes as they happen, until interrupted.",
-		details: "With --json, one JSON object per line. Direct messages to you that were waiting are shown first and marked as read.",
-		run: watch,
 	},
 ];

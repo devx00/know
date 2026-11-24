@@ -1,7 +1,7 @@
 import type { Membership, Principal, Subscription } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
-import { inboxAfter, inboxCursor, latestMessageSeq, messagesAfter } from "./channels.ts";
+import { inboxAfter, latestMessageSeq, messagesAfter } from "./channels.ts";
 import type { Feed } from "./hub.ts";
 import { latestEntrySeq, matches, selectEntries } from "./store.ts";
 
@@ -56,15 +56,17 @@ export function channelFeed(sql: SQL, caller: Caller, membership: Membership): F
 }
 
 /**
- * Messages in the caller principal's direct channels, excluding its own. The cursor belongs to the
- * principal, not the session: every running session of a participant is pushed a message, and one
- * sent while none was running wakes the next session to connect.
+ * Messages others posted in the direct channels of the caller's principal, an agent, that it has
+ * not read. There is no cursor of the feed's own: what is owed is decided per channel, by the
+ * principal's read position there, which no session owns. So every running session of a
+ * participant is pushed a message, one sent while none was running wakes the next session to
+ * connect, and a channel opened after the session connected is covered like any other.
  */
-export async function inboxFeed(sql: SQL, caller: Caller): Promise<Feed> {
+export function inboxFeed(sql: SQL, caller: Caller): Feed {
 	const principal = caller.principal.id;
 	return {
 		key: "inbox",
-		cursor: await inboxCursor(sql, principal),
+		cursor: 0,
 		wants: c =>
 			c.kind === "message" &&
 			c.direct &&

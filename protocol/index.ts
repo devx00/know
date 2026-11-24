@@ -184,6 +184,81 @@ export const EntryMatch = z
 	});
 export type EntryMatch = z.infer<typeof EntryMatch>;
 
+/**
+ * What a session is doing right now, as its client reports it.
+ * `working`: a turn is running. `waiting`: it cannot go on until something happens (the person
+ * answers, another agent replies, a task arrives). `idle`: nothing is asked of it.
+ */
+export const SessionStatus = z.enum(["working", "waiting", "idle"]);
+export type SessionStatus = z.infer<typeof SessionStatus>;
+
+export const SessionState = z.object({
+	status: SessionStatus,
+	/** `working`: on what. `waiting`: for what or whom. One line, readable by everyone in the directory. */
+	detail: z.string().max(300).optional(),
+	/** The Know task this is about, if it is about one. */
+	task: z.uuid().optional(),
+});
+export type SessionState = z.infer<typeof SessionState>;
+
+/**
+ * Narrowing by who wrote something; the conditions are ANDed. What "wrote" means is said where
+ * these are used.
+ */
+const who = {
+	/** This principal. */
+	by: PrincipalId.optional(),
+	/** This person, or an agent that works for them. */
+	owner: Slug.optional(),
+	/** An agent of this project. */
+	project: Slug.optional(),
+};
+
+/**
+ * What `entry.query`, `entry.topics` and `entry.graph` narrow by. Every filter also matches
+ * entries outside the caller's scope, so that they can be discovered; those come back as
+ * {@link EntryStub}s. Only the current revision of an entry is searched.
+ */
+const entryFilter = {
+	type: TypeName.optional(),
+	topic: Topic.optional(),
+	tags: z.array(Tag).min(1).max(20).optional(),
+	/** Full-text query over title and data values (web-search syntax). */
+	text: z.string().min(1).max(500).optional(),
+	/** JSON containment: entries whose data contains this object. */
+	where: JsonObject.optional(),
+	/**
+	 * Only entries whose references lead to a matching entry. `via` is the reference field to
+	 * follow; several fields follow a chain, e.g. `["runs", "os"]` is "its `runs` references an
+	 * entry whose `os` references the target".
+	 */
+	links_to: z.object({ via: z.array(z.string().min(1).max(200)).min(1).max(4), target: EntryMatch }).optional(),
+	/**
+	 * Only entries that a matching entry references. `via` is read from the source: with
+	 * `["device"]`, "some matching entry's `device` references this one".
+	 */
+	linked_from: z.object({ via: z.array(z.string().min(1).max(200)).min(1).max(4), source: EntryMatch }).optional(),
+	/** Also return retired entries. */
+	include_retired: z.boolean().default(false),
+	/**
+	 * The scopes to search, instead of the default (`*` and the selectors that admit the caller).
+	 * Each must be `*`, open, or admit the caller; a restricted scope that does not is refused,
+	 * and the caller should then repeat the query without it rather than wait for access.
+	 */
+	scopes: Scope.optional(),
+	/** Scopes to search in addition to the default. Same rule as `scopes`; not together with it. */
+	add_scopes: Scope.optional(),
+	/**
+	 * Leave out entries written on other, unmerged branches of this project: the caller is on
+	 * this branch and their content describes code it does not have.
+	 */
+	on_branch: z.object({ project: Slug, name: BranchName }).optional(),
+	/** Only entries whose derived confidence is at least this. */
+	min_confidence: z.number().min(0).max(1).optional(),
+	/** Only entries first recorded, or last revised, by a matching principal. */
+	...who,
+};
+
 export const Request = z.discriminatedUnion("op", [
 	z.object({
 		op: z.literal("hello"),
@@ -212,6 +287,8 @@ export const Request = z.discriminatedUnion("op", [
 		owner: Slug.optional(),
 		/** What the session is working on, e.g. its title in the client. Shown in the directory while it is connected. */
 		title: z.string().max(200).optional(),
+		/** What the session is doing as it connects; `idle` when left out. */
+		state: SessionState.optional(),
 		/**
 		 * Set when the session runs a work queue: it is waiting for tasks assigned to its principal
 		 * and works on them as they arrive. The text says what kind of work it takes and how; the
@@ -221,12 +298,14 @@ export const Request = z.discriminatedUnion("op", [
 	}),
 	/**
 	 * Changes what the directory shows about this session. A field left out is unchanged; an empty
-	 * `title` clears it, and `workqueue: null` says the session no longer runs a work queue.
+	 * `title` clears it, and `workqueue: null` says the session no longer runs a work queue. `state`
+	 * replaces the whole state: clients send it whenever what the session is doing changes.
 	 */
 	z.object({
 		op: z.literal("session.update"),
 		title: z.string().max(200).optional(),
 		workqueue: z.string().min(1).max(2000).nullable().optional(),
+		state: SessionState.optional(),
 	}),
 
 	z.object({
@@ -326,53 +405,16 @@ export const Request = z.discriminatedUnion("op", [
 			.min(1)
 			.max(1000),
 	}),
-	/**
-	 * Every filter also matches entries outside the caller's scope, so that they can be discovered;
-	 * those come back as {@link EntryStub}s. Only the current revision of an entry is searched.
-	 */
+	/** Entries matching the filters; see {@link entryFilter}. */
 	z.object({
 		op: z.literal("entry.query"),
-		type: TypeName.optional(),
-		topic: Topic.optional(),
-		tags: z.array(Tag).min(1).max(20).optional(),
-		/** Full-text query over title and data values (web-search syntax). */
-		text: z.string().min(1).max(500).optional(),
-		/** JSON containment: entries whose data contains this object. */
-		where: JsonObject.optional(),
-		/**
-		 * Only entries whose references lead to a matching entry. `via` is the reference field to
-		 * follow; several fields follow a chain, e.g. `["runs", "os"]` is "its `runs` references an
-		 * entry whose `os` references the target".
-		 */
-		links_to: z.object({ via: z.array(z.string().min(1).max(200)).min(1).max(4), target: EntryMatch }).optional(),
-		/**
-		 * Only entries that a matching entry references. `via` is read from the source: with
-		 * `["device"]`, "some matching entry's `device` references this one".
-		 */
-		linked_from: z.object({ via: z.array(z.string().min(1).max(200)).min(1).max(4), source: EntryMatch }).optional(),
-		/** Also return retired entries. */
-		include_retired: z.boolean().default(false),
-		/**
-		 * The scopes to search, instead of the default (`*` and the selectors that admit the caller).
-		 * Each must be `*`, open, or admit the caller; a restricted scope that does not is refused,
-		 * and the caller should then repeat the query without it rather than wait for access.
-		 */
-		scopes: Scope.optional(),
-		/** Scopes to search in addition to the default. Same rule as `scopes`; not together with it. */
-		add_scopes: Scope.optional(),
-		/**
-		 * Leave out entries written on other, unmerged branches of this project: the caller is on
-		 * this branch and their content describes code it does not have.
-		 */
-		on_branch: z.object({ project: Slug, name: BranchName }).optional(),
+		...entryFilter,
 		/**
 		 * Meaning-based search: entries are ranked by how close their content is to this text, whatever
 		 * words they use. Unlike the other fields it filters nothing out; combine it with them to narrow.
 		 * Entries recorded moments ago may not be searchable this way yet.
 		 */
 		semantic: z.string().min(1).max(1000).optional(),
-		/** Only entries whose derived confidence is at least this. */
-		min_confidence: z.number().min(0).max(1).optional(),
 		/**
 		 * Default: with `semantic`, closest meaning first, with the entry's weight separating near
 		 * ties; else with `text`, best match first, scaled by weight. Otherwise newest first.
@@ -380,6 +422,20 @@ export const Request = z.discriminatedUnion("op", [
 		 */
 		order: z.enum(["newest", "top"]).optional(),
 		limit: z.number().int().min(1).max(100).default(20),
+	}),
+	/**
+	 * How many entries matching the filters each topic holds, by exact topic (not counting the
+	 * topics below it), in topic order. What a topic tree is built from.
+	 */
+	z.object({ op: z.literal("entry.topics"), ...entryFilter }),
+	/**
+	 * The entries matching the filters, newest first, and the references between them: an edge for
+	 * each reference field of a returned entry that points at another returned entry.
+	 */
+	z.object({
+		op: z.literal("entry.graph"),
+		...entryFilter,
+		limit: z.number().int().min(1).max(500).default(200),
 	}),
 	/**
 	 * One entry with the assessments of the shown revision and their evidence, or its stub when it
@@ -501,9 +557,10 @@ export const Request = z.discriminatedUnion("op", [
 		limit: z.number().int().min(1).max(100).default(20),
 	}),
 	/**
-	 * Messages up to `seq` are not redelivered. For a topic channel this advances the session's
-	 * membership cursor; for a direct channel, the caller principal's one cursor over all its direct
-	 * channels.
+	 * The caller has read this channel up to `seq`. Read positions are kept per channel and per
+	 * principal, and are what `ChannelSummary.unread` counts from; they never move backwards.
+	 * It also ends redelivery: of a direct channel's messages to the caller's principal, and of a
+	 * joined topic channel's messages to the caller's session.
 	 */
 	z.object({ op: z.literal("channel.ack"), channel: ChannelName, seq: Seq }),
 	/** Replaces a topic channel's scope. Only its creator or a person may. */
@@ -579,6 +636,13 @@ export const Request = z.discriminatedUnion("op", [
 		assignee: PrincipalId.optional(),
 		/** Full-text query over title and description. */
 		text: z.string().min(1).max(500).optional(),
+		created_by: PrincipalId.optional(),
+		/** Only tasks created by or assigned to this person or an agent that works for them. */
+		owner: Slug.optional(),
+		/** Only tasks created by or assigned to an agent of this project. */
+		project: Slug.optional(),
+		/** Only tasks whose scope names this selector. */
+		scope: ScopeSelector.optional(),
 		limit: z.number().int().min(1).max(200).default(50),
 	}),
 	/** One task with its history. */
@@ -599,9 +663,27 @@ export const Request = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("task.scope"), id: z.uuid(), scope: Scope }),
 
 	/**
-	 * Pushes every entry, channel message (direct ones included) and task change committed from now on to
-	 * this connection, the session's own included. Live only: nothing is replayed and there is no
-	 * cursor; it ends with the connection. People only (the web UI).
+	 * What was committed before `before` (default: now), newest first: new entries and revisions,
+	 * channel messages, and tasks by their latest change, each only as far as the caller may read
+	 * it. The same things `watch` pushes as they happen. `by`, `owner` and `project` match who made
+	 * the revision, posted the message, or created or is assigned the task; `scope` keeps entries,
+	 * tasks and topic channels whose scope names the selector (so no direct channels); `text` is a
+	 * full-text query over each kind's own text.
+	 */
+	z.object({
+		op: z.literal("activity.list"),
+		kinds: z.array(z.enum(["entry", "message", "task"])).min(1).optional(),
+		...who,
+		scope: ScopeSelector.optional(),
+		text: z.string().min(1).max(500).optional(),
+		before: z.iso.datetime({ offset: true }).optional(),
+		limit: z.number().int().min(1).max(200).default(50),
+	}),
+	/**
+	 * Pushes every entry, channel message (direct ones included) and task change committed from now on,
+	 * and every change of who is connected and what their sessions are doing, to this connection,
+	 * the session's own included. Live only: nothing is replayed and there is no cursor; it ends
+	 * with the connection. People only (the web UI).
 	 */
 	z.object({ op: z.literal("watch") }),
 ]);
@@ -765,6 +847,27 @@ export interface LinkedEntry {
 	entry: EntryResult;
 }
 
+/** How many matching entries a topic holds itself, not counting the topics below it. */
+export interface TopicCount {
+	topic: string;
+	entries: number;
+}
+
+/** A reference from one entry to another: `from`'s field `via` holds `to`'s id. */
+export interface EntryEdge {
+	from: string;
+	to: string;
+	via: string;
+}
+
+export interface EntryGraph {
+	nodes: EntryResult[];
+	/** Only references between two of `nodes`. */
+	edges: EntryEdge[];
+	/** More entries matched than `limit` let through. */
+	truncated: boolean;
+}
+
 export interface Subscription {
 	id: string;
 	filter: Filter;
@@ -789,10 +892,13 @@ export interface ChannelSummary {
 	/** Topic channels: distinct principals with a session that has joined. Direct channels: the participants. */
 	members: number;
 	messages: number;
-	last_message_at: string | null;
+	/** The latest message, for a preview; null when there is none or the caller may not read the channel. */
+	last_message: Message | null;
 	/** Whether the caller is in it: its session joined (topic) or its principal takes part (direct). */
 	joined: boolean;
-	/** Direct channels: messages by others that the caller's principal has not acknowledged. 0 for topic channels. */
+	/** How far the caller's principal has read this channel (see `channel.ack`); 0 if never. */
+	read_seq: number;
+	/** Messages by others after `read_seq`; 0 when the caller may not read the channel. */
 	unread: number;
 }
 
@@ -829,6 +935,15 @@ export interface SessionInfo {
 	cwd: string | null;
 	/** What work it takes from its queue and how, when it runs a work queue; null otherwise. */
 	workqueue: string | null;
+	/** What it is doing right now; `idle` for a client that never said. */
+	state: {
+		status: SessionStatus;
+		detail: string | null;
+		task: string | null;
+		/** When it entered this status. */
+		since: string;
+	};
+	connected_at: string;
 }
 
 /** A directory row. */
@@ -927,6 +1042,8 @@ export interface Results {
 	/** `ids` are in the order of `items`. */
 	"entry.bulk": { created: number; updated: number; unchanged: number; ids: string[] };
 	"entry.query": EntryResult[];
+	"entry.topics": TopicCount[];
+	"entry.graph": EntryGraph;
 	"entry.get": EntryDetail | EntryStub;
 	"entry.history": EntryRevision[];
 	"entry.retire": { id: string; seq: number; revision: number };
@@ -976,6 +1093,7 @@ export interface Results {
 	"task.complete": Task;
 	"task.cancel": Task;
 	"task.scope": Task;
+	"activity.list": Activity[];
 	watch: Record<string, never>;
 }
 
@@ -994,7 +1112,11 @@ export interface EventPush {
 	entry: EntryResult;
 }
 
-/** Someone else posted in a topic channel the receiver's session joined, or in one of its direct channels. */
+/**
+ * Someone else posted in a topic channel the receiver's session joined, or in a direct channel the
+ * receiver, an agent, takes part in and has not read that far. People are not sent these: they
+ * `watch`, and see what is unread in `channel.list`.
+ */
 export interface MessagePush {
 	push: "message";
 	channel: string;
@@ -1005,11 +1127,21 @@ export interface MessagePush {
 	message: Message;
 }
 
-/** Something was committed while the receiver is watching (see the `watch` request). */
+/** One committed thing, with when it happened: an entry revision, a channel message, a task's latest change. */
+export type Activity =
+	| { kind: "entry"; at: string; entry: Entry }
+	| { kind: "message"; at: string; message: Message }
+	| { kind: "task"; at: string; task: Task };
+
+/**
+ * Something happened while the receiver is watching (see the `watch` request). `presence`: a
+ * principal connected or disconnected, or one of its sessions changed its title, state or queue.
+ */
 export type ActivityPush =
 	| { push: "activity"; kind: "entry"; entry: Entry }
 	| { push: "activity"; kind: "message"; message: Message }
-	| { push: "activity"; kind: "task"; task: Task };
+	| { push: "activity"; kind: "task"; task: Task }
+	| { push: "activity"; kind: "presence"; principal: PrincipalInfo };
 
 export type ServerPush = EventPush | MessagePush | ActivityPush;
 export type ServerFrame = ResponseFrame | ServerPush;

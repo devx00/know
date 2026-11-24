@@ -1,0 +1,468 @@
+/* The board, with the selected task or the new-task form in a panel to its right. */
+
+.tasks {
+	display: grid;
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+	min-width: 0;
+	min-height: 0;
+}
+
+.tasks.tasks-with-panel {
+	grid-template-columns: minmax(0, 1fr) minmax(360px, 30vw);
+}
+
+.tasks-main {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+}
+
+.tasks-main > :is(.note, .hint, .problem) {
+	padding: 10px 12px;
+}
+
+.tasks-toolbar {
+	flex: none;
+	background: var(--panel);
+}
+
+.tasks-role-choice {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.tasks-new {
+	margin-left: auto;
+	padding: 4px 10px;
+	border-radius: 4px;
+	background: var(--accent);
+	color: var(--on-accent);
+	font-size: 13px;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.tasks-new:hover {
+	filter: brightness(1.08);
+	text-decoration: none;
+}
+
+.tasks-intro {
+	max-width: 62ch;
+	margin-inline: auto;
+}
+
+.tasks-intro p + p {
+	margin-top: 10px;
+}
+
+/* Board */
+
+.tasks-board {
+	display: flex;
+	flex: 1;
+	gap: 10px;
+	min-height: 0;
+	padding: 10px 12px;
+	overflow-x: auto;
+}
+
+.tasks-board.stale {
+	opacity: 0.6;
+}
+
+.tasks-column {
+	position: relative;
+	display: flex;
+	flex: 1 1 0;
+	flex-direction: column;
+	min-width: 250px;
+	min-height: 0;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--panel);
+}
+
+.tasks-column.collapsed {
+	flex: 0 0 40px;
+	min-width: 0;
+}
+
+.tasks-column.accepts {
+	border-style: dashed;
+	border-color: var(--accent);
+}
+
+.tasks-column.over {
+	background: var(--accent-soft);
+}
+
+.tasks-column-head {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 10px;
+	border-bottom: 1px solid var(--line);
+}
+
+.tasks-column-head h3 {
+	margin: 0;
+	color: var(--text);
+}
+
+.tasks-column.open .tasks-column-head h3 {
+	color: var(--good);
+}
+
+.tasks-column.claimed .tasks-column-head h3 {
+	color: var(--accent);
+}
+
+.tasks-column.cancelled .tasks-column-head h3 {
+	color: var(--bad);
+}
+
+.tasks-count {
+	min-width: 1.6em;
+	padding: 0 6px;
+	border-radius: 9px;
+	background: var(--chip);
+	color: var(--muted);
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 1.6;
+	text-align: center;
+}
+
+.tasks-fold {
+	margin-left: auto;
+	padding: 1px 6px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.tasks-strip {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 0;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--muted);
+}
+
+.tasks-strip-label {
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	writing-mode: vertical-rl;
+}
+
+.tasks-column-body {
+	flex: 1;
+	min-height: 0;
+	padding: 8px;
+	overflow-y: auto;
+}
+
+.tasks-none {
+	padding: 4px 2px;
+}
+
+.tasks-cards {
+	display: grid;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.tasks-more {
+	width: 100%;
+	margin-top: 8px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+/* Over the column's foot, so that showing it does not move the cards under the pointer. */
+.tasks-drop {
+	position: absolute;
+	inset: auto 8px 8px;
+	padding: 6px 8px;
+	border-radius: 4px;
+	background: var(--accent);
+	color: var(--on-accent);
+	font-size: 12px;
+	text-align: center;
+	pointer-events: none;
+}
+
+.tasks-drop.refused {
+	background: var(--chip);
+	color: var(--muted);
+}
+
+.tasks-column.collapsed .tasks-drop {
+	display: none;
+}
+
+/* Card */
+
+.tasks-card {
+	gap: 5px;
+	min-width: 0;
+	padding: 8px 10px;
+	color: var(--text);
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+
+.tasks-card:hover {
+	border-color: var(--muted);
+	text-decoration: none;
+}
+
+.tasks-card.current:hover {
+	border-color: var(--accent);
+}
+
+.tasks-card[draggable="true"] {
+	cursor: grab;
+}
+
+.tasks-card.moving {
+	opacity: 0.55;
+}
+
+.tasks-card-title {
+	font-weight: 600;
+	line-height: 1.3;
+}
+
+.tasks-card-text {
+	display: -webkit-box;
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 12px;
+	white-space: pre-line;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	line-clamp: 3;
+}
+
+.tasks-card-people {
+	display: grid;
+	gap: 2px;
+}
+
+.tasks-card-line {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	min-width: 0;
+}
+
+.tasks-label {
+	flex: none;
+	width: 2.2em;
+	color: var(--muted);
+	font-size: 11px;
+}
+
+.tasks-card-foot {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.tasks-card-foot .time {
+	flex: none;
+	margin-left: auto;
+}
+
+/* People */
+
+.tasks-person {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 5px;
+	min-width: 0;
+}
+
+.tasks-person .avatar {
+	flex: none;
+	align-self: center;
+}
+
+.tasks-role,
+.tasks-nobody {
+	color: var(--muted);
+	font-size: 11px;
+}
+
+.tasks-role {
+	white-space: nowrap;
+}
+
+.tasks-presence {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	min-width: 0;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.tasks-presence .pill {
+	flex: none;
+}
+
+.tasks-presence-detail {
+	overflow: hidden;
+	color: var(--text);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Panel */
+
+.tasks-panel {
+	min-width: 0;
+	min-height: 0;
+	padding: 12px 16px 28px;
+	overflow-y: auto;
+	border-left: 1px solid var(--line);
+	background: var(--panel);
+}
+
+.tasks-close {
+	float: right;
+	margin-left: 12px;
+	font-size: 12px;
+}
+
+.tasks-detail {
+	display: grid;
+	gap: 8px;
+}
+
+.tasks-detail > h3 {
+	margin-bottom: 0;
+}
+
+.tasks-prose {
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.tasks-facts {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 3px 14px;
+	margin: 4px 0;
+}
+
+.tasks-facts dt {
+	color: var(--muted);
+}
+
+.tasks-facts dd {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 10px;
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.tasks-id {
+	font-family: var(--mono);
+	font-size: 12px;
+}
+
+.tasks-status.open,
+.tasks-status.done {
+	color: var(--good);
+}
+
+.tasks-status.claimed {
+	color: var(--accent);
+}
+
+.tasks-status.cancelled {
+	color: var(--bad);
+}
+
+.tasks-actions {
+	display: grid;
+	gap: 8px;
+	padding: 10px 0;
+	border-block: 1px solid var(--line);
+}
+
+.tasks-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+}
+
+.tasks-form {
+	display: grid;
+	gap: 8px;
+}
+
+.tasks-history {
+	display: grid;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.tasks-history li {
+	display: grid;
+	gap: 4px;
+	padding: 7px 10px;
+	border: 1px solid var(--line);
+	border-radius: 4px;
+	background: var(--bg);
+}
+
+.tasks-byline {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 8px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.tasks-byline .time {
+	margin-left: auto;
+}
+
+/* Too narrow for both: the panel takes the view, and its "Close" link leads back to the board. */
+@media (max-width: 1100px) {
+	.tasks.tasks-with-panel {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.tasks.tasks-with-panel > .tasks-main {
+		display: none;
+	}
+
+	.tasks-panel {
+		border-left: 0;
+	}
+}

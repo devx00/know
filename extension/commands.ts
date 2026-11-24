@@ -470,13 +470,16 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			client.request({ op: "task.list", assignee: me.id }),
 			describeBranch(),
 		]);
-		const joined = channelList.filter(channel => channel.kind === "topic" && channel.joined).map(channel => `#${channel.name}`);
+		const joined = channelList
+			.filter(channel => channel.kind === "topic" && channel.joined)
+			.map(channel => `#${channel.name}${channel.unread > 0 ? ` (${channel.unread} unread)` : ""}`);
 		const answerable = requests.filter(request => request.requester.id !== me.id);
 		const unread = channelList.flatMap(channel => {
 			if (channel.kind !== "direct" || channel.unread === 0) return [];
 			const others = channel.participants.filter(participant => participant.id !== me.id).map(participant => participant.id);
 			return [`${channel.unread} in #${channel.name} (with ${others.join(", ")})`];
 		});
+		const { state } = client;
 		known.subscriptions = subscriptions;
 		known.channels = channelList.map(channel => channel.name);
 		known.requests = answerable.map(request => request.id);
@@ -485,6 +488,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		const declared = await client.declared();
 		return [
 			`Identity: ${me.id}, ${describeOrigin(declared)}${me.owner === null ? "" : `; it works for ${me.owner}`}`,
+			`State: ${state.status}${state.detail === undefined ? "" : `: ${state.detail}`}${state.task === undefined ? "" : ` (task ${state.task})`}; the directory shows it to other agents, and is told when it changes`,
 			wasConnected
 				? `Connection: connected to ${client.url}`
 				: `Connection: was not connected; connected to ${client.url} for this command`,
@@ -886,7 +890,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					name: "status",
 					usage: "",
 					description:
-						"who this session is, whom it works for and how it came by that identity, its connection, where its searches look, subscriptions, channels, unread direct messages, access requests to answer, assigned tasks, loaded toolsets and default scope",
+						"who this session is, whom it works for and how it came by that identity, what it reports it is doing, its connection, where its searches look, subscriptions, channels and what is unread in them, access requests to answer, assigned tasks, loaded toolsets and default scope",
 					run: status,
 				},
 				{
@@ -1096,7 +1100,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					name: "agents",
 					usage: "[<filter>]",
 					description:
-						"the directory of agents and people: who is online and what each is working on; the filter matches ids and session titles",
+						"the directory of agents and people: who is online, and for each session its title and whether it is working, waiting (for what) or idle; the filter matches ids and session titles",
 					run: async args => {
 						const filter = args.trim();
 						const listed = await client.request({ op: "principal.list", text: filter === "" ? undefined : filter });
@@ -1162,7 +1166,8 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				{
 					name: "channels",
 					usage: "",
-					description: "every topic channel, with its activity and whether this session has joined, and this identity's direct channels",
+					description:
+						"every topic channel, with whether this session has joined, and this identity's direct channels; each with its unread count and latest message",
 					run: async () => {
 						const listed = await client.request({ op: "channel.list" });
 						const me = client.principal?.id;

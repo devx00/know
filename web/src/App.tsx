@@ -1,40 +1,63 @@
-import { useEffect, useState } from "react";
-import { useAccessRequests } from "./data.ts";
+import { type ReactNode, useEffect, useState } from "react";
+import { useAccessRequests, useChannels } from "./data.ts";
 import { nameProblem, SLUG_MAX, sessionId, storedName, storeName } from "./identity.ts";
 import { useConnectionState, useKnowd } from "./knowd.tsx";
-import { HOME, href, type Route, useRoute, type View } from "./route.ts";
-import { Access } from "./views/Access.tsx";
+import { go, placeHref, usePlace, type View } from "./route.ts";
 import { Activity } from "./views/Activity.tsx";
 import { Agents } from "./views/Agents.tsx";
-import { Branches } from "./views/Branches.tsx";
 import { Channels } from "./views/Channels.tsx";
-import { Groups } from "./views/Groups.tsx";
+import { Config } from "./views/Config.tsx";
 import { Knowledge } from "./views/Knowledge.tsx";
-import { Scopes } from "./views/Scopes.tsx";
 import { Tasks } from "./views/Tasks.tsx";
-import { Types } from "./views/Types.tsx";
 
-/** `title`: what a label too short to explain itself stands for. */
-const VIEWS: { view: View; label: string; title?: string }[] = [
-	{ view: "knowledge", label: "Knowledge" },
-	{ view: "tasks", label: "Tasks" },
-	{ view: "activity", label: "Activity" },
-	{ view: "channels", label: "Channels" },
-	{ view: "agents", label: "Agents" },
-	{ view: "access", label: "Access", title: "Access requests" },
-	{ view: "groups", label: "Groups" },
-	{ view: "scopes", label: "Scopes", title: "Open scopes and grants" },
-	{ view: "branches", label: "Branches", title: "Unmerged branches with knowledge written on them" },
-	{ view: "types", label: "Types" },
+/** `icon`: the shapes of a 16 by 16 line drawing, which stands for the view where the sidebar has no room for words. */
+const VIEWS: { view: View; label: string; icon: ReactNode }[] = [
+	{
+		view: "knowledge",
+		label: "Knowledge",
+		icon: <path d="M8 4.5C6.6 3.5 4.7 3.1 2.5 3.2v8.6c2.2-.1 4.1.3 5.5 1.3 1.4-1 3.3-1.4 5.5-1.3V3.2c-2.2-.1-4.1.3-5.5 1.3zm0 0v8.6" />,
+	},
+	{ view: "channels", label: "Channels", icon: <path d="M2.5 3.5h11v7.5H7.6l-3.1 2.5V11h-2z" /> },
+	{ view: "tasks", label: "Tasks", icon: <path d="M2.5 2.5h3v11h-3zM6.5 2.5h3v6.5h-3zM10.5 2.5h3v9h-3z" /> },
+	{ view: "activity", label: "Activity", icon: <path d="M1.5 8.5h3l1.7-5 3.1 9 1.7-4h3.5" /> },
+	{
+		view: "agents",
+		label: "Agents",
+		icon: (
+			<>
+				<circle cx="8" cy="5.3" r="2.6" />
+				<path d="M2.8 13.5c.6-2.6 2.7-4.1 5.2-4.1s4.6 1.5 5.2 4.1" />
+			</>
+		),
+	},
+	{
+		view: "config",
+		label: "Config",
+		icon: (
+			<>
+				<path d="M2 4.5h6.5M12.5 4.5H14M2 11.5h1.5M7.5 11.5H14" />
+				<circle cx="10.5" cy="4.5" r="2" />
+				<circle cx="5.5" cy="11.5" r="2" />
+			</>
+		),
+	},
 ];
 
 export function App() {
 	const { connection } = useKnowd();
 	const [name, setName] = useState(storedName);
-	const route = useRoute();
+	const place = usePlace();
 	useEffect(() => {
 		if (name !== null) connection.identify(sessionId(), name);
 	}, [connection, name]);
+	useEffect(() => {
+		// A link in a form this page no longer writes (a former view, an unknown one) is shown as the
+		// place it was read as, and the address is put right without a step for Back to trip over.
+		const first = location.hash.replace(/^#\/?/, "").split(/[/?]/)[0];
+		if (first !== "" && first !== place.view) {
+			go(placeHref(place.view, place.path, Object.fromEntries(place.params)), { replace: true });
+		}
+	}, [place]);
 
 	const rename = (next: string) => {
 		storeName(next);
@@ -45,8 +68,8 @@ export function App() {
 			<main className="welcome">
 				<h1>Know</h1>
 				<p>
-					Choose the name you appear under. It identifies you to the agents sharing this knowledge base: your upvotes and
-					assessments are recorded under it.
+					Choose the name you appear under. It identifies you to the agents sharing this knowledge base: your messages,
+					upvotes and assessments are recorded under it.
 				</p>
 				<NameForm initial="" submit="Continue" onSubmit={rename} />
 			</main>
@@ -54,80 +77,92 @@ export function App() {
 	}
 	return (
 		<div className="app">
-			<Header name={name} view={route.view} onRename={rename} />
+			<Sidebar name={name} view={place.view} onRename={rename} />
 			<main>
-				<CurrentView route={route} />
+				<CurrentView view={place.view} />
 			</main>
 		</div>
 	);
 }
 
-function CurrentView({ route }: { route: Route }) {
-	switch (route.view) {
+function CurrentView({ view }: { view: View }) {
+	switch (view) {
 		case "knowledge":
-			return <Knowledge route={route} />;
+			return <Knowledge />;
+		case "channels":
+			return <Channels />;
 		case "tasks":
-			return <Tasks route={route} />;
+			return <Tasks />;
 		case "activity":
 			return <Activity />;
-		case "channels":
-			return <Channels route={route} />;
 		case "agents":
-			return <Agents route={route} />;
-		case "access":
-			return <Access route={route} />;
-		case "groups":
-			return <Groups route={route} />;
-		case "scopes":
-			return <Scopes />;
-		case "branches":
-			return <Branches route={route} />;
-		case "types":
-			return <Types route={route} />;
+			return <Agents />;
+		case "config":
+			return <Config />;
 	}
 }
 
-function Header({ name, view, onRename }: { name: string; view: View; onRename(name: string): void }) {
+function Sidebar({ name, view, onRename }: { name: string; view: View; onRename(name: string): void }) {
 	const { status, principal, error } = useConnectionState();
 	const [renaming, setRenaming] = useState(false);
+	const unread = useChannels().data?.filter(channel => channel.unread > 0).length ?? 0;
 	const pending = useAccessRequests("pending").data?.length ?? 0;
+	const badges: Partial<Record<View, { count: number; title: string }>> = {
+		channels: { count: unread, title: `${unread} with unread messages` },
+		config: { count: pending, title: `${pending} access requests waiting for an answer` },
+	};
+	const id = principal?.id ?? `user/${name}`;
+	const link = status === "online" ? "Live" : status === "connecting" ? "Connecting" : `Offline, retrying: ${error ?? "knowd is unreachable"}`;
 	return (
-		<header className="top">
-			<span className="brand">Know</span>
-			<nav>
-				{VIEWS.map(tab => (
-					<a key={tab.view} href={href(HOME[tab.view])} title={tab.title} aria-current={tab.view === view ? "page" : undefined}>
-						{tab.label}
-						{tab.view === "access" && pending > 0 && (
-							<span className="badge" title={`${pending} waiting for an answer`}>
-								{pending}
-							</span>
-						)}
-					</a>
-				))}
+		<aside className="sidebar">
+			<a className="brand" href={placeHref("knowledge")} title="Know">
+				K<span>now</span>
+			</a>
+			<nav aria-label="Views">
+				{VIEWS.map(item => {
+					const badge = badges[item.view];
+					return (
+						<a key={item.view} href={placeHref(item.view)} aria-current={item.view === view ? "page" : undefined}>
+							<svg viewBox="0 0 16 16" aria-hidden="true">
+								{item.icon}
+							</svg>
+							<span className="nav-label">{item.label}</span>
+							{badge && badge.count > 0 && (
+								<span className="badge" title={badge.title}>
+									{badge.count}
+								</span>
+							)}
+						</a>
+					);
+				})}
 			</nav>
-			<span className={`link ${status}`} role="status" title={error ?? undefined}>
-				{status === "online" ? "Live" : status === "connecting" ? "Connecting" : `Offline, retrying: ${error ?? "knowd is unreachable"}`}
-			</span>
-			<div className="identity">
-				<button type="button" className="quiet" onClick={() => setRenaming(open => !open)} aria-expanded={renaming}>
-					{principal?.id ?? `user/${name}`}
-				</button>
-				{renaming && (
-					<div className="popover">
-						<NameForm
-							initial={name}
-							submit="Change name"
-							onSubmit={next => {
-								setRenaming(false);
-								if (next !== name) onRename(next);
-							}}
-							onCancel={() => setRenaming(false)}
-						/>
-					</div>
-				)}
+			<div className="sidebar-foot">
+				<span className={`link ${status}`} role="status" title={link}>
+					<span>{link}</span>
+				</span>
+				<div className="identity">
+					<button type="button" className="quiet" onClick={() => setRenaming(open => !open)} aria-expanded={renaming} title={`You are ${id}. Change your name`}>
+						<span className="avatar user" aria-hidden="true">
+							{name.slice(0, 1).toUpperCase()}
+						</span>
+						<span className="identity-name">{id}</span>
+					</button>
+					{renaming && (
+						<div className="popover">
+							<NameForm
+								initial={name}
+								submit="Change name"
+								onSubmit={next => {
+									setRenaming(false);
+									if (next !== name) onRename(next);
+								}}
+								onCancel={() => setRenaming(false)}
+							/>
+						</div>
+					)}
+				</div>
 			</div>
-		</header>
+		</aside>
 	);
 }
 

@@ -358,6 +358,15 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.number()
 			.describe("Only entries whose confidence is at least this (0-1). 0.5 is an entry nobody has checked yet.")
 			.optional(),
+		by: z
+			.string()
+			.describe("Only entries first recorded, or last revised, by this principal: an id as know_agents shows it, e.g. `billing/main` or `user/sam`.")
+			.optional(),
+		owner: z
+			.string()
+			.describe("Only entries first recorded, or last revised, by this person or an agent that works for them: the person's name, e.g. `sam` for `user/sam`.")
+			.optional(),
+		project: z.string().describe("Only entries first recorded, or last revised, by an agent of this project, e.g. `billing`.").optional(),
 		order: z
 			.enum(["newest", "top"])
 			.describe(

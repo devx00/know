@@ -47,7 +47,7 @@ export class Connection {
 
 	readonly getState = (): ConnectionState => this.#state;
 
-	/** Every entry, channel message and task change committed while the page is online. */
+	/** Everything committed, and every change of who is connected and what their sessions are doing, while the page is online. */
 	onActivity(listener: (push: ActivityPush) => void): () => void {
 		this.#activityListeners.add(listener);
 		return () => this.#activityListeners.delete(listener);
@@ -146,11 +146,9 @@ export class Connection {
 
 	#onFrame(frame: ServerFrame): void {
 		if ("push" in frame) {
-			// The page joins no topic channel, so a message pushed to it is from a direct channel this
-			// person takes part in. `watch` already carries it, so it is only acknowledged: otherwise
-			// knowd would keep it as undelivered and send the whole backlog again after each reconnect.
+			// The page has no subscriptions and joins no channel, and people are not sent `message`
+			// pushes: everything live reaches it as activity. What is read is said by the view that shows it.
 			if (frame.push === "activity") for (const listener of this.#activityListeners) listener(frame);
-			else if (frame.push === "message") this.#send({ op: "channel.ack", channel: frame.channel, seq: frame.message.seq }).catch(() => {});
 			return;
 		}
 		const pending = this.#pending.get(frame.id);

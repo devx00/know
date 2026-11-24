@@ -15,9 +15,10 @@
  */
 import type { MessagePush, PrincipalInfo, TaskDetail } from "@know/protocol";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { formatPrincipal, indent } from "./channels.ts";
+import { formatPrincipal, indent, oneLine } from "./channels.ts";
 import type { Client } from "./client.ts";
 import { errorText, field, form, principalArg, section, shift, showOutput, UsageError } from "./commands.ts";
+import type { Presence } from "./presence.ts";
 import { formatTaskLine } from "./tasks.ts";
 import type { Toolset, Toolsets } from "./toolsets.ts";
 
@@ -59,6 +60,8 @@ export interface WorkDeps {
 	toolsets: Toolsets;
 	/** Loaded when a queue or a delegation starts: both are carried out with the task tools. */
 	tasks: Toolset;
+	/** Told what is set up here: a session that runs a queue or awaits delegated work is waiting, not idle. */
+	presence: Presence;
 }
 
 export interface Work {
@@ -70,8 +73,7 @@ export interface Work {
 
 /** One line of at most `CLIP` characters: titles and instructions are written by other sessions. */
 function clip(value: string): string {
-	const line = value.replace(/\s+/g, " ").trim();
-	return line.length > CLIP ? `${line.slice(0, CLIP - 1)}…` : line;
+	return oneLine(value, CLIP);
 }
 
 function runsQueue(principal: PrincipalInfo): boolean {
@@ -83,8 +85,13 @@ function pickerLabel(principal: PrincipalInfo): string {
 	const parts = [principal.id, principal.online ? "online" : `offline, last seen ${principal.last_seen}`];
 	const queues = principal.sessions.flatMap(session => session.workqueue ?? []);
 	parts.push(queues[0] === undefined ? "no work queue" : `work queue: ${clip(queues[0])}`);
-	const titles = principal.sessions.flatMap(session => session.title ?? []);
-	if (titles[0] !== undefined) parts.push(`working on "${clip(titles[0])}"`);
+	// Several sessions of one principal are rare: the picker shows the first.
+	const [session] = principal.sessions;
+	if (session !== undefined) {
+		const { status, detail } = session.state;
+		parts.push(clip(detail === null || detail === session.title ? status : `${status}: ${detail}`));
+	}
+	if (session !== undefined && session.title !== null) parts.push(`session "${clip(session.title)}"`);
 	else if (principal.last_title !== null) parts.push(`last worked on "${clip(principal.last_title)}"`);
 	return parts.join(" · ");
 }
@@ -148,8 +155,20 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 		delegations: z.array(z.object({ to: z.string().min(1).max(PRINCIPAL_ID_MAX), what: z.string().min(1) })),
 	});
 
-	const save = (next: WorkState): void => {
+	/**
+	 * Makes `next` this session's arrangements, and tells its reported state: with a queue it waits
+	 * for tasks rather than being idle, with delegations for their results.
+	 */
+	const adopt = (next: WorkState): void => {
 		state = next;
+		deps.presence.setStanding(
+			next.queues.length > 0,
+			next.delegations.map(delegation => delegation.to),
+		);
+	};
+
+	const save = (next: WorkState): void => {
+		adopt(next);
 		pi.appendEntry<WorkState>(STATE_ENTRY, next);
 	};
 
@@ -191,10 +210,10 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 			const stored = storedState.safeParse(entry.data);
 			if (stored.success) restored = stored.data;
 		}
-		state = restored;
 		agents = null;
-		// Bound first: the announcement is for this session, not the one the client served before.
+		// Bound first: the announcement and the state are for this session, not the one the client served before.
 		client.bind(ctx);
+		adopt(restored);
 		announce(restored.queues[0]);
 	};
 	// A session that is opened again may have been compacted, or be read by an agent that no longer

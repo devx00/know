@@ -1,14 +1,18 @@
 /** How results read as text. `--json` bypasses all of it. */
 import type {
 	AccessRequest,
+	Activity,
+	ActivityPush,
 	ChannelSummary,
 	EntryDetail,
 	EntryHead,
 	EntryResult,
 	Message,
 	PrincipalInfo,
+	SessionInfo,
 	Task,
 	TaskDetail,
+	TopicCount,
 } from "@know/protocol";
 
 const styled = process.stdout.isTTY === true && process.env.NO_COLOR === undefined;
@@ -112,44 +116,118 @@ export function entryDetail(entry: EntryDetail): string {
 	return parts.join("\n\n");
 }
 
-/** Whether a channel name is a direct channel's: knowd reserves the prefix for them. */
-export function isDirect(channel: string): boolean {
-	return channel.startsWith("direct-");
-}
-
 export function messageLine(message: Message): string {
 	const about = message.task !== null ? ` (task ${message.task})` : message.request !== null ? ` (access request ${message.request})` : "";
-	const where = isDirect(message.channel) ? `directly, in ${message.channel}` : `in ${message.channel}`;
+	// knowd reserves the `direct-` prefix for the names of direct channels.
+	const where = message.channel.startsWith("direct-") ? `directly, in ${message.channel}` : `in ${message.channel}`;
 	return `${dim(`${when(message.created_at)} #${message.seq}`)} ${bold(message.created_by.id)} ${where}${about}\n${indent(message.body, "  ")}`;
 }
 
+/** The text on one line, cut to `max` characters. */
+function oneLine(text: string, max: number): string {
+	const line = text.replace(/\s+/g, " ").trim();
+	return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** A channel in a list: what it is, what is unread in it, and its latest message. */
 export function channelBlock(channel: ChannelSummary): string {
-	const activity = [count(channel.messages, "message"), channel.last_message_at === null ? "none yet" : `last ${when(channel.last_message_at)}`];
-	if (channel.kind === "direct") {
-		if (channel.unread > 0) activity.push(`${channel.unread} unread`);
-		return `${bold(channel.participants.map(participant => participant.id).join(", "))}  direct · ${activity.join(" · ")}\n  ${dim(channel.name)}`;
-	}
-	const facts = [`scope ${channel.scope.join(", ")}`, count(channel.members, "member"), ...activity];
+	const direct = channel.kind === "direct";
+	const facts = direct ? ["direct"] : [`scope ${channel.scope.join(", ")}`, count(channel.members, "member")];
+	facts.push(count(channel.messages, "message"));
+	if (channel.unread > 0) facts.push(bold(`${channel.unread} unread`));
 	if (channel.restricted) facts.push("restricted: not readable by you");
-	return `${bold(channel.name)}  ${facts.join(" · ")}\n  ${channel.description}`;
+	const lines = [
+		`${bold(direct ? channel.participants.map(participant => participant.id).join(", ") : channel.name)}  ${facts.join(" · ")}`,
+		`  ${direct ? dim(channel.name) : channel.description}`,
+	];
+	const last = channel.last_message;
+	if (last !== null) lines.push(`  ${dim(`${when(last.created_at)} ${last.created_by.id}:`)} ${oneLine(last.body, 100)}`);
+	return lines.join("\n");
+}
+
+/** How long ago `iso` was, in the two largest units that say something: `45s`, `12m`, `3h 5m`, `2d 4h`. */
+export function elapsed(iso: string): string {
+	const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+	if (seconds < 60) return `${seconds}s`;
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) return minutes % 60 === 0 ? `${hours}h` : `${hours}h ${minutes % 60}m`;
+	const days = Math.floor(hours / 24);
+	return hours % 24 === 0 ? `${days}d` : `${days}d ${hours % 24}h`;
+}
+
+/** What a session is doing: `working: <on what> (task <id>)`, and with `timed` for how long: `working for 12m: ...`. */
+export function stateText(state: SessionInfo["state"], timed: boolean): string {
+	const head = timed ? `${state.status} for ${elapsed(state.since)}` : state.status;
+	return `${head}${state.detail === null ? "" : `: ${state.detail}`}${state.task === null ? "" : ` (task ${state.task})`}`;
 }
 
 export function principalBlock(principal: PrincipalInfo): string {
 	const owner = principal.owner === null ? "" : ` · works for ${principal.owner}`;
 	const lines = [`${bold(principal.id)}  ${principal.online ? "online" : `offline, last seen ${when(principal.last_seen)}`}${owner}`];
 	for (const session of principal.sessions) {
+		lines.push(`  ${stateText(session.state, true)}`);
 		const facts = [session.title ?? "(untitled session)"];
 		if (session.cwd !== null) facts.push(session.cwd);
-		lines.push(`  ${facts.join(" · ")}`);
+		facts.push(`connected for ${elapsed(session.connected_at)}`);
+		lines.push(`    ${dim(facts.join(" · "))}`);
 		if (session.workqueue !== null) lines.push(`    runs a work queue: ${session.workqueue}`);
 	}
 	if (!principal.online && principal.last_title !== null) lines.push(`  last worked on: ${principal.last_title}`);
 	return lines.join("\n");
 }
 
+/**
+ * The topics as an indented tree. Each line counts the entries at or below the topic, and says how
+ * many of them are filed at exactly that topic when it also has topics below it.
+ */
+export function topicTree(counts: readonly TopicCount[]): string {
+	const nodes = new Map<string, { own: number; total: number }>();
+	for (const { topic, entries } of counts) {
+		const segments = topic.split(".");
+		for (let depth = 1; depth <= segments.length; depth++) {
+			const path = segments.slice(0, depth).join(".");
+			const node = nodes.get(path) ?? { own: 0, total: 0 };
+			node.total += entries;
+			if (depth === segments.length) node.own += entries;
+			nodes.set(path, node);
+		}
+	}
+	// Segment by segment, so that a topic is followed by the topics below it and by nothing else first.
+	const paths = [...nodes.keys()]
+		.map(path => path.split("."))
+		.sort((a, b) => {
+			for (let index = 0; index < Math.min(a.length, b.length); index++) {
+				const order = (a[index] ?? "").localeCompare(b[index] ?? "");
+				if (order !== 0) return order;
+			}
+			return a.length - b.length;
+		});
+	return table(
+		paths.map(segments => {
+			const node = nodes.get(segments.join(".")) ?? { own: 0, total: 0 };
+			const here = node.own > 0 && node.own < node.total ? `(${node.own} at ${segments.join(".")} itself)` : "";
+			return [`${"  ".repeat(segments.length - 1)}${bold(segments.at(-1) ?? "")}`, String(node.total), dim(here)];
+		}),
+	);
+}
+
 export function taskLine(task: Task): string {
 	const who = task.assignee === null ? "unassigned" : `assigned to ${task.assignee.id}`;
 	return `${bold(task.title)}\n  ${task.id}  ${task.status} · ${who} · scope ${task.scope.join(", ")} · by ${task.created_by.id} · updated ${when(task.updated_at)}`;
+}
+
+/** One committed thing, as `know activity` lists it and `know watch` prints it when it happens. */
+export function activityBlock(item: Activity | Exclude<ActivityPush, { kind: "presence" }>): string {
+	switch (item.kind) {
+		case "entry":
+			return `${dim("entry")} ${entryBlock(item.entry)}`;
+		case "message":
+			return messageLine(item.message);
+		case "task":
+			return `${dim(`task ${item.task.status}`)} ${taskLine(item.task)}`;
+	}
 }
 
 export function taskDetail(task: TaskDetail): string {

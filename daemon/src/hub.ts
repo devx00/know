@@ -1,4 +1,4 @@
-import type { ActivityPush, Entry, Message, ServerPush } from "@know/protocol";
+import type { ActivityPush, Entry, Message, ServerPush, SessionInfo, SessionState } from "@know/protocol";
 import type { Caller } from "./caller.ts";
 
 const BATCH = 100;
@@ -20,11 +20,11 @@ export interface FeedItem {
 	push: ServerPush;
 }
 
-/** A durable, ordered stream one session follows: a subscription or a channel membership. */
+/** A durable, ordered stream one session follows: a subscription, a channel membership or its principal's inbox. */
 export interface Feed {
 	/** Unique within a session. */
 	key: string;
-	/** Highest acknowledged seq; delivery starts after it. */
+	/** The seq delivery starts after on a new connection. */
 	cursor: number;
 	/** Cheap pre-check that `committed` belongs to this feed; `fetch` is authoritative. */
 	wants(committed: Committed): boolean;
@@ -49,11 +49,32 @@ export interface Session {
 	cwd: string | null;
 	/** Set while the session runs a work queue; see `hello` in the protocol. */
 	workqueue: string | null;
+	/** What the session is doing right now, as its client last said. */
+	state: SessionInfo["state"];
+	connectedAt: string;
 	send(push: ServerPush): void;
 	feeds: Map<string, LiveFeed>;
 	closed: boolean;
 	/** Set by `watch`: the session is sent changes that have no feed of their own. */
 	watching: boolean;
+}
+
+/**
+ * The state a session is in after its client reports `said` (nothing: idle). `since` is when the
+ * status was entered, so it carries over from `before` while only the detail or the task changes.
+ */
+export function sessionState(
+	said: SessionState | undefined,
+	before: SessionInfo["state"] | null,
+	now: string,
+): SessionInfo["state"] {
+	const status = said?.status ?? "idle";
+	return {
+		status,
+		detail: said?.detail ?? null,
+		task: said?.task ?? null,
+		since: before !== null && before.status === status ? before.since : now,
+	};
 }
 
 /**
@@ -87,6 +108,14 @@ export class Hub {
 			else byPrincipal.set(id, [session]);
 		}
 		return byPrincipal;
+	}
+
+	/** Whether anyone would receive what {@link announce} sends. */
+	watched(): boolean {
+		for (const session of this.#sessions) {
+			if (session.watching) return true;
+		}
+		return false;
 	}
 
 	/** Starts delivering `feed`, replacing any feed with the same key. */

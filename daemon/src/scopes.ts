@@ -136,29 +136,69 @@ interface PrincipalRow {
 	last_title: string | null;
 }
 
-/**
- * The directory, most recently seen first; `text` matches a principal's id or what any of its
- * sessions was working on. Which sessions are connected is the hub's to say.
- */
-export async function listPrincipals(
-	sql: SQL,
-	req: Req<"principal.list">,
-): Promise<Omit<PrincipalInfo, "online" | "sessions">[]> {
-	const text = req.text?.toLowerCase() ?? null;
+/** A principal as the directory knows it; which of its sessions are connected is the hub's to say. */
+export type DirectoryRow = Omit<PrincipalInfo, "online" | "sessions">;
+
+interface PrincipalSelection {
+	/** Only principals whose id, or what any of their sessions was working on, contains this. */
+	text?: string;
+	/** Only this principal. */
+	id?: string;
+}
+
+/** The directory, most recently seen first. */
+export async function listPrincipals(sql: SQL, q: PrincipalSelection): Promise<DirectoryRow[]> {
+	const text = q.text?.toLowerCase() ?? null;
+	const id = q.id ?? null;
 	const rows: PrincipalRow[] = await sql`
 		select p.id, p.kind, p.project, p.name, p.owner, p.last_seen,
 			(select s.title from sessions s
 				where s.principal_id = p.id and s.title is not null
 				order by s.last_seen desc limit 1) as last_title
 		from principals p
-		where ${text}::text is null
-			or position(${text} in p.id) > 0
-			or exists (
-				select 1 from sessions s
-				where s.principal_id = p.id and position(${text} in lower(s.title)) > 0
-			)
+		where (${id}::text is null or p.id = ${id})
+			and (${text}::text is null
+				or position(${text} in p.id) > 0
+				or exists (
+					select 1 from sessions s
+					where s.principal_id = p.id and position(${text} in lower(s.title)) > 0
+				))
 		order by p.last_seen desc, p.id`;
 	return rows.map(row => ({ ...row, last_seen: row.last_seen.toISOString() }));
+}
+
+/** Narrowing by who wrote something, as requests give it; the conditions are ANDed. */
+export interface Who {
+	/** This principal. */
+	by?: string;
+	/** This person, or an agent that works for them now. */
+	owner?: string;
+	/** An agent of this project. */
+	project?: string;
+}
+
+/** Row shape of the lookup in {@link principalsMatching}. */
+interface IdRow {
+	id: string;
+}
+
+/**
+ * The ids of the principals `who` describes; undefined when it names no condition, so that it
+ * can be handed on as an optional filter. A condition nobody meets gives an empty list, which
+ * matches nothing.
+ */
+export async function principalsMatching(sql: SQL, who: Who): Promise<string[] | undefined> {
+	if (who.by === undefined && who.owner === undefined && who.project === undefined) return undefined;
+	const by = who.by ?? null;
+	const owner = who.owner === undefined ? null : `user/${who.owner}`;
+	const project = who.project ?? null;
+	// People have no project, so `project` leaves them out, whatever it is.
+	const rows: IdRow[] = await sql`
+		select p.id from principals p
+		where (${by}::text is null or p.id = ${by})
+			and (${owner}::text is null or p.id = ${owner} or p.owner = ${owner})
+			and (${project}::text is null or p.project = ${project})`;
+	return rows.map(row => row.id);
 }
 
 /** Records what a session says it is working on; null clears it. */

@@ -1,48 +1,40 @@
 /** What `watch` has pushed since the page loaded, newest first. */
-import type { ActivityPush, Entry, Message, Task } from "@know/protocol";
+import type { Activity, ActivityPush } from "@know/protocol";
 
-/** One thing that happened: an entry was recorded, revised or retired, a message was posted in a topic or direct channel, or a task changed. */
-export type ActivityItem =
-	| { kind: "entry"; entry: Entry }
-	| { kind: "message"; message: Message }
-	/** The task as the change left it. */
-	| { kind: "task"; task: Task };
+/**
+ * One thing that happened: an entry was recorded, revised or retired, a message was posted in a
+ * topic or direct channel, or a task changed (the task as the change left it). The same shape
+ * `activity.list` answers with, so history and live items mix.
+ */
+export type ActivityItem = Activity;
 
-/** How much activity is kept and shown. Past it the oldest items go, so the stream ends early rather than getting a hole. */
+/** A push that is something committed, as opposed to a change of who is connected. */
+export type CommittedPush = Exclude<ActivityPush, { kind: "presence" }>;
+
+/** How much activity is kept. Past it the oldest items go, so the stream ends early rather than getting a hole. */
 export const ACTIVITY_LIMIT = 500;
 
+/** What tells two items apart. A task is one item however often it changes: its latest change stands for it, as in `activity.list`. */
 export function activityKey(item: ActivityItem): string {
 	switch (item.kind) {
 		case "entry":
 			// Each revision of an entry is an item of its own.
 			return `entry:${item.entry.id}:${item.entry.revision}`;
 		case "task":
-			// Each change to a task is an item of its own.
-			return `task:${item.task.id}:${item.task.updated_at}`;
+			return `task:${item.task.id}`;
 		case "message":
 			return `message:${item.message.id}`;
 	}
 }
 
-export function activityTime(item: ActivityItem): string {
-	switch (item.kind) {
-		case "entry":
-			return item.entry.revised_at;
-		case "task":
-			return item.task.updated_at;
-		case "message":
-			return item.message.created_at;
-	}
-}
-
-function activityItem(push: ActivityPush): ActivityItem {
+function activityItem(push: CommittedPush): ActivityItem {
 	switch (push.kind) {
 		case "entry":
-			return { kind: "entry", entry: push.entry };
+			return { kind: "entry", at: push.entry.revised_at, entry: push.entry };
 		case "message":
-			return { kind: "message", message: push.message };
+			return { kind: "message", at: push.message.created_at, message: push.message };
 		case "task":
-			return { kind: "task", task: push.task };
+			return { kind: "task", at: push.task.updated_at, task: push.task };
 	}
 }
 
@@ -57,7 +49,7 @@ export class LiveFeed {
 
 	readonly getItems = (): readonly ActivityItem[] => this.#items;
 
-	add(push: ActivityPush): void {
+	add(push: CommittedPush): void {
 		this.#items = [activityItem(push), ...this.#items].slice(0, ACTIVITY_LIMIT);
 		for (const listener of this.#listeners) listener();
 	}

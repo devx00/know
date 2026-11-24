@@ -11,6 +11,7 @@ import type {
 	ResponseFrame,
 	Results,
 	ServerPush,
+	SessionState,
 } from "@know/protocol";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { Project } from "./project.ts";
@@ -21,6 +22,18 @@ const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 /** Longest `title` the protocol takes in `hello` and `session.update`. */
 const TITLE_MAX = 200;
+/**
+ * How long a changed state waits before knowd is told. What the session does can flip within a
+ * moment (a run ends and the next push starts another): only what it settled on is worth showing.
+ */
+const STATE_SETTLE_MS = 1_000;
+/** `ChannelName`s with this prefix are direct channels: the protocol reserves it for them. */
+const DIRECT_PREFIX = "direct-";
+
+/** What makes two states the same to knowd. */
+function stateKey(state: SessionState): string {
+	return `${state.status}\n${state.detail ?? ""}\n${state.task ?? ""}`;
+}
 
 /** The pushes that are injected into the session: all but the activity pushes of `watch`. */
 export type SessionPush = EventPush | MessagePush;
@@ -199,6 +212,12 @@ export class Client {
 	#workqueue: string | null = null;
 	/** The work queue knowd has for the current connection; undefined when it has to be told. */
 	#sentWorkqueue: string | null | undefined = undefined;
+	/** What the session is doing, as `setState` was last told; every `hello` carries it. */
+	#state: SessionState = { status: "idle" };
+	/** The state knowd has for the current connection, as a `stateKey`; null when it has to be told. */
+	#sentState: string | null = null;
+	/** Set while a changed state waits out `STATE_SETTLE_MS`. */
+	#stateTimer: Timer | null = null;
 	/** Counts changes of who this session acts as, to tell which principal a queued direct message was pushed for. */
 	#identityEpoch = 0;
 	/** Whether `hello` has been answered on the current socket. */
@@ -328,8 +347,8 @@ export class Client {
 	#forgetPrincipal(): void {
 		this.#identityEpoch++;
 		this.#principal = null;
-		// The cursor over its direct channels is the principal's: the old one's must not hide the new one's unread messages.
-		this.#delivered.delete("direct");
+		// Its direct channels are the principal's: what the old one was delivered must not hide the new one's unread messages.
+		for (const feed of [...this.#delivered.keys()]) if (feed.startsWith("direct:")) this.#delivered.delete(feed);
 	}
 
 	/** What a top-level session is working on, as omp titles it. Subagents and untitled sessions have none. */
@@ -341,6 +360,17 @@ export class Client {
 			// The title is a courtesy to other agents: a session whose name cannot be read still connects.
 			return undefined;
 		}
+	}
+
+	/** What omp titles this session, if it is a top-level session that has a title yet. */
+	get title(): string | undefined {
+		const session = this.#session;
+		return session === null ? undefined : this.#title(session);
+	}
+
+	/** Where the bound session works. */
+	get cwd(): string | undefined {
+		return this.#session?.cwd;
 	}
 
 	/**
@@ -380,12 +410,61 @@ export class Client {
 		});
 	}
 
+	/** What this session is doing, as knowd is told. */
+	get state(): SessionState {
+		return this.#state;
+	}
+
+	/**
+	 * Says what the session is doing: knowd shows it in the directory while the session is connected.
+	 * A state knowd already has is not sent again, and one that changes again within
+	 * `STATE_SETTLE_MS` is never sent. Every `hello` carries the current one.
+	 */
+	setState(state: SessionState): void {
+		this.#state = state;
+		const ctx = this.#ctx;
+		if (ctx === null || this.#stateTimer !== null || !this.#connected || stateKey(state) === this.#sentState) return;
+		this.#stateTimer = ctx.setTimeout(() => {
+			this.#stateTimer = null;
+			this.#guard(() => this.#syncState());
+		}, STATE_SETTLE_MS);
+	}
+
+	/** Tells knowd of the state if what it has differs; the next `hello` does while disconnected. */
+	#syncState(): void {
+		const state = this.#state;
+		const key = stateKey(state);
+		if (!this.#connected || key === this.#sentState) return;
+		this.#sentState = key;
+		this.#send({ op: "session.update", state }).catch(() => {
+			// Told again when it next changes, or by the next `hello`.
+			this.#sentState = null;
+		});
+	}
+
+	/**
+	 * Records that this session's agent has read `channel` up to `seq` by itself, as when it read the
+	 * channel's latest messages: knowd counts unread messages from there and pushes none before it.
+	 * Never throws and waits for nothing: a position that was not recorded costs a repeated message.
+	 */
+	markRead(channel: string, seq: number): void {
+		if (!this.#connected) return;
+		// Kept apart from the topic channels' feeds, which are the session's: a direct channel's is its principal's.
+		const feed = `${channel.startsWith(DIRECT_PREFIX) ? "direct" : "channel"}:${channel}`;
+		// A push of what was just read may still be on its way: it is not shown again.
+		if ((this.#delivered.get(feed) ?? 0) < seq) this.#delivered.set(feed, seq);
+		this.#send({ op: "channel.ack", channel, seq }).catch(err => {
+			this.#pi.logger.warn(`know: the read position of #${channel} was not recorded: ${err}`);
+		});
+	}
+
 	async #hello(ws: WebSocket, session: Bound, owner: string): Promise<Results["hello"]> {
 		const asked = await this.#declare(session);
 		// #send writes to the current socket, which may have replaced `ws` while git ran.
 		if (this.#ws !== ws) throw new Error("knowd connection was replaced before hello");
 		const title = this.#title(session);
 		const workqueue = this.#workqueue;
+		const state = this.#state;
 		const hello = await this.#send({
 			op: "hello",
 			session: session.id,
@@ -394,10 +473,12 @@ export class Client {
 			cwd: session.cwd,
 			owner,
 			title,
+			state,
 			workqueue: workqueue ?? undefined,
 		});
 		this.#sentTitle = title ?? "";
 		this.#sentWorkqueue = workqueue;
+		this.#sentState = stateKey(state);
 		const { principal } = hello;
 		// A reconnect can be answered with another identity than the session had, as below.
 		if (this.#principal !== null && this.#principal.id !== principal.id) this.#forgetPrincipal();
@@ -595,8 +676,9 @@ export class Client {
 						this.#principal = hello.principal;
 						this.#lastHello = hello;
 						this.#connected = true;
-						// It may have changed while `hello` was on its way.
+						// They may have changed while `hello` was on its way.
 						this.#syncWorkqueue();
+						this.#syncState();
 						this.#retryMs = RECONNECT_MIN_MS;
 						if (hello.subscriptions.length > 0 || hello.channels.length > 0) this.#persistent = true;
 						resolve();
@@ -632,6 +714,7 @@ export class Client {
 		this.#connected = false;
 		this.#sentTitle = null;
 		this.#sentWorkqueue = undefined;
+		this.#sentState = null;
 		for (const pending of this.#pending.values()) {
 			clearTimeout(pending.timer);
 			pending.reject(new Error(`knowd request abandoned: ${reason}`));
@@ -684,8 +767,8 @@ export class Client {
 		}
 		const seq = push.message.seq;
 		return {
-			// A session has one cursor per topic channel it joined; a principal has one over all its direct channels.
-			feed: push.direct ? "direct" : `channel:${push.channel}`,
+			// Read positions are kept per channel, direct ones too: each channel is a feed of its own.
+			feed: `${push.direct ? "direct" : "channel"}:${push.channel}`,
 			seq,
 			customType: "know.message",
 			content: () => this.#handlers.message(push),

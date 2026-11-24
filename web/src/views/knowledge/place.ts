@@ -1,0 +1,133 @@
+/** The Knowledge view's part of the URL: `#/knowledge[/<mode>]?<filters>&entry=<id>[&rev=<n>]`. */
+import { createContext, useContext } from "react";
+import { readWho, type Who, whoParams } from "../../filters.tsx";
+import { type Place, placeHref } from "../../route.ts";
+
+export const MODES = ["list", "tree", "wiki", "graph"] as const;
+export type Mode = (typeof MODES)[number];
+
+export const MODE_LABELS: Record<Mode, string> = { list: "List", tree: "Tree", wiki: "Wiki", graph: "Graph" };
+
+export const ORDERS = {
+	default: "Best match, else newest",
+	newest: "Newest first",
+	top: "Highest weight first",
+} as const;
+export type Order = keyof typeof ORDERS;
+
+/** How many entries a result list asks for. */
+export const LIMITS: readonly number[] = [20, 50, 100];
+const DEFAULT_LIMIT = 50;
+/** How many nodes the graph asks for; the last is the most `entry.graph` returns. */
+export const GRAPH_LIMITS: readonly number[] = [100, 200, 500];
+const DEFAULT_NODES = 200;
+
+/** What the graph's nodes are coloured and gathered by. */
+export type Grouping = "type" | "topic";
+
+/** What narrows the entries, in every mode; "" is "not set". */
+export interface Find {
+	who: Who;
+	/** The search text is an idea to rank by, not words to match. */
+	meaning: boolean;
+	/** This topic and everything below it. In the tree and the wiki it is the topic that is open. */
+	topic: string;
+	type: string;
+	/** Separated by commas or spaces; all must be present. */
+	tags: string;
+	/** Minimum confidence, as typed. */
+	min: string;
+	order: Order;
+	limit: number;
+	/** Retired entries too. */
+	retired: boolean;
+}
+
+export interface Spot {
+	mode: Mode;
+	find: Find;
+	entry: string | null;
+	/** Which revision of the entry to show; null for the current one. */
+	revision: number | null;
+	group: Grouping;
+	nodes: number;
+}
+
+function positive(value: string | null): number | null {
+	const number = Number(value);
+	return value !== null && Number.isInteger(number) && number > 0 ? number : null;
+}
+
+export function readSpot(place: Place): Spot {
+	const { params } = place;
+	const order = params.get("order");
+	const limit = Number(params.get("limit"));
+	const nodes = Number(params.get("nodes"));
+	const entry = params.get("entry") || null;
+	return {
+		mode: MODES.find(mode => mode === place.path[0]) ?? "list",
+		find: {
+			who: readWho(params),
+			meaning: params.get("meaning") === "1",
+			topic: params.get("topic") ?? "",
+			type: params.get("type") ?? "",
+			tags: params.get("tags") ?? "",
+			min: params.get("min") ?? "",
+			order: order === "newest" || order === "top" ? order : "default",
+			limit: LIMITS.includes(limit) ? limit : DEFAULT_LIMIT,
+			retired: params.get("retired") === "1",
+		},
+		entry,
+		revision: entry === null ? null : positive(params.get("rev")),
+		group: params.get("group") === "topic" ? "topic" : "type",
+		nodes: GRAPH_LIMITS.includes(nodes) ? nodes : DEFAULT_NODES,
+	};
+}
+
+/** The link to a spot; defaults are left out so equal spots give equal links. */
+export function spotHref(spot: Spot): string {
+	const { find } = spot;
+	return placeHref("knowledge", spot.mode === "list" ? [] : [spot.mode], {
+		...whoParams(find.who),
+		meaning: find.meaning,
+		topic: find.topic.trim(),
+		type: find.type,
+		tags: find.tags.trim(),
+		min: find.min.trim(),
+		order: find.order === "default" ? null : find.order,
+		limit: find.limit === DEFAULT_LIMIT ? null : find.limit,
+		retired: find.retired,
+		group: spot.group === "type" ? null : spot.group,
+		nodes: spot.nodes === DEFAULT_NODES ? null : spot.nodes,
+		entry: spot.entry,
+		rev: spot.entry === null ? null : spot.revision,
+	});
+}
+
+/** Where the view is, and the links from there: everything not named in a change stays as it is. */
+export interface Nav {
+	spot: Spot;
+	/** The link to this spot with `change` applied. */
+	to(change: Partial<Spot>): string;
+	/** The link to this spot with its filters changed. */
+	narrowed(change: Partial<Find>): string;
+	/** The link to an entry's current revision, in the same mode and with the same filters. */
+	entry(id: string): string;
+}
+
+export function navFrom(spot: Spot): Nav {
+	return {
+		spot,
+		to: change => spotHref({ ...spot, ...change }),
+		narrowed: change => spotHref({ ...spot, find: { ...spot.find, ...change } }),
+		entry: id => spotHref({ ...spot, entry: id, revision: null }),
+	};
+}
+
+export const NavContext = createContext<Nav | null>(null);
+
+export function useNav(): Nav {
+	const nav = useContext(NavContext);
+	if (!nav) throw new Error("useNav needs the Knowledge view above it");
+	return nav;
+}

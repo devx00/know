@@ -1,0 +1,754 @@
+/* The Knowledge view. Colours and spacing come from the tokens in styles.css. */
+
+/* Frame: the filters on top, the mode's panes below, each pane scrolling on its own. */
+
+.knowledge {
+	display: grid;
+	grid-template-rows: auto minmax(0, 1fr);
+	min-width: 0;
+	min-height: 0;
+	/* The panes fold by the width the view has, which is the window less the sidebar. */
+	container: knowledge / inline-size;
+}
+
+.knowledge-bar {
+	background: var(--panel);
+}
+
+/* The view's own filters, a row of fields like the shared ones above it: label over control. */
+.knowledge-own {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: 6px 10px;
+	padding: 6px 12px 8px;
+	border-bottom: 1px solid var(--line);
+}
+
+.knowledge-own input:not([type="checkbox"]) {
+	width: 21ch;
+}
+
+.knowledge-own input[type="number"] {
+	width: 12ch;
+}
+
+.knowledge-own input[aria-invalid] {
+	border-color: var(--bad);
+}
+
+.knowledge-own > :is(a, .choice) {
+	padding-bottom: 4px;
+}
+
+.knowledge-own > a {
+	font-size: 12px;
+}
+
+.knowledge-body {
+	display: grid;
+	min-width: 0;
+	min-height: 0;
+}
+
+.knowledge-two {
+	grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr);
+}
+
+.knowledge-three {
+	grid-template-columns: minmax(180px, 240px) minmax(280px, 4fr) minmax(0, 6fr);
+}
+
+.knowledge-wiki {
+	grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+}
+
+.knowledge-graph {
+	grid-template-columns: minmax(0, 1fr) minmax(320px, 420px);
+}
+
+.knowledge-pane {
+	min-width: 0;
+	min-height: 0;
+	overflow: auto;
+}
+
+.knowledge-side {
+	border-right: 1px solid var(--line);
+	background: var(--panel);
+}
+
+.knowledge-pane > :is(.note, .hint, .problem) {
+	padding: 10px 12px;
+}
+
+.knowledge-pane-head {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 2px 12px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--line);
+	background: var(--panel);
+}
+
+.knowledge-pane-head h2 {
+	font-size: 14px;
+}
+
+.knowledge-back {
+	display: none;
+	padding: 10px 16px 0;
+	font-size: 12px;
+}
+
+.knowledge-close {
+	display: block;
+	padding: 8px 16px 0;
+	font-size: 12px;
+	text-align: right;
+}
+
+.knowledge-stale {
+	opacity: 0.55;
+}
+
+.knowledge-excerpt {
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+	overflow-wrap: anywhere;
+	color: var(--muted);
+	font-size: 13px;
+}
+
+.knowledge-retired {
+	color: var(--bad);
+	font-weight: 600;
+}
+
+.knowledge-count {
+	color: var(--muted);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	font-weight: 400;
+}
+
+/* Three panes need room: first the entries and the entry take turns, then the tree goes on top. */
+@container knowledge (max-width: 1000px) {
+	.knowledge-three {
+		grid-template-columns: minmax(160px, 220px) minmax(0, 1fr);
+	}
+
+	.knowledge-three.knowledge-selected > .knowledge-side:not(.knowledge-topics),
+	.knowledge-three:not(.knowledge-selected) > .knowledge-detail {
+		display: none;
+	}
+
+	.knowledge-three .knowledge-back {
+		display: block;
+	}
+}
+
+@container knowledge (max-width: 720px) {
+	.knowledge-two,
+	.knowledge-three,
+	.knowledge-wiki {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.knowledge-three:not(.knowledge-selected) {
+		grid-template-rows: minmax(0, auto) minmax(0, 1fr);
+	}
+
+	.knowledge-three > .knowledge-topics {
+		max-height: 34vh;
+		border-bottom: 1px solid var(--line);
+	}
+
+	.knowledge-two.knowledge-selected > .knowledge-side,
+	.knowledge-two:not(.knowledge-selected) > .knowledge-detail,
+	.knowledge-three.knowledge-selected > .knowledge-side,
+	/* The index and the breadcrumbs lead everywhere the tree does. */
+	.knowledge-wiki > .knowledge-topics {
+		display: none;
+	}
+
+	.knowledge-side {
+		border-right: 0;
+	}
+
+	.knowledge-back {
+		display: block;
+	}
+
+	.knowledge-graph {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+	}
+
+	.knowledge-graph > .knowledge-graph-panel {
+		border-top: 1px solid var(--line);
+		border-left: 0;
+	}
+}
+
+/* Topic tree */
+
+.knowledge-tree {
+	padding: 6px 6px 14px;
+	font-size: 13px;
+}
+
+.knowledge-tree ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.knowledge-tree ul ul {
+	margin-left: 8px;
+	padding-left: 6px;
+	border-left: 1px solid var(--line);
+}
+
+.knowledge-topic {
+	display: flex;
+	align-items: center;
+}
+
+.knowledge-topic > a {
+	display: flex;
+	flex: 1;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	min-width: 0;
+	padding: 2px 8px 2px 3px;
+	border-radius: 4px;
+	color: inherit;
+}
+
+.knowledge-topic > a:hover {
+	background: var(--hover);
+	text-decoration: none;
+}
+
+.knowledge-topic > a[aria-current] {
+	background: var(--accent-soft);
+	font-weight: 600;
+}
+
+.knowledge-topic-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.knowledge .knowledge-twist {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 18px;
+	height: 22px;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: none;
+}
+
+.knowledge button.knowledge-twist::before {
+	content: "";
+	border-style: solid;
+	border-width: 4px 0 4px 6px;
+	border-color: transparent transparent transparent var(--muted);
+}
+
+.knowledge button.knowledge-twist[aria-expanded="true"]::before {
+	transform: rotate(90deg);
+}
+
+/* One entry in a pane */
+
+.knowledge-entry {
+	padding: 14px 16px 28px;
+}
+
+.knowledge-summary {
+	margin-top: 4px;
+	color: var(--muted);
+}
+
+.knowledge-banner {
+	margin: 10px 0;
+	padding: 8px 10px;
+	border: 1px solid var(--accent);
+	border-radius: 4px;
+	background: var(--accent-soft);
+	font-size: 13px;
+}
+
+.knowledge-facts {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 2px 14px;
+	margin: 10px 0;
+}
+
+.knowledge-facts dt {
+	color: var(--muted);
+}
+
+.knowledge-facts dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.knowledge-refs {
+	display: grid;
+	gap: 2px;
+}
+
+.knowledge-standing {
+	display: grid;
+	gap: 8px;
+	margin-top: 10px;
+	padding: 10px 0;
+	border-block: 1px solid var(--line);
+}
+
+.knowledge-vote {
+	display: grid;
+	gap: 4px;
+}
+
+.knowledge-cards {
+	display: grid;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.knowledge-cards li {
+	padding: 7px 10px;
+	border: 1px solid var(--line);
+	border-radius: 4px;
+	background: var(--panel);
+}
+
+.knowledge-byline {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 10px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.knowledge-byline .who {
+	color: var(--text);
+}
+
+.knowledge-byline :is(.verified, .refuted) {
+	font-weight: 600;
+}
+
+.knowledge-form {
+	display: grid;
+	gap: 8px;
+	max-width: 640px;
+	margin-top: 18px;
+	border-top: 1px solid var(--line);
+}
+
+.knowledge-danger h3 {
+	color: var(--bad);
+}
+
+.knowledge-form button.knowledge-destructive,
+.knowledge-form button.knowledge-destructive:hover:not(:disabled) {
+	border-color: var(--bad);
+	background: var(--bad);
+	color: var(--panel);
+}
+
+.knowledge-assess-fields {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: end;
+	gap: 8px 24px;
+}
+
+.knowledge-fold {
+	margin-top: 8px;
+}
+
+.knowledge-fold > summary {
+	width: max-content;
+	max-width: 100%;
+	color: var(--accent);
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.knowledge-json {
+	margin: 6px 0 0;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: 4px;
+	background: var(--code);
+	font-family: var(--mono);
+	font-size: 12px;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+/* An entry's data, laid out by its type's schema */
+
+.knowledge-fields {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 3px 14px;
+	margin: 0;
+}
+
+.knowledge-field {
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: subgrid;
+}
+
+.knowledge-field > dt {
+	color: var(--muted);
+}
+
+.knowledge-field > dd {
+	min-width: 0;
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+/* Long text, lists and nested objects get the full width, under their label. */
+.knowledge-field.knowledge-block {
+	display: block;
+	margin: 5px 0;
+}
+
+.knowledge-block > dt {
+	margin-bottom: 2px;
+}
+
+.knowledge-fields .knowledge-fields {
+	padding-left: 10px;
+	border-left: 2px solid var(--line);
+}
+
+.knowledge-items {
+	display: grid;
+	gap: 3px;
+	margin: 0;
+	padding-left: 18px;
+}
+
+.knowledge-none {
+	color: var(--muted);
+}
+
+.knowledge-ref {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0 6px;
+}
+
+.knowledge-prose p {
+	margin: 0;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.knowledge-prose p + p {
+	margin-top: 0.7em;
+}
+
+/* Wiki */
+
+.knowledge-reading {
+	background: var(--panel);
+}
+
+.knowledge-page {
+	max-width: 860px;
+	margin: 0 auto;
+	padding: 18px 28px 56px;
+}
+
+.knowledge-page h1 {
+	margin: 6px 0 4px;
+	font-size: 24px;
+	line-height: 1.25;
+	overflow-wrap: anywhere;
+}
+
+.knowledge-crumbs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 6px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.knowledge-page-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 12px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.knowledge-lead {
+	margin: 14px 0;
+	font-size: 16px;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.knowledge-page > .knowledge-fields {
+	margin: 14px 0;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--bg);
+}
+
+.knowledge-section {
+	margin-top: 22px;
+}
+
+.knowledge-section > h2 {
+	margin-bottom: 8px;
+	padding-bottom: 4px;
+	border-bottom: 1px solid var(--line);
+	font-size: 16px;
+}
+
+.knowledge-page .knowledge-section > .knowledge-prose {
+	font-size: 15px;
+	line-height: 1.6;
+}
+
+.knowledge-index {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+	gap: 12px;
+	margin-top: 16px;
+}
+
+.knowledge-index > .card {
+	display: grid;
+	align-content: start;
+	gap: 6px;
+	min-width: 0;
+	padding: 10px 12px;
+}
+
+.knowledge-index h2 {
+	font-size: 15px;
+}
+
+.knowledge-subtopics {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 10px;
+	font-family: var(--mono);
+	font-size: 12px;
+}
+
+.knowledge-pages {
+	display: grid;
+	gap: 7px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.knowledge-pages > li {
+	display: grid;
+	gap: 1px;
+	min-width: 0;
+}
+
+.knowledge-page-link {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0 8px;
+	overflow-wrap: anywhere;
+}
+
+.knowledge-page-foot {
+	margin-top: 32px;
+	border-top: 1px solid var(--line);
+}
+
+.knowledge-revision {
+	padding: 10px 0;
+	color: var(--muted);
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+
+.knowledge button.knowledge-link,
+.knowledge button.knowledge-link:hover:not(:disabled) {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
+}
+
+.knowledge button.knowledge-link:hover {
+	text-decoration: underline;
+}
+
+.knowledge-page-foot > .knowledge-fold {
+	margin: 0;
+	padding: 8px 0;
+	border-top: 1px solid var(--line);
+}
+
+.knowledge-page-foot > .knowledge-fold > summary {
+	width: auto;
+	color: var(--text);
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.knowledge-page-foot > .knowledge-fold > summary .score {
+	margin-left: 10px;
+	color: var(--muted);
+	font-size: 12px;
+	font-weight: 400;
+}
+
+.knowledge-page-foot > .knowledge-fold[open] > summary {
+	margin-bottom: 8px;
+}
+
+.knowledge-page-foot .knowledge-form {
+	margin-top: 10px;
+}
+
+/* Graph */
+
+.knowledge-stage {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	/* The colour the scene rims its labels with. */
+	background: var(--panel);
+}
+
+.knowledge-graph-note {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 14px;
+	padding: 6px 12px;
+	border-bottom: 1px solid var(--line);
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.knowledge-canvas {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+
+/* Out of the flow, so the canvas takes its size from the pane and never the other way round. */
+.knowledge-canvas > canvas {
+	position: absolute;
+	inset: 0;
+	display: block;
+	width: 100%;
+	height: 100%;
+	cursor: grab;
+	/* Dragging pans and pinching zooms the graph, not the page. */
+	touch-action: none;
+}
+
+.knowledge-zoom {
+	position: absolute;
+	right: 10px;
+	bottom: 10px;
+	display: flex;
+	gap: 4px;
+}
+
+.knowledge-zoom button {
+	min-width: 28px;
+}
+
+.knowledge-graph-panel {
+	border-left: 1px solid var(--line);
+	background: var(--panel);
+}
+
+.knowledge-legend {
+	display: grid;
+	gap: 1px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.knowledge-legend button {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	padding: 2px 6px;
+	text-align: left;
+}
+
+.knowledge-legend button[aria-pressed="true"] {
+	background: var(--accent-soft);
+}
+
+.knowledge-legend .mono {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.knowledge-legend .knowledge-count {
+	margin-left: auto;
+}
+
+.knowledge-swatch {
+	flex: none;
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+}
+
+.knowledge-connections {
+	display: grid;
+	gap: 3px;
+	margin: 0;
+	padding: 8px 16px 0;
+	font-size: 13px;
+	list-style: none;
+	overflow-wrap: anywhere;
+}

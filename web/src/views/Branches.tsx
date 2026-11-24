@@ -4,11 +4,12 @@ import { useState } from "react";
 import { useBranches, useBranchesChanged, usePrincipals } from "../data.ts";
 import { count, shortCommit } from "../format.ts";
 import { useKnowd } from "../knowd.tsx";
-import { navigate, type Route } from "../route.ts";
+import { branchesHref, go, usePlace } from "../route.ts";
 import { Problem, QueryNote, Time } from "../ui.tsx";
 
-export function Branches({ route }: { route: Extract<Route, { view: "branches" }> }) {
-	const { project } = route;
+export function Branches() {
+	/** The project whose branches are listed. */
+	const project = usePlace().path[1] ?? null;
 	const principals = usePrincipals("");
 	const projects = [...new Set(principals.data?.flatMap(principal => (principal.project === null ? [] : [principal.project])))].sort();
 	// A project named by the link stays selectable before the directory has loaded, or if no agent of it is known.
@@ -18,7 +19,7 @@ export function Branches({ route }: { route: Extract<Route, { view: "branches" }
 			<div className="toolbar">
 				<label>
 					Project
-					<select value={project ?? ""} onChange={event => navigate({ view: "branches", project: event.target.value || null })}>
+					<select value={project ?? ""} onChange={event => go(branchesHref(event.target.value || null))}>
 						<option value="">Choose a project</option>
 						{projects.map(name => (
 							<option key={name}>{name}</option>

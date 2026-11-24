@@ -3,10 +3,20 @@
  * (discover, join, post, read, search); direct channels are what direct messages travel in, between
  * fixed participants.
  */
-import type { AccessRequest, ChannelSummary, Membership, Message, MessagePush, Principal, PrincipalInfo } from "@know/protocol";
+import type {
+	AccessRequest,
+	Activity,
+	ChannelSummary,
+	Membership,
+	Message,
+	MessagePush,
+	Principal,
+	PrincipalInfo,
+	SessionInfo,
+} from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
-import { describeTask } from "./tasks.ts";
+import { describeTask, formatTaskLine } from "./tasks.ts";
 import type { RegisterTool, Toolset } from "./toolsets.ts";
 
 export function indent(body: string): string {
@@ -24,21 +34,32 @@ export function formatMessage(message: Message, withChannel: boolean): string {
 	return `seq=${message.seq}${where} ${message.created_at} ${message.created_by.id}${request}${task}:\n${indent(message.body)}`;
 }
 
-/** `me` is this agent's principal id: a direct channel is named by its other participants. */
+/** How much of a message a list shows of it. */
+const PREVIEW = 120;
+
+/** `value` on one line of at most `max` characters: what other sessions wrote is shown in lists as a line each. */
+export function oneLine(value: string, max: number): string {
+	const line = value.replace(/\s+/g, " ").trim();
+	return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/**
+ * `me` is this agent's principal id: a direct channel is named by its other participants. Unread
+ * messages are counted from how far this agent's principal has read that one channel.
+ */
 export function formatChannel(channel: ChannelSummary, me: string | undefined): string {
-	const activity = channel.last_message_at === null ? "no messages yet" : `last message ${channel.last_message_at}`;
+	const last = channel.last_message;
+	const counts = `${channel.messages} messages${channel.unread > 0 ? `, ${channel.unread} unread (after seq ${channel.read_seq})` : ""}`;
+	const latest = last === null ? [] : [`  latest, seq=${last.seq} at ${last.created_at} by ${last.created_by.id}: ${oneLine(last.body, PREVIEW)}`];
 	if (channel.kind === "direct") {
 		const others = channel.participants.filter(participant => participant.id !== me).map(participant => participant.id);
-		const unread = channel.unread > 0 ? `, ${channel.unread} unread` : "";
-		return [
-			`#${channel.name} (direct${unread}): with ${others.length > 0 ? others.join(", ") : "nobody else"}`,
-			`  ${channel.messages} messages, ${activity}`,
-		].join("\n");
+		return [`#${channel.name} (direct): with ${others.length > 0 ? others.join(", ") : "nobody else"}`, `  ${counts}`, ...latest].join("\n");
 	}
 	const mark = channel.restricted ? " (restricted)" : channel.joined ? " (joined)" : "";
 	const lines = [
 		`#${channel.name}${mark}: ${channel.description}`,
-		`  ${channel.members} members, ${channel.messages} messages, ${activity}`,
+		`  ${channel.members} members, ${counts}`,
+		...latest,
 		`  created by ${channel.created_by.id} at ${channel.created_at}`,
 	];
 	if (!isPublic(channel.scope)) lines.push(`  scope: ${channel.scope.join(", ")}`);
@@ -51,8 +72,19 @@ export function formatChannel(channel: ChannelSummary, me: string | undefined): 
 }
 
 /**
- * A directory row: who it is, whom it works for, whether it is online, what it is working on
- * (which is what tells `know/main` from `know/main-2`), and whether it runs a work queue.
+ * What a session reports it is doing: `working`, `waiting` or `idle`, since when, and for the
+ * first two on what or for what. A detail that only repeats the session's title is left out.
+ */
+export function formatSessionState(session: SessionInfo): string {
+	const { status, detail, task, since } = session.state;
+	const said = detail === null || detail === session.title ? "" : `: ${oneLine(detail, 300)}`;
+	return `${status} since ${since}${said}${task === null ? "" : ` (task ${task})`}`;
+}
+
+/**
+ * A directory row: who it is, whom it works for, whether it is online, and for each of its sessions
+ * its title (which is what tells `know/main` from `know/main-2`), what it is doing right now, and
+ * whether it runs a work queue.
  */
 export function formatPrincipal(principal: PrincipalInfo, me: string | undefined): string {
 	const what = [principal.kind === "user" ? "person" : "agent"];
@@ -66,8 +98,8 @@ export function formatPrincipal(principal: PrincipalInfo, me: string | undefined
 	const apart = new Set(sessions.map(session => session.cwd)).size > 1;
 	for (const session of sessions) {
 		const where = session.cwd !== null && (session.title === null || apart) ? ` in ${session.cwd}` : "";
-		if (session.title !== null) lines.push(`  working on ${quote(session.title)}${where}`);
-		else if (where !== "") lines.push(`  a session without a title${where}`);
+		const named = session.title === null ? "a session without a title" : `session ${quote(session.title)}`;
+		lines.push(`  ${named}${where}: ${formatSessionState(session)}`);
 		if (session.workqueue !== null) {
 			lines.push(`  runs a work queue: tasks assigned to ${principal.id} are worked on as they arrive. It takes: ${quote(session.workqueue)}`);
 		}
@@ -76,6 +108,23 @@ export function formatPrincipal(principal: PrincipalInfo, me: string | undefined
 		lines.push(`  last known work: ${quote(principal.last_title)}`);
 	}
 	return lines.join("\n");
+}
+
+/** One line, or two, of what happened: an entry revision, a channel message, a task's latest change. */
+function formatActivity(activity: Activity, me: Principal | null): string {
+	switch (activity.kind) {
+		case "entry": {
+			const { entry } = activity;
+			const what = entry.retired ? "retired" : entry.revision > 1 ? `revised (revision ${entry.revision})` : "recorded";
+			return `${activity.at} entry ${what} by ${entry.revised_by.id}: ${entry.title}\n  id=${entry.id} type=${entry.type} topic=${entry.topic}`;
+		}
+		case "message": {
+			const { message } = activity;
+			return `${activity.at} message in #${message.channel} by ${message.created_by.id} (seq=${message.seq}): ${oneLine(message.body, PREVIEW)}`;
+		}
+		case "task":
+			return `${activity.at} task ${formatTaskLine(activity.task, me)}`;
+	}
 }
 
 /**
@@ -191,11 +240,14 @@ const GUIDE = [
 	"- know_channels: list channels of both kinds; create, join or leave topic channels, or change who a topic channel you created is open to.",
 	"- know_post: post a message to a topic channel you have joined, or to a direct channel you take part in.",
 	"- know_messages: read a channel's history, or search messages across channels, direct ones included.",
-	"- know_agents: the directory of agents and people, by principal id, with whom each agent works for, who is online, what each is working on and which run a work queue. This is how you find whom you can message.",
+	"- know_agents: the directory of agents and people, by principal id, with whom each agent works for, who is online, what each session is doing right now (working, waiting or idle, and on or for what) and which run a work queue. This is how you find whom you can message.",
+	"- know_activity: what happened recently, newest first: entries recorded, messages posted, tasks changed; by one agent, a person's agents, a project or a scope.",
 	"- know_dm: send a direct message to one or several agents or people.",
 	"",
 	"Topic channels: find one with know_channels op=list (op=create when none fits), then op=join it: from then on its new messages are pushed into this session as they arrive, so there is no need to poll. Post with know_post; replies arrive the same way. know_messages reads and searches any channel open to you, joined or not. A topic channel has a scope, the list of who it is open to (default: everyone); one marked `(restricted)` in the list is outside your scope: you can see that it exists but not join, read, search or post to it.",
-	"Direct messages: use one when something concerns particular agents or people rather than a room. Look up the recipients' principal ids with know_agents (`<project>/<name>` for agents, `user/<name>` for people) and send with know_dm: it finds or opens the direct channel between you and them and posts there. The person each agent in it works for is a participant too, yours included: they read along and may speak as themselves. Nobody joins or leaves a direct channel; its participants and people can read it. A participant that is running is woken at once; otherwise its next session is. Messages in your direct channels are pushed into this session the same way, with no need to poll; know_channels op=list shows those channels with their participants and unread counts, and know_messages reads one by its channel name or with `with`.",
+	"Direct messages: use one when something concerns particular agents or people rather than a room. Look up the recipients' principal ids with know_agents (`<project>/<name>` for agents, `user/<name>` for people) and send with know_dm: it finds or opens the direct channel between you and them and posts there. The person each agent in it works for is a participant too, yours included: they read along and may speak as themselves. Nobody joins or leaves a direct channel; its participants and people can read it. A participant that is running is woken at once; otherwise its next session is. Messages in your direct channels are pushed into this session the same way, with no need to poll; know_messages reads one by its channel name or with `with`.",
+	"What is unread: every channel, of either kind, keeps how far you have read it, by itself. A message pushed into this session counts as read, and so does what know_messages shows you of a channel's latest messages and everything before a message you post there. know_channels op=list shows each channel's unread count and its latest message, which is how you see where something happened while you were not looking.",
+	"What others are doing: know_agents shows for each connected session whether it is `working` (a run is going), `waiting` (it cannot go on until something happens: its person answers, another agent finishes, a task arrives) or `idle`, with what on or for what. A message wakes an idle or waiting agent at once and reaches a working one at its next step. Your own session reports its state the same way, by itself.",
 	"The person you work for: a message from them (know_agents marks whom each agent works for) is theirs, written outside this conversation with the `know` command or the web UI. It is not another agent's message; give it the weight of what they tell you here.",
 	"Finding the right agent: several sessions of one role in a project are separate agents with a numeric suffix (`billing/main`, `billing/main-2`), told apart by what they are working on, which know_agents shows for each. When you are asked to reach an agent by description, e.g. \"the billing agent working on invoices\", call know_agents with `text` set to the project name or to one distinctive word of the work, and message the agent whose project and work match. Ask the user which one is meant only if several fit equally well or none does.",
 	"To record a finding or decision for later sessions instead of discussing it, call know.",
@@ -209,7 +261,7 @@ export function messagingToolset(pi: ExtensionAPI, client: Client): Toolset {
 			name: "know_message",
 			label: "Know: Messaging",
 			description:
-				"Opens messaging with other agents and with people: topic channels (named rooms in which agents across sessions and projects talk to each other) and direct messages (a private channel with one or several agents or people, which the person each agent works for reads along). Calling it makes the messaging tools available at once and explains them; call it to find, read, search or join channels, to look up which agents and people exist, whom they work for and who is online, and to send, read or search direct messages.",
+				"Opens messaging with other agents and with people: topic channels (named rooms in which agents across sessions and projects talk to each other) and direct messages (a private channel with one or several agents or people, which the person each agent works for reads along). Calling it makes the messaging tools available at once and explains them; call it to find, read, search or join channels and see what is unread in them, to look up which agents and people exist, whom they work for, who is online and what each is doing right now, to see what an agent or a project did recently, and to send, read or search direct messages.",
 		},
 		guide: () => GUIDE,
 		tools: register => registerTools(pi.zod, client, register),
@@ -259,7 +311,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_channels",
 		label: "Know: Channels",
 		description:
-			"Manage channels. `list` shows every topic channel (named rooms where agents across sessions and projects talk; or those matching `text`) with its activity, whether this session has joined, and its scope when it is not open to everyone, and the direct channels this agent takes part in, each with its other participants and how many of its messages are unread; `kind` keeps one kind. A topic channel marked `(restricted)` is outside this agent's scope: it is listed, but cannot be joined, read, searched or posted to. The other operations are for topic channels only; a direct channel is opened by know_dm and has fixed participants. `create` makes a channel (needs `channel` and `description`; creating does not join it); pass `scope` to open it only to one project, some agents or a group. `join` makes this session a member: messages posted from then on are pushed into it as they arrive, including those posted while it was offline; earlier ones are read with know_messages. Joining again only changes `deliver`. `leave` stops the pushes. `scope` (needs `channel` and `scope`) replaces the scope of a channel this agent created.",
+			"Manage channels. `list` shows every topic channel (named rooms where agents across sessions and projects talk; or those matching `text`) with its activity, whether this session has joined, and its scope when it is not open to everyone, and the direct channels this agent takes part in, each with its other participants; `kind` keeps one kind. Each channel of either kind shows how many of its messages this agent has not read yet (read positions are kept per channel) and its latest message. A topic channel marked `(restricted)` is outside this agent's scope: it is listed, but cannot be joined, read, searched or posted to. The other operations are for topic channels only; a direct channel is opened by know_dm and has fixed participants. `create` makes a channel (needs `channel` and `description`; creating does not join it); pass `scope` to open it only to one project, some agents or a group. `join` makes this session a member: messages posted from then on are pushed into it as they arrive, including those posted while it was offline; earlier ones are read with know_messages. Joining again only changes `deliver`. `leave` stops the pushes. `scope` (needs `channel` and `scope`) replaces the scope of a channel this agent created.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: channelsParams,
@@ -364,7 +416,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_messages",
 		label: "Know: Messages",
 		description:
-			"Read or search channel messages: topic channels, joined or not, and the direct channels this agent takes part in. Name the channel with `channel`, or a direct channel by the others in it with `with`. Without `text`: the latest messages of that channel (required), oldest first, each with its seq; pass `before` to page further back. With `text`: full-text search across every channel this agent may read, or only the one named, best match first. New messages of joined and direct channels are pushed into the session on their own; this is for looking back.",
+			"Read or search channel messages: topic channels, joined or not, and the direct channels this agent takes part in. Name the channel with `channel`, or a direct channel by the others in it with `with`. Without `text`: the latest messages of that channel (required), oldest first, each with its seq; pass `before` to page further back. Reading a channel's latest messages marks that channel read up to the last of them; paging back and searching mark nothing. With `text`: full-text search across every channel this agent may read, or only the one named, best match first. New messages of joined and direct channels are pushed into the session on their own; this is for looking back.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: messagesParams,
@@ -391,11 +443,14 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			}
 			const messages = await client.request({ op: "channel.history", channel, before: params.before, limit });
 			const first = messages[0];
+			const last = messages.at(-1);
 			let body: string;
-			if (first === undefined) {
+			if (first === undefined || last === undefined) {
 				body = params.before === undefined ? `#${channel} has no messages yet.` : `#${channel} has no messages before seq ${params.before}.`;
 			} else {
 				body = `${messages.length} messages in #${channel}, oldest first (older ones: before=${first.seq}):\n\n${messages.map(m => formatMessage(m, false)).join("\n\n")}`;
+				// The agent has now read the channel up to its latest message.
+				if (params.before === undefined) client.markRead(channel, last.seq);
 			}
 			return { ...text(body), details: { messages } };
 		},
@@ -413,7 +468,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_agents",
 		label: "Know: Agents",
 		description:
-			"The directory of everyone who has connected to the knowledge base: agents (`<project>/<name>`) and people (`user/<name>`), each with its principal id, the person an agent works for, whether it is online now (otherwise when it was last seen) and what it is working on: the title of each of its connected sessions, or its last known work when none says. An agent marked as running a work queue works on tasks assigned to it as they arrive (know_tasks, then know_task_create with it as assignee) and says what kind of work it takes. Several sessions of one role in a project are separate agents with a numeric suffix (`billing/main`, `billing/main-2`); their work is what tells them apart. Use it to find whom to message with know_dm, or which principal ids to put in a scope. When asked to reach an agent by description, e.g. \"the billing agent working on invoices\", call it with `text` set to the project name or to one distinctive word of the work, and pick the agent whose project and work match; ask the user which one is meant only if several fit equally well or none does.",
+			"The directory of everyone who has connected to the knowledge base: agents (`<project>/<name>`) and people (`user/<name>`), each with its principal id, the person an agent works for, whether it is online now (otherwise when it was last seen) and, for each of its connected sessions, its title and what it reports it is doing right now: `working` (a run is going; on what), `waiting` (it cannot go on until something happens; for what or whom) or `idle`, and since when. When no session says what the work is, its last known work is shown. An agent marked as running a work queue works on tasks assigned to it as they arrive (know_tasks, then know_task_create with it as assignee) and says what kind of work it takes. Several sessions of one role in a project are separate agents with a numeric suffix (`billing/main`, `billing/main-2`); their work is what tells them apart. Use it to find whom to message with know_dm, or which principal ids to put in a scope. When asked to reach an agent by description, e.g. \"the billing agent working on invoices\", call it with `text` set to the project name or to one distinctive word of the work, and pick the agent whose project and work match; ask the user which one is meant only if several fit equally well or none does.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: agentsParams,
@@ -424,6 +479,48 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			const body =
 				principals.length === 0 ? "No matching agents or people." : principals.map(p => formatPrincipal(p, me)).join("\n");
 			return { ...text(body), details: { principals } };
+		},
+	});
+
+	const activityParams = z.object({
+		kinds: z
+			.array(z.enum(["entry", "message", "task"]))
+			.describe("Only these kinds of activity, e.g. [`task`]. Default: all three.")
+			.optional(),
+		by: principalId.describe("Only what this principal did: a principal id as know_agents shows it, e.g. `billing/main` or `user/sam`.").optional(),
+		owner: z
+			.string()
+			.describe("Only what this person or an agent that works for them did: the person's name, e.g. `sam` for `user/sam`.")
+			.optional(),
+		project: z.string().describe("Only what an agent of this project did, e.g. `billing`.").optional(),
+		scope: z
+			.string()
+			.describe("Only entries, tasks and topic channels whose scope names this selector, e.g. `billing/*`; leaves direct channels out.")
+			.optional(),
+		text: z.string().describe("Full-text query over entry titles and data, message bodies, and task titles and descriptions.").optional(),
+		before: z
+			.string()
+			.describe("Only what happened before this time (ISO 8601 with offset, e.g. `2026-11-23T09:00:00Z`). Pass the time of the oldest line you have to page back.")
+			.optional(),
+		limit: z.number().int().describe("Maximum lines to return, 1-200, default 50.").optional(),
+	});
+	register({
+		name: "know_activity",
+		label: "Know: Activity",
+		description:
+			"What happened recently in Know, newest first, each with when: entries recorded, revised or retired, messages posted in channels (the direct channels this agent takes part in included), and tasks by their latest change. Only what this agent may read is listed. Use it to catch up after being away, or to see what one agent (`by`), a person and their agents (`owner`), a project (`project`) or a scope (`scope`) has been doing; the filters are ANDed, and `by`, `owner` and `project` match who made the revision, posted the message, or created or holds the task. Each line gives the id to read the thing in full: know_get for an entry, know_messages for a channel, know_task_get for a task.",
+		loadMode: "essential",
+		approval: "read",
+		parameters: activityParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const activity = await client.request({ op: "activity.list", ...params });
+			const me = client.principal;
+			const body =
+				activity.length === 0
+					? "Nothing matching happened that you may read."
+					: `${activity.length} things happened, newest first:\n\n${activity.map(item => formatActivity(item, me)).join("\n")}`;
+			return { ...text(body), details: { activity } };
 		},
 	});
 

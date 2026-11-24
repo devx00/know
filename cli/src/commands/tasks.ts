@@ -3,7 +3,7 @@ import type { Task } from "@know/protocol";
 import type { Command, Input } from "../args.ts";
 import type { Context } from "../context.ts";
 import { listing, taskDetail, taskLine } from "../format.ts";
-import { choice, given, limitFlag, SELECTORS, scopeFlag } from "./shared.ts";
+import { choice, given, limitFlag, ownerFlags, ownerOf, SELECTORS, scopeFlag } from "./shared.ts";
 
 const STATUSES = ["active", "open", "claimed", "done", "cancelled", "all"] as const;
 const ID = { name: "id", description: "The task's id." } as const;
@@ -19,6 +19,9 @@ async function list(ctx: Context, input: Input): Promise<void> {
 		status: choice(STATUSES, input.text("status")),
 		assignee: input.text("assignee"),
 		text: input.text("text"),
+		created_by: input.text("created-by"),
+		...ownerOf(input),
+		scope: input.text("scope"),
 		limit: input.number("limit"),
 	});
 	ctx.show(tasks, () => listing(tasks.map(taskLine), "No tasks match.", "\n"));
@@ -84,6 +87,9 @@ export const TASKS: readonly Command[] = [
 		flags: [
 			{ name: "status", kind: "string", choices: STATUSES, description: "`active` (open and claimed) when not given." },
 			{ name: "assignee", kind: "string", value: "principal", description: "Only the tasks assigned to this principal." },
+			{ name: "created-by", kind: "string", value: "principal", description: "Only the tasks this principal created." },
+			...ownerFlags("tasks", "created by or assigned to"),
+			{ name: "scope", kind: "string", value: "selector", description: `Only tasks whose scope names this selector: ${SELECTORS}.` },
 			{ name: "text", kind: "string", value: "words", description: "Only tasks whose title or description matches." },
 			limitFlag(200, 50),
 		],

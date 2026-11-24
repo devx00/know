@@ -5,14 +5,17 @@ import { useGroups, useGroupsChanged } from "../data.ts";
 import { count } from "../format.ts";
 import { nameProblem, SLUG_MAX } from "../identity.ts";
 import { useKnowd } from "../knowd.tsx";
-import { HOME, href, navigate, type Route } from "../route.ts";
+import { go, groupHref, placeHref, usePlace } from "../route.ts";
 import { membersProblem, splitLines } from "../scope.tsx";
 import { Problem, QueryNote, Time } from "../ui.tsx";
 
 const DESCRIPTION_MAX = 2000;
 
-export function Groups({ route }: { route: Extract<Route, { view: "groups" }> }) {
-	const { group, create } = route;
+export function Groups() {
+	const { path, params } = usePlace();
+	const group = path[1] ?? null;
+	/** The form for a new group is open. */
+	const create = group === null && params.has("new");
 	const groups = useGroups();
 	const list = groups.data ?? [];
 	const selected = list.find(known => known.name === group);
@@ -20,7 +23,7 @@ export function Groups({ route }: { route: Extract<Route, { view: "groups" }> })
 		<div className={group === null && !create ? "split" : "split selected"}>
 			<section className="master">
 				<div className="toolbar">
-					<a href={href({ view: "groups", group: null, create: true })}>New group</a>
+					<a href={placeHref("config", ["groups"], { new: true })}>New group</a>
 				</div>
 				<p className="hint">
 					A group names a set of readers. A scope refers to it as <code>@name</code> and then admits its members. Only people
@@ -32,7 +35,7 @@ export function Groups({ route }: { route: Extract<Route, { view: "groups" }> })
 						<li key={known.name}>
 							<a
 								className={known.name === group ? "row current" : "row"}
-								href={href({ view: "groups", group: known.name, create: false })}
+								href={groupHref(known.name)}
 								aria-current={known.name === group || undefined}
 							>
 								<span className="row-head">
@@ -50,10 +53,10 @@ export function Groups({ route }: { route: Extract<Route, { view: "groups" }> })
 			</section>
 			<section className="detail">
 				{group === null && !create ? (
-					<p className="note">Select a group to change it, or create one.</p>
+					<p className="empty">Select a group to change it, or create one.</p>
 				) : (
 					<article className="entry">
-						<a className="back" href={href(HOME.groups)}>
+						<a className="back" href={groupHref()}>
 							All groups
 						</a>
 						{create ? (
@@ -92,7 +95,7 @@ function GroupForm({ group, known }: { group: Group | null; known: readonly Grou
 		mutationFn: () => connection.request({ op: "group.put", name, description: description.trim(), members }),
 		onSuccess: saved => {
 			changed(saved);
-			if (!group) navigate({ view: "groups", group: saved.name, create: false });
+			if (!group) go(groupHref(saved.name));
 		},
 	});
 	return (
@@ -166,7 +169,7 @@ function DeleteGroup({ name }: { name: string }) {
 		mutationFn: () => connection.request({ op: "group.delete", name }),
 		onSuccess: () => {
 			changed();
-			navigate(HOME.groups);
+			go(groupHref());
 		},
 	});
 	return (

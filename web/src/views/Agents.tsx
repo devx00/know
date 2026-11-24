@@ -1,37 +1,102 @@
-import type { PrincipalInfo } from "@know/protocol";
+import type { PrincipalInfo, SessionInfo } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
 import { useChannelChanged, usePrincipals } from "../data.ts";
-import { count } from "../format.ts";
+import { FilterBar, NO_WHO, readWho, type Who, whoParams } from "../filters.tsx";
+import { count, elapsed, fullTime } from "../format.ts";
 import { useConnectionState, useKnowd } from "../knowd.tsx";
-import { HOME, href, navigate, type Route } from "../route.ts";
-import { Problem, QueryNote, Time } from "../ui.tsx";
+import { channelHref, directHref, go, placeHref, taskHref, usePlace } from "../route.ts";
+import { Avatar, Problem, principalRole, QueryNote, Time, useNow } from "../ui.tsx";
 
-type AgentsRoute = Extract<Route, { view: "agents" }>;
+/** What a principal can be listed by: whether it is connected, or what one of its sessions is doing. */
+const STATUSES = ["all", "online", "working", "waiting", "idle", "offline"] as const;
+type Status = (typeof STATUSES)[number];
+const STATUS_LABELS: Record<Status, string> = {
+	all: "All",
+	online: "Online",
+	working: "Working",
+	waiting: "Waiting",
+	idle: "Idle",
+	offline: "Offline",
+};
+const FIELDS = ["q", "owner", "project"] as const;
+/** How often "for 12m" is brought up to date. */
+const CLOCK_MS = 15_000;
 
-export function Agents({ route }: { route: AgentsRoute }) {
-	const principals = usePrincipals(route.text);
+function hasStatus(principal: PrincipalInfo, status: Status): boolean {
+	switch (status) {
+		case "all":
+			return true;
+		case "online":
+			return principal.online;
+		case "offline":
+			return !principal.online;
+		default:
+			return principal.sessions.some(session => session.state.status === status);
+	}
+}
+
+/** Whether a principal passes the text, user and project filters. */
+function matches(principal: PrincipalInfo, who: Who): boolean {
+	const owner = who.owner.trim();
+	const project = who.project.trim();
+	const text = who.q.trim().toLowerCase();
+	if (owner !== "" && principal.id !== `user/${owner}` && principal.owner !== `user/${owner}`) return false;
+	if (project !== "" && principal.project !== project) return false;
+	if (text === "") return true;
+	const said = [
+		principal.id,
+		principal.owner,
+		principal.last_title,
+		...principal.sessions.flatMap(session => [session.title, session.cwd, session.workqueue, session.state.detail]),
+	];
+	return said.some(value => value?.toLowerCase().includes(text));
+}
+
+/** The directory: `#/agents?q=&owner=&project=&status=`. Everything is narrowed in the page, so it stays live under any filter. */
+export function Agents() {
+	const { params } = usePlace();
+	const who = readWho(params);
+	const status = STATUSES.find(known => known === params.get("status")) ?? "all";
+	const principals = usePrincipals("");
 	const me = useConnectionState().principal?.id;
-	const list = principals.data ?? [];
-	const online = list.filter(principal => principal.online).length;
+	const now = useNow(CLOCK_MS);
+	const all = principals.data ?? [];
+	const narrowed = all.filter(principal => matches(principal, who));
+	const list = narrowed
+		.filter(principal => hasStatus(principal, status))
+		// Connected principals first; within each half by id, so a change of state does not reshuffle the page.
+		.sort((a, b) => Number(b.online) - Number(a.online) || a.id.localeCompare(b.id));
+	const sessions = all.flatMap(principal => principal.sessions);
+	const href = (next: Who, shown: Status) =>
+		placeHref("agents", [], {
+			...whoParams({ ...NO_WHO, q: next.q, owner: next.owner, project: next.project }),
+			status: shown === "all" ? null : shown,
+		});
 	return (
-		<section className="stream">
-			{/* Keyed by the applied filter, so back/forward resets what is typed to what is shown. */}
-			<FilterForm key={route.text} route={route} />
+		<section className="stream agents">
+			<div className="toolbar">
+				<FilterBar value={who} onChange={next => go(href(next, status), { replace: true })} fields={FIELDS} searchLabel="Search ids, titles and states">
+					<nav className="segmented" aria-label="Status">
+						{STATUSES.map(known => (
+							<a key={known} href={href(who, known)} aria-current={known === status ? "true" : undefined}>
+								{STATUS_LABELS[known]} {narrowed.filter(principal => hasStatus(principal, known)).length}
+							</a>
+						))}
+					</nav>
+				</FilterBar>
+			</div>
 			<p className="hint">
-				Every agent and person knowd has seen{route.text !== "" && ` whose id or session title matches "${route.text}"`}. An
-				agent works for the person named beside it, who takes part in every direct channel the agent is in. A principal's
-				id opens the direct channels it takes part in; Message opens the one between you and it, creating it if there is
-				none yet. Under a principal that is online: what each of its connected sessions is working on, and where; under
-				one that is not, what it last worked on. A session marked "work queue" works on the tasks assigned to its
-				principal as they arrive, under the instructions shown.
-				{principals.data && ` ${count(list.length, "principal")}, ${online} online.`}
+				Every agent and person knowd has seen, and what each connected session says it is doing: working on something,
+				waiting for someone or something, or idle. An agent works for the person named beside it, who takes part in every
+				direct channel the agent is in.
+				{principals.data &&
+					` ${count(all.length, "principal")}, ${all.filter(principal => principal.online).length} online; ${count(sessions.length, "session")}: ${sessions.filter(session => session.state.status === "working").length} working, ${sessions.filter(session => session.state.status === "waiting").length} waiting, ${sessions.filter(session => session.state.status === "idle").length} idle.`}
 			</p>
-			<QueryNote query={principals} empty={list.length === 0 && "No principal matches."} />
-			<ul className={principals.isPlaceholderData ? "rows stale" : "rows"}>
+			<QueryNote query={principals} empty={list.length === 0 && (all.length === 0 ? "Nobody has connected yet." : "No principal matches these filters.")} />
+			<ul className="agents-grid">
 				{list.map(principal => (
 					<li key={principal.id}>
-						<PrincipalRow principal={principal} own={principal.id === me} />
+						<PrincipalCard principal={principal} own={principal.id === me} now={now} />
 					</li>
 				))}
 			</ul>
@@ -39,94 +104,85 @@ export function Agents({ route }: { route: AgentsRoute }) {
 	);
 }
 
-/** `own`: the row of the person using the page, who cannot message themselves. */
-function PrincipalRow({ principal, own }: { principal: PrincipalInfo; own: boolean }) {
+/** `own`: the card of the person using the page, who cannot message themselves. `now`: the clock the durations are told by. */
+function PrincipalCard({ principal, own, now }: { principal: PrincipalInfo; own: boolean; now: number }) {
 	const { connection } = useKnowd();
 	const changed = useChannelChanged();
 	const open = useMutation({
 		mutationFn: () => connection.request({ op: "channel.direct", with: [principal.id] }),
 		onSuccess: channel => {
 			changed(channel);
-			navigate({ view: "channels", channel: channel.name, search: "", here: false, kind: "all", involving: null });
+			go(channelHref(channel.name));
 		},
 	});
 	return (
-		<div className="row agent">
-			<span className={principal.online ? "presence online" : "presence"}>{principal.online ? "online" : "offline"}</span>
-			<span className="agent-id">
-				<a
-					className="row-title mono"
-					href={href({ view: "channels", channel: null, search: "", here: false, kind: "direct", involving: principal.id })}
-					title="The direct channels it takes part in"
-				>
-					{principal.id}
-				</a>
-				{principal.owner !== null && (
-					<span className="role">
-						works for <span className="mono">{principal.owner}</span>
+		<article className="card agents-card">
+			<header className="agents-head">
+				<Avatar principal={principal} />
+				<span className="agents-name">
+					<span className="who mono">{principal.id}</span>
+					<span className="agents-role">
+						{principalRole(principal)}
+						{own && " (you)"}
 					</span>
-				)}
-			</span>
-			<span className="kind">{principal.kind === "user" ? "person" : "agent"}</span>
-			<span className="time">
-				last seen <Time at={principal.last_seen} />
-			</span>
-			{!own && (
-				<button type="button" disabled={open.isPending} onClick={() => open.mutate()} title={`Open the direct channel with ${principal.id}`}>
-					Message
-				</button>
-			)}
-			{principal.sessions.length > 0 && (
-				<span className="sessions">
+				</span>
+				<span className={principal.online ? "pill online" : "pill offline"}>{principal.online ? "online" : "offline"}</span>
+			</header>
+			{principal.sessions.length > 0 ? (
+				<ul className="agents-sessions">
 					{principal.sessions.map((session, index) => (
-						// Sessions carry no id and two may say the same thing; their place in the list is all that tells them apart.
-						<span key={index} className="session">
-							<span className={session.title === null ? "untitled" : undefined}>{session.title ?? "untitled session"}</span>
-							{session.cwd !== null && <span className="mono">{session.cwd}</span>}
-							{session.workqueue !== null && (
-								<>
-									<span className="kind">work queue</span>
-									<span>{session.workqueue}</span>
-								</>
-							)}
-						</span>
+						// Sessions carry no id, and two can connect in the same instant; their place in the list settles it.
+						<li key={`${session.connected_at} ${index}`}>
+							<Session session={session} now={now} />
+						</li>
 					))}
-				</span>
+				</ul>
+			) : (
+				<p className="hint">
+					Last seen <Time at={principal.last_seen} />
+					{principal.last_title !== null && <>, working on: {principal.last_title}</>}
+				</p>
 			)}
-			{principal.sessions.length === 0 && principal.last_title !== null && (
-				<span className="sessions">
-					<span className="session">
-						<span className="untitled">last: {principal.last_title}</span>
-					</span>
-				</span>
-			)}
+			<div className="actions">
+				{!own && (
+					<button type="button" disabled={open.isPending} onClick={() => open.mutate()} title={`Open the direct channel between you and ${principal.id}, creating it if there is none`}>
+						Message
+					</button>
+				)}
+				<a href={directHref(principal.id)}>Direct channels</a>
+				{principal.kind === "agent" && <a href={placeHref("tasks", [], { agent: principal.id })}>Tasks</a>}
+				<a href={placeHref("activity", [], { agent: principal.id })}>Activity</a>
+			</div>
 			<Problem error={open.error} />
-		</div>
+		</article>
 	);
 }
 
-function FilterForm({ route }: { route: AgentsRoute }) {
-	const [text, setText] = useState(route.text);
+function Session({ session, now }: { session: SessionInfo; now: number }) {
+	const { state } = session;
 	return (
-		<form
-			className="search"
-			onSubmit={event => {
-				event.preventDefault();
-				navigate({ view: "agents", text: text.trim() });
-			}}
-		>
-			<input
-				type="search"
-				value={text}
-				onChange={event => setText(event.target.value)}
-				placeholder="Filter by principal id or session title, e.g. billing, user/ or migration"
-				aria-label="Filter by principal id or session title"
-				maxLength={200}
-				spellCheck={false}
-				autoCapitalize="off"
-			/>
-			<button type="submit">Filter</button>
-			{route.text !== "" && <a href={href(HOME.agents)}>Show everyone</a>}
-		</form>
+		<>
+			<span className="agents-state">
+				<span className={`pill ${state.status}`}>{state.status}</span>
+				{state.detail !== null && <span className="agents-detail">{state.detail}</span>}
+				<span className="time" title={`Since ${fullTime(state.since)}`}>
+					for {elapsed(state.since, now)}
+				</span>
+				{state.task !== null && <a href={taskHref(state.task)}>Task</a>}
+			</span>
+			<span className="agents-facts">
+				<span className={session.title === null ? "agents-untitled" : undefined}>{session.title ?? "untitled session"}</span>
+				{session.cwd !== null && <span className="mono">{session.cwd}</span>}
+				<span title={`Connected ${fullTime(session.connected_at)}`}>connected for {elapsed(session.connected_at, now)}</span>
+			</span>
+			{session.workqueue !== null && (
+				<span className="agents-facts">
+					<span className="kind" title="It works on the tasks assigned to its principal as they arrive, under these instructions">
+						work queue
+					</span>
+					<span>{session.workqueue}</span>
+				</span>
+			)}
+		</>
 	);
 }

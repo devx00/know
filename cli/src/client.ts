@@ -65,8 +65,6 @@ export class Client {
 	readonly #ws: WebSocket;
 	readonly #pending = new Map<number, Pending>();
 	#pushListener: ((push: ServerPush) => void) | null = null;
-	/** Pushes nobody has listened for yet: knowd sends waiting messages as soon as `hello` is answered. */
-	readonly #unheard: ServerPush[] = [];
 	readonly #ended = Promise.withResolvers<string>();
 	#nextId = 1;
 	#hello: Results["hello"] | null = null;
@@ -132,13 +130,9 @@ export class Client {
 		return promise;
 	}
 
-	/**
-	 * Everything knowd pushes to this session: watched activity and the messages of its direct and joined
-	 * channels. What arrived before is handed over first.
-	 */
+	/** Everything knowd pushes to this connection from now on: what a person watches. */
 	onPush(listener: (push: ServerPush) => void): void {
 		this.#pushListener = listener;
-		for (const push of this.#unheard.splice(0)) listener(push);
 	}
 
 	/** Settles, with the reason, when the connection ends for any cause. */
@@ -152,8 +146,7 @@ export class Client {
 
 	#onFrame(frame: ServerFrame): void {
 		if ("push" in frame) {
-			if (this.#pushListener === null) this.#unheard.push(frame);
-			else this.#pushListener(frame);
+			this.#pushListener?.(frame);
 			return;
 		}
 		const pending = this.#pending.get(frame.id);

@@ -1,0 +1,96 @@
+import type { PrincipalInfo, RequestInput, Task } from "@know/protocol";
+import { useMutation } from "@tanstack/react-query";
+import { useState } from "react";
+import { useGroups, useTaskChanged } from "../../data.ts";
+import { useKnowd } from "../../knowd.tsx";
+import { ScopeField, scopeProblem, splitLines } from "../../scope.tsx";
+import { Problem } from "../../ui.tsx";
+import { PrincipalSelect } from "./people.tsx";
+
+type CreateRequest = Extract<RequestInput, { op: "task.create" }>;
+
+const TITLE_MAX = 300;
+const TEXT_MAX = 8000;
+
+export function NewTask({ directory, onCreated }: { directory: ReadonlyMap<string, PrincipalInfo>; onCreated(task: Task): void }) {
+	const { connection } = useKnowd();
+	const changed = useTaskChanged();
+	const groups = useGroups();
+	const [title, setTitle] = useState("");
+	const [description, setDescription] = useState("");
+	// What the daemon would default to for a person, shown so that it is a choice rather than a surprise.
+	const [scopeText, setScopeText] = useState("*");
+	const [assignee, setAssignee] = useState("");
+	const scope = splitLines(scopeText);
+	const problem =
+		(title.trim() === "" ? "Give the task a title." : null) ??
+		(description.trim() === "" ? "Describe what has to be done and how to tell it is done." : null) ??
+		scopeProblem(scope, groups.data);
+	const create = useMutation({
+		mutationFn: () => {
+			const req: CreateRequest = { op: "task.create", title: title.trim(), description: description.trim(), scope };
+			if (assignee !== "") req.assignee = assignee;
+			return connection.request(req);
+		},
+		onSuccess: task => {
+			changed(task);
+			onCreated(task);
+		},
+	});
+	return (
+		<article className="tasks-detail">
+			<h2>New task</h2>
+			<form
+				className="tasks-form"
+				onSubmit={event => {
+					event.preventDefault();
+					if (problem === null) create.mutate();
+				}}
+			>
+				<label>
+					Title
+					<input
+						value={title}
+						onChange={event => setTitle(event.target.value)}
+						maxLength={TITLE_MAX}
+						placeholder="What has to be done, in a line"
+						autoFocus
+					/>
+				</label>
+				<label>
+					Description
+					<textarea
+						rows={6}
+						maxLength={TEXT_MAX}
+						value={description}
+						onChange={event => setDescription(event.target.value)}
+						placeholder="What has to be done and how to tell it is done."
+					/>
+				</label>
+				<p className="hint">
+					The scope decides who can see the task and act on it; for everyone else it does not exist. A task you create is for
+					everyone unless you narrow it here.
+				</p>
+				<ScopeField text={scopeText} onChange={setScopeText} groups={groups.data} />
+				<label>
+					Assignee
+					<PrincipalSelect
+						value={assignee}
+						onChange={setAssignee}
+						known={[...directory.values()]}
+						none="Nobody: open for anyone in scope to claim"
+					/>
+				</label>
+				<p className="hint">An assignee must be in the scope, and is told by direct message.</p>
+				<div className="tasks-buttons">
+					<button type="submit" disabled={problem !== null || create.isPending}>
+						Create task
+					</button>
+					{problem !== null && title !== "" && <span className="problem">{problem}</span>}
+				</div>
+				<Problem error={groups.error} />
+				<Problem error={create.error} />
+			</form>
+		</article>
+	);
+}

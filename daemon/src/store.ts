@@ -2,6 +2,8 @@ import {
 	type Assessment,
 	type Entry,
 	type EntryDetail,
+	type EntryEdge,
+	type EntryGraph,
 	type EntryHead,
 	type EntryLink,
 	type EntryMatch,
@@ -16,6 +18,7 @@ import {
 	type Request,
 	type Results,
 	type Subscription,
+	type TopicCount,
 	type TypeDef,
 	type TypeRef,
 } from "@know/protocol";
@@ -499,7 +502,28 @@ function toEntryResult(r: EntryRow): EntryResult {
 	return r.readable ? { ...head, restricted: false, title: r.title, data: r.data } : { ...head, restricted: true };
 }
 
-export interface EntrySelect extends Filter {
+/**
+ * Which part of the past to read, as ISO timestamps: everything before `before`, or the one
+ * millisecond that starts at `instant`.
+ */
+export interface When {
+	before?: string;
+	instant?: string;
+}
+
+/** What `activity.list` narrows messages or tasks by; entries take the same through {@link EntryFilter}. */
+export interface Recent {
+	/** Only by these principal ids. */
+	by?: string[];
+	/** Only where the scope names this selector. */
+	scope?: string;
+	text?: string;
+	when: When;
+	limit: number;
+}
+
+/** Everything that decides whether a revision matches, for a search, a count or a replay alike. */
+export interface EntryFilter extends Filter {
 	/** Only these entries. */
 	ids?: string[];
 	/** This revision of each entry instead of its current one. */
@@ -517,17 +541,20 @@ export interface EntrySelect extends Filter {
 	linkedFrom?: { via: string[]; source: EntryMatch };
 	/** Also retired entries. Only where current revisions are searched: a named revision or log position is returned whatever its state. */
 	includeRetired?: boolean;
-	/**
-	 * Rank by meaning: with `order: "relevance"` only entries that have an embedding take part,
-	 * closest first. In every other order it filters nothing and only adds `similarity`.
-	 */
-	semantic?: string;
 	/** Only revisions with seq greater than this. */
 	afterSeq?: number;
 	/** Exclude revisions made by this session id. */
 	notSession?: string;
 	/** Only entries whose derived confidence is at least this. */
 	minConfidence?: number;
+	/** Only entries first recorded, or whose revision in view was made, by one of these principal ids. */
+	writers?: string[];
+	/** Only revisions made by one of these principal ids. */
+	revisers?: string[];
+	/** Only entries whose scope names this selector. */
+	inScope?: string;
+	/** Only revisions made then. */
+	revised?: When;
 	/**
 	 * Where to look, for a search: only entries whose scope has one of the searched selectors match,
 	 * and with the default scopes also what the reader itself recorded (see {@link searchedScopes};
@@ -544,16 +571,25 @@ export interface EntrySelect extends Filter {
 	reader: Principal;
 	/** Drop what the reader cannot read instead of returning stubs. */
 	readableOnly?: boolean;
+}
+
+export interface EntrySelect extends EntryFilter {
+	/**
+	 * Rank by meaning: with `order: "relevance"` only entries that have an embedding take part,
+	 * closest first. In every other order it filters nothing and only adds `similarity`.
+	 */
+	semantic?: string;
 	/** The daemon's own view, for what never leaves it: nothing is restricted, whoever `reader` is. */
 	unrestricted?: boolean;
 	/**
 	 * log: the event log, seq ascending (subscription replay): every revision of a type that
-	 * notifies, superseded and retired ones too, each at its own position. Every other order
-	 * searches current revisions only. relevance: cosine similarity to `semantic` nudged by weight,
-	 * or without `semantic` the rank of the `text` match scaled by weight; then newest.
-	 * newest: seq descending. top: weight descending, then newest.
+	 * notifies, superseded and retired ones too, each at its own position. recent: the same
+	 * revisions, most recently made first. Every other order searches current revisions only.
+	 * relevance: cosine similarity to `semantic` nudged by weight, or without `semantic` the rank of
+	 * the `text` match scaled by weight; then newest. newest: seq descending. top: weight
+	 * descending, then newest.
 	 */
-	order: "log" | "relevance" | "newest" | "top";
+	order: "log" | "recent" | "relevance" | "newest" | "top";
 	limit: number;
 }
 
@@ -582,14 +618,34 @@ async function checkVia(sql: SQL, via: string[]): Promise<void> {
 	}
 }
 
+/** Which revisions an {@link EntryFilter} is applied to. */
+interface MatchMode {
+	/** Every revision of a type that notifies, each on its own; otherwise current revisions only. */
+	everyRevision: boolean;
+	/** Only revisions that have an embedding. */
+	embedded: boolean;
+}
+
 /**
- * The one entry filter, shared by ad-hoc queries and subscription replay so both match identically.
- * Scope filters in two cases only: a search (`search`) looks in the scopes it names and nowhere
- * else, and `readableOnly` drops what the reader cannot read. Otherwise every condition applies to
- * all entries, and scope decides only what is returned for each match; that is decided in the
- * database, after the page is cut: title and data of an unreadable entry are never selected.
+ * An {@link EntryFilter} as SQL, to be put into a statement that reads `entry_revisions e`:
+ * `walks` after `with recursive`, `where` as the condition.
  */
-export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResult[]> {
+interface Matching {
+	walks: SQL.Query<unknown>;
+	where: SQL.Query<unknown>;
+}
+
+/**
+ * The one entry filter, shared by searches, counts and subscription replay so that all match
+ * identically. Scope filters in three cases only: a search (`search`) looks in the scopes it names
+ * and nowhere else, `inScope` asks for one scope, and `readableOnly` drops what the reader cannot
+ * read. Otherwise every condition applies to all entries, so that a reader can discover what it
+ * may not read; what is returned of each match is up to the statement the filter is put into.
+ *
+ * The two parts come wrapped in an object because a query is thenable: returned bare from an
+ * async function it would be run instead of handed over.
+ */
+async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matching> {
 	const ids = q.ids ? sql.array(q.ids, "TEXT") : null;
 	const seqs = q.seqs ? sql.array(q.seqs.map(String), "TEXT") : null;
 	const revision = q.revision ?? null;
@@ -602,14 +658,16 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 	const notSession = q.notSession ?? null;
 	const minConfidence = q.minConfidence ?? null;
 	const includeRetired = q.includeRetired ?? false;
-	const byLog = q.order === "log";
-	const byRank = q.order === "relevance";
-	const byWeight = q.order === "top";
-	const currentOnly = !byLog && q.seqs === undefined && q.revision === undefined;
+	const everyRevision = mode.everyRevision;
+	const currentOnly = !everyRevision && q.seqs === undefined && q.revision === undefined;
 	const readableOnly = q.readableOnly ?? false;
-	const unrestricted = q.unrestricted ?? false;
 	const branchProject = q.onBranch?.project ?? null;
 	const branchName = q.onBranch?.name ?? null;
+	const writers = q.writers ? sql.array(q.writers, "TEXT") : null;
+	const revisers = q.revisers ? sql.array(q.revisers, "TEXT") : null;
+	const inScope = q.inScope ?? null;
+	const before = q.revised?.before ?? null;
+	const instant = q.revised?.instant ?? null;
 	// Refused before anything is searched or embedded when it names a scope the reader may not search.
 	const searchIn = q.search ? await searchedScopes(sql, q.reader, q.search) : null;
 	const searched = searchIn ? sql.array(searchIn.scopes, "TEXT") : null;
@@ -629,47 +687,109 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 	const fromType = from?.source.type ?? null;
 	const fromWhere = from?.source.where ? JSON.stringify(from.source.where) : null;
 	if (to || from) await checkVia(sql, [...(to?.via ?? []), ...(from?.via ?? [])]);
+	return {
+		// Each link filter is walked from its far end towards the entries asked for. hop counts the
+		// fields of via that still lie between an entry and the result (to_walk), or that were
+		// followed to reach it (from_walk). Only links of current revisions are followed.
+		walks: sql`
+			to_walk (id, hop) as (
+				select r.entry_id, ${toHops}::int
+				from entry_revisions r
+				where ${toHops}::int is not null and r.current
+					and (${toId}::uuid is null or r.entry_id = ${toId})
+					and (${toId}::uuid is not null or not r.retired)
+					and (${toType}::text is null or r.type_name = ${toType})
+					and (${toWhere}::text is null or r.data @> ${toWhere}::text::jsonb)
+				union
+				select l.entry_id, w.hop - 1
+				from to_walk w
+				join entry_links l on l.target_id = w.id and l.current and l.field = (${toVia}::text[])[w.hop]
+				where w.hop > 0
+			),
+			from_walk (id, hop) as (
+				select r.entry_id, 0
+				from entry_revisions r
+				where ${fromHops}::int is not null and r.current
+					and (${fromId}::uuid is null or r.entry_id = ${fromId})
+					and (${fromId}::uuid is not null or not r.retired)
+					and (${fromType}::text is null or r.type_name = ${fromType})
+					and (${fromWhere}::text is null or r.data @> ${fromWhere}::text::jsonb)
+				union
+				select l.target_id, w.hop + 1
+				from from_walk w
+				join entry_links l on l.entry_id = w.id and l.current and l.field = (${fromVia}::text[])[w.hop + 1]
+				where w.hop < ${fromHops}::int
+			)`,
+		where: sql`
+			(${ids}::text[] is null or e.entry_id = any(${ids}::text[]::uuid[]))
+			and (${seqs}::text[] is null or e.seq = any(${seqs}::text[]::bigint[]))
+			and (${revision}::int is null or e.revision = ${revision})
+			and (not ${currentOnly}::boolean or (e.current and (${includeRetired}::boolean or not e.retired)))
+			and (not ${everyRevision}::boolean or e.notify)
+			and (${type}::text is null or e.type_name = ${type})
+			and (${topic}::text is null or e.topic = ${topic} or starts_with(e.topic, ${topic} || '.'))
+			and (${tags}::text[] is null or e.tags @> ${tags})
+			and (${where}::text is null or e.data @> ${where}::text::jsonb)
+			and (${text}::text is null or e.search @@ websearch_to_tsquery('english', ${text}))
+			and (${afterSeq}::bigint is null or e.seq > ${afterSeq})
+			and (${notSession}::text is null or e.session_id <> ${notSession})
+			and (not ${mode.embedded}::boolean or e.embedding is not null)
+			and (${branchProject}::text is null or e.branch_project is distinct from ${branchProject}
+				or e.branch_name = ${branchName})
+			and (${before}::text is null or e.revised_at < ${before}::text::timestamptz)
+			and (${instant}::text is null or (e.revised_at >= ${instant}::text::timestamptz
+				and e.revised_at < ${instant}::text::timestamptz + interval '1 millisecond'))
+			and (${revisers}::text[] is null or e.revised_by = any(${revisers}::text[]))
+			and (${writers}::text[] is null or e.revised_by = any(${writers}::text[]) or exists (
+				select 1 from entries en where en.id = e.entry_id and en.created_by = any(${writers}::text[])))
+			and (${inScope}::text is null or exists (
+				select 1 from entries en where en.id = e.entry_id and ${inScope}::text = any (en.scope)))
+			-- The score is looked up only when it is asked about: it costs two aggregates a revision.
+			and (${minConfidence}::float8 is null or ${minConfidence}::float8 <= (
+				select s.confidence from entry_scores s where s.entry_id = e.entry_id and s.revision = e.revision))
+			-- Likewise the entry is visited here only when its scope decides whether it matches.
+			and (not ${byScope}::boolean or exists (
+				select 1 from entries en
+				where en.id = e.entry_id
+					and (${searched}::text[] is null or en.scope && ${searched}::text[]
+						or (${searchOwn}::boolean and en.created_by = ${q.reader.id}))
+					and (not ${readableOnly}::boolean
+						or know_can_read(en.scope, en.created_by, ${q.reader.id}))))
+			-- As arrays, so that the walks' results can drive the scan through the entry_id indexes;
+			-- an IN (subquery) under these ORs would only ever filter rows found some other way.
+			and (${toHops}::int is null
+				or e.entry_id = any(array(select w.id from to_walk w where w.hop = 0)))
+			and (${fromHops}::int is null
+				or e.entry_id = any(array(select w.id from from_walk w where w.hop = ${fromHops}::int)))`,
+	};
+}
+
+/**
+ * The revisions matching the filter as `reader` gets them. Scope decides what is returned of each
+ * match, and it is decided in the database, after the page is cut: title and data of an
+ * unreadable entry are never selected.
+ */
+export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResult[]> {
+	const text = q.text ?? null;
+	const byLog = q.order === "log";
+	const byTime = q.order === "recent";
+	const byRank = q.order === "relevance";
+	const byWeight = q.order === "top";
+	const unrestricted = q.unrestricted ?? false;
+	const m = await matching(sql, q, {
+		everyRevision: byLog || byTime,
+		embedded: byRank && q.semantic !== undefined,
+	});
 	// A pgvector literal. The order below is exact: it scores every match, as text relevance does,
 	// so the HNSW index is not what serves it.
 	const vector = q.semantic === undefined ? null : await queryVector(q.semantic);
 	const semantic = vector !== null;
-	// When neither the order nor a filter depends on the score, the page is cut by seq inside the
-	// subquery, so replay and newest-first score only the rows they return. Otherwise the inner
-	// limit is null (none) and every match is scored before the outer sort.
-	const pageBySeq = minConfidence === null && (byLog || q.order === "newest");
+	// When the order does not depend on the score, the page is cut inside the subquery, so replay
+	// and newest-first score only the rows they return. Otherwise the inner limit is null (none)
+	// and every match is scored before the outer sort.
+	const pageInside = byLog || byTime || q.order === "newest";
 	const rows: EntryRow[] = await sql`
-		with recursive
-		-- Each link filter is walked from its far end towards the entries asked for. hop counts the
-		-- fields of via that still lie between an entry and the result (to_walk), or that were
-		-- followed to reach it (from_walk). Only links of current revisions are followed.
-		to_walk (id, hop) as (
-			select r.entry_id, ${toHops}::int
-			from entry_revisions r
-			where ${toHops}::int is not null and r.current
-				and (${toId}::uuid is null or r.entry_id = ${toId})
-				and (${toId}::uuid is not null or not r.retired)
-				and (${toType}::text is null or r.type_name = ${toType})
-				and (${toWhere}::text is null or r.data @> ${toWhere}::text::jsonb)
-			union
-			select l.entry_id, w.hop - 1
-			from to_walk w
-			join entry_links l on l.target_id = w.id and l.current and l.field = (${toVia}::text[])[w.hop]
-			where w.hop > 0
-		),
-		from_walk (id, hop) as (
-			select r.entry_id, 0
-			from entry_revisions r
-			where ${fromHops}::int is not null and r.current
-				and (${fromId}::uuid is null or r.entry_id = ${fromId})
-				and (${fromId}::uuid is not null or not r.retired)
-				and (${fromType}::text is null or r.type_name = ${fromType})
-				and (${fromWhere}::text is null or r.data @> ${fromWhere}::text::jsonb)
-			union
-			select l.target_id, w.hop + 1
-			from from_walk w
-			join entry_links l on l.entry_id = w.id and l.current and l.field = (${fromVia}::text[])[w.hop + 1]
-			where w.hop < ${fromHops}::int
-		)
+		with recursive ${m.walks}
 		select m.entry_id as id, m.seq, m.revision, m.type_name, m.type_version, m.topic, m.tags,
 			m.created_at, m.revised_at, m.session_id, m.retired, m.scope, m.related_scopes,
 			m.branch_project, m.branch_name, m.branch_commit, m.summary,
@@ -705,49 +825,58 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 							else 1 - (e.embedding <=> ${vector}::text::vector) end
 					end as rank
 				from entry_revisions e
-				where (${ids}::text[] is null or e.entry_id = any(${ids}::text[]::uuid[]))
-					and (${seqs}::text[] is null or e.seq = any(${seqs}::text[]::bigint[]))
-					and (${revision}::int is null or e.revision = ${revision})
-					and (not ${currentOnly}::boolean or (e.current and (${includeRetired}::boolean or not e.retired)))
-					and (not ${byLog}::boolean or e.notify)
-					and (${type}::text is null or e.type_name = ${type})
-					and (${topic}::text is null or e.topic = ${topic} or starts_with(e.topic, ${topic} || '.'))
-					and (${tags}::text[] is null or e.tags @> ${tags})
-					and (${where}::text is null or e.data @> ${where}::text::jsonb)
-					and (${text}::text is null or e.search @@ websearch_to_tsquery('english', ${text}))
-					and (${afterSeq}::bigint is null or e.seq > ${afterSeq})
-					and (${notSession}::text is null or e.session_id <> ${notSession})
-					and (not ${byRank}::boolean or ${vector}::text is null or e.embedding is not null)
-					and (${branchProject}::text is null or e.branch_project is distinct from ${branchProject}
-						or e.branch_name = ${branchName})
-					-- The entry is visited here only when its scope decides whether it matches; otherwise
-					-- the page is cut first and the join below reads the scopes of what is left.
-					and (not ${byScope}::boolean or exists (
-						select 1 from entries en
-						where en.id = e.entry_id
-							and (${searched}::text[] is null or en.scope && ${searched}::text[]
-								or (${searchOwn}::boolean and en.created_by = ${q.reader.id}))
-							and (not ${readableOnly}::boolean
-								or know_can_read(en.scope, en.created_by, ${q.reader.id}))))
-					-- As arrays, so that the walks' results can drive the scan through the entry_id indexes;
-					-- an IN (subquery) under these ORs would only ever filter rows found some other way.
-					and (${toHops}::int is null
-						or e.entry_id = any(array(select w.id from to_walk w where w.hop = 0)))
-					and (${fromHops}::int is null
-						or e.entry_id = any(array(select w.id from from_walk w where w.hop = ${fromHops}::int)))
-				order by case when ${byLog}::boolean then e.seq end asc, e.seq desc
-				limit case when ${pageBySeq}::boolean then ${q.limit}::bigint end
+				where ${m.where}
+				order by case when ${byLog}::boolean then e.seq end asc,
+					case when ${byTime}::boolean then e.revised_at end desc, e.seq desc
+				limit case when ${pageInside}::boolean then ${q.limit}::bigint end
 			) e
 			join entries en on en.id = e.entry_id
 			join entry_scores s on s.entry_id = e.entry_id and s.revision = e.revision
 			join principals p on p.id = en.created_by
 			join principals rp on rp.id = e.revised_by
-			where (${minConfidence}::float8 is null or s.confidence >= ${minConfidence})
-			order by case when ${byLog}::boolean then e.seq end asc, score desc nulls last, e.seq desc
+			order by case when ${byLog}::boolean then e.seq end asc,
+				case when ${byTime}::boolean then e.revised_at end desc, score desc nulls last, e.seq desc
 			limit ${q.limit}
 		) m
-		order by case when ${byLog}::boolean then m.seq end asc, m.score desc nulls last, m.seq desc`;
+		order by case when ${byLog}::boolean then m.seq end asc,
+			case when ${byTime}::boolean then m.revised_at end desc, m.score desc nulls last, m.seq desc`;
 	return rows.map(toEntryResult);
+}
+
+/**
+ * How many current entries matching the filter each topic holds itself, unreadable ones included
+ * as a search would find them. In byte order of the topic, which no locale reorders.
+ */
+export async function topicCounts(sql: SQL, q: EntryFilter): Promise<TopicCount[]> {
+	const m = await matching(sql, q, { everyRevision: false, embedded: false });
+	const rows: TopicCount[] = await sql`
+		with recursive ${m.walks}
+		select e.topic, count(*)::int as entries
+		from entry_revisions e
+		where ${m.where}
+		group by e.topic
+		order by e.topic collate "C"`;
+	return rows;
+}
+
+/**
+ * The newest `limit` entries matching the filter, as a search returns them, and the references
+ * among them. A reference from an entry the reader cannot read is an edge too: that it exists is
+ * what following references to its target already shows.
+ */
+export async function entryGraph(sql: SQL, q: EntryFilter & { limit: number }): Promise<EntryGraph> {
+	// One more than asked for, to tell whether there are more.
+	const found = await selectEntries(sql, { ...q, order: "newest", limit: q.limit + 1 });
+	const nodes = found.slice(0, q.limit);
+	const truncated = found.length > q.limit;
+	if (nodes.length === 0) return { nodes, edges: [], truncated };
+	const ids = sql.array(nodes.map(node => node.id), "TEXT");
+	const edges: EntryEdge[] = await sql`
+		select l.entry_id as "from", l.target_id as "to", l.field as via
+		from entry_links l
+		where l.current and l.entry_id = any(${ids}::text[]::uuid[]) and l.target_id = any(${ids}::text[]::uuid[])
+		order by l.entry_id, l.field, l.target_id`;
+	return { nodes, edges, truncated };
 }
 
 async function queryVector(semantic: string): Promise<string> {

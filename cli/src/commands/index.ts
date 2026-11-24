@@ -2,6 +2,7 @@
 import { type Command, commandHelp, groupHelp, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
 import { ACCESS } from "./access.ts";
+import { ACTIVITY } from "./activity.ts";
 import { BRANCHES } from "./branches.ts";
 import { KNOWLEDGE } from "./knowledge.ts";
 import { MESSAGES } from "./messages.ts";
@@ -59,6 +60,7 @@ const SECTIONS: readonly { title: string; commands: readonly Command[] }[] = [
 	{ title: "Scopes and access", commands: ACCESS },
 	{ title: "Agents and messages", commands: MESSAGES },
 	{ title: "Tasks", commands: TASKS },
+	{ title: "Activity", commands: ACTIVITY },
 	{ title: "Branches", commands: BRANCHES },
 	{ title: "Other", commands: OTHER },
 ];
