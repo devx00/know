@@ -633,7 +633,11 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 	const putParams = z.object({
 		type: typeName,
 		topic: recordTopic,
-		title: z.string().describe("One-line summary; this is what search results show first."),
+		title: z
+			.string()
+			.describe(
+				"What the entry is called; search results show it first. For an entry about a named thing (a vendor, device, protocol, package, component) it is exactly that name and nothing else, e.g. `LG Electronics`, not `LG Electronics — Korean consumer-electronics maker`: what the thing is goes in the data. For a note (a finding, decision, fact) it is one line stating it.",
+			),
 		data: z
 			.record(z.string(), z.unknown())
 			.describe(
@@ -755,7 +759,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		items: z
 			.array(
 				z.object({
-					title: z.string().describe("One-line summary of this entry."),
+					title: z.string().describe("What this entry is called: for a named thing exactly its name and nothing else, for a note one line stating it."),
 					data: z.record(z.string(), z.unknown()).describe("This entry's body. Must satisfy the type's JSON Schema."),
 					summary: z
 						.string()
