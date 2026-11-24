@@ -17,6 +17,7 @@ import {
 	principalId,
 	type Request,
 	type Results,
+	type SearchStatus,
 	type Subscription,
 	type TagCount,
 	type TopicCount,
@@ -29,7 +30,7 @@ import addFormats from "ajv-formats";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { ENTRY_LOCK } from "./db.ts";
-import { EmbeddingUnavailable, embedQuery, nudgeEmbedding } from "./embed.ts";
+import { EmbeddingUnavailable, embeddingProblem, embedQuery, nudgeEmbedding } from "./embed.ts";
 import { checkKey, dataLinks, describeKey, sameKey, schemaRefs } from "./refs.ts";
 import { type Content, type Draft, type Outcome, type Recorded, record } from "./recording.ts";
 import { normalizeRelated, normalizeScope, type ScopeSearch, searchedScopes } from "./scopes.ts";
@@ -613,6 +614,11 @@ export interface EntrySelect extends EntryFilter {
 	 * closest first. In every other order it filters nothing and only adds `similarity`.
 	 */
 	semantic?: string;
+	/**
+	 * With `semantic`: only entries at least this similar to it, in every order. An entry without
+	 * an embedding has no similarity and never passes.
+	 */
+	minSimilarity?: number;
 	/** The daemon's own view, for what never leaves it: nothing is restricted, whoever `reader` is. */
 	unrestricted?: boolean;
 	/**
@@ -814,10 +820,16 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 		everyRevision: byLog || byTime,
 		embedded: byRank && q.semantic !== undefined,
 	});
+	if (q.minSimilarity !== undefined && q.semantic === undefined) {
+		throw new KnowError(
+			"`min_similarity` is a floor on the similarity to `semantic`, and this query has none: add `semantic` with a description of what you are looking for, or leave `min_similarity` out",
+		);
+	}
 	// A pgvector literal. The order below is exact: it scores every match, as text relevance does,
 	// so the HNSW index is not what serves it.
 	const vector = q.semantic === undefined ? null : await queryVector(q.semantic);
 	const semantic = vector !== null;
+	const minSimilarity = q.minSimilarity ?? null;
 	// When the order does not depend on the score, the page is cut inside the subquery, so replay
 	// and newest-first score only the rows they return. Otherwise the inner limit is null (none)
 	// and every match is scored before the outer sort.
@@ -859,7 +871,9 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 							else 1 - (e.embedding <=> ${vector}::text::vector) end
 					end as rank
 				from entry_revisions e
-				where ${m.where}
+				where (${m.where})
+					and (${minSimilarity}::float8 is null
+						or 1 - (e.embedding <=> ${vector}::text::vector) >= ${minSimilarity}::float8)
 				order by case when ${byLog}::boolean then e.seq end asc,
 					case when ${byTime}::boolean then e.revised_at end desc, e.seq desc
 				limit case when ${pageInside}::boolean then ${q.limit}::bigint end
@@ -938,6 +952,26 @@ async function queryVector(semantic: string): Promise<string> {
 			`semantic search is unavailable right now: ${err.message}. Search with \`text\` (exact words) meanwhile, or retry \`semantic\` in a few minutes`,
 		);
 	}
+}
+
+/**
+ * Whether a query can be embedded right now, and how far the embeddings cover the live entries
+ * (current revision, not retired) that the reader may read.
+ */
+export async function searchStatus(sql: SQL, reader: Principal): Promise<SearchStatus> {
+	// Started first so that the model is asked while the entries are counted.
+	const probing = embeddingProblem();
+	const rows: Pick<SearchStatus, "embedded" | "pending" | "excluded">[] = await sql`
+		select count(*) filter (where r.embed and r.embedding is not null)::int as embedded,
+			count(*) filter (where r.embed and r.embedding is null)::int as pending,
+			count(*) filter (where not r.embed)::int as excluded
+		from entry_revisions r
+		join entries en on en.id = r.entry_id
+		where r.current and not r.retired and know_can_read(en.scope, en.created_by, ${reader.id})`;
+	const counts = rows[0];
+	if (!counts) throw new Error("counting embeddings returned no row");
+	const problem = await probing;
+	return { available: problem === null, problem, ...counts };
 }
 
 /** Row shape of the lookup in {@link latestEntrySeq}. */

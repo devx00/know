@@ -22,14 +22,25 @@ const DEFAULT_LIMIT = 50;
 export const GRAPH_LIMITS: readonly number[] = [100, 200, 500];
 const DEFAULT_NODES = 200;
 
+/**
+ * How close in meaning an entry must be to be found: the least similarity a search by meaning
+ * lets through. Unrelated text still scores about 0.45, so much below "loose" everything matches.
+ */
+export const CLOSENESS = { loose: 0.5, normal: 0.55, strict: 0.65 } as const;
+export type Closeness = keyof typeof CLOSENESS;
+export const CLOSENESS_LEVELS = ["loose", "normal", "strict"] as const satisfies readonly Closeness[];
+export const CLOSENESS_LABELS: Record<Closeness, string> = { loose: "Loose", normal: "Normal", strict: "Strict" };
+
 /** What the graph's nodes are coloured and gathered by. */
 export type Grouping = "type" | "topic";
 
 /** What narrows the entries, in every mode; "" is "not set". */
 export interface Find {
 	who: Who;
-	/** The search text is an idea to rank by, not words to match. */
+	/** The search text is an idea to find what is close to, not words to match. */
 	meaning: boolean;
+	/** How close an entry must be to that idea. */
+	closeness: Closeness;
 	/** This topic and everything below it. In the tree and the wiki it is the topic that is open. */
 	topic: string;
 	type: string;
@@ -64,11 +75,13 @@ export function readSpot(place: Place): Spot {
 	const limit = Number(params.get("limit"));
 	const nodes = Number(params.get("nodes"));
 	const entry = params.get("entry") || null;
+	const close = params.get("close");
 	return {
 		mode: MODES.find(mode => mode === place.path[0]) ?? "list",
 		find: {
 			who: readWho(params),
 			meaning: params.get("meaning") === "1",
+			closeness: close === "loose" || close === "strict" ? close : "normal",
 			topic: params.get("topic") ?? "",
 			type: params.get("type") ?? "",
 			tags: params.get("tags") ?? "",
@@ -90,6 +103,7 @@ export function spotHref(spot: Spot): string {
 	return placeHref("knowledge", spot.mode === "list" ? [] : [spot.mode], {
 		...whoParams(find.who),
 		meaning: find.meaning,
+		close: find.closeness === "normal" ? null : find.closeness,
 		topic: find.topic.trim(),
 		type: find.type,
 		tags: find.tags.trim(),

@@ -424,6 +424,12 @@ export const Request = z.discriminatedUnion("op", [
 		 */
 		semantic: z.string().min(1).max(1000).optional(),
 		/**
+		 * With `semantic`: leave out entries whose similarity is below this. Unrelated text still scores
+		 * around 0.45 with the model in use, so without a floor a meaning search returns everything,
+		 * merely reordered; 0.55 keeps what is plausibly related.
+		 */
+		min_similarity: z.number().min(-1).max(1).optional(),
+		/**
 		 * Default: with `semantic`, closest meaning first, with the entry's weight separating near
 		 * ties; else with `text`, best match first, scaled by weight. Otherwise newest first.
 		 * `top`: highest weight first. Weight is `(1 + ln(1 + upvotes)) * (0.5 + confidence)`.
@@ -438,6 +444,11 @@ export const Request = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("entry.topics"), ...entryFilter }),
 	/** How many entries matching the filters carry each tag, most used first. With `entry.topics`, the vocabulary in use. */
 	z.object({ op: z.literal("entry.tags"), ...entryFilter }),
+	/**
+	 * Whether meaning-based search works right now and how much it covers: entries are embedded in
+	 * the background after they are recorded, and until then `semantic` cannot find them.
+	 */
+	z.object({ op: z.literal("search.status") }),
 	/**
 	 * The entries matching the filters, newest first, and the references between them: an edge for
 	 * each reference field of a returned entry that points at another returned entry.
@@ -872,6 +883,18 @@ export interface TagCount {
 	entries: number;
 }
 
+export interface SearchStatus {
+	/** The embedding model answers. When false, `semantic` queries are refused; `problem` says why. */
+	available: boolean;
+	problem: string | null;
+	/** Live entries, among those the caller may read, that `semantic` can find. */
+	embedded: number;
+	/** Those waiting to be embedded: recorded but not findable by meaning yet. */
+	pending: number;
+	/** Those of types that are not embedded at all. */
+	excluded: number;
+}
+
 /**
  * A topic or tag that no other live entry used before this one, with the existing ones it
  * resembles: the writer may have meant one of those. Nothing is refused; an explicit update
@@ -1082,6 +1105,7 @@ export interface Results {
 	"entry.query": EntryResult[];
 	"entry.topics": TopicCount[];
 	"entry.tags": TagCount[];
+	"search.status": SearchStatus;
 	"entry.graph": EntryGraph;
 	"entry.get": EntryDetail | EntryStub;
 	"entry.history": EntryRevision[];

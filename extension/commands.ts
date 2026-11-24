@@ -14,6 +14,7 @@ import type { Ingest, RoutineStatus } from "../config/index.ts";
 import { formatChannel, formatMessage, formatPrincipal, indent } from "./channels.ts";
 import { type AgentIdentity, type Assignment, type Client, type DeclaredIdentity, type OwnOrigin, readers, type ScopeKind } from "./client.ts";
 import {
+	DEFAULT_MIN_SIMILARITY,
 	formatEntry,
 	formatEntryDetail,
 	formatHistory,
@@ -617,10 +618,10 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		const query = share ? rest : args.trim();
 		if (query === "") throw new UsageError("give the text to search for");
 		let entries: EntryResult[];
-		let how = "closest in meaning first";
+		let how = `closest in meaning first, kept with similarity at least ${DEFAULT_MIN_SIMILARITY} (know_query with a lower \`min_similarity\` shows more)`;
 		let fallback = "";
 		try {
-			entries = await client.request({ op: "entry.query", semantic: query });
+			entries = await client.request({ op: "entry.query", semantic: query, min_similarity: DEFAULT_MIN_SIMILARITY });
 		} catch (err) {
 			if (!/semantic search is unavailable/i.test(errorText(err))) throw err;
 			entries = await client.request({ op: "entry.query", text: query });
@@ -628,10 +629,11 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			fallback = `Searched by text instead of by meaning, because knowd answered: ${errorText(err)}\n\n`;
 		}
 		known.entries = entries.map(entry => entry.id);
-		const results =
-			entries.length === 0
-				? `No entries match "${query}".`
-				: `${entries.length} entries for "${query}", ${how}:\n\n${entries.map(formatEntry).join("\n\n")}`;
+		let results: string;
+		if (entries.length > 0) results = `${entries.length} entries for "${query}", ${how}:\n\n${entries.map(formatEntry).join("\n\n")}`;
+		else if (fallback !== "") results = `No entries match "${query}".`;
+		else
+			results = `No entries match "${query}" with similarity at least ${DEFAULT_MIN_SIMILARITY}; know_query with a lower \`min_similarity\` shows less closely related ones.`;
 		if (!share) return `${fallback}${results}`;
 		await toolsets.load(deps.knowledge);
 		pi.sendMessage(

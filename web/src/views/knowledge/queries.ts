@@ -7,7 +7,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { whoRequest } from "../../filters.tsx";
 import { splitTags } from "../../format.ts";
 import { useConnectionState, useKnowd } from "../../knowd.tsx";
-import type { Find } from "./place.ts";
+import { CLOSENESS, type Find } from "./place.ts";
 
 type QueryRequest = Extract<RequestInput, { op: "entry.query" }>;
 type TopicsRequest = Extract<RequestInput, { op: "entry.topics" }>;
@@ -32,7 +32,7 @@ function narrowing(find: Find, topic: boolean): Narrowing {
 	const min = find.min.trim() === "" ? Number.NaN : Number(find.min);
 	// Without `scopes` a person's request looks everywhere.
 	if (scope !== "") req.scopes = [scope];
-	// A search by meaning ranks and filters nothing out, so only `entry.query` can take it.
+	// Closeness in meaning is worked out by `entry.query` alone: counts and the graph cannot narrow by it.
 	if (text !== "" && !find.meaning) req.text = text.slice(0, TEXT_MAX);
 	if (topic && find.topic.trim() !== "") req.topic = find.topic.trim();
 	if (find.type !== "") req.type = find.type;
@@ -46,13 +46,24 @@ function useOnline(): boolean {
 	return useConnectionState().status === "online";
 }
 
-/** The entries the filters match, in the order asked for. */
+/** What a search by meaning looks for, or null when the filters ask for none: not ticked, or no text to go by yet. */
+export function meaningText(find: Find): string | null {
+	const text = find.who.q.trim();
+	return find.meaning && text !== "" ? text.slice(0, SEMANTIC_MAX) : null;
+}
+
+/** The entries the filters match: by meaning the close ones, closest first, else in the order asked for. */
 export function useEntryList(find: Find, limit: number = find.limit) {
 	const { connection } = useKnowd();
 	const req: QueryRequest = { op: "entry.query", ...narrowing(find, true), limit };
-	const semantic = find.who.q.trim();
-	if (find.meaning && semantic !== "") req.semantic = semantic.slice(0, SEMANTIC_MAX);
-	if (find.order !== "default") req.order = find.order;
+	const semantic = meaningText(find);
+	if (semantic !== null) {
+		req.semantic = semantic;
+		// Without a floor every entry comes back, merely reordered.
+		req.min_similarity = CLOSENESS[find.closeness];
+	} else if (find.order !== "default") {
+		req.order = find.order;
+	}
 	return useQuery({
 		queryKey: ["entries", "query", req],
 		queryFn: () => connection.request(req),
@@ -93,6 +104,28 @@ export function useOutLinks(id: string) {
 		queryKey: ["entries", "links", id],
 		queryFn: () => connection.request({ op: "entry.links", id, direction: "out", limit: LINKS_MAX }),
 		enabled: useOnline(),
+	});
+}
+
+/** How often the status is asked for again while search by meaning is not ready or entries wait to be indexed. */
+const STATUS_POLL_MS = 3000;
+const STATUS_RETRY_MS = 15_000;
+
+/**
+ * Whether search by meaning works and how much of the knowledge base it covers. Under `"entries"`,
+ * so a pushed entry (which then waits to be indexed) asks again; while anything waits it polls.
+ */
+export function useSearchStatus() {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: ["entries", "search", "status"],
+		queryFn: () => connection.request({ op: "search.status" }),
+		enabled: useOnline(),
+		refetchInterval: query => {
+			const status = query.state.data;
+			if (!status) return query.state.status === "error" ? STATUS_RETRY_MS : false;
+			return !status.available || status.pending > 0 ? STATUS_POLL_MS : false;
+		},
 	});
 }
 

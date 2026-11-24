@@ -1,9 +1,24 @@
 /** Knowledge: searching, reading, recording and assessing entries, and the types they have. */
 import { type ConfigPaths, getValue, isStringList, readLayer, setValue } from "@know/config";
-import type { EntryResult, EntryScore, LinkedEntry } from "@know/protocol";
+import type { EntryResult, EntryScore, LinkedEntry, SearchStatus } from "@know/protocol";
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
-import { bold, confidenceText, count, dim, entryBlock, entryDetail, hintLines, indent, listing, table, topicTree, when, yaml } from "../format.ts";
+import {
+	bold,
+	confidenceText,
+	count,
+	dim,
+	entryBlock,
+	entryDetail,
+	hintLines,
+	indent,
+	listing,
+	searchCaveat,
+	table,
+	topicTree,
+	when,
+	yaml,
+} from "../format.ts";
 import { checkout } from "../git.ts";
 import { STARTER_TYPES } from "../starter.ts";
 import { asObject, choice, given, limitFlag, originHere, ownerFlags, ownerOf, project, type RequestOf, SELECTORS, scopeFlag } from "./shared.ts";
@@ -38,6 +53,9 @@ const STATED_FLAG = {
 const CONFIDENCE_NOTE =
 	"Confidence starts from what the writer states (--confidence) and is only their word, shown as unchecked, until someone else checks the revision with `know assess`.";
 
+/** Unrelated text still scores a little below this with the model knowd uses: without a floor a meaning search returns everything, merely reordered. */
+const MIN_SIMILARITY = 0.55;
+
 /** What `search`, `topics` and `tags` all narrow by. */
 type EntryFilter = Omit<RequestOf<"entry.topics">, "op" | "text">;
 
@@ -69,21 +87,28 @@ async function narrowing(ctx: Context, input: Input): Promise<{ filter: EntryFil
 
 async function search(ctx: Context, input: Input): Promise<void> {
 	const text = input.optionalArg("text");
+	const byMeaning = text !== undefined && !input.on("exact");
+	const floor = input.number("min-similarity");
+	if (floor !== undefined && !byMeaning) throw new UsageError("--min-similarity applies to a search by meaning: give the text to look for, without --exact.");
+	if (floor !== undefined && !(floor >= -1 && floor <= 1)) throw new UsageError(`--min-similarity is a similarity from -1 to 1 (0 for everything); got ${floor}.`);
+	const min_similarity = floor ?? MIN_SIMILARITY;
 	const { filter, searched } = await narrowing(ctx, input);
 	const query: RequestOf<"entry.query"> = { op: "entry.query", ...filter, order: choice(ORDERS, input.text("order")), limit: input.number("limit") };
 
 	const knowd = await ctx.knowd();
 	let results: EntryResult[];
 	let how = "newest first";
+	let close = false;
 	if (text === undefined) {
 		results = await knowd.request(query);
-	} else if (input.on("exact")) {
+	} else if (!byMeaning) {
 		results = await knowd.request({ ...query, text });
 		how = "best match first";
 	} else {
 		try {
-			results = await knowd.request({ ...query, semantic: text });
+			results = await knowd.request({ ...query, semantic: text, min_similarity });
 			how = "closest in meaning first";
+			close = min_similarity > 0;
 		} catch (err) {
 			if (!(err instanceof Error) || !/semantic search is unavailable/i.test(err.message)) throw err;
 			results = await knowd.request({ ...query, text });
@@ -92,12 +117,18 @@ async function search(ctx: Context, input: Input): Promise<void> {
 		}
 	}
 	if (query.order !== undefined) how = query.order === "top" ? "highest weight first" : "newest first";
-	ctx.show(results, () =>
-		[
-			listing(results.map(entryBlock), "No entries match."),
-			dim(`${count(results.length, "entry", "entries")}, ${how}. Searched in: ${searched(knowd.hello.scopes).join(", ")}.`),
-		].join("\n\n"),
-	);
+	// Only a search by meaning depends on the index; the others are not held up for it.
+	const status: SearchStatus | null = byMeaning ? await knowd.request({ op: "search.status" }) : null;
+	ctx.show(results, () => {
+		const found = close
+			? `${count(results.length, "entry", "entries")} close in meaning (similarity at least ${min_similarity.toFixed(2)}; \`--min-similarity 0\` shows everything)`
+			: count(results.length, "entry", "entries");
+		const caveat = status === null ? null : searchCaveat(status);
+		return [
+			listing(results.map(entryBlock), close ? "No entries are close in meaning." : "No entries match."),
+			dim(`${found}, ${how}. Searched in: ${searched(knowd.hello.scopes).join(", ")}.${caveat === null ? "" : `\n${caveat}`}`),
+		].join("\n\n");
+	});
 }
 
 async function topics(ctx: Context, input: Input): Promise<void> {
@@ -415,10 +446,16 @@ export const KNOWLEDGE: readonly Command[] = [
 	{
 		path: ["search"],
 		summary: "Search the knowledge base.",
-		details: `By meaning unless --exact; when knowd cannot search by meaning it searches for the exact words and says so. Without text, the filters alone select, newest first.\n\n${SCOPES_NOTE}`,
+		details: `By meaning unless --exact, leaving out what is not close to the text (--min-similarity); when knowd cannot search by meaning it searches for the exact words and says so. Entries recorded moments ago are found by meaning only once indexed: the result says when some are waiting. Without text, the filters alone select, newest first.\n\n${SCOPES_NOTE}`,
 		args: [{ name: "text", description: "What to look for.", optional: true, text: true }],
 		flags: [
 			{ name: "exact", kind: "boolean", description: "Search for these words (web-search syntax) instead of by meaning." },
+			{
+				name: "min-similarity",
+				kind: "number",
+				value: "n",
+				description: `By meaning: leave out entries less similar to the text than this; ${MIN_SIMILARITY} when not given, 0 for everything, merely ordered.`,
+			},
 			...FILTER_FLAGS,
 			{ name: "order", kind: "string", choices: ORDERS, description: "`newest`, or `top` for the most upvoted and trusted first." },
 			limitFlag(100, 20),

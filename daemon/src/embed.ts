@@ -92,6 +92,32 @@ export async function embedQuery(query: string): Promise<string> {
 	}
 }
 
+/** A page polls the status; this is how stale its answer may be, and at most how often the model is asked. */
+const STATUS_TTL_MS = 5_000;
+let probe: { at: number; problem: Promise<string | null> } | null = null;
+
+/**
+ * Why a search query could not be embedded right now, or null when it can. Asks the model for a
+ * real embedding, since a service that is up may still lack the model or fail to load it. Callers
+ * within {@link STATUS_TTL_MS} share one answer, and those arriving during a probe wait for it.
+ */
+export function embeddingProblem(): Promise<string | null> {
+	const now = Date.now();
+	if (probe === null || now - probe.at >= STATUS_TTL_MS) {
+		probe = {
+			at: now,
+			problem: embedQuery("status").then(
+				() => null,
+				(err: unknown) => {
+					if (err instanceof EmbeddingUnavailable) return err.message;
+					throw err;
+				},
+			),
+		};
+	}
+	return probe.problem;
+}
+
 /** Downloads the model through Ollama unless it is already there. */
 async function ensureModel(): Promise<void> {
 	try {

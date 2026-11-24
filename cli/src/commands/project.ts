@@ -29,11 +29,11 @@ import {
 	resolveKey,
 	unsetValue,
 } from "@know/config";
-import type { AccessRequest } from "@know/protocol";
+import type { AccessRequest, SearchStatus } from "@know/protocol";
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import { Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
-import { bold, count, dim, indent, listing, requestBlock, table, when, yaml } from "../format.ts";
+import { bold, count, dim, indent, listing, requestBlock, searchStatusLine, table, when, yaml } from "../format.ts";
 import { checkout, mainBranch, projectName, topLevel } from "../git.ts";
 import { syncBranches, syncSummary, syncText } from "./branches.ts";
 import { defineStarter, type StarterResult, starterText } from "./knowledge.ts";
@@ -344,6 +344,7 @@ type DaemonStatus =
 			connected: true;
 			principal: string;
 			search_scopes: string[];
+			search: SearchStatus;
 			access_requests: AccessRequest[];
 			/** The channels with messages you have not read. */
 			unread: { channel: string; kind: "topic" | "direct"; participants: string[]; unread: number }[];
@@ -363,6 +364,7 @@ async function status(ctx: Context): Promise<void> {
 			connected: true,
 			principal: knowd.hello.principal.id,
 			search_scopes: knowd.hello.scopes,
+			search: await knowd.request({ op: "search.status" }),
 			access_requests: await knowd.request({ op: "access.list", status: "pending" }),
 			unread: channels
 				.filter(channel => channel.unread > 0)
@@ -401,7 +403,11 @@ async function status(ctx: Context): Promise<void> {
 				: `You are ${bold(report.user)} ${dim(`(user.name from the ${loaded.entries.find(entry => entry.key === "user.name")?.origin} layer)`)}`,
 		];
 		if (daemon.connected) {
-			lines.push(`knowd: connected at ${config.daemon.url}`, `  you search by default in: ${daemon.search_scopes.join(", ")}`);
+			lines.push(
+				`knowd: connected at ${config.daemon.url}`,
+				`  you search by default in: ${daemon.search_scopes.join(", ")}`,
+				`  ${searchStatusLine(daemon.search)}`,
+			);
 		} else {
 			lines.push(`knowd: ${bold("NOT connected")}`, indent(daemon.error, "  "));
 		}
@@ -463,7 +469,7 @@ export const PROJECT: readonly Command[] = [
 	{
 		path: ["status"],
 		summary:
-			"Show who you are, whether knowd is reachable, the project with its configuration and conventions files, routines that are due, access requests waiting, and channels with unread messages.",
+			"Show who you are, whether knowd is reachable and search by meaning works, the project with its configuration and conventions files, routines that are due, access requests waiting, and channels with unread messages.",
 		run: status,
 	},
 

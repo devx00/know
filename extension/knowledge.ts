@@ -30,6 +30,9 @@ import type { RegisterTool, Toolset } from "./toolsets.ts";
 /** How many topics, and how many tags, one answer of know_vocabulary lists; beyond that the agent narrows it. */
 const VOCABULARY_MAX = 300;
 
+/** Unrelated text scores about 0.45 with the embedding model, so a meaning search without a floor returns everything as if related; this keeps what is plausibly related. */
+export const DEFAULT_MIN_SIMILARITY = 0.55;
+
 /**
  * The topics in use as an indented tree. knowd counts what is filed exactly at a topic; a topic
  * that only has entries below it is listed too, since it is a place to file under.
@@ -296,7 +299,7 @@ const GUIDE = [
 	"- know_ingest: list the ingestion instructions of this project, or get one set to follow when bringing a source of information into the knowledge base.",
 	"- know_routine_done: record that one of this project's routines ran, with what it did.",
 	"",
-	"Looking something up: know_query, then know_get before relying on an entry. Pass `semantic` when you know the idea but not the words an entry would use, `text` for exact names and identifiers, `links_to` / `linked_from` to go from one entry to those related to it. Upvote what helped; assess only what you checked yourself.",
+	`Looking something up: know_query, then know_get before relying on an entry. Pass \`semantic\` when you know the idea but not the words an entry would use, \`text\` for exact names and identifiers, \`links_to\` / \`linked_from\` to go from one entry to those related to it. A \`semantic\` search returns only entries whose similarity reaches \`min_similarity\` (${DEFAULT_MIN_SIMILARITY} unless you give it), which keeps what is plausibly related: lower it to see more loosely related ones; unrelated text still scores around 0.45. When it finds nothing, the answer says whether meaning search is available and how many entries are still being indexed; fall back to \`text\`, \`topic\` or \`tags\`. Upvote what helped; assess only what you checked yourself.`,
 	"Recording: before choosing a topic or tags for an entry, call know_vocabulary and reuse what exists: whoever searches or subscribes by the existing topic or tag does not find an entry filed under a variant of it. A new topic or tag is fine when nothing fits; if know_put then answers that the new one resembles existing ones and you meant one of those, correct the entry with an update. Pick a type with know_types, then know_put with data that satisfies the type's schema. A field marked as a reference holds the id of another entry: record or look up that entry first. Define a type (know_define_type) only when none fits, and then name it for the kind of thing it describes, not for the project (`service`, not `billing.service`), with few required fields and a description for every field. Give it a `key` when an entry describes one persistent thing, so that a rescan updates that entry instead of recording it twice, and reference fields instead of copies of another entry's content.",
 	"Revisions: an entry keeps its id and gets a new revision each time it is updated or retired; searches see only the current revision, the earlier ones stay in its history. Recording never replaces anything. If know_put answers that an entry with that key already exists, read that entry with know_get first; only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. An update gives the whole content again. Assessments belong to the revision that was checked, so an updated entry is unchecked again and its confidence is what the updater stated.",
 	"Confidence when recording: know_put and know_put_many take `confidence`, how sure you are that what you record is correct. Leave it out for what you verified yourself in this session, which records 0.9; state a lower value for what is inferred, second-hand or likely to change. Readers decide how far to rely on an unchecked entry from this number alone, so do not overstate it.",
@@ -363,7 +366,13 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		semantic: z
 			.string()
 			.describe(
-				"Search by meaning: describe the concept or question in plain words, and the entries closest in meaning come first, whatever words they use. Prefer it over `text` when you are looking for an idea rather than exact words; use `text` for identifiers, names and error messages. It only ranks and filters nothing out, so results far down may be unrelated: each shows its `similarity` (closer to 1 is closer in meaning). Combine it with the other filters to narrow. An entry recorded moments ago may not be found this way yet, and entries of a type with embed off never are.",
+				"Search by meaning: describe the concept or question in plain words, and the entries closest in meaning come first, whatever words they use. Prefer it over `text` when you are looking for an idea rather than exact words; use `text` for identifiers, names and error messages. Each result shows its `similarity` (closer to 1 is closer in meaning), and entries below `min_similarity` are left out. Combine it with the other filters to narrow. An entry recorded moments ago may not be found this way yet, and entries of a type with embed off never are.",
+			)
+			.optional(),
+		min_similarity: z
+			.number()
+			.describe(
+				`Only with \`semantic\`: leave out entries whose similarity is below this (-1 to 1). Default ${DEFAULT_MIN_SIMILARITY}, which keeps what is plausibly related. Unrelated text still scores around 0.45, so values near or below that return everything, merely reordered. Lower it when a search you expected to match returns too little.`,
 			)
 			.optional(),
 		topic: topic.optional(),
@@ -445,10 +454,37 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		parameters: queryParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			const entries = await client.request({ op: "entry.query", ...params });
-			const body =
-				entries.length === 0 ? "No matching entries." : `${entries.length} entries:\n\n${entries.map(formatEntry).join("\n\n")}`;
-			return { ...text(body), details: { entries } };
+			const semantic = params.semantic !== undefined;
+			const minSimilarity = semantic ? (params.min_similarity ?? DEFAULT_MIN_SIMILARITY) : params.min_similarity;
+			const entries = await client.request({ op: "entry.query", ...params, min_similarity: minSimilarity });
+			if (!semantic) {
+				const body =
+					entries.length === 0 ? "No matching entries." : `${entries.length} entries:\n\n${entries.map(formatEntry).join("\n\n")}`;
+				return { ...text(body), details: { entries } };
+			}
+			const floor = `similarity at least ${minSimilarity}`;
+			if (entries.length > 0) {
+				return {
+					...text(
+						`${entries.length} entries kept, with ${floor}; a lower \`min_similarity\` shows more, less closely related ones:\n\n${entries.map(formatEntry).join("\n\n")}`,
+					),
+					details: { entries },
+				};
+			}
+			const status = await client.request({ op: "search.status" });
+			const availability = status.available
+				? "Meaning search is available"
+				: `Meaning search is NOT available${status.problem === null ? "" : ` (${status.problem})`}`;
+			const indexing =
+				status.pending === 0
+					? "no entries are waiting to be indexed"
+					: `${status.pending} entries are still being indexed and cannot be found by meaning yet`;
+			return {
+				...text(
+					`No matching entries with ${floor}. A lower \`min_similarity\` shows less closely related ones. ${availability}: ${status.embedded} entries are findable by meaning, ${indexing}, and ${status.excluded} are of types that are never indexed. \`text\`, \`topic\` and \`tags\` search without it.`,
+				),
+				details: { entries, status },
+			};
 		},
 	});
 

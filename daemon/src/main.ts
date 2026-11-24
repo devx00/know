@@ -218,6 +218,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return store.selectEntries(sql, {
 				...(await entryFilter(caller, req)),
 				semantic: req.semantic,
+				minSimilarity: req.min_similarity,
 				order: req.order ?? (ranked ? "relevance" : "newest"),
 				limit: req.limit,
 			});
@@ -226,6 +227,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return store.topicCounts(sql, await entryFilter(caller, req));
 		case "entry.tags":
 			return store.tagCounts(sql, await entryFilter(caller, req));
+		case "search.status":
+			return store.searchStatus(sql, caller.principal);
 		case "entry.graph":
 			return store.entryGraph(sql, { ...(await entryFilter(caller, req)), limit: req.limit });
 		case "entry.get":

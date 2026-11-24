@@ -22,9 +22,10 @@ import {
 	RevisionHistory,
 	Vote,
 } from "./entry.tsx";
+import { MeaningFound, Similarity } from "./meaning.tsx";
 import { type TopicToggles, TopicTree } from "./parts.tsx";
 import { useNav } from "./place.ts";
-import { QUERY_MAX, useEntryList, useTopics } from "./queries.ts";
+import { meaningText, QUERY_MAX, useEntryList, useTopics } from "./queries.ts";
 import { findTopic, isWithin, type TopicNode, topicPath, topicTree } from "./topics.ts";
 
 /** How many pages an index shows under each topic. */
@@ -100,6 +101,7 @@ function PageItem({ entry }: { entry: EntryResult }) {
 				<a href={nav.entry(entry.id)}>{entry.restricted ? "Restricted entry" : entry.title}</a>
 				<span className="hint">{entry.type}</span>
 				{entry.retired && <span className="knowledge-retired">retired</span>}
+				{entry.similarity !== undefined && <Similarity value={entry.similarity} />}
 				<Time at={entry.revised_at} />
 			</span>
 			{entry.summary !== null && <span className="knowledge-excerpt">{entry.summary}</span>}
@@ -109,7 +111,8 @@ function PageItem({ entry }: { entry: EntryResult }) {
 
 /**
  * The index of the open topic, or of everything: the topics directly below it, each with its first
- * pages in the order asked for, then the pages filed under the topic itself.
+ * pages in the order asked for, then the pages filed under the topic itself. A search by meaning
+ * gets its pages in one list instead, closest first: the topic counts know nothing of closeness.
  */
 function WikiIndex({ roots, counted, topicLink }: { roots: readonly TopicNode[]; counted: boolean; topicLink: TopicLink }) {
 	const { find } = useNav().spot;
@@ -121,12 +124,25 @@ function WikiIndex({ roots, counted, topicLink }: { roots: readonly TopicNode[];
 	const below = topic === "" ? roots : (node?.children ?? []);
 	const total = topic === "" ? roots.reduce((sum, root) => sum + root.total, 0) : (node?.total ?? 0);
 	const here = entries.filter(entry => entry.topic === topic);
+	const searched = meaningText(find) !== null;
 	const ranked =
-		find.order === "top"
-			? "highest weight first"
-			: find.order === "default" && find.who.q.trim() !== ""
-				? "best match first"
-				: "most recent first";
+		find.order === "top" ? "highest weight first" : find.order === "default" && find.who.q.trim() !== "" ? "best match first" : "most recent first";
+	if (searched) {
+		return (
+			<article className="knowledge-page">
+				<Crumbs topic={topic} topicLink={topicLink} />
+				<h1 className={topic === "" ? undefined : "mono"}>{topic === "" ? "Knowledge" : topic}</h1>
+				<QueryNote query={pages} />
+				<MeaningFound query={pages} found={entries.length} />
+				<ul className={pages.isPlaceholderData ? "knowledge-pages knowledge-stale" : "knowledge-pages"}>
+					{entries.map(entry => (
+						<PageItem key={entry.id} entry={entry} />
+					))}
+				</ul>
+				{entries.length >= QUERY_MAX && <p className="hint">These are the {QUERY_MAX} closest. Tighten the closeness or the filters to see fewer.</p>}
+			</article>
+		);
+	}
 	return (
 		<article className="knowledge-page">
 			<Crumbs topic={topic} topicLink={topicLink} />

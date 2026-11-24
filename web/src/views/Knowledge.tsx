@@ -8,7 +8,11 @@ import { go, usePlace } from "../route.ts";
 import { Problem } from "../ui.tsx";
 import { GraphMode } from "./knowledge/graph.tsx";
 import { ListMode, TreeMode } from "./knowledge/lists.tsx";
+import { MeaningStatus } from "./knowledge/meaning.tsx";
 import {
+	CLOSENESS,
+	CLOSENESS_LABELS,
+	CLOSENESS_LEVELS,
 	type Find,
 	GRAPH_LIMITS,
 	LIMITS,
@@ -20,6 +24,7 @@ import {
 	readSpot,
 	useNav,
 } from "./knowledge/place.ts";
+import { meaningText } from "./knowledge/queries.ts";
 import { WikiMode } from "./knowledge/wiki.tsx";
 
 /** How long after the last keystroke what is typed in a filter is applied. */
@@ -86,13 +91,29 @@ function Toolbar() {
 				<FilterBar value={find.who} onChange={who => narrow({ who })} searchLabel={find.meaning ? "Search by meaning" : "Search"}>
 					<label
 						className="choice"
-						title="Rank the entries by how close they are in meaning to the search text, whatever words they use. It filters nothing out, so topic counts and the graph ignore the text."
+						title="Find the entries close in meaning to the search text, whatever words they use, closest first. Topic counts and the graph cannot be narrowed this way."
 					>
 						<input type="checkbox" checked={find.meaning} onChange={event => narrow({ meaning: event.target.checked })} />
-						By meaning
+						{mode === "graph" ? "By meaning (lists only)" : "By meaning"}
 					</label>
+					{find.meaning && (
+						<label title="How close in meaning an entry must be to the search text to be listed. Unrelated text still scores about 0.45.">
+							Closeness
+							<select
+								value={find.closeness}
+								onChange={event => narrow({ closeness: CLOSENESS_LEVELS.find(level => level === event.target.value) ?? "normal" })}
+							>
+								{CLOSENESS_LEVELS.map(level => (
+									<option key={level} value={level} title={`At least ${CLOSENESS[level].toFixed(2)}`}>
+										{CLOSENESS_LABELS[level]}
+									</option>
+								))}
+							</select>
+						</label>
+					)}
 				</FilterBar>
 			</div>
+			{find.meaning && <MeaningStatus />}
 			<div className="knowledge-own" role="group" aria-label="More filters">
 				<TextFilter
 					label="Topic"
@@ -131,7 +152,8 @@ function Toolbar() {
 					placeholder="0 to 1"
 					title="Only entries whose confidence is at least this. An unchecked entry counts by what its writer stated."
 				/>
-				{mode !== "graph" && (
+				{/* A search by meaning lists the closest first, whatever order was picked before. */}
+				{mode !== "graph" && meaningText(find) === null && (
 					<label>
 						Order
 						<select
@@ -182,7 +204,9 @@ function Toolbar() {
 					<input type="checkbox" checked={find.retired} onChange={event => narrow({ retired: event.target.checked })} />
 					Retired too
 				</label>
-				{own && <a href={narrowed({ topic: "", type: "", tags: "", min: "", retired: false, meaning: false })}>Clear these</a>}
+				{own && (
+					<a href={narrowed({ topic: "", type: "", tags: "", min: "", retired: false, meaning: false, closeness: "normal" })}>Clear these</a>
+				)}
 				<Problem error={types.error} />
 			</div>
 		</header>

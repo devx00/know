@@ -45,6 +45,77 @@
 	font-size: 12px;
 }
 
+/* Search by meaning: its status under the search box, what it found above the results, and each result's closeness. */
+
+.knowledge-meaning {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 3px 14px;
+	padding: 5px 12px;
+	border-bottom: 1px solid var(--line);
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.knowledge-meaning strong {
+	color: var(--text);
+}
+
+.knowledge-warning {
+	padding: 1px 7px;
+	border-radius: 4px;
+	background: var(--warn-soft);
+	color: var(--warn);
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.knowledge-warning a {
+	font-weight: 400;
+}
+
+.knowledge-found {
+	padding: 7px 12px;
+	border-bottom: 1px solid var(--line);
+	background: var(--accent-soft);
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+
+.knowledge-page > .knowledge-found {
+	margin: 12px 0;
+	border: 0;
+	border-radius: 4px;
+}
+
+/* Above a list, not alone in a pane: as tall as what it says. */
+.knowledge .knowledge-nothing {
+	height: auto;
+}
+
+.knowledge-nothing .actions {
+	justify-content: center;
+}
+
+.knowledge-row-end {
+	display: inline-flex;
+	flex: none;
+	align-items: baseline;
+	gap: 8px;
+}
+
+.knowledge-similarity {
+	padding: 0 6px;
+	border-radius: 8px;
+	background: var(--accent);
+	color: var(--on-accent);
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
 .knowledge-body {
 	display: grid;
 	min-width: 0;

@@ -4,8 +4,9 @@ import type { ReactNode } from "react";
 import { isPublic, ScopeChips } from "../../scope.tsx";
 import { BranchMark, QueryNote, Score, Time } from "../../ui.tsx";
 import { EntryPane } from "./entry.tsx";
+import { MeaningFound, Similarity } from "./meaning.tsx";
 import { type Find, useNav } from "./place.ts";
-import { useEntryList } from "./queries.ts";
+import { meaningText, useEntryList } from "./queries.ts";
 import { isWithin, type TopicNode } from "./topics.ts";
 
 /** With this many top-level topics or fewer, they start out open. */
@@ -16,7 +17,10 @@ function EntryRow({ entry, selected, to }: { entry: EntryResult; selected: boole
 		<a className={selected ? "row current" : "row"} href={to} aria-current={selected || undefined}>
 			<span className="row-head">
 				<span className="row-title">{entry.restricted ? "Restricted entry" : entry.title}</span>
-				<Time at={entry.revised_at} />
+				<span className="knowledge-row-end">
+					{entry.similarity !== undefined && <Similarity value={entry.similarity} />}
+					<Time at={entry.revised_at} />
+				</span>
 			</span>
 			{entry.summary !== null && <span className="knowledge-excerpt">{entry.summary}</span>}
 			<span className="row-meta">
@@ -34,11 +38,6 @@ function EntryRow({ entry, selected, to }: { entry: EntryResult; selected: boole
 			<span className="row-meta">
 				<span className="who">{entry.created_by.id}</span>
 				{!isPublic(entry.scope) && <ScopeChips scope={entry.scope} />}
-				{entry.similarity !== undefined && (
-					<span title="How close the entry is in meaning to what was asked for: 1 is the same, 0 unrelated">
-						similarity {entry.similarity.toFixed(2)}
-					</span>
-				)}
 				<Score score={entry} terse />
 			</span>
 		</a>
@@ -52,7 +51,9 @@ export function Results({ find }: { find: Find }) {
 	const entries = results.data ?? [];
 	return (
 		<>
-			<QueryNote query={results} empty={entries.length === 0 && "No entries match."} />
+			{/* A search by meaning that finds nothing says so itself, with the ways out. */}
+			<QueryNote query={results} empty={entries.length === 0 && meaningText(find) === null && "No entries match."} />
+			<MeaningFound query={results} found={entries.length} />
 			<ul className={results.isPlaceholderData ? "rows knowledge-stale" : "rows"}>
 				{entries.map(entry => (
 					<li key={entry.id}>

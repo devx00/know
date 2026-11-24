@@ -10,6 +10,7 @@ import type {
 	EntryScore,
 	Message,
 	PrincipalInfo,
+	SearchStatus,
 	SessionInfo,
 	Task,
 	TaskDetail,
@@ -69,6 +70,27 @@ export function yaml(value: unknown): string {
 /** The blocks of a listing, or `empty` when there are none. */
 export function listing(blocks: readonly string[], empty: string, separator = "\n\n"): string {
 	return blocks.length === 0 ? empty : blocks.join(separator);
+}
+
+function indexed(n: number): string {
+	return `${count(n, "entry", "entries")} ${n === 1 ? "is" : "are"} still being indexed and cannot be found by meaning yet`;
+}
+
+/** What a search by meaning could not see, or null when it saw everything it can. */
+export function searchCaveat(status: SearchStatus): string | null {
+	if (!status.available) return `Search by meaning is unavailable${status.problem === null ? "" : ` (${status.problem})`}: \`--exact\` searches for the words.`;
+	return status.pending > 0 ? `${indexed(status.pending)}: \`--exact\` finds them by their words.` : null;
+}
+
+/** Whether search by meaning works and how much it covers, as `know status` shows it. */
+export function searchStatusLine(status: SearchStatus): string {
+	if (!status.available) {
+		return `search by meaning: ${bold("UNAVAILABLE")}${status.problem === null ? "" : ` (${status.problem})`}; \`know search --exact\` searches for the words`;
+	}
+	const parts = [`${count(status.embedded, "entry", "entries")} indexed`];
+	if (status.pending > 0) parts.push(indexed(status.pending));
+	if (status.excluded > 0) parts.push(`${status.excluded} of types that are not indexed`);
+	return `search by meaning: available · ${parts.join(" · ")}`;
 }
 
 /**
