@@ -3,19 +3,20 @@
  * does not begin by designing schemas. Notes (`decision`, `finding`, `how-to`) are separate
  * entries each time; things that persist (`component`, `fact`) are keyed, so that what is learned
  * about one later updates its entry instead of adding a second one. The notes point at the
- * components they are about, which is what lets a reader go from a service to everything known
- * about it (`know links <id> --in`).
+ * entries they are about with a reference to an entry of any type: usually components, which is
+ * what lets a reader go from a service to everything known about it (`know links <id> --in`),
+ * but equally another note or any other entry.
  */
 import type { RequestInput } from "@know/protocol";
 
 export type StarterType = Omit<Extract<RequestInput, { op: "type.define" }>, "op">;
 
-/** `about`: the reference every note type has to the components it concerns. */
+/** `about`: the reference every note type has to the entries it concerns, of whatever type. */
 function about(what: string): Record<string, unknown> {
 	return {
 		type: "array",
-		items: { type: "string", "x-know-ref": "component" },
-		description: `Ids of the \`component\` entries ${what}. Look a component up (or record it) first; leave this out when none applies.`,
+		items: { type: "string", "x-know-ref": "*" },
+		description: `Ids of the entries ${what}: components, or entries of any other type. Look each up (or record it) first; leave this out when none applies.`,
 	};
 }
 
@@ -26,7 +27,7 @@ export const STARTER_TYPES: readonly StarterType[] = [
 	{
 		name: "component",
 		description:
-			"A part of a system that persists and changes: a service, library, application, database, job, piece of infrastructure or external system. One entry per component, identified by its name: when something about it changes, update its entry. Decisions, findings, how-tos and facts refer to it with `about`.",
+			"A part of a system that persists and changes: a service, library, application, database, job, piece of infrastructure or external system. One entry per component, identified by its name: when something about it changes, update its entry. Decisions, findings, how-tos and facts usually refer to it with `about`, which can also hold entries of other types.",
 		key: ["name"],
 		schema: {
 			type: "object",

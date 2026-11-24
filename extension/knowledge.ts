@@ -279,7 +279,13 @@ function formatType(type: TypeDef): string {
 	const refs =
 		type.refs.length === 0
 			? "reference fields: none"
-			: `reference fields: ${type.refs.map(ref => `${ref.field} -> ${ref.many ? "ids of" : "id of a"} ${ref.type} ${ref.many ? "entries" : "entry"}`).join("; ")}`;
+			: `reference fields: ${type.refs
+					.map(ref =>
+						ref.type === "*"
+							? `${ref.field} -> ${ref.many ? "ids of any entries" : "id of any entry"}`
+							: `${ref.field} -> ${ref.many ? "ids of" : "id of a"} ${ref.type} ${ref.many ? "entries" : "entry"}`,
+					)
+					.join("; ")}`;
 	const settings = `embed: ${type.embed ? "yes (found by semantic search)" : "no (not found by semantic search)"}; notify: ${type.notify ? "yes (pushed to subscribers)" : "no (not pushed to subscribers)"}`;
 	return [`${type.name}@${type.version}: ${type.description}`, key, refs, settings, JSON.stringify(type.schema, null, 2)].join("\n");
 }
@@ -893,7 +899,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				[
 					'JSON Schema (draft 2020-12) for the entry data. The root must be `type: "object"`; omit `$schema`.',
 					"Give every property a `description` that says what the field means, its unit or format, and where the value comes from: other agents read the schema to fill the fields in and to interpret them, and have nothing else to go on.",
-					'To make a field a reference to another entry, add `"x-know-ref": "<type name>"` to a string property, or to the string `items` of an array property for several references. Its value is then the id of an entry of that type; the daemon refuses entries whose reference does not exist or has another type, and indexes the reference so that it can be queried in both directions.',
+					'To make a field a reference to another entry, add `"x-know-ref": "<type name>"` to a string property, or to the string `items` of an array property for several references. Its value is then the id of an entry of that type; the daemon refuses entries whose reference does not exist or has another type, and indexes the reference so that it can be queried in both directions. `"x-know-ref": "*"` accepts an entry of any type (still required to exist, still indexed): use it for generic types such as findings or notes that can be about anything.',
 					'Example, a device that runs one or more OS versions: {"type": "object", "required": ["serial"], "properties": {"serial": {"type": "string", "description": "Manufacturer serial number, as printed on the device"}, "hostname": {"type": "string", "description": "Current network hostname"}, "runs": {"type": "array", "description": "The OS versions installed on the device", "items": {"type": "string", "x-know-ref": "os.version"}}}}',
 				].join(" "),
 			),

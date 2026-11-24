@@ -266,6 +266,8 @@ know types starter
 
 `define` takes `--name`, `--description`, `--schema` (required), `--key <field>` (repeatable), `--no-embed` (keep its entries out of search by meaning) and `--no-notify` (do not push its entries to subscribers and watchers). `starter` defines the starter types where knowd lacks them and lists them in the project's `types.use`.
 
+In the schema, a string property with `"x-know-ref": "<type>"` is a reference field: it holds the id of an entry of that type. `"x-know-ref": "*"` accepts an entry of any type, and `types show` lists such a field as `field -> any entry`.
+
 ## Scopes and access
 
 Only people may change scopes and groups, which is what you are on the CLI.

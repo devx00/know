@@ -39,6 +39,8 @@ const dottedName = z
 	.regex(/^[a-z][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*$/, "expected dot-separated lowercase segments, e.g. project.area");
 
 export const TypeName = dottedName;
+/** In `x-know-ref` and `TypeRef.type`: the reference may lead to an entry of any type. */
+export const ANY_TYPE = "*";
 export const Topic = dottedName;
 export const Tag = z
 	.string()
@@ -320,7 +322,8 @@ export const Request = z.discriminatedUnion("op", [
 		 * JSON Schema (draft 2020-12) with `type: "object"` at the root.
 		 *
 		 * A string property (or the string items of an array property) may carry
-		 * `"x-know-ref": "<type name>"`: its value is then the id of an entry of that type. The
+		 * `"x-know-ref": "<type name>"`: its value is then the id of an entry of that type, or
+		 * of an entry of any type when the name is `"*"` (`ANY_TYPE`). The
 		 * daemon checks the reference when an entry is recorded and indexes it as a link, which
 		 * `entry.query` (`links_to`, `linked_from`) and `entry.links` follow in both directions.
 		 */
@@ -763,7 +766,7 @@ export interface TypeSummary {
 export interface TypeRef {
 	/** Path of the field in the data, dot-separated for nested objects; arrays are transparent. */
 	field: string;
-	/** The type the referenced entry must have. */
+	/** The type the referenced entry must have, or "*" for any. */
 	type: string;
 	/** Whether the field holds several references. */
 	many: boolean;

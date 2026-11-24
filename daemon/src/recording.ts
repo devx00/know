@@ -3,7 +3,7 @@
  * turns requests into drafts and calls {@link record}; nothing else inserts into `entries`,
  * `entry_revisions` or `entry_links`, except a retirement, which repeats a revision.
  */
-import type { Origin, Results, TypeDef } from "@know/protocol";
+import { ANY_TYPE, type Origin, type Results, type TypeDef } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { ENTRY_LOCK } from "./db.ts";
@@ -124,7 +124,7 @@ async function checkReferences(sql: SQL, drafts: Draft[]): Promise<void> {
 		select v.id, v.type, en.type_name as actual
 		from jsonb_to_recordset(${JSON.stringify([...wanted.values()])}::text::jsonb) as v (id uuid, type text)
 		left join entries en on en.id = v.id
-		where en.id is null or en.type_name <> v.type
+		where en.id is null or (v.type <> ${ANY_TYPE} and en.type_name <> v.type)
 		limit 1`;
 	const first = bad[0];
 	if (!first) return;
@@ -132,9 +132,8 @@ async function checkReferences(sql: SQL, drafts: Draft[]): Promise<void> {
 		const link = draft.links.find(l => l.target === first.id && l.type === first.type);
 		if (!link) continue;
 		const found = first.actual === null ? "there is no such entry" : `that entry is a ${first.actual}, not a ${link.type}`;
-		throw new KnowError(
-			`${draft.where}data.${link.field} references ${link.target}, but ${found}; query for the ${link.type} entry and use its id`,
-		);
+		const wanted = link.type === ANY_TYPE ? "the entry" : `the ${link.type} entry`;
+		throw new KnowError(`${draft.where}data.${link.field} references ${link.target}, but ${found}; query for ${wanted} and use its id`);
 	}
 	throw new Error(`reference ${first.id} failed the check but belongs to no draft`);
 }

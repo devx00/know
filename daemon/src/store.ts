@@ -1,4 +1,5 @@
 import {
+	ANY_TYPE,
 	type Assessment,
 	type Entry,
 	type EntryDetail,
@@ -177,7 +178,7 @@ export async function defineType(sql: SQL, caller: Caller, req: Req<"type.define
 			}
 		}
 		// A type may reference itself, also in its first version.
-		const referenced = [...new Set(refs.map(ref => ref.type))].filter(name => name !== req.name);
+		const referenced = [...new Set(refs.map(ref => ref.type))].filter(name => name !== req.name && name !== ANY_TYPE);
 		if (referenced.length > 0) {
 			const known: TypeNameRow[] = await tx`
 				select distinct name from types where name = any(${sql.array(referenced, "TEXT")})`;

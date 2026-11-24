@@ -344,7 +344,12 @@ async function typesShow(ctx: Context, input: Input): Promise<void> {
 			indent(type.description, "  "),
 			table([
 				["  key", type.key === null ? "none: every entry is separate" : type.key.join(", ")],
-				["  references", type.refs.length === 0 ? "none" : type.refs.map(ref => `${ref.field} -> ${ref.type}${ref.many ? " (many)" : ""}`).join(", ")],
+				[
+					"  references",
+					type.refs.length === 0
+						? "none"
+						: type.refs.map(ref => `${ref.field} -> ${ref.type === "*" ? "any entry" : ref.type}${ref.many ? " (many)" : ""}`).join(", "),
+				],
 				["  semantic search", type.embed ? "entries are embedded" : "entries are not embedded"],
 				["  notifications", type.notify ? "entries are pushed to subscribers" : "entries are not pushed"],
 			]),
@@ -608,7 +613,7 @@ export const KNOWLEDGE: readonly Command[] = [
 				kind: "json",
 				value: "json",
 				required: true,
-				description: 'JSON Schema with `type: "object"` at the root. A string property with `"x-know-ref": "<type>"` holds the id of an entry of that type.',
+				description: 'JSON Schema with `type: "object"` at the root. A string property with `"x-know-ref": "<type>"` holds the id of an entry of that type; `"x-know-ref": "*"` allows an entry of any type.',
 			},
 			{ name: "key", kind: "string", value: "field", many: true, description: "A data field that identifies what an entry describes; at most one live entry exists per key." },
 			{ name: "no-embed", kind: "boolean", description: "Keep its entries out of search by meaning (for bulk inventory data)." },

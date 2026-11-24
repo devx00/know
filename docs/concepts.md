@@ -115,13 +115,13 @@ Up to 1000 entries of one type can be recorded in one transaction: all of them o
 
 ## References
 
-A string property in a type's schema (or the string items of an array property) can carry `"x-know-ref": "<type name>"`. Its value is then the id of an entry of that type.
+A string property in a type's schema (or the string items of an array property) can carry `"x-know-ref": "<type name>"`. Its value is then the id of an entry of that type. `"x-know-ref": "*"` is the wildcard: the value is the id of an entry of any type. It suits generic types, such as findings or notes, that can be about anything.
 
-- knowd checks the reference when an entry is recorded: the target must exist and have the right type.
+- knowd checks the reference when an entry is recorded: the target must exist and have the right type (with the wildcard, it only has to exist).
 - References are indexed as links and can be followed in both directions: `know links <id>`, `know_links`, and the `links_to` / `linked_from` filters of a query.
 - `links_to` follows a chain of up to four fields. With `via: ["runs", "os"]` it means "its `runs` references an entry whose `os` references the target". This is how "devices running any version of this OS" is asked.
 
-The starter note types (`decision`, `finding`, `how-to`, `fact`) have an `about` field that references `component` entries, so `know links <component-id> --in` lists everything known about a component.
+The starter note types (`decision`, `finding`, `how-to`, `fact`) have an `about` field that is a wildcard reference: it usually holds `component` entries, so `know links <component-id> --in` lists everything known about a component, but it can hold entries of any type.
 
 ## Topics and tags
 

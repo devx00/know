@@ -3,7 +3,7 @@
  * them: the `key` fields and the `x-know-ref` fields of `type.define`. Pure; the store checks the
  * results against the database.
  */
-import { TypeName, type TypeRef } from "@know/protocol";
+import { ANY_TYPE, TypeName, type TypeRef } from "@know/protocol";
 import { KnowError } from "./store.ts";
 
 const REF = "x-know-ref";
@@ -48,9 +48,9 @@ function collectRefs(node: unknown, path: string[], many: boolean, into: TypeRef
 				`the reference field ${JSON.stringify(field)} lies under the property ${JSON.stringify(dotted)}; reference fields are named by dot-separated path, so rename the property without a dot`,
 			);
 		}
-		const type = TypeName.safeParse(node[REF]);
+		const type = node[REF] === ANY_TYPE ? { success: true as const, data: ANY_TYPE } : TypeName.safeParse(node[REF]);
 		if (!type.success) {
-			throw new KnowError(`\`${REF}\` at ${field} must be the name of a type, e.g. "inventory.device"`);
+			throw new KnowError(`\`${REF}\` at ${field} must be the name of a type, e.g. "inventory.device", or "${ANY_TYPE}" for an entry of any type`);
 		}
 		into.push({ field, type: type.data, many });
 		return;
@@ -135,8 +135,9 @@ export function dataLinks(refs: TypeRef[], data: Record<string, unknown>, where:
 		valuesAt(data, ref.field.split("."), values);
 		for (const value of values) {
 			if (typeof value !== "string" || !UUID.test(value)) {
+				const what = ref.type === ANY_TYPE ? "an entry" : `a ${ref.type} entry`;
 				throw new KnowError(
-					`${where}data.${ref.field} must hold the id of a ${ref.type} entry, not ${JSON.stringify(value).slice(0, 80)}; query for the ${ref.type} entry and use its id`,
+					`${where}data.${ref.field} must hold the id of ${what}, not ${JSON.stringify(value).slice(0, 80)}; query for the entry and use its id`,
 				);
 			}
 			const target = value.toLowerCase();

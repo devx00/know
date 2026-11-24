@@ -106,10 +106,20 @@ function TypePane({ name, version, latest }: { name: string; version: number | n
 								<Fragment key={ref.field}>
 									<dt className="mono">{ref.field}</dt>
 									<dd>
-										{ref.many ? "entries of " : "an entry of "}
-										<a className="mono" href={typeHref(ref.type)}>
-											{ref.type}
-										</a>
+										{ref.type === "*" ? (
+											ref.many ? (
+												"entries of any type"
+											) : (
+												"any entry"
+											)
+										) : (
+											<>
+												{ref.many ? "entries of " : "an entry of "}
+												<a className="mono" href={typeHref(ref.type)}>
+													{ref.type}
+												</a>
+											</>
+										)}
 									</dd>
 								</Fragment>
 							))}
