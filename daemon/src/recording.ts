@@ -49,6 +49,8 @@ export interface Recording {
 	relatedScopes: string[];
 	/** The unmerged branch the content was written on; marks every revision made. Null on the main line. */
 	origin: Origin | null;
+	/** How sure the writer is of every revision made; null: the default of the writer's kind. */
+	confidence: number | null;
 	/** Completes "if this should replace its content, ...": how the caller asks for an update instead of a creation. */
 	toUpdate: string;
 	drafts: Draft[];
@@ -76,7 +78,7 @@ interface ExistingRow {
 	type_version: number;
 	retired: boolean;
 	readable: boolean;
-	/** Whether the draft repeats this revision exactly. */
+	/** Whether the draft repeats this revision exactly, a confidence the request states included. */
 	same: boolean;
 }
 
@@ -243,7 +245,8 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 				know_can_read(en.scope, en.created_by, ${me}) as readable,
 				(r.type_version = ${type.version}::int and not r.retired and r.title = v.title and r.data = v.data
 					and r.topic = v.topic and r.tags @> v.tags and r.tags <@ v.tags
-					and r.summary is not distinct from v.summary) as same
+					and r.summary is not distinct from v.summary
+					and (${rec.confidence}::float8 is null or r.stated = ${rec.confidence}::float8)) as same
 			from found f
 			join v on v.i = f.i
 			join entries en on en.id = f.id
@@ -281,6 +284,7 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 		const seqs = new Map<string, number>();
 		if (written.length > 0) {
 			const origin = rec.origin;
+			const stated = rec.confidence ?? (caller.principal.kind === "user" ? 1 : 0.9);
 			const revisions = written.map(({ draft: d, id, revision }) => ({
 				i: d.index,
 				id,
@@ -293,11 +297,12 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 			}));
 			const inserted: InsertedRow[] = await tx`
 				insert into entry_revisions (entry_id, revision, type_name, type_version, topic, tags, title, data, summary,
-					change, revised_by, session_id, embed, notify, branch_project, branch_name, branch_commit)
+					change, revised_by, session_id, embed, notify, branch_project, branch_name, branch_commit, stated)
 				select v.id, v.revision, ${type.name}::text, ${type.version}::int, v.topic, v.tags, v.title, v.data, v.summary,
 					case when v.revision > 1 then ${rec.change}::text end, ${me}::text, ${caller.session}::text,
 					${type.embed}::boolean, ${type.notify}::boolean,
-					${origin?.project ?? null}::text, ${origin?.branch ?? null}::text, ${origin?.commit ?? null}::text
+					${origin?.project ?? null}::text, ${origin?.branch ?? null}::text, ${origin?.commit ?? null}::text,
+					${stated}::float8
 				from jsonb_to_recordset(${JSON.stringify(revisions)}::text::jsonb)
 					as v (i int, id uuid, revision int, title text, data jsonb, topic text, tags text[], summary text)
 				order by v.i

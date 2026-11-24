@@ -16,7 +16,7 @@ import { count, fullTime } from "../../format.ts";
 import { useConnectionState, useKnowd } from "../../knowd.tsx";
 import { accessHref, branchesHref, typeHref } from "../../route.ts";
 import { ScopeChips, ScopeEditor, ScopeField, selectorsProblem, splitLines } from "../../scope.tsx";
-import { BranchMark, Problem, QueryNote, Score, Time } from "../../ui.tsx";
+import { BranchMark, Confidence, Problem, QueryNote, Score, Time } from "../../ui.tsx";
 import { EntryData, RawData } from "./data.tsx";
 import { useNav } from "./place.ts";
 import { entryLabel, LINKS_MAX, useOutLinks } from "./queries.ts";
@@ -418,7 +418,14 @@ export function Assessments({ entry }: { entry: EntryDetail }) {
 					))}
 				</ul>
 			)}
-			{!current && <p className="hint">Assessments of an earlier revision do not count towards the entry's confidence.</p>}
+			{current ? (
+				<p className="hint">
+					Confidence starts from the {entry.stated.toFixed(2)} the writer stated and is moved by each independent assessment
+					of this revision{entry.verified + entry.refuted === 0 && "; until there is one it is only the writer's word"}.
+				</p>
+			) : (
+				<p className="hint">Assessments of an earlier revision do not count towards the entry's confidence.</p>
+			)}
 			{/* Only the current revision can be assessed. Keyed by the user's assessment of it, so the form starts from that once it is recorded. */}
 			{current && <AssessForm key={`${entry.revision} ${mine?.at ?? ""}`} id={entry.id} mine={mine} />}
 		</>
@@ -452,9 +459,7 @@ export function RevisionHistory({ entry }: { entry: EntryDetail }) {
 							{revision.retired && <span className="knowledge-retired">retired</span>}
 							<span className="who">{revision.revised_by.id}</span>
 							<Time at={revision.revised_at} />
-							<span className="verified">{revision.verified} verified</span>
-							<span className="refuted">{revision.refuted} refuted</span>
-							<span>confidence {revision.confidence.toFixed(2)}</span>
+							<Confidence score={revision} />
 						</div>
 						<p className="prose">{revision.change ?? "First recorded."}</p>
 						{revision.title !== null && revision.title !== entry.title && <p className="hint">Titled: {revision.title}</p>}

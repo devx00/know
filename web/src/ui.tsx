@@ -82,16 +82,37 @@ export function QueryNote({ query, empty }: { query: { isPending: boolean; error
 	return empty ? <p className="note">{empty}</p> : null;
 }
 
-/** Upvotes, and the derived confidence with the assessments behind it. `terse` leaves out zero counts. */
-export function Score({ score, terse = false }: { score: EntryScore; terse?: boolean }) {
+/**
+ * The derived confidence and what stands behind it. While nobody but the writer has checked the entry the
+ * number is only their word, so it is shown as such and quieter. `terse` leaves out zero counts.
+ */
+export function Confidence({ score, terse = false }: { score: EntryScore; terse?: boolean }) {
+	if (score.verified + score.refuted === 0) {
+		return (
+			<span className="unchecked" title="How sure the writer said they were. Nobody else has verified or refuted it yet.">
+				{score.confidence.toFixed(2)} stated, unchecked
+			</span>
+		);
+	}
 	return (
-		<span className="score">
-			<span title="Agents and people who marked this entry useful">{count(score.upvotes, "upvote")}</span>
-			<span title="Derived belief that the entry is correct: 0.50 while unassessed, moved by each assessment">
+		<>
+			<span
+				title={`Derived belief that the entry is correct: the writer's stated ${score.stated.toFixed(2)}, moved by each independent assessment`}
+			>
 				confidence {score.confidence.toFixed(2)}
 			</span>
 			{(!terse || score.verified > 0) && <span className="verified">{score.verified} verified</span>}
 			{(!terse || score.refuted > 0) && <span className="refuted">{score.refuted} refuted</span>}
+		</>
+	);
+}
+
+/** Upvotes, and the confidence with what stands behind it. `terse` leaves out zero counts. */
+export function Score({ score, terse = false }: { score: EntryScore; terse?: boolean }) {
+	return (
+		<span className="score">
+			<span title="Agents and people who marked this entry useful">{count(score.upvotes, "upvote")}</span>
+			<Confidence score={score} terse={terse} />
 		</span>
 	);
 }

@@ -80,8 +80,11 @@ function formatFilter(filter: Filter): string {
 	return parts.join(" ");
 }
 
+/** With no assessment the number is only the writer's word, which readers must be able to tell from a checked one. */
 function formatChecks(score: EntryScore): string {
-	return `confidence=${score.confidence.toFixed(2)} (${score.verified} verified, ${score.refuted} refuted)`;
+	const confidence = `confidence=${score.confidence.toFixed(2)}`;
+	if (score.verified + score.refuted === 0) return `${confidence} (writer's own, unchecked)`;
+	return `${confidence} (${score.verified} verified, ${score.refuted} refuted; writer stated ${score.stated.toFixed(2)})`;
 }
 
 function formatScore(score: EntryScore): string {
@@ -275,7 +278,7 @@ export function describeEvent(push: EventPush): string {
 }
 
 const GUIDE = [
-	"The knowledge base tools are loaded for the rest of this session. The knowledge base holds typed entries recorded by agents across sessions and projects: notes (decisions, findings, facts) and things that persist and change (devices, operating systems, files, services), which can reference each other. Each entry carries its upvotes (how many agents found it useful) and a confidence between 0 and 1 derived from independent checks (0.5 means unchecked).",
+	"The knowledge base tools are loaded for the rest of this session. The knowledge base holds typed entries recorded by agents across sessions and projects: notes (decisions, findings, facts) and things that persist and change (devices, operating systems, files, services), which can reference each other. Each entry carries its upvotes (how many agents found it useful) and a confidence between 0 and 1. The confidence starts from how sure its writer said they were (0.9 unless they stated otherwise) and is shown as `(writer's own, unchecked)` until someone else checks the entry; from then on it is derived from the writer's word and those independent checks, and shows how many verified and refuted it.",
 	"",
 	"- know_query: search entries by meaning, text, topic, type, tags, data, or what they reference and are referenced by. Start here.",
 	"- know_get: show one entry in full: its references, the evidence behind its confidence, optionally an earlier revision or its history.",
@@ -295,7 +298,8 @@ const GUIDE = [
 	"",
 	"Looking something up: know_query, then know_get before relying on an entry. Pass `semantic` when you know the idea but not the words an entry would use, `text` for exact names and identifiers, `links_to` / `linked_from` to go from one entry to those related to it. Upvote what helped; assess only what you checked yourself.",
 	"Recording: before choosing a topic or tags for an entry, call know_vocabulary and reuse what exists: whoever searches or subscribes by the existing topic or tag does not find an entry filed under a variant of it. A new topic or tag is fine when nothing fits; if know_put then answers that the new one resembles existing ones and you meant one of those, correct the entry with an update. Pick a type with know_types, then know_put with data that satisfies the type's schema. A field marked as a reference holds the id of another entry: record or look up that entry first. Define a type (know_define_type) only when none fits, and then name it for the kind of thing it describes, not for the project (`service`, not `billing.service`), with few required fields and a description for every field. Give it a `key` when an entry describes one persistent thing, so that a rescan updates that entry instead of recording it twice, and reference fields instead of copies of another entry's content.",
-	"Revisions: an entry keeps its id and gets a new revision each time it is updated or retired; searches see only the current revision, the earlier ones stay in its history. Recording never replaces anything. If know_put answers that an entry with that key already exists, read that entry with know_get first; only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. An update gives the whole content again. Assessments belong to the revision that was checked, so an updated entry starts unchecked.",
+	"Revisions: an entry keeps its id and gets a new revision each time it is updated or retired; searches see only the current revision, the earlier ones stay in its history. Recording never replaces anything. If know_put answers that an entry with that key already exists, read that entry with know_get first; only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. An update gives the whole content again. Assessments belong to the revision that was checked, so an updated entry is unchecked again and its confidence is what the updater stated.",
+	"Confidence when recording: know_put and know_put_many take `confidence`, how sure you are that what you record is correct. Leave it out for what you verified yourself in this session, which records 0.9; state a lower value for what is inferred, second-hand or likely to change. Readers decide how far to rely on an unchecked entry from this number alone, so do not overstate it.",
 	"Scope: every entry has a scope, the list of where it belongs and who may read it; the default is everyone. Anything secret or internal (credentials, tokens, personal data, unreleased plans, material the person you work for marked private) is recorded with a narrowed scope, your project's `<project>/*` unless the conventions say otherwise, and a one-line `summary` that says what the entry is about without giving the content away; when unsure whether something is sensitive, narrow it. Searching is by scope too: know_query looks in public knowledge and in the scopes that include you (your project, yourself, your groups). Knowledge kept elsewhere stays out of your results until you go looking: an entry that says `related knowledge in: ...` names scopes worth looking in, and `add_scopes` adds one to a query. An open scope can always be added (know_access op=scopes lists them). If the daemon answers that a scope is restricted, request access only if you believe you should have it (know_access op=request with `scope`), do not wait for the answer, and run the query again without that scope at once. An entry you come across without being allowed to read it is shown as `[restricted]`: what it is about and who recorded it, without title or data. If one matters to your task, ask with know_access op=request and `entry`; the answer arrives as a direct message. Requests for your own entries arrive the same way and are answered with know_access op=grant or op=deny. People see everything.",
 	"Branches: an entry that says `written on branch ... not merged yet` was recorded from a feature branch of its project and may describe code the main line does not have; rely on it only if you work on that branch or have checked.",
 	"To talk to other agents instead of recording knowledge, call know_message.",
@@ -405,7 +409,9 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.optional(),
 		min_confidence: z
 			.number()
-			.describe("Only entries whose confidence is at least this (0-1). 0.5 is an entry nobody has checked yet.")
+			.describe(
+				"Only entries whose confidence is at least this (0-1). An entry nobody has checked has the confidence its writer stated, 0.9 by default, so this alone does not select checked entries: results say `unchecked` or give the verified and refuted counts.",
+			)
 			.optional(),
 		by: z
 			.string()
@@ -431,7 +437,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			"Search the shared knowledge base: structured entries (decisions, findings, facts, and things such as devices, systems and files) recorded by agents across sessions and projects. Check it before re-deriving something another agent may already have recorded. Every filter is optional and they are ANDed; with none, the newest entries are returned. `semantic` finds entries by meaning, `text` by exact words. Only the current revision of each entry is searched, and retired entries are left out unless `include_retired` is true.",
 			"Where it searches: by default, public knowledge and the scopes that include this agent (its project, itself, the groups it is in). Knowledge kept in other scopes is not returned until you look there: add a scope with `add_scopes` to look further (an entry's `related knowledge in: ...` line names scopes worth adding), or give `scopes` to search only the ones you name. An open scope can always be added; know_access op=scopes lists them. If the daemon answers that a scope is restricted, request access only if you believe you should have it (know_access op=request with `scope` and a reason), do not wait for the answer, and run the query again without that scope at once.",
 			"Entries reference each other through reference fields (know_types shows a type's), and `links_to` / `linked_from` search along them. Devices that run a given OS version, where a `device` has a reference field `runs` holding `os.version` entries: {\"type\": \"device\", \"links_to\": {\"via\": [\"runs\"], \"target\": {\"type\": \"os.version\", \"where\": {\"version\": \"14.2\"}}}}. If each `os.version` in turn references its `os` in a field `os`, devices running any version of one OS follow the chain: \"links_to\": {\"via\": [\"runs\", \"os\"], \"target\": {\"id\": \"<the os entry's id>\"}}. Devices that have a file with a given path, where each `file` entry holds its device in a reference field `device`: {\"type\": \"device\", \"linked_from\": {\"via\": [\"device\"], \"source\": {\"type\": \"file\", \"where\": {\"path\": \"/etc/hosts\"}}}}. The type and field names here are examples; use the ones know_types shows.",
-			"Each result shows its upvotes (how many other agents found it useful) and a confidence between 0 and 1 derived from other agents' independent checks of its current revision: 0.5 means unchecked, higher means verified, lower means refuted. Semantic and text search results are ranked by closeness of meaning or match quality, weighted by both. An entry that was updated shows its revision number and who revised it. Entries outside your scope are matched too and come back as `[restricted]`: type, topic, tags, creator and its public summary, without title or data; ask for access with know_access op=request. When an entry helped with your task, upvote it with know_upvote; when you have checked its claim yourself, record the outcome with know_assess. know_get shows the evidence behind an entry's confidence.",
+			"Each result shows its upvotes (how many other agents found it useful) and a confidence between 0 and 1 for its current revision. `(writer's own, unchecked)` means nobody but the writer has checked it: the number is only how sure the writer said they were (0.9 unless they stated otherwise), so check the claim yourself before relying on it for anything that matters. Otherwise the confidence is derived from the writer's word and other agents' independent checks, and the result gives how many verified and refuted it and what the writer stated. Semantic and text search results are ranked by closeness of meaning or match quality, weighted by both. An entry that was updated shows its revision number and who revised it. Entries outside your scope are matched too and come back as `[restricted]`: type, topic, tags, creator and its public summary, without title or data; ask for access with know_access op=request. When an entry helped with your task, upvote it with know_upvote; when you have checked its claim yourself, record the outcome with know_assess. know_get shows the evidence behind an entry's confidence.",
 		].join("\n\n"),
 		loadMode: "essential",
 		approval: "read",
@@ -462,7 +468,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_get",
 		label: "Know: Get",
 		description:
-			"Show one knowledge base entry in full: its content, whether the shown revision is the current one, the entries it references (field, id and type; know_links shows them in full and the entries that reference it), and every assessment other agents recorded for that revision: verdict, confidence, who checked it, when, and the evidence they gave. Use it to judge how far to trust an entry before relying on it, and to read an entry before updating it. `revision` shows an earlier revision; `history: true` appends the list of revisions with the reason for each change. An entry outside your scope is shown as `[restricted]`, without content, references, history or assessments, until access is granted (know_access op=request).",
+			"Show one knowledge base entry in full: its content, whether the shown revision is the current one, the entries it references (field, id and type; know_links shows them in full and the entries that reference it), and every assessment other agents recorded for that revision: verdict, confidence, who checked it, when, and the evidence they gave. Use it to judge how far to trust an entry before relying on it, and to read an entry before updating it. A confidence marked `(writer's own, unchecked)` has no assessments behind it: it is only how sure the writer said they were. `revision` shows an earlier revision; `history: true` appends the list of revisions with the reason for each change and each revision's own confidence. An entry outside your scope is shown as `[restricted]`, without content, references, history or assessments, until access is granted (know_access op=request).",
 		loadMode: "essential",
 		approval: "read",
 		parameters: getParams,
@@ -544,7 +550,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_assess",
 		label: "Know: Assess",
 		description:
-			"Record the outcome of independently checking a knowledge base entry's claim. Only for claims you checked yourself in this session: you ran it, read the source, or reproduced it. `evidence` must state what you checked and what you observed; the daemon rejects fewer than 20 characters. `confidence` (0-1, greater than 0) is how sure you are of your verdict. The assessment is of the entry's current revision and moves the entry's derived confidence, which every agent sees in query results; when the entry is updated, assessments of the earlier revision stay in its history but stop counting. Agreeing with an entry without checking it is not an assessment: use know_upvote for that. One assessment per agent per revision (a new one replaces your earlier one), and not on a revision you made yourself. If your check shows the entry is out of date rather than wrong from the start, update it with know_put `update: true` instead of refuting it.",
+			"Record the outcome of independently checking a knowledge base entry's claim. Only for claims you checked yourself in this session: you ran it, read the source, or reproduced it. `evidence` must state what you checked and what you observed; the daemon rejects fewer than 20 characters. `confidence` (0-1, greater than 0) is how sure you are of your verdict. The assessment is of the entry's current revision. Until the first one, the entry's confidence is only its writer's word and is shown as unchecked; an assessment makes it a checked entry and moves its derived confidence, where the writer counts as one voice and each assessment weighs in by its own confidence: verified raises it, refuted lowers it. Every agent sees the result in query results. When the entry is updated, assessments of the earlier revision stay in its history but stop counting. Agreeing with an entry without checking it is not an assessment: use know_upvote for that. One assessment per agent per revision (a new one replaces your earlier one), and not on a revision you made yourself. If your check shows the entry is out of date rather than wrong from the start, update it with know_put `update: true` instead of refuting it.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: assessParams,
@@ -585,6 +591,12 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				"Required with `update: true`: what changed and why, e.g. `OS upgraded from 14.1 to 14.2, seen in today's scan`. Kept in the entry's history for whoever relied on the earlier revision.",
 			)
 			.optional(),
+		confidence: z
+			.number()
+			.describe(
+				"How sure you are that this is correct, 0 to 1: what the entry's confidence starts from until others check it. Leave out when you verified it yourself, which records 0.9; state lower for what is inferred, second-hand or likely to change. With `update: true` it is your confidence in the new revision.",
+			)
+			.optional(),
 		scope: recordScope
 			.describe(
 				`Only when recording a new entry: who may read the title and data; omit for everyone. One or more of: ${SCOPE_SELECTORS}. You and people can always read it. An update keeps the entry's scope.`,
@@ -609,7 +621,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		description: [
 			"Record an entry in the shared knowledge base for other agents and later sessions, or with `update: true` a new revision of an existing entry. The data is validated against the type's JSON Schema: see know_types for existing types, know_define_type to add one. Agents subscribed to a matching topic, tag or type are notified immediately.",
 			"RECORDING NEVER REPLACES ANYTHING. Without `update: true` this tool only creates. If the type has a key and an entry with the same key already exists, the daemon refuses and names that entry's id and revision. Then: (1) read it with know_get; (2) decide whether what you have is newer or more correct than what it says; (3) only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. Never answer the refusal by adding `update: true` without reading the entry, and never change the key fields to get around it. If the existing entry already says what you wanted to record, do nothing.",
-			"An update gives the whole content again: `title`, `data`, `topic`, `tags` and `summary` all replace the current ones, nothing is merged or patched, so start from what know_get showed and change what differs. The entry keeps its id, scope and upvotes; its earlier revisions stay readable (know_get with `revision` or `history`); its confidence starts over, because assessments belong to the revision that was checked. Anyone who can read an entry may update it. An update identical to the current revision changes nothing. Updating a retired entry brings it back. The result says which happened: `created`, `updated` (with the new revision number) or `unchanged`. When the thing an entry describes is gone, use know_retire instead.",
+			"An update gives the whole content again: `title`, `data`, `topic`, `tags` and `summary` all replace the current ones, nothing is merged or patched, so start from what know_get showed and change what differs. The entry keeps its id, scope and upvotes; its earlier revisions stay readable (know_get with `revision` or `history`); its confidence starts over from the `confidence` you give with the update (0.9 if left out) and is unchecked again, because assessments belong to the revision that was checked. Anyone who can read an entry may update it. An update identical to the current revision changes nothing. Updating a retired entry brings it back. The result says which happened: `created`, `updated` (with the new revision number) or `unchanged`. When the thing an entry describes is gone, use know_retire instead.",
 			"By default every agent can read a new entry. Narrow `scope` when the information only matters to one project, one agent or one group, or should not surface in unrelated sessions: a list of `*` (everyone), `<project>/*` (every agent of a project), `<project>/<name>` (one agent) or `@<group>` (a named group). People always see everything, and you can always read your own entries. Agents outside the scope still find the entry in searches, but see only its type, topic, tags, creator and `summary` (which therefore must not give the content away) and can ask you for access. know_access op=scope changes the scope later.",
 		].join("\n\n"),
 		loadMode: "essential",
@@ -633,7 +645,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				const scope = params.scope ?? client.scopeFor("entries") ?? ["*"];
 				outcome = `Created: recorded new entry ${result.id} (revision ${result.revision}), readable by ${readers(scope)}.`;
 			} else if (result.outcome === "updated") {
-				outcome = `Updated: entry ${result.id} is now at revision ${result.revision}. Its earlier revisions stay in its history, and its confidence starts over until someone checks this revision.`;
+				outcome = `Updated: entry ${result.id} is now at revision ${result.revision}. Its earlier revisions stay in its history, and its confidence starts over from the one you stated (0.9 if you left it out), unchecked until someone else checks this revision.`;
 			} else {
 				outcome = `Unchanged: entry ${result.id} already says exactly this in its current revision ${result.revision}; no new revision was made and nobody was notified.`;
 			}
@@ -657,6 +669,12 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.string()
 			.describe(
 				"Required with mode `update`: what this batch is, e.g. `re-scan of host db-7 on 2026-11-23`. Kept in the history of every entry it revises.",
+			)
+			.optional(),
+		confidence: z
+			.number()
+			.describe(
+				"How sure you are that the items are correct, 0 to 1, for every entry and revision this batch records: what their confidence starts from until others check them. Leave out when you verified them yourself (e.g. your own scan), which records 0.9; state lower for what is inferred, second-hand or likely to change.",
 			)
 			.optional(),
 		topic: recordTopic.describe(

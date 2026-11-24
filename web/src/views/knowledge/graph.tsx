@@ -81,7 +81,7 @@ function modelOf(graph: EntryGraph, grouping: Grouping): Model {
 				label: entryLabel(node),
 				group: indexOf.get(keys[index] ?? "") ?? 0,
 				r: Math.min(RADIUS_MAX, RADIUS_MIN + RADIUS_STEP * Math.sqrt(referrers.get(node.id) ?? 0)),
-				// An unassessed entry nobody upvoted is pale; upvotes and confidence together make it solid.
+				// An entry nobody upvoted that only its writer vouches for stays pale; upvotes and confidence together make it solid.
 				opacity:
 					OPACITY_MIN +
 					(1 - OPACITY_MIN) * Math.min(1, Math.max(0, (weight(node) - WEIGHT_MIN) / (WEIGHT_SOLID - WEIGHT_MIN))),
@@ -219,7 +219,8 @@ function Overview({ model, focused, onFocus }: { model: Model; focused: string |
 			<h2>Graph</h2>
 			<p className="hint">
 				Each node is an entry: larger the more of the entries shown refer to it, and more solid the more it weighs (upvotes
-				and confidence together; an entry nobody has upvoted or assessed is pale). Each arrow points from an entry to one it
+				and confidence together; an unchecked entry counts only by the confidence its writer stated). Each arrow points from
+				an entry to one it
 				refers to. A dashed outline is an entry outside your scope; a node struck through is retired. Drag the background to
 				pan, scroll to zoom, drag a node to move it, and select a node to read its entry and see what it is connected to.
 			</p>

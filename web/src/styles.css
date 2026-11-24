@@ -630,6 +630,12 @@ code {
 	color: var(--bad);
 }
 
+.unchecked {
+	color: var(--muted);
+	font-style: italic;
+	font-weight: 400;
+}
+
 .retired {
 	color: var(--bad);
 	font-weight: 600;

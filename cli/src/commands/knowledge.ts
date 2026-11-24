@@ -3,7 +3,7 @@ import { type ConfigPaths, getValue, isStringList, readLayer, setValue } from "@
 import type { EntryResult, EntryScore, LinkedEntry } from "@know/protocol";
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
-import { bold, count, dim, entryBlock, entryDetail, hintLines, indent, listing, table, topicTree, when, yaml } from "../format.ts";
+import { bold, confidenceText, count, dim, entryBlock, entryDetail, hintLines, indent, listing, table, topicTree, when, yaml } from "../format.ts";
 import { checkout } from "../git.ts";
 import { STARTER_TYPES } from "../starter.ts";
 import { asObject, choice, given, limitFlag, originHere, ownerFlags, ownerOf, project, type RequestOf, SELECTORS, scopeFlag } from "./shared.ts";
@@ -15,8 +15,28 @@ const MODES = ["create", "update"] as const;
 const ID = { name: "id", description: "The entry's id." } as const;
 
 function score(result: EntryScore): string {
-	return `confidence ${result.confidence.toFixed(2)} (${result.verified} verified, ${result.refuted} refuted) · ${count(result.upvotes, "upvote")}`;
+	return `${confidenceText(result)} · ${count(result.upvotes, "upvote")}`;
 }
+
+/** `--confidence` of `put` and `bulk`: refused here so that a slip is named before anything is sent. */
+function statedConfidence(input: Input): number | undefined {
+	const confidence = input.number("confidence");
+	if (confidence !== undefined && !(confidence >= 0 && confidence <= 1)) {
+		throw new UsageError(`--confidence is how sure you are that the content is correct, from 0 to 1; got ${confidence}.`);
+	}
+	return confidence;
+}
+
+const STATED_FLAG = {
+	name: "confidence",
+	kind: "number",
+	value: "0..1",
+	description:
+		"How sure you are that it is correct: what its confidence starts from. 0.9 for an agent and 1 for a person when not given; state less for what is inferred, second-hand or likely to change.",
+} as const;
+
+const CONFIDENCE_NOTE =
+	"Confidence starts from what the writer states (--confidence) and is only their word, shown as unchecked, until someone else checks the revision with `know assess`.";
 
 /** What `search`, `topics` and `tags` all narrow by. */
 type EntryFilter = Omit<RequestOf<"entry.topics">, "op" | "text">;
@@ -180,6 +200,7 @@ async function put(ctx: Context, input: Input): Promise<void> {
 		title: input.need("title"),
 		data: asObject(input.json("data"), "--data"),
 		summary: input.text("summary"),
+		confidence: statedConfidence(input),
 		origin: input.on("no-branch") ? undefined : await originHere(ctx),
 		update,
 		id: input.text("id"),
@@ -204,6 +225,7 @@ async function bulk(ctx: Context, input: Input): Promise<void> {
 	if (!Array.isArray(items)) throw new UsageError('--items must be a JSON array of entries, e.g. \'[{"title": "...", "data": {...}}]\'.');
 	const mode = choice(MODES, input.text("mode"));
 	if (mode === undefined) throw new UsageError("--mode is required: create or update.");
+	const confidence = statedConfidence(input);
 	const knowd = await ctx.knowd();
 	const result = await knowd.request({
 		op: "entry.bulk",
@@ -211,6 +233,7 @@ async function bulk(ctx: Context, input: Input): Promise<void> {
 		version: input.number("version"),
 		mode,
 		change: input.text("change"),
+		confidence,
 		topic: topicOf(ctx, input),
 		tags: input.texts("tag"),
 		scope: given(input.texts("scope")) ?? ctx.config.scope.entries ?? undefined,
@@ -376,7 +399,12 @@ const FILTER_FLAGS: readonly FlagDef[] = [
 	...ownerFlags("entries", "first recorded or last revised by"),
 	scopeFlag("Search these scopes instead of the default ones."),
 	{ name: "add-scope", kind: "string", value: "selector", many: true, description: "Search this scope in addition to the default ones." },
-	{ name: "min-confidence", kind: "number", value: "0..1", description: "Only entries at least this likely to be correct." },
+	{
+		name: "min-confidence",
+		kind: "number",
+		value: "0..1",
+		description: "Only entries at least this likely to be correct. An unchecked entry counts with what its writer stated.",
+	},
 	{ name: "include-retired", kind: "boolean", description: "Retired entries too." },
 ];
 
@@ -435,7 +463,7 @@ export const KNOWLEDGE: readonly Command[] = [
 		path: ["put"],
 		summary: "Record an entry, or with --update a new revision of one.",
 		details:
-			"A revision replaces title, data, topic, tags and summary whole. On a feature branch the entry is marked with it until `know branches sync` (or `merge`) finds the branch merged; see `branches.mode`.",
+			`A revision replaces title, data, topic, tags and summary whole. On a feature branch the entry is marked with it until \`know branches sync\` (or \`merge\`) finds the branch merged; see \`branches.mode\`.\n\n${CONFIDENCE_NOTE}`,
 		flags: [
 			{ name: "type", kind: "string", value: "name", required: true, description: "The entry's type (`know types list`)." },
 			{ name: "topic", kind: "string", value: "topic", description: "Where it is filed, e.g. know.daemon.schema; the project's `topics.root` when not given." },
@@ -444,6 +472,7 @@ export const KNOWLEDGE: readonly Command[] = [
 			{ ...TAG_FLAG, description: "A tag." },
 			scopeFlag("Who may read it; the project's `scope.entries`, else everyone, when not given."),
 			{ name: "summary", kind: "text", value: "text", description: "Shown to readers who cannot read the entry. Must not give the content away." },
+			STATED_FLAG,
 			{ name: "related-scope", kind: "string", value: "selector", many: true, description: "Another scope that holds related knowledge: a pointer for readers." },
 			{ name: "version", kind: "integer", value: "n", description: "The type version; the latest when not given." },
 			{ name: "update", kind: "boolean", description: "Revise an existing entry: named by --id, or for a keyed type found by the key in the data." },
@@ -457,7 +486,7 @@ export const KNOWLEDGE: readonly Command[] = [
 		path: ["bulk"],
 		summary: "Record many entries of one type at once: all of them or none.",
 		details:
-			"`--mode create` refuses keys that already exist. `--mode update` (keyed types) creates new keys, revises changed ones and leaves identical ones alone: what a re-scan needs.",
+			`\`--mode create\` refuses keys that already exist. \`--mode update\` (keyed types) creates new keys, revises changed ones and leaves identical ones alone: what a re-scan needs.\n\n${CONFIDENCE_NOTE}`,
 		flags: [
 			{ name: "type", kind: "string", value: "name", required: true, description: "The entries' type." },
 			{ name: "mode", kind: "string", choices: MODES, required: true, description: "`create` or `update`." },
@@ -466,6 +495,7 @@ export const KNOWLEDGE: readonly Command[] = [
 			{ name: "change", kind: "text", value: "text", description: "With `--mode update`, required: what this batch is, e.g. \"re-scan of 2026-11-23\"." },
 			{ ...TAG_FLAG, description: "A tag for items without their own." },
 			scopeFlag("Who may read the entries this creates; the project's `scope.entries`, else everyone, when not given."),
+			{ ...STATED_FLAG, description: `For every entry and revision this batch records. ${STATED_FLAG.description}` },
 			{ name: "version", kind: "integer", value: "n", description: "The type version; the latest when not given." },
 			NO_BRANCH,
 		],
@@ -481,6 +511,8 @@ export const KNOWLEDGE: readonly Command[] = [
 	{
 		path: ["assess"],
 		summary: "Record that you checked an entry's current revision yourself.",
+		details:
+			"An entry nobody but its writer has assessed is unchecked: its confidence is only what they stated. Each assessment then moves it by its own confidence: (stated + verified) / (1 + verified + refuted), counted over the current revision.",
 		args: [ID],
 		flags: [
 			{ name: "verdict", kind: "string", choices: VERDICTS, required: true, description: "What the check found." },

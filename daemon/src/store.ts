@@ -359,6 +359,7 @@ export async function putEntry(
 		scope,
 		relatedScopes,
 		origin: req.origin ?? null,
+		confidence: req.confidence ?? null,
 		toUpdate: "repeat this with `update: true` and a `change` note",
 		drafts: [draft],
 	});
@@ -431,6 +432,7 @@ export async function putEntries(
 		scope,
 		relatedScopes: [],
 		origin: req.origin ?? null,
+		confidence: req.confidence ?? null,
 		toUpdate: 'send the batch with `mode: "update"` and a `change` note',
 		drafts,
 	});
@@ -480,6 +482,7 @@ export interface EntryHeadRow extends PrincipalColumns {
 	upvotes: number;
 	verified: number;
 	refuted: number;
+	stated: number;
 	confidence: number;
 }
 
@@ -514,6 +517,7 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 		upvotes: r.upvotes,
 		verified: r.verified,
 		refuted: r.refuted,
+		stated: r.stated,
 		confidence: r.confidence,
 	};
 }
@@ -825,7 +829,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			m.branch_project, m.branch_name, m.branch_commit, m.summary,
 			m.principal_id, m.principal_kind, m.principal_project, m.principal_name, m.principal_owner,
 			m.reviser_id, m.reviser_kind, m.reviser_project, m.reviser_name, m.reviser_owner,
-			m.upvotes, m.verified, m.refuted, m.confidence,
+			m.upvotes, m.verified, m.refuted, m.stated, m.confidence,
 			m.readable,
 			case when m.readable then m.title end as title,
 			case when m.readable then m.data end as data,
@@ -836,7 +840,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 				p.name as principal_name, p.owner as principal_owner,
 				rp.id as reviser_id, rp.kind as reviser_kind, rp.project as reviser_project,
 				rp.name as reviser_name, rp.owner as reviser_owner,
-				s.upvotes, s.verified, s.refuted, s.confidence,
+				s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
 				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
 				-- weight, as for text rank, would let one upvote outrank a far better match. Weight
 				-- only separates near ties here.
@@ -1035,6 +1039,7 @@ interface RevisionRow extends PrincipalColumns {
 	upvotes: number;
 	verified: number;
 	refuted: number;
+	stated: number;
 	confidence: number;
 }
 
@@ -1049,7 +1054,7 @@ export async function entryHistory(sql: SQL, caller: Caller, id: string): Promis
 			case when v.readable then r.title end as title,
 			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
 			p.owner as principal_owner,
-			s.upvotes, s.verified, s.refuted, s.confidence
+			s.upvotes, s.verified, s.refuted, s.stated, s.confidence
 		from entries en
 		cross join lateral (select know_can_read(en.scope, en.created_by, ${caller.principal.id}) as readable) v
 		join entry_revisions r on r.entry_id = en.id
@@ -1068,6 +1073,7 @@ export async function entryHistory(sql: SQL, caller: Caller, id: string): Promis
 		upvotes: r.upvotes,
 		verified: r.verified,
 		refuted: r.refuted,
+		stated: r.stated,
 		confidence: r.confidence,
 	}));
 }
@@ -1099,9 +1105,10 @@ export async function retireRevisions(
 	// The text that is embedded does not change, so the embedding moves on instead of being computed again.
 	const inserted: Retirement[] = await tx`
 		insert into entry_revisions (entry_id, revision, type_name, type_version, topic, tags, title, data, summary,
-			embedding, embed, notify, branch_project, branch_name, branch_commit, retired, change, revised_by, session_id)
+			embedding, embed, notify, branch_project, branch_name, branch_commit, stated, retired, change, revised_by,
+			session_id)
 		select r.entry_id, r.revision + 1, r.type_name, r.type_version, r.topic, r.tags, r.title, r.data, r.summary,
-			r.embedding, r.embed, r.notify, r.branch_project, r.branch_name, r.branch_commit,
+			r.embedding, r.embed, r.notify, r.branch_project, r.branch_name, r.branch_commit, r.stated,
 			true, ${reason}::text, ${caller.principal.id}::text, ${caller.session}::text
 		from entry_revisions r
 		join jsonb_to_recordset(${v}::text::jsonb) as v (id uuid, revision int)
@@ -1274,7 +1281,7 @@ export async function relateEntry(sql: SQL, caller: Caller, req: Req<"entry.rela
  */
 async function entryScore(sql: SQL, id: string): Promise<EntryScore> {
 	const rows: EntryScore[] = await sql`
-		select s.upvotes, s.verified, s.refuted, s.confidence
+		select s.upvotes, s.verified, s.refuted, s.stated, s.confidence
 		from entry_revisions r join entry_scores s on s.entry_id = r.entry_id and s.revision = r.revision
 		where r.entry_id = ${id} and r.current`;
 	const score = rows[0];

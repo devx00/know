@@ -360,6 +360,12 @@ export const Request = z.discriminatedUnion("op", [
 		/** Shown to readers who cannot read the entry, in place of the title and data. Must not give the content away. */
 		summary: z.string().min(1).max(300).optional(),
 		/**
+		 * How sure the writer is that this revision is correct, in [0, 1]: what the entry's confidence
+		 * starts from until others assess it. Default 0.9 for an agent, 1 for a person. State less when
+		 * the content is inferred, second-hand or likely to change.
+		 */
+		confidence: z.number().min(0).max(1).optional(),
+		/**
 		 * Other scopes that hold knowledge related to this entry: a pointer for readers who find it,
 		 * e.g. a public overview naming the restricted scope with the details. Only when creating;
 		 * `entry.relate` changes it later.
@@ -392,6 +398,8 @@ export const Request = z.discriminatedUnion("op", [
 		scope: Scope.optional(),
 		/** For every entry and revision this batch records. */
 		origin: Origin.optional(),
+		/** The writer's confidence for every revision this batch records; see `entry.put`. */
+		confidence: z.number().min(0).max(1).optional(),
 		items: z
 			.array(
 				z.object({
@@ -747,14 +755,18 @@ export interface EntryScore {
 	/** Principals whose current assessment is `verified` / `refuted`. */
 	verified: number;
 	refuted: number;
+	/** How sure whoever made the current revision said they were; see `entry.put`. */
+	stated: number;
 	/**
-	 * Derived belief that the entry is correct, in (0, 1):
+	 * Derived belief that the entry is correct, in [0, 1]:
 	 *
-	 *   (0.5 + V) / (1 + V + R)
+	 *   (S + V) / (1 + V + R)
 	 *
-	 * where V and R are the summed confidences of the `verified` and `refuted` assessments.
-	 * An unassessed entry is 0.5; each assessment moves it by its own confidence. Upvotes measure
-	 * usefulness, not truth, and do not enter it.
+	 * where S is `stated` and V and R are the summed confidences of the `verified` and `refuted`
+	 * assessments of the current revision: the writer counts as one voice, and each independent
+	 * assessment moves the result by its own confidence. With `verified + refuted == 0` nobody but
+	 * the writer has checked it: the value is then only their word. Upvotes measure usefulness, not
+	 * truth, and do not enter it.
 	 */
 	confidence: number;
 }

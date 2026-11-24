@@ -129,7 +129,7 @@ function Toolbar() {
 					max={1}
 					step={0.05}
 					placeholder="0 to 1"
-					title="Only entries whose derived confidence is at least this"
+					title="Only entries whose confidence is at least this. An unchecked entry counts by what its writer stated."
 				/>
 				{mode !== "graph" && (
 					<label>

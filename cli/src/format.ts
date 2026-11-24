@@ -7,6 +7,7 @@ import type {
 	EntryDetail,
 	EntryHead,
 	EntryResult,
+	EntryScore,
 	Message,
 	PrincipalInfo,
 	SessionInfo,
@@ -70,11 +71,22 @@ export function listing(blocks: readonly string[], empty: string, separator = "\
 	return blocks.length === 0 ? empty : blocks.join(separator);
 }
 
+/**
+ * An entry's confidence with what stands behind it: until someone else assesses the revision the
+ * number is only what its writer said, which a reader must not take for a checked one.
+ */
+export function confidenceText(score: EntryScore): string {
+	const basis =
+		score.verified + score.refuted === 0
+			? "writer's own, unchecked"
+			: `${score.verified} verified, ${score.refuted} refuted; writer stated ${score.stated.toFixed(2)}`;
+	return `confidence ${score.confidence.toFixed(2)} (${basis})`;
+}
+
 function entryMarks(entry: EntryHead): string {
 	const marks: string[] = [];
 	if (entry.similarity !== undefined) marks.push(`similarity ${entry.similarity.toFixed(2)}`);
-	marks.push(`confidence ${entry.confidence.toFixed(2)}`, count(entry.upvotes, "upvote"));
-	if (entry.verified + entry.refuted > 0) marks.push(`${entry.verified} verified, ${entry.refuted} refuted`);
+	marks.push(confidenceText(entry), count(entry.upvotes, "upvote"));
 	if (entry.retired) marks.push("RETIRED");
 	return marks.join(" · ");
 }
@@ -106,7 +118,7 @@ export function entryDetail(entry: EntryDetail): string {
 	}
 	parts.push(
 		entry.assessments.length === 0
-			? "Nobody has assessed this revision."
+			? "Nobody but its writer has assessed this revision: its confidence is only what they stated. `know assess` records that you checked it."
 			: `Assessments of this revision:\n${entry.assessments
 					.map(
 						assessment =>
