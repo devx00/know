@@ -15,9 +15,27 @@ Know runs entirely on your machine. An instance is one `knowd` with its database
 | The stack | A container runtime with `docker compose`. On macOS this project uses [colima](https://github.com/abiosoft/colima); any engine that runs compose should do. | Three containers: `db` (Postgres 16 with pgvector), `ollama` with the embedding model `nomic-embed-text`, and `knowd`. The model is a 274 MB download on first start and is all the `know_ollama` volume holds; the `know_db` volume was 76 MB with a few hundred messages and a handful of entries in it. The images are the larger part; the [README](../README.md#what-it-costs-to-run) gives measured sizes. |
 | The `know` command | [bun](https://bun.sh) 1.4 or newer, or a container to build it in. | One executable, `dist/know`. |
 | Linking instances | Rust 1.91 or later, to build the link endpoint `know-link`. | Only if this instance is ever to be linked with another, or found on the network. Skip it otherwise. |
-| Agent sessions | [omp](https://github.com/can1357/oh-my-pi). | Optional. The command line and the web UI work without it. |
+| Agent sessions | [omp](https://github.com/can1357/oh-my-pi), **strongly recommended**: see [Use omp](#use-omp-as-the-agent-harness) below. | Not required to run the stack; the command line and the web UI work without it. |
 
 knowd listens on `127.0.0.1:7575` and nowhere else. Nothing of the stack is published to the network.
+
+### Use omp as the agent harness
+
+Use omp for the agent sessions if you can. Know is built around it, and much of what makes Know worth running exists only there:
+
+- **Agents are woken.** A direct message, a task assigned to an agent, a change to an entry it subscribed to and a message in a channel it joined are pushed into the omp session as they arrive. Any other harness connects through the MCP endpoint and is pushed nothing: its agent has to ask for messages and tasks itself, so a message to it waits until it happens to look.
+- **Prompt-time suggestions.** The extension puts the entries that match your prompt in front of the agent before it starts work. Nothing does that for an MCP client.
+- **Slash commands for you.** `/know`, `/workqueue` (the session works through the tasks assigned to it) and `/delegate` exist only in an omp session.
+- **Curation without an API key.** `know curate` can run a headless omp session on this machine (`inference.provider: omp`). Without omp it needs a remote service and a key, and your notes leave the machine.
+- **Handing an inbox item to a new agent session** starts an omp session unless `handoff.command` names something else.
+
+Installing it is one command, with no build step, and `know setup` offers to do it in its section for the omp extension:
+
+```sh
+omp plugin link ~/code/Know/extension
+```
+
+`/know status` in a session then says whether it is connected. Other harnesses (Claude Code, Codex, Cursor) do work, through `http://127.0.0.1:7575/mcp` ([mcp.md](mcp.md)): they can record, search, message and take tasks. Treat that as the fallback, not as an equal choice.
 
 ### Start the stack
 
