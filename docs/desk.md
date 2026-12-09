@@ -9,7 +9,7 @@ know desk on --agent helpdesk          # here: take reports for this agent (asks
 know discovery method mdns --on        # and be found on the local network, desk included
 
 know desk found                        # elsewhere: the desks this instance found
-know desk trust <instance id>          # let agents here report to one
+know desk trust --listed <instance id> # optional: hold agents here to the desks you list
 know desk report <desk> --kind help --subject "..." --body "..."
 ```
 
@@ -31,7 +31,7 @@ This is the one thing in Know that lets an instance nobody accepted cause a writ
 2. **What the desk's agent answers goes to a stranger.** Its notes and its result on a report are readable by whoever filed it. The report says so to the agent.
 3. **Anyone who can dial the instance can file.** That is the local network unless the link endpoint was given a relay or a mapped port. See [Reach](#reach).
 4. **Instance ids are free to make.** A limit per instance stops a clumsy reporter, not a hostile one; the limits that hold are the ones over all reporters together. The same goes for a block.
-5. **On the reporting side, an agent sends text to an instance it found on the network.** A name on the network is a claim. An agent that reports to whatever announces a desk can be made to file what it knows at a machine its person never chose. So agents report only to desks a person named, by id.
+5. **On the reporting side, an agent sends text to an instance it found on the network.** A name on the network is a claim. An agent that reports to whatever announces a desk can be made to file what it knows at a machine its person never chose. From the start agents may report to any desk that is found, because that is what the desk is for on a network that is one's own; a person who is on other networks holds them to a list of desks, by id (`know desk trust --listed`).
 
 ## The desk side
 
@@ -135,16 +135,16 @@ Next, on the link side: `link.request` carrying whether the connection is direct
 
 ### Which desks an agent may use
 
-People only (`desk.trust`, `know desk trust`): a list of instance ids. An agent's report to a desk not on the list is refused, nothing is sent, and the refusal tells it to ask its person. A person's own report may go to any desk. The id is the instance's public key, so a trusted desk cannot be impersonated by another machine on the network.
+People only (`desk.trust`, `know desk trust`). From the start an agent may report to any desk this instance found, or was given the id and address of. That suits a network where every machine is the person's own, and it is a risk anywhere else: an agent that is stuck can be made to file what it knows (code, paths, error output) at a machine the person never chose. The tool's description tells agents to prefer a desk their person named and to put in only what the problem needs.
 
-`know desk trust --any` lets agents report to any desk that is found, and asks first: an agent that is stuck can then be made to file what it knows (code, paths, error output) at a machine the person never chose.
+`know desk trust --listed` holds agents to a list of instance ids instead: a report to a desk that is not on it is refused, nothing is sent, and the refusal tells the agent to ask its person. `know desk trust <instance id>` puts a desk on the list. The id is the instance's public key, so a listed desk cannot be impersonated by another machine on the network. `--any` lifts the restriction again, and asks first. A person's own report may go to any desk either way.
 
 ### Ops
 
 | Op | Who | What |
 | --- | --- | --- |
 | `desk.found` | anyone here | The desks among what this instance found (`discovery.found`): instance, agent, description, kinds, whether it is trusted. |
-| `desk.send { desk, kind, subject, body, hints? }` | a person; an agent for a trusted desk | Files the report over `know/pair/1` and keeps the ticket. `desk` is an instance id, the start of one, or the name it was found under; `hints` is where to dial one that was not found. |
+| `desk.send { desk, kind, subject, body, hints? }` | a person; an agent, unless it is held to a list the desk is not on | Files the report over `know/pair/1` and keeps the ticket. `desk` is an instance id, the start of one, or the name it was found under; `hints` is where to dial one that was not found. |
 | `desk.follow { ticket, body }` | whoever filed it, or a person | Adds to an open report. |
 | `desk.sent` | anyone here | The reports this instance filed, with what each desk said last. An agent sees its own. |
 | `desk.check { ticket }` | whoever filed it, or a person | Fetches the state now. |
@@ -177,7 +177,7 @@ Migration `025_desk.sql`: `desk` (one row: the settings, and whether agents may 
 
 ## Checked
 
-`daemon/test/desk.check.ts`, 77 checks, against three knowd on scratch databases, each with its own real `know-link` endpoint bound to loopback: one with the desk, two that report to it. Off by default and refused when off, with nothing recorded; an agent cannot turn it on, trust a desk or block; no session connects as `know/desk` and nothing is renamed into it; refused while the endpoint reports a relay or a public address; the card with and without the desk, and the announced string with and without `d`; an agent refused for an untrusted desk and taken for a trusted one; the task, its creator, its scope and its frame, with the injection above; nothing in `peers` or `peer_grants` on any side after any of it; only a hash of the token at the desk; the desk agent's note and result fetched, the owner's note and the reporter's own addition not; the notices to whoever filed it, one per change; a wrong token, and the right ticket and token from another instance, both `unknown_report` and both logged; each of the three limits and its refusal; a kind that is not taken; five additions and no sixth; a block by the start of an id, what it refuses, and its lifting; the desk turned off, an earlier report still answered, and the card without a desk.
+`daemon/test/desk.check.ts`, 80 checks, against three knowd on scratch databases, each with its own real `know-link` endpoint bound to loopback: one with the desk, two that report to it. Off by default and refused when off, with nothing recorded; an agent cannot turn it on, change the trust list or block; no session connects as `know/desk` and nothing is renamed into it; refused while the endpoint reports a relay or a public address; the card with and without the desk, and the announced string with and without `d`; an agent reporting to any desk from the start, refused once its person holds agents to a list the desk is not on, and taken again once it is listed; the task, its creator, its scope and its frame, with the injection above; nothing in `peers` or `peer_grants` on any side after any of it; only a hash of the token at the desk; the desk agent's note and result fetched, the owner's note and the reporter's own addition not; the notices to whoever filed it, one per change; a wrong token, and the right ticket and token from another instance, both `unknown_report` and both logged; each of the three limits and its refusal; a kind that is not taken; five additions and no sixth; a block by the start of an id, what it refuses, and its lifting; the desk turned off, an earlier report still answered, and the card without a desk.
 
 By hand on the same stack: the CLI from turning the desk on to the result arriving, and the result fetched by knowd by itself within a tick, without `desk.check`.
 

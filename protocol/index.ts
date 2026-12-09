@@ -1734,9 +1734,10 @@ export const Request = z.discriminatedUnion("op", [
 	/** The desks among the instances this one found (`discovery.found`), each with whether agents here may report to it. */
 	z.object({ op: z.literal("desk.found") }),
 	/**
-	 * Which desks agents of this instance may report to: instance ids, since a name on the network
-	 * is a claim and an id is a key. `any` lets them report to every desk found, which lets whoever
-	 * announces a desk be sent what an agent knows. People only; a person reports wherever they like.
+	 * Which desks agents of this instance may report to. `any` (how it is from the start) lets them
+	 * report to every desk found; with it false they are held to the listed instance ids, since a
+	 * name on the network is a claim and an id is a key. With `any`, whoever announces a desk can
+	 * be sent what an agent knows. People only; a person reports wherever they like.
 	 */
 	z.object({
 		op: z.literal("desk.trust"),
@@ -1747,8 +1748,8 @@ export const Request = z.discriminatedUnion("op", [
 	/**
 	 * Files a report at another instance's desk, without the instances being linked, and keeps the
 	 * ticket. `desk`: the instance's id, the start of it, or the name it was found under. `hints`:
-	 * where to dial an instance that was not found. An agent is refused for a desk that is not
-	 * trusted (`desk.trust`). What comes back arrives as a direct message to the caller.
+	 * where to dial an instance that was not found. An agent that is held to a list of desks
+	 * (`desk.trust`) is refused for one that is not on it. What comes back arrives as a direct message to the caller.
 	 */
 	z.object({
 		op: z.literal("desk.send"),
