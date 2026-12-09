@@ -1,0 +1,601 @@
+/**
+ * `know setup` against the fake machine of `fake-host.ts`: what the wizard would write and run
+ * for given answers, that applying it does exactly that, and that a key never shows.
+ *
+ *   bun test cli/test/setup.test.ts
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { loadConfig } from "@know/config";
+import { parseInput } from "../src/args.ts";
+import { check, runSetup, SETUP } from "../src/commands/setup.ts";
+import type { Context } from "../src/context.ts";
+import { AnswerError, type Answers, answersOfFile, readAnswers } from "../src/setup/answers.ts";
+import { apply, describe as describePlan, stampOf } from "../src/setup/apply.ts";
+import { type Action, buildPlan, linkFlags, linkServiceCommand, plist, Secret, type Secrets } from "../src/setup/plan.ts";
+import { SECTIONS } from "../src/setup/sections.ts";
+import { CURRENT_SWITCHES, defaultReach, probe, type Reach, reachOfPlist, switchesOf } from "../src/setup/state.ts";
+import { lineUi } from "../src/setup/ui.ts";
+import { type Fake, fakeHost, type KnowdMemory, knowdMemory, LINK_HELP, type Machine, memoryKnowd, STARTER_NAMES } from "./fake-host.ts";
+
+const NOW = new Date("2026-12-09T10:00:00Z");
+const STAMP = stampOf(NOW);
+const ALL = SECTIONS.map(section => section.id);
+const roots: string[] = [];
+
+afterEach(() => {
+	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+	process.exitCode = 0;
+});
+
+interface Sandbox extends Fake {
+	root: string;
+	knowd: KnowdMemory;
+}
+
+/** A fake machine in a new temporary directory, with `files` (paths under its home, or under `checkout/`) already there. */
+function sandbox(machine: Partial<Machine> = {}, files: Record<string, string> = {}): Sandbox {
+	const root = mkdtempSync(join(tmpdir(), "know-setup-"));
+	roots.push(root);
+	const knowd = knowdMemory();
+	const fake = fakeHost({ root, machine, knowd: memoryKnowd(knowd), unhealthy: async () => null, now: NOW });
+	for (const [path, content] of Object.entries(files)) {
+		const full = path.startsWith("checkout/") ? join(root, path) : join(fake.home, path);
+		mkdirSync(dirname(full), { recursive: true });
+		writeFileSync(full, content);
+	}
+	return { ...fake, root, knowd };
+}
+
+/** One line per step, with the machine's own directories abbreviated. */
+function brief(box: Sandbox, actions: readonly Action[]): string[] {
+	const short = (text: string): string => text.replaceAll(box.repo, "<repo>").replaceAll(box.home, "<home>").replaceAll(box.root, "<root>");
+	return actions.map(action => {
+		switch (action.kind) {
+			case "config":
+				return short(`${action.section}: config ${action.key}=${action.value}`);
+			case "write":
+			case "secret":
+			case "remove":
+				return short(`${action.section}: ${action.kind} ${action.path}`);
+			case "run":
+				return short(`${action.section}: run ${action.argv.join(" ")}${action.stack === true ? " [stack]" : ""}`);
+			case "knowd":
+				return `${action.section}: knowd ${action.request === "discovery-default" ? `discovery-default listed=${action.listed}` : `starter-types ${action.names.join(",")}`}`;
+			case "manual":
+				return `${action.section}: manual`;
+		}
+	});
+}
+
+function ran(box: Sandbox): string[] {
+	return box.commands.map(command => command.argv.join(" ").replaceAll(box.repo, "<repo>").replaceAll(box.home, "<home>").replaceAll(box.root, "<root>"));
+}
+
+function written(box: Sandbox, actions: readonly Action[], path: string): string {
+	const action = actions.find(candidate => candidate.kind === "write" && candidate.path === join(box.home, path));
+	if (action?.kind !== "write") throw new Error(`the plan writes no ${path}`);
+	return action.content;
+}
+
+function configOf(box: Sandbox) {
+	return loadConfig({ cwd: "/", env: box.host.env }).config;
+}
+
+const LINK_PLIST = "Library/LaunchAgents/dev.know.link.plist";
+const CURATE_PLIST = "Library/LaunchAgents/dev.know.curate.plist";
+const RUNS = (command: string): string => `<string>${command.replaceAll("&", "&amp;").replaceAll(">", "&gt;")}</string>`;
+
+describe("the plan for a set of answers", () => {
+	test("a new machine: everything on, found on the local network only", async () => {
+		const box = sandbox();
+		const state = await probe(box.host);
+		expect(state.config.user.name).toBeNull();
+		expect(state.link.binary).toBeNull();
+		const answers: Answers = {
+			user: "sam",
+			link_install: true,
+			link_local_discovery: true,
+			link_attach: true,
+			stack_restart: true,
+			instance_name: "sams-mac",
+			discovery_default: "listed",
+			notify_backend: "osascript",
+			curation_min_notes: 3,
+			curation_max_wait: "2h",
+			inference_provider: "omp",
+			suggestions_min_similarity: 0.8,
+			starter_types: true,
+			extension: "link",
+			link_service: "install",
+			curator_service: "install",
+			notify_service: "install",
+			handoff_service: "install",
+		};
+		const actions = buildPlan(state, answers, {}, ALL);
+		expect(brief(box, actions)).toEqual([
+			"identity: config user.name=sam",
+			"link: run <root>/bin/cargo install --path <repo>/link --locked",
+			"link: write <repo>/.env",
+			"instance: run <home>/.cargo/bin/know-link name sams-mac",
+			"discovery: knowd discovery-default listed=true",
+			"notifications: config notify.backend=osascript",
+			"curation: config curation.min_notes=3",
+			"curation: config curation.max_wait=2h",
+			"inference: config inference.command=<root>/bin/omp",
+			"suggestions: config suggest.min_similarity=0.8",
+			`types: knowd starter-types ${STARTER_NAMES.join(",")}`,
+			"extension: run <root>/bin/omp plugin link <repo>/extension",
+			"services: write <home>/Library/LaunchAgents/dev.know.link.plist",
+			"services: run launchctl bootstrap gui/501 <home>/Library/LaunchAgents/dev.know.link.plist",
+			"services: write <home>/Library/LaunchAgents/dev.know.curate.plist",
+			"services: run launchctl bootstrap gui/501 <home>/Library/LaunchAgents/dev.know.curate.plist",
+			"services: write <home>/Library/LaunchAgents/dev.know.notify.plist",
+			"services: run launchctl bootstrap gui/501 <home>/Library/LaunchAgents/dev.know.notify.plist",
+			"services: config handoff.command=<root>/bin/omp",
+			"services: write <home>/Library/LaunchAgents/dev.know.handoff.plist",
+			"services: run launchctl bootstrap gui/501 <home>/Library/LaunchAgents/dev.know.handoff.plist",
+			// The restart of the stack comes last, whatever section asked for it.
+			"link: run docker compose up -d [stack]",
+		]);
+		expect(written(box, actions, LINK_PLIST)).toContain(RUNS('exec "$HOME/.cargo/bin/know-link" run --local-discovery 2>>"$HOME/Library/Logs/know-link.log"'));
+		expect(written(box, actions, CURATE_PLIST)).toContain(RUNS('exec "$HOME/.local/bin/know" curate --watch >>"$HOME/Library/Logs/know-curate.log" 2>&1'));
+		expect(written(box, actions, "Library/LaunchAgents/dev.know.notify.plist")).toContain(RUNS('exec "$HOME/.local/bin/know" notify >>"$HOME/Library/Logs/know-notify.log" 2>&1'));
+		expect(written(box, actions, "Library/LaunchAgents/dev.know.handoff.plist")).toContain(RUNS('exec "$HOME/.local/bin/know" handoff --watch >>"$HOME/Library/Logs/know-handoff.log" 2>&1'));
+		const env = actions.find(action => action.kind === "write" && action.path === join(box.repo, ".env"));
+		expect(env?.kind === "write" && env.content).toBe("COMPOSE_FILE=compose.yaml:compose.link.yaml\n");
+		const text = describePlan(box.host, state, actions, STAMP);
+		expect(text).toContain("THIS RESTARTS THE COMPOSE STACK.");
+		expect(text).toContain(`run docker compose up -d  (in ${box.repo})`);
+		// Nothing is there to copy first on a new machine.
+		expect(text).not.toContain("Copied first");
+
+		// Building the plan touched nothing.
+		expect(box.commands).toEqual([]);
+		expect(existsSync(join(box.home, ".know", "config.yaml"))).toBe(false);
+
+		const said: string[] = [];
+		const outcomes = await apply(box.host, state, actions, STAMP, line => said.push(line));
+		expect(outcomes.filter(outcome => outcome.failure !== null)).toEqual([]);
+		expect(ran(box)).toEqual([
+			"<root>/bin/cargo install --path <repo>/link --locked",
+			"<home>/.cargo/bin/know-link name sams-mac",
+			"<root>/bin/omp plugin link <repo>/extension",
+			"launchctl bootstrap gui/501 <home>/Library/LaunchAgents/dev.know.link.plist",
+			"launchctl bootstrap gui/501 <home>/Library/LaunchAgents/dev.know.curate.plist",
+			"launchctl bootstrap gui/501 <home>/Library/LaunchAgents/dev.know.notify.plist",
+			"launchctl bootstrap gui/501 <home>/Library/LaunchAgents/dev.know.handoff.plist",
+			"docker compose up -d",
+		]);
+		expect(box.commands.at(-1)?.cwd).toBe(box.repo);
+		const config = configOf(box);
+		expect(config.user.name).toBe("sam");
+		expect(config.curation).toMatchObject({ enabled: true, min_notes: 3, max_wait: "2h" });
+		expect(config.inference).toMatchObject({ provider: "omp", command: join(box.root, "bin", "omp") });
+		expect(config.suggest.min_similarity).toBe(0.8);
+		expect(config.notify.backend).toBe("osascript");
+		expect(config.handoff.command).toBe(join(box.root, "bin", "omp"));
+		// knowd was asked as the person the same run named.
+		expect(box.knowd.users).toEqual(["sam"]);
+		expect(box.knowd.listedDefault).toBe(true);
+		expect(box.knowd.types).toEqual(STARTER_NAMES);
+		expect(box.machine()).toMatchObject({ linkName: "sams-mac", plugin: join(box.repo, "extension"), linkHelp: LINK_HELP.current });
+		expect(Object.keys(box.machine().loaded)).toEqual(["dev.know.link", "dev.know.curate", "dev.know.notify", "dev.know.handoff"]);
+
+		// Run again with the same answers (but for the two that ask for an action each time): nothing is left to do.
+		box.knowd.linked = true;
+		const after = await probe(box.host);
+		expect(after.link.reach).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: true });
+		const { link_install: _install, stack_restart: _restart, ...settled } = answers;
+		expect(brief(box, buildPlan(after, settled, {}, ALL))).toEqual([]);
+		expect(SECTIONS.flatMap(section => section.check(after)).filter(finding => finding.level === "problem" || finding.level === "warn")).toEqual([]);
+	});
+
+	test("an OpenAI-compatible service and an endpoint reachable from outside, with no login service", async () => {
+		const key = "sk-test-NEVER-SHOWN-0123456789";
+		const box = sandbox(
+			{ linkHelp: LINK_HELP.current },
+			{ ".know/config.yaml": "user:\n  name: sam\n", ".know/link/knowd.secret": "stand-in\n" },
+		);
+		const state = await probe(box.host);
+		expect(state.config.user.name).toBe("sam");
+		const answers: Answers = {
+			link_relays: "public",
+			link_lookup: true,
+			link_port_mapping: true,
+			link_attach: true,
+			inference_provider: "openai",
+			inference_url: "https://inference.example/v1",
+			inference_model: "gpt-x",
+			inference_key_file: "~/.know/inference.key",
+			suggestions: false,
+		};
+		const secrets: Secrets = { inferenceKey: new Secret(key) };
+		const actions = buildPlan(state, answers, secrets, ALL);
+		expect(brief(box, actions)).toEqual([
+			// Nothing keeps the endpoint running, so its flags are handed to the person.
+			"link: manual",
+			"link: write <repo>/.env",
+			// The stack is not restarted unless that was asked for by itself.
+			"link: manual",
+			"inference: config inference.provider=openai",
+			"inference: config inference.url=https://inference.example/v1",
+			"inference: config inference.model=gpt-x",
+			"inference: config inference.key_file=~/.know/inference.key",
+			"inference: secret <home>/.know/inference.key",
+			"suggestions: config suggest.enabled=false",
+		]);
+		const manual = actions.flatMap(action => (action.kind === "manual" ? [action.what] : []));
+		expect(manual[0]).toContain("`know-link run --public-relays --lookup --port-mapping`");
+		expect(manual[1]).toContain("The stack was not restarted");
+
+		const text = describePlan(box.host, state, actions, STAMP);
+		expect(text).not.toContain(key);
+		expect(JSON.stringify(actions)).not.toContain(key);
+		expect(`${secrets.inferenceKey}`).toBe("(hidden)");
+		expect(text).toContain(`${join(box.home, ".know", "config.yaml")} -> ${join(box.home, ".know", "backups", `setup-${STAMP}`, "config.yaml")}`);
+
+		const said: string[] = [];
+		const outcomes = await apply(box.host, state, actions, STAMP, line => said.push(line));
+		expect(outcomes.every(outcome => outcome.failure === null)).toBe(true);
+		expect(said.join("\n")).not.toContain(key);
+		// No program was started: the stack and the endpoint are left alone.
+		expect(box.commands).toEqual([]);
+		const keyFile = join(box.home, ".know", "inference.key");
+		expect(readFileSync(keyFile, "utf8")).toBe(`${key}\n`);
+		expect(statSync(keyFile).mode & 0o777).toBe(0o600);
+		const configText = readFileSync(join(box.home, ".know", "config.yaml"), "utf8");
+		expect(configText).not.toContain(key);
+		expect(configOf(box).inference).toMatchObject({ provider: "openai", url: "https://inference.example/v1", model: "gpt-x", key_file: "~/.know/inference.key" });
+		expect(configOf(box).suggest.enabled).toBe(false);
+		// The configuration as it was is kept.
+		expect(readFileSync(join(box.home, ".know", "backups", `setup-${STAMP}`, "config.yaml"), "utf8")).toBe("user:\n  name: sam\n");
+		expect(readFileSync(join(box.repo, ".env"), "utf8")).toBe("COMPOSE_FILE=compose.yaml:compose.link.yaml\n");
+
+		const after = await probe(box.host);
+		expect(after.key).toMatchObject({ path: keyFile, mode: 0o600 });
+		expect(SECTIONS.find(section => section.id === "inference")?.check(after).map(finding => finding.level)).toEqual(["ok", "ok"]);
+	});
+
+	test("a machine set up long ago: a newer know-link, less reach, services and plugin removed", async () => {
+		const oldLink = plist("dev.know.link", "old", 'exec "$HOME/.cargo/bin/know-link" run 2>>"$HOME/Library/Logs/know-link.log"', 10);
+		const oldCurate = plist("dev.know.curate", "old", 'exec "$HOME/.local/bin/know" curate --watch >>"$HOME/Library/Logs/know-curate.log" 2>&1', 30);
+		const box = sandbox(
+			{ linkHelp: LINK_HELP.oldest, loaded: { "dev.know.link": 3001, "dev.know.curate": 3002 }, plugin: "/somewhere/else/extension" },
+			{
+				".know/config.yaml": "user:\n  name: sam\n",
+				".know/link/knowd.secret": "stand-in\n",
+				[LINK_PLIST]: oldLink,
+				[CURATE_PLIST]: oldCurate,
+				"checkout/.env": "FOO=bar\nCOMPOSE_FILE=compose.yaml:compose.link.yaml\n",
+			},
+		);
+		const state = await probe(box.host);
+		// The oldest build is on the public relays and announces itself unless told not to.
+		expect(state.link.reach).toEqual({ relays: "public", lookup: true, portMapping: false, localDiscovery: true });
+		expect(state.attach.on).toBe(true);
+		expect(SECTIONS.find(section => section.id === "link")?.check(state).find(finding => finding.level === "warn")?.text).toContain("uses the public relays and lookup by id unless told");
+
+		const answers: Answers = { link_install: true, link_relays: "none", link_attach: false, discovery_default: "hidden", curation: false, extension: "remove", curator_service: "remove" };
+		const actions = buildPlan(state, answers, {}, ALL);
+		expect(brief(box, actions)).toEqual([
+			"link: run <root>/bin/cargo install --path <repo>/link --locked",
+			"link: run launchctl bootout gui/501/dev.know.link",
+			"link: write <home>/Library/LaunchAgents/dev.know.link.plist",
+			"link: run launchctl bootstrap gui/501 <home>/Library/LaunchAgents/dev.know.link.plist",
+			"link: write <repo>/.env",
+			"link: manual",
+			// `hidden` is what knowd has already: no step.
+			"curation: config curation.enabled=false",
+			"extension: run <root>/bin/omp plugin uninstall @know/extension",
+			"services: run launchctl bootout gui/501/dev.know.curate",
+			"services: remove <home>/Library/LaunchAgents/dev.know.curate.plist",
+		]);
+		// The new build says by name what the old one did unasked: what was not answered stays as it was.
+		expect(written(box, actions, LINK_PLIST)).toContain(RUNS('exec "$HOME/.cargo/bin/know-link" run --local-discovery 2>>"$HOME/Library/Logs/know-link.log"'));
+		const text = describePlan(box.host, state, actions, STAMP);
+		expect(text).toContain("(replaces the one there)");
+		expect(text).not.toContain("THIS RESTARTS THE COMPOSE STACK.");
+
+		const outcomes = await apply(box.host, state, actions, STAMP, () => {});
+		expect(outcomes.every(outcome => outcome.failure === null)).toBe(true);
+		expect(ran(box)).toEqual([
+			"<root>/bin/cargo install --path <repo>/link --locked",
+			"launchctl bootout gui/501/dev.know.link",
+			"launchctl bootstrap gui/501 <home>/Library/LaunchAgents/dev.know.link.plist",
+			"<root>/bin/omp plugin uninstall @know/extension",
+			"launchctl bootout gui/501/dev.know.curate",
+		]);
+		const backups = join(box.home, ".know", "backups", `setup-${STAMP}`);
+		expect(readFileSync(join(backups, "dev.know.link.plist"), "utf8")).toBe(oldLink);
+		expect(readFileSync(join(backups, "dev.know.curate.plist"), "utf8")).toBe(oldCurate);
+		expect(readFileSync(join(backups, ".env"), "utf8")).toBe("FOO=bar\nCOMPOSE_FILE=compose.yaml:compose.link.yaml\n");
+		expect(readFileSync(join(backups, "config.yaml"), "utf8")).toBe("user:\n  name: sam\n");
+		expect(readFileSync(join(box.repo, ".env"), "utf8")).toBe("FOO=bar\n");
+		expect(existsSync(join(box.home, CURATE_PLIST))).toBe(false);
+		expect(box.machine()).toMatchObject({ plugin: null, linkHelp: LINK_HELP.current });
+		expect(Object.keys(box.machine().loaded)).toEqual(["dev.know.link"]);
+		expect(configOf(box).curation.enabled).toBe(false);
+		expect((await probe(box.host)).link.reach).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: true });
+	});
+});
+
+describe("answers", () => {
+	test("combinations that cannot be are refused before anything is planned", async () => {
+		const box = sandbox({ linkHelp: LINK_HELP.oldest }, { ".know/config.yaml": "user:\n  name: sam\n" });
+		const state = await probe(box.host);
+		const plan = (answers: Answers): Action[] => buildPlan(state, answers, {}, ALL);
+		expect(() => plan({ link_relays: "none", link_lookup: true })).toThrow("`link_lookup` needs a relay");
+		expect(() => plan({ link_port_mapping: true })).toThrow("has no port mapping");
+		expect(() => plan({ link_local_discovery: false })).toThrow("always announces itself");
+		// With the build of the checkout installed by the same plan, both can be had.
+		expect(() => plan({ link_install: true, link_port_mapping: true, link_local_discovery: false })).not.toThrow();
+		expect(() => plan({ inference_provider: "openai" })).toThrow("needs `inference_url` and `inference_model`");
+		expect(() => plan({ notify_backend: "command" })).toThrow("needs `notify_command`");
+		expect(box.commands).toEqual([]);
+	});
+
+	test("flags and an answers file are read by the same table", () => {
+		expect(readAnswers([["link-relays", "https://relay.example,https://relay2.example"], ["curation", "off"], ["curation-min-notes", "7"], ["suggestions-min-similarity", "0.65"]], "The command line")).toEqual({
+			link_relays: ["https://relay.example", "https://relay2.example"],
+			curation: false,
+			curation_min_notes: 7,
+			suggestions_min_similarity: 0.65,
+		});
+		const file = Bun.YAML.parse("user: sam\nlink_relays: public\nlink_lookup: true\ncuration_min_notes: 4\ncurator_service: install\nextension: null\n");
+		expect(answersOfFile(file, "answers.yaml")).toEqual({ user: "sam", link_relays: "public", link_lookup: true, curation_min_notes: 4, curator_service: "install" });
+		expect(() => readAnswers([["user", "Sam Smith"]], "The command line")).toThrow(AnswerError);
+		expect(() => readAnswers([["link-relays", "ftp://x"]], "The command line")).toThrow("`none`, `public`, or http(s) relay URLs");
+		expect(() => readAnswers([["curation_min_notes", "many"]], "answers.yaml")).toThrow(AnswerError);
+		expect(() => readAnswers([["inference_key", "sk-123"]], "answers.yaml")).toThrow("is no answer of `know setup`");
+		expect(() => answersOfFile(["user"], "answers.yaml")).toThrow("must hold a mapping");
+	});
+});
+
+describe("the link endpoint's switches", () => {
+	const reaches: Reach[] = [
+		{ relays: "none", lookup: false, portMapping: false, localDiscovery: false },
+		{ relays: "none", lookup: false, portMapping: false, localDiscovery: true },
+		{ relays: "public", lookup: true, portMapping: true, localDiscovery: true },
+		{ relays: ["https://relay.example", "https://relay2.example"], lookup: false, portMapping: false, localDiscovery: false },
+	];
+
+	test("each build is told the same reach in its own flags", () => {
+		const [current, announcing, oldest] = [switchesOf(LINK_HELP.current), switchesOf(LINK_HELP.announcing), switchesOf(LINK_HELP.oldest)];
+		expect(current).toMatchObject({ relays: "opt-in", mdns: "opt-in", portMapping: true });
+		expect(announcing).toMatchObject({ relays: "opt-in", mdns: "opt-out", portMapping: true });
+		expect(oldest).toMatchObject({ relays: "opt-out", mdns: "always", portMapping: false });
+		expect(defaultReach(current)).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: false });
+		const quiet = reaches[0];
+		if (quiet === undefined) throw new Error("no reach");
+		expect(linkFlags(quiet, current)).toEqual([]);
+		expect(linkFlags(quiet, announcing)).toEqual(["--no-local-discovery"]);
+		expect(linkFlags({ ...quiet, localDiscovery: true }, oldest)).toEqual(["--no-relay", "--no-lookup"]);
+		expect(linkFlags({ relays: "public", lookup: true, portMapping: true, localDiscovery: true }, current)).toEqual(["--local-discovery", "--public-relays", "--lookup", "--port-mapping"]);
+	});
+
+	test("a service's command reads back as the reach it was written for", () => {
+		for (const switches of [CURRENT_SWITCHES, switchesOf(LINK_HELP.announcing)]) {
+			for (const reach of reaches) {
+				const content = plist("dev.know.link", "test", linkServiceCommand("/home/sam/.cargo/bin/know-link", "/home/sam", reach, switches), 10);
+				expect(reachOfPlist(content, switches)).toEqual(reach);
+			}
+		}
+	});
+
+	test("variables count, an example in a comment does not", () => {
+		const shipped = `<!--\n<key>EnvironmentVariables</key>\n<dict><key>KNOW_LINK_PUBLIC_RELAYS</key><string>true</string></dict>\n-->\n${plist("dev.know.link", "test", 'exec "$HOME/.cargo/bin/know-link" run', 10)}`;
+		expect(reachOfPlist(shipped, CURRENT_SWITCHES)).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: false });
+		const set = shipped.replace("<key>RunAtLoad</key>", "<key>EnvironmentVariables</key><dict><key>KNOW_LINK_LOCAL_DISCOVERY</key><string>true</string><key>KNOW_LINK_LOOKUP</key><string>false</string></dict><key>RunAtLoad</key>");
+		expect(reachOfPlist(set, CURRENT_SWITCHES)).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: true });
+	});
+
+	test("the current build: `--local-discovery` is what was chosen, whatever knowd has the endpoint doing", async () => {
+		const quiet = plist("dev.know.link", "test", 'exec "$HOME/.cargo/bin/know-link" run 2>>"$HOME/Library/Logs/know-link.log"', 10);
+		const box = sandbox({ linkHelp: LINK_HELP.current, loaded: { "dev.know.link": 3001 }, knowdMdns: "announce" }, { ".know/config.yaml": "user:\n  name: sam\n", [LINK_PLIST]: quiet });
+		const state = await probe(box.host);
+		// The endpoint announces because knowd asked: that is not the reach it was started with.
+		expect(state.link.reach).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: false });
+		expect(state.link.running?.lan).toEqual({ mdns: "announce", knowd: true, unavailable: null, seen: 0 });
+		const lines = SECTIONS.find(section => section.id === "link")?.check(state).map(finding => finding.text) ?? [];
+		expect(lines.some(line => line.startsWith("local network (mDNS): not turned on for the endpoint"))).toBe(true);
+		expect(lines.some(line => line.includes("announces itself on the local network and looks for others there, because knowd asked it to"))).toBe(true);
+		// Nothing to change when asked for what is so already; turning it on names the flag, and no build of today is told `--no-local-discovery`.
+		expect(buildPlan(state, { link_local_discovery: false }, {}, ALL)).toEqual([]);
+		const on = buildPlan(state, { link_local_discovery: true }, {}, ALL);
+		expect(written(box, on, LINK_PLIST)).toContain(RUNS('exec "$HOME/.cargo/bin/know-link" run --local-discovery 2>>"$HOME/Library/Logs/know-link.log"'));
+		await apply(box.host, state, on, STAMP, () => {});
+		const after = await probe(box.host);
+		expect(after.link.reach?.localDiscovery).toBe(true);
+		const off = buildPlan(after, { link_local_discovery: false }, {}, ALL);
+		expect(written(box, off, LINK_PLIST)).toContain(RUNS('exec "$HOME/.cargo/bin/know-link" run 2>>"$HOME/Library/Logs/know-link.log"'));
+		expect(JSON.stringify([on, off])).not.toContain("--no-local-discovery");
+	});
+});
+
+/** What a command handler is given, with its output kept. */
+function context(box: Sandbox, json = false): { ctx: Context; out: string[] } {
+	const out: string[] = [];
+	const loaded = loadConfig({ cwd: "/", env: box.host.env });
+	const refuse = (): never => {
+		throw new Error("the wizard does not ask through the context");
+	};
+	const ctx: Context = {
+		loaded,
+		config: loaded.config,
+		cwd: "/",
+		json,
+		interactive: true,
+		knowd: refuse,
+		print: text => out.push(text),
+		note: text => out.push(text),
+		show: (raw, human) => out.push(json ? JSON.stringify(raw) : human()),
+		confirm: refuse,
+		ask: refuse,
+		help: () => "",
+	};
+	return { ctx, out };
+}
+
+/** The wizard with a person who types `lines`, one per question; returns everything that was shown. */
+async function wizard(box: Sandbox, words: readonly string[], lines: readonly string[]): Promise<string> {
+	const command = SETUP[0];
+	if (command === undefined) throw new Error("no setup command");
+	const { ctx, out } = context(box);
+	const left = [...lines];
+	const ui = lineUi(
+		text => out.push(text),
+		async (prompt, hidden) => {
+			const typed = left.shift();
+			if (typed === undefined) throw new Error(`the wizard asked more than expected: ${prompt}`);
+			out.push(`${prompt}${hidden ? "" : typed}`);
+			return typed;
+		},
+	);
+	await runSetup(ctx, await parseInput(command, words), box.host, () => ({ ui, close: () => {} }));
+	expect(left).toEqual([]);
+	return out.join("\n");
+}
+
+describe("the wizard", () => {
+	// One line per question, in the order a new machine is asked.
+	const typed = [
+		"sam", // your name
+		"y", // build and install know-link
+		"", // mDNS: keep off
+		"", // relays: keep none
+		"", // port mapping: keep off
+		"y", // have knowd take the endpoint
+		"n", // recreate the stack
+		"", // instance name
+		"2", // discovery default: listed
+		"", // notification backend
+		"", // hand-off command
+		"", // curation on
+		"3", // min notes
+		"", // max wait
+		"2", // provider: openai
+		"https://inference.example/v1",
+		"gpt-x",
+		"", // key file: the one offered
+		"sk-typed-NEVER-SHOWN", // the key, not echoed
+		"", // suggestions on
+		"", // similarity
+		"y", // starter types
+		"1", // extension: link
+		"1", // link service: install
+		"", // curator service
+		"", // notifier service
+		"", // hand-off service
+	];
+
+	test("asks, shows what it would do, and does nothing when the person says no", async () => {
+		const box = sandbox();
+		const shown = await wizard(box, [], [...typed, "n"]);
+		expect(shown).toContain("── What will be done");
+		expect(shown).toContain(`run ${join(box.root, "bin", "cargo")} install --path ${join(box.repo, "link")} --locked`);
+		expect(shown).toContain("Left to you:");
+		expect(shown).toContain("Nothing was changed.");
+		expect(shown).not.toContain("sk-typed-NEVER-SHOWN");
+		expect(box.commands).toEqual([]);
+		expect(existsSync(join(box.home, ".know"))).toBe(false);
+		expect(existsSync(join(box.repo, ".env"))).toBe(false);
+		expect(box.knowd.requests.every(request => ["instance.get", "discovery.list", "type.list"].includes(request.op))).toBe(true);
+	});
+
+	test("applies what was agreed to", async () => {
+		const box = sandbox();
+		const shown = await wizard(box, [], [...typed, "y"]);
+		expect(shown).not.toContain("sk-typed-NEVER-SHOWN");
+		expect(shown).not.toContain("FAILED");
+		expect(ran(box)).toEqual([
+			"<root>/bin/cargo install --path <repo>/link --locked",
+			"<root>/bin/omp plugin link <repo>/extension",
+			"launchctl bootstrap gui/501 <home>/Library/LaunchAgents/dev.know.link.plist",
+		]);
+		const config = configOf(box);
+		expect(config.user.name).toBe("sam");
+		expect(config.curation.min_notes).toBe(3);
+		expect(config.inference).toMatchObject({ provider: "openai", url: "https://inference.example/v1", model: "gpt-x", key_file: join(box.home, ".know", "inference.key") });
+		expect(readFileSync(join(box.home, ".know", "inference.key"), "utf8")).toBe("sk-typed-NEVER-SHOWN\n");
+		expect(statSync(join(box.home, ".know", "inference.key")).mode & 0o777).toBe(0o600);
+		expect(readFileSync(join(box.home, ".know", "config.yaml"), "utf8")).not.toContain("sk-typed");
+		expect(box.knowd.listedDefault).toBe(true);
+		expect(box.knowd.types).toEqual(STARTER_NAMES);
+		// The person did not agree to a restart of the stack.
+		expect(box.commands.some(command => command.argv[0] === "docker")).toBe(false);
+	});
+
+	test("one section asks only its own questions", async () => {
+		const box = sandbox({}, { ".know/config.yaml": "user:\n  name: sam\n" });
+		const shown = await wizard(box, ["suggestions"], ["n", "y"]);
+		expect(shown).toContain("1/1  Suggestions at prompt time");
+		expect(configOf(box).suggest.enabled).toBe(false);
+		expect(box.commands).toEqual([]);
+	});
+});
+
+describe("without a person", () => {
+	test("--yes applies the answers given and says what it did; --dry-run only says", async () => {
+		const command = SETUP[0];
+		if (command === undefined) throw new Error("no setup command");
+		const box = sandbox();
+		const words = ["--yes", "--user", "sam", "--curation", "off", "--extension", "link", "--discovery-default", "listed"];
+		const dry = context(box);
+		await runSetup(dry.ctx, await parseInput(command, [...words, "--dry-run"]), box.host);
+		expect(dry.out.join("\n")).toContain("set user.name = sam");
+		expect(box.commands).toEqual([]);
+		expect(existsSync(join(box.home, ".know", "config.yaml"))).toBe(false);
+
+		const real = context(box);
+		await runSetup(real.ctx, await parseInput(command, words), box.host);
+		expect(real.out.join("\n")).toContain("done     1. set user.name = sam");
+		expect(configOf(box)).toMatchObject({ user: { name: "sam" }, curation: { enabled: false } });
+		expect(ran(box)).toEqual(["<root>/bin/omp plugin link <repo>/extension"]);
+		expect(box.knowd.listedDefault).toBe(true);
+
+		const again = context(box);
+		await runSetup(again.ctx, await parseInput(command, words), box.host);
+		expect(again.out.join("\n")).toContain("nothing to change");
+		expect(box.commands.length).toBe(1);
+	});
+
+	test("the key comes from the environment, and an answer of another section is refused", async () => {
+		const command = SETUP[0];
+		if (command === undefined) throw new Error("no setup command");
+		const box = sandbox({}, { ".know/config.yaml": "user:\n  name: sam\n" });
+		box.host.env.KNOW_INFERENCE_KEY = "sk-env-NEVER-SHOWN";
+		const { ctx, out } = context(box, true);
+		const words = ["inference", "--yes", "--inference-provider", "openai", "--inference-url", "https://inference.example/v1", "--inference-model", "gpt-x", "--inference-key-file", join(box.home, "keys", "know.key")];
+		await runSetup(ctx, await parseInput(command, words), box.host);
+		expect(out.join("\n")).not.toContain("sk-env-NEVER-SHOWN");
+		expect(readFileSync(join(box.home, "keys", "know.key"), "utf8")).toBe("sk-env-NEVER-SHOWN\n");
+		expect(statSync(join(box.home, "keys", "know.key")).mode & 0o777).toBe(0o600);
+		expect(readFileSync(join(box.home, ".know", "config.yaml"), "utf8")).not.toContain("sk-env");
+		await expect(runSetup(ctx, await parseInput(command, ["inference", "--yes", "--user", "kim"]), box.host)).rejects.toThrow("`user` is an answer of the section `identity`");
+	});
+});
+
+describe("--check", () => {
+	test("reports a new machine without changing it, and fails on what is broken", async () => {
+		const box = sandbox();
+		const { ctx, out } = context(box);
+		check(ctx, await probe(box.host), SECTIONS);
+		const text = out.join("\n");
+		expect(text).toContain("FAIL  `user.name` is not set");
+		expect(text).toContain("off   `know-link` is not installed");
+		expect(text).toContain("1 problem(s).");
+		expect(process.exitCode).toBe(1);
+		expect(box.commands).toEqual([]);
+		expect(existsSync(join(box.home, ".know"))).toBe(false);
+	});
+
+	test("says when a service cannot start with the flags it passes", async () => {
+		const stale = plist("dev.know.link", "old", 'exec "$HOME/.cargo/bin/know-link" run --no-relay --no-lookup 2>>"$HOME/Library/Logs/know-link.log"', 10);
+		const box = sandbox({ linkHelp: LINK_HELP.current, loaded: { "dev.know.link": 3001 } }, { ".know/config.yaml": "user:\n  name: sam\n", [LINK_PLIST]: stale });
+		const findings = SECTIONS.find(section => section.id === "services")?.check(await probe(box.host)) ?? [];
+		expect(findings.find(finding => finding.level === "problem")?.text).toContain("passes `--no-relay`, `--no-lookup`, which the installed `know-link` does not have");
+	});
+});

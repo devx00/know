@@ -14,6 +14,7 @@ import { NOTES } from "./notes.ts";
 import { PEOPLE } from "./people.ts";
 import { PROPOSALS } from "./proposals.ts";
 import { CONFIG_KEYS_HELP, PROJECT } from "./project.ts";
+import { SETUP } from "./setup.ts";
 import { TASKS } from "./tasks.ts";
 
 export const VERSION = "0.1.0";
@@ -62,7 +63,7 @@ const OTHER: readonly Command[] = [
 ];
 
 const SECTIONS: readonly { title: string; commands: readonly Command[] }[] = [
-	{ title: "Project and configuration", commands: PROJECT },
+	{ title: "Project and configuration", commands: [...SETUP, ...PROJECT] },
 	{ title: "Knowledge", commands: [...KNOWLEDGE, ...PROPOSALS] },
 	{ title: "Notes and curation", commands: [...NOTES, ...CURATE] },
 	{ title: "Scopes and access", commands: ACCESS },
