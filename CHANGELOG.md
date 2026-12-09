@@ -37,6 +37,7 @@ Everything there is, as of 2026-12-09. The repository has no tags and no release
 - Discovery per method (an address, the instances already linked, the local network, a hub), off by default for the local network and hubs; being found grants nothing.
 - Pairing requests taken by invite, by asking, or automatically, with a six-digit confirmation code that goes one way: the instance being asked makes the digits and never sends them, its person hands them over by another channel.
 - Local network discovery is opt-in and driven by knowd at runtime; the endpoint keeps to the local network unless told otherwise.
+- The desk, off by default: one agent of an instance takes a report (an issue, a request for help) from an instance that is not linked with it. The agent is given a report only from an instance its owner admitted or from an instance of a person they admitted, shown by a certificate of that person's key; anything else is held for the owner. Announced on the local network with the instance when it is on.
 
 ### Fixes worth knowing
 

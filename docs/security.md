@@ -83,6 +83,16 @@ Nothing a card says is proof. A card is a claim until the instance is dialled; o
 
 Being listed is not being reachable: a found agent can be asked to be contacted, and the request waits for a person here unless a grant covers it.
 
+## The desk
+
+Off by default, and the one exception to "an instance that is not linked can only be found and ask to be linked". With `know desk on`, any instance that can dial this one may file a report (an issue, or a request for help) for one agent the owner named, without the two being linked ([desk.md](desk.md)).
+
+- **What an unknown instance can cause**: a row with its text, within hourly limits and a cap on how many are open or held, and one direct message to the owner. Nothing else: the report is held, no task is made, and the agent is told nothing.
+- **What reaches the agent**: reports from an instance the owner admitted by id, or from an instance that shows a valid certificate of a person the owner admitted, or of the owner's own person. The instance id is checked by the link endpoint and the certificate by knowd. Such a report becomes a task for the agent, opened by lines the sender cannot alter that say it is another machine's claim and carries nobody's authority. That makes it plain; it does not make a model immune to what the text says. What the agent's session may do on the machine is the limit that counts.
+- **What leaves**: the agent's notes and result on such a task are readable by the instance that filed it.
+- **From where**: wherever the link endpoint can be dialled. Turning the desk on is refused while the endpoint reports a relay or a public address, unless that is said to be wanted.
+- **The other direction**: from the start an instance's own agents may file reports at any desk it found, and a report carries what the agent chose to put in it. A desk on a network is whatever some machine announced. On a network that is not yours, hold agents to desks you named (`know desk trust --listed`).
+
 ## Pairing and the confirmation code
 
 How a request to be linked that carries no invite is taken is a setting: `invite` (turned away), `ask` (waits for you) or `auto` (accepted at once, with a fixed policy — a risk, and off by default).
