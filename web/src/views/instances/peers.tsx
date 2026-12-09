@@ -6,7 +6,6 @@ import { usePrincipals } from "../../data.ts";
 import { count } from "../../format.ts";
 import { nameProblem, SLUG_MAX } from "../../identity.ts";
 import { useKnowd } from "../../knowd.tsx";
-import type { Confirmable } from "../../planned.ts";
 import { Problem, QueryNote, Time, useNow } from "../../ui.tsx";
 import { Expiry, GrantedSummary, NO_POLICY, PolicyFields, PolicySummary, policyDraft, policyProblem, policyRequest } from "./grant.tsx";
 import { Confirmed, durationWords, MessageButton, shortId } from "./parts.tsx";
@@ -80,7 +79,7 @@ function Contacts() {
 	);
 }
 
-function ContactCard({ request }: { request: Confirmable<ContactRequest> }) {
+function ContactCard({ request }: { request: ContactRequest }) {
 	const { connection } = useKnowd();
 	const changed = useInstancesChanged();
 	/** Seconds the contact lasts, as the select has them; empty for no limit. */
@@ -92,8 +91,8 @@ function ContactCard({ request }: { request: Confirmable<ContactRequest> }) {
 		mutationFn: async (accept: boolean): Promise<void> => {
 			const req: ResolveRequest = { op: "contact.resolve", id: request.id, accept };
 			if (accept && lasts !== "") req.expires_in = Number(lasts);
-			if (accept && digits !== "") await connection.planned({ ...req, accept: true, confirmation: digits });
-			else await connection.request(req);
+			if (accept && digits !== "") req.confirmation = digits;
+			await connection.request(req);
 		},
 		// Accepting can link the instance, and its principals become known here with it.
 		onSuccess: () => changed(true),

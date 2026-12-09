@@ -21,6 +21,7 @@ import type {
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { actorOf, type Peering, tell } from "./crossing.ts";
+import * as discovery from "./discovery.ts";
 import type { Posted } from "./hub.ts";
 import * as peers from "./peers.ts";
 import { PeerError, type PeerRow } from "./peers.ts";
@@ -576,14 +577,19 @@ function itemNotification(item: InboxItem): Notification {
 	};
 }
 
-function requestNotification(request: ContactRequest, person: Principal): Notification {
+function requestNotification(request: ContactRequest, person: Principal, confirm: boolean): Notification {
 	const { id } = request;
 	const who = request.from?.handle ?? `the instance ${request.peer.name}`;
+	// Where the instance asks for the confirmation code, accepting takes it: the action says so.
+	const digits: NotifyAction["inputs"] =
+		confirm && request.peer.status !== "accepted"
+			? [{ name: "confirmation", kind: "text", label: `Confirmation code (this instance has ${request.confirmation ?? "none"})`, required: true }]
+			: [];
 	const actions: NotifyAction[] =
 		request.status !== "pending"
 			? []
 			: [
-					{ id: "accept", label: "Accept", op: "contact.resolve", params: { id, accept: true }, inputs: [] },
+					{ id: "accept", label: "Accept", op: "contact.resolve", params: { id, accept: true }, inputs: digits },
 					{ id: "decline", label: "Decline", op: "contact.resolve", params: { id, accept: false }, inputs: [] },
 					{ id: "block", label: "Block the instance", op: "block.create", params: { instance: request.peer.id }, inputs: [SECONDS] },
 				];
@@ -651,7 +657,8 @@ export async function notifyRequest(ctx: Peering, id: string): Promise<void> {
 	if (watchers.length === 0) return;
 	const [request] = await peers.contactRequests(ctx.sql, { id, pendingOnly: false });
 	if (!request) return;
-	for (const session of watchers) session.send({ push: "notify", notification: requestNotification(request, session.caller.principal) });
+	const { confirm } = await discovery.pairingRule(ctx.sql);
+	for (const session of watchers) session.send({ push: "notify", notification: requestNotification(request, session.caller.principal, confirm) });
 }
 
 /** Tells every watching person how a proposed write stands. */
@@ -668,6 +675,7 @@ export async function waiting(sql: SQL, caller: Caller): Promise<Notification[]>
 	const items: ItemRow[] = await sql`
 		${sql.unsafe(ITEM)} where i.principal_id = ${me.id}::uuid and i.state = 'new' order by i.updated_at desc limit 100`;
 	const requests = await peers.contactRequests(sql, { pendingOnly: true });
+	const { confirm } = await discovery.pairingRule(sql);
 	const proposals: { id: string; from: Principal; entry_id: string; title: string; change: string | null; created_at: Date }[] = await sql`
 		select o.id, know_principal(p) as "from", o.entry_id, o.put ->> 'title' as title, o.put ->> 'change' as change, o.created_at
 		from proposals o join principals p on p.id = o.proposer
@@ -675,7 +683,7 @@ export async function waiting(sql: SQL, caller: Caller): Promise<Notification[]>
 		order by o.created_at desc limit 100`;
 	return [
 		...items.map(row => itemNotification(toItem(row))),
-		...requests.map(request => requestNotification(request, me)),
+		...requests.map(request => requestNotification(request, me, confirm)),
 		...proposals.map(row =>
 			proposalNotification({ id: row.id, from: row.from, entry: row.entry_id, title: row.title, change: row.change, pending: true, at: row.created_at.toISOString() }, me),
 		),

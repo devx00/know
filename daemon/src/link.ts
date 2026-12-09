@@ -4,7 +4,7 @@
  * answer back; what arrives from other instances comes in as `link.request` and is answered by
  * whoever attached this class (see `main.ts`).
  */
-import type { LinkAlpn, LinkCode, LinkCommand, LinkPeer, LinkPush, LinkSent, PeerRequest } from "@know/protocol";
+import type { LinkAlpn, LinkCode, LinkCommand, LinkDiscovery, LinkPeer, LinkPush, LinkSent, PeerRequest } from "@know/protocol";
 
 /** How long another instance gets to answer before the request counts as unanswered. */
 const SEND_TIMEOUT_MS = 20_000;
@@ -135,5 +135,21 @@ export class Link {
 		}
 		if (response.ok) return response.result;
 		throw new PeerRefusal(response.code, response.error);
+	}
+
+	/** Tells the endpoint what to do on the local network. A no-op while none is attached: `link.hello` carries it then. */
+	async discovery(what: LinkDiscovery): Promise<void> {
+		const socket = this.#socket;
+		if (socket === null) return;
+		const id = this.#next++;
+		const command: LinkCommand = { op: "link.discovery", ...what };
+		const { promise, resolve, reject } = Promise.withResolvers<LinkSent>();
+		const timer = setTimeout(() => {
+			this.#waiting.delete(id);
+			reject(new LinkFailure("timeout", "the link endpoint did not take the discovery setting in time"));
+		}, SEND_TIMEOUT_MS);
+		this.#waiting.set(id, { resolve, reject, timer });
+		socket.send(JSON.stringify({ id, req: command }));
+		await promise;
 	}
 }

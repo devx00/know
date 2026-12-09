@@ -120,7 +120,7 @@ With a section (`know setup link --yes ...`) only that section's answers are acc
 - **It keeps a copy of what it replaces.** A file that exists and is rewritten or deleted (`~/.know/config.yaml`, the checkout's `.env`, a login service's plist) is first copied to `~/.know/backups/setup-<date>-<time>/`, and the list says where.
 - **It restarts the compose stack only when you say so.** Attaching knowd to the link endpoint takes effect when the stack is recreated. That is a question of its own (`stack_restart` unattended), the step says `THIS RESTARTS THE COMPOSE STACK`, and it is done last. Without it the wizard changes `.env` and tells you the command.
 - **A key is never shown and never written to the configuration.** The key of an inference service is typed without echo, or, with `--yes`, read from the environment variable `inference.key_env` names (default `KNOW_INFERENCE_KEY`). It goes to the key file, created with mode 0600, and nowhere else: not into `config.yaml`, not into the list of steps, not into `--json`. There is no flag for it, because a flag shows in the process list.
-- **It asks knowd for nothing it does not need.** The wizard reads from knowd as the person `user.name` names. It writes to knowd in two steps only, both in the list: the discovery default and the starter types.
+- **What it writes to knowd is in the list like everything else.** The wizard reads from knowd as the person `user.name` names (on a first run, as the name you just gave it), and writes only what the list says: the discovery default and what each way of being found shows, how requests to be linked are taken, and the starter types.
 - **Login services are macOS (launchd) only.** On other systems the wizard says which command to start from your own service manager.
 
 ## The sections
@@ -166,17 +166,33 @@ What other instances see this one called. Set with `know-link name <name>`; a ru
 
 Answers: `instance_name`.
 
-### `discovery`: who can see your agents
+### `discovery`: what this instance can be found by
 
-The default for agents and people that were neither published nor hidden themselves: `hidden` (a linked instance sees only what you publish with `know discovery publish`) or `listed`. Being listed lets a peer see that an agent exists and ask to contact it; it grants nothing.
+Discovery is not access: being found lets someone see that this instance, a person or an agent exists and ask to be linked or to contact it; you still answer, and nothing is granted by it. Each way of being found is on or off by itself, and says what it shows.
 
-The section also reports the other ways of being found, as far as they exist: by address (always: an address grants nothing), on the local network and by id (properties of the link endpoint, set in `link`), and through a hub's directory (not available yet).
+| Way | Answers | What it is |
+| --- | --- | --- |
+| By address | `discovery_url`, `discovery_url_shows` | A `know://` address (`know instance url`) someone was given. On from the start. |
+| By a linked instance | `discovery_linked`, `discovery_linked_shows` | The instances already linked with this one. On from the start, and the only one that shows your people by default. |
+| On the local network | `discovery_mdns`, `discovery_mdns_shows` | knowd has the link endpoint announce this instance by mDNS to the network the machine is on. Anyone there can then see it. Off from the start. |
+| Through a hub | `discovery_hub`, `discovery_hub_shows` | An instance you made a hub keeps a directory this one publishes its cards to. Off from the start. |
 
-Answers: `discovery_default`.
+A `*_shows` answer is `nothing`, or `instance` (this instance's own card: its name, what it is for, how it takes requests to be linked), `people` (your people, so that someone can write to you by name) and `agents:none|listed|all`, separated by commas: `instance,people,agents:listed`. The wizard offers the four combinations that make sense; the answers take any of them.
+
+Two more stand on their own: `discovery_browse_mdns` (this instance looks for others on the local network, which it can do without being found there) and `discovery_serves_hub` (it is itself a directory for the instances linked with it). Both off from the start.
+
+`discovery_default` is what applies to an agent or person that was neither published nor hidden itself (`know discovery`): `hidden` or `listed`. It decides who the `agents:listed` of a way of being found means.
+
+The local network is the one place where two settings meet: knowd asks the link endpoint to announce this instance, and the endpoint only does so when it is running. `--check` says when the method is on and no endpoint is up. The endpoint's own `--local-discovery` (the `link` section) decides what it does on its own, without knowd asking.
 
 ### `pairing`: how an instance becomes a peer
 
-Reports how pairing works today: with an invite (`know invite`, `know connect`), or by a request that waits for your answer (`know contacts`). Nothing is accepted automatically and there is nothing to set, so the section asks nothing.
+An invite or a short pairing code (`know invite`) links an instance straight away. This section is about one that asks without either: `pairing_requests` is `ask` (it waits for you, `know contacts`; from the start), `invite` (turned away, nothing recorded) or `auto`.
+
+`auto` accepts whoever asks, without anyone being told. Every client that offers it says so, and this one makes it a `FAIL` line in `--check`; it has to say what such an instance gets, which is `pairing_auto_grant`: `nothing` (a peer that may do nothing until a grant of yours says otherwise, the safest of them), `contact` (its principals may start conversations with yours), `contact-and-tasks`, or `cleared` for no automatic grant at all, which `auto` cannot be turned on without.
+
+`pairing_confirm` has accepting a request ask for the confirmation digits, which the two people compare out of band: that is what proves the request comes from the instance you were told about. It is off from the start and worth turning on.
+
 
 ### `notifications`: notifications and hand-off
 
@@ -237,7 +253,7 @@ Because launchd gives a job no `PATH`, installing the curator names the omp harn
 
 ## What is not in it yet
 
-The [plan](plan-messaging-discovery-peering.md) adds settings the product does not have yet: discovery per method (mDNS and hub directories as settings of knowd), and a pairing policy (requests by confirmation code, automatic acceptance). The `discovery` and `pairing` sections report what exists today and are where those will be asked.
+Hubs themselves (`know hubs`, making a peer a hub of this instance) and what one principal shows (`know discovery publish`) are the CLI's, not the wizard's: the wizard sets the defaults and what each way of being found shows, and `--check` reports the hubs this instance uses.
 
 ## For contributors
 
@@ -262,4 +278,4 @@ KNOW_URL=ws://127.0.0.1:7642/ws bun cli/test/setup-sandbox.ts /tmp/know-box --ch
 cat /tmp/know-box/commands.log                                                       # what it would have run
 ```
 
-Use a scratch knowd for it: the wizard's two writes to knowd (the discovery default and the starter types) are real there.
+Use a scratch knowd for it: what the wizard asks knowd to change (discovery, pairing, the starter types) is real there.

@@ -5,8 +5,8 @@
  */
 import { join } from "node:path";
 import { STARTER_TYPES } from "../starter.ts";
-import { AnswerError, type AnswerKey, type Answers, type ServiceChoice, setAnswer } from "./answers.ts";
-import { commandLine, KNOW_SERVICES, linkFlags, missingStarterTypes, SERVICE_ANSWER, Secret, type Secrets, switchesAfter, wantedReach } from "./plan.ts";
+import { AnswerError, type AnswerKey, type Answers, type AutoGrant, DISCOVERY_METHODS, type ServiceChoice, type Shows, setAnswer, showsText } from "./answers.ts";
+import { autoGrantOf, commandLine, KNOW_SERVICES, linkFlags, missingStarterTypes, SERVICE_ANSWER, Secret, type Secrets, switchesAfter, wantedReach } from "./plan.ts";
 import { isCurrent, type LinkSwitches, type Reach, SERVICE_IDS, type Service, type ServiceId, type State } from "./state.ts";
 import type { Ui } from "./ui.ts";
 
@@ -227,36 +227,73 @@ const INSTANCE: Section = {
 	},
 };
 
+/** How what one way of being found shows reads in `--check`. */
+function showsLine(shows: Shows): string {
+	const agents = shows.agents === "none" ? "no agents" : shows.agents === "all" ? "every agent" : "the agents you list";
+	return `${[...(shows.instance ? ["this instance's own card"] : []), ...(shows.people ? ["its people"] : []), agents].join(", ")} (\`${showsText(shows)}\`)`;
+}
+
 const DISCOVERY: Section = {
 	id: "discovery",
 	title: "Discovery",
-	about: "What linked instances may see of your agents and people. Being listed lets a peer see that an agent exists, what it is for and whether it is busy, and ask to contact it; it grants nothing, and you still answer each request.",
+	about:
+		"What this instance can be found by, and what each of those ways shows of it. Discovery is not access: being found lets someone see that this instance, a person or an agent exists and ask to be linked or to contact it; you still answer. An address and the instances already linked with this one start on; the local network and hubs start off.",
 	check: state => {
-		const findings: Finding[] = [];
-		if (state.knowd === null) findings.push(info(`The default for your agents could not be read: ${state.knowdWhy}.`));
-		else {
-			findings.push(
-				state.knowd.listedDefault
-					? ok("Your agents and people are listed to linked instances unless hidden one by one (`know discovery`).")
-					: off("Your agents and people are hidden from linked instances unless published one by one (`know discovery publish`)."),
-				info(`${state.knowd.listed} of ${state.knowd.principals} agents and people are listed right now.`),
-			);
+		if (state.knowd === null) return [info(`What this instance can be found by could not be read: ${state.knowdWhy}.`)];
+		const { discovery, listedDefault, listed, principals } = state.knowd;
+		const findings = DISCOVERY_METHODS.map(({ method, what }) => {
+			const settings = discovery.methods[method];
+			if (!settings.on) return off(`${what}: off. Whoever looks that way finds nothing of this instance.`);
+			return ok(`${what}: on, showing ${showsLine(settings)}.`);
+		});
+		if (discovery.methods.mdns.on && state.link.running === null) {
+			findings.push(warn("The local network is on, and no link endpoint is running to announce this instance there.", "`know setup link`, or `know setup services`."));
 		}
 		findings.push(
-			info("by address: always. A `know://` address (`know instance url`) can be handed out; it grants nothing."),
-			info("by a linked instance: what is listed above, to instances you have linked with."),
-			info(`on the local network (mDNS) and by id: properties of the link endpoint${state.link.reach === null ? "" : ` (mDNS ${state.link.reach.localDiscovery ? "on" : "off"}, lookup by id ${state.link.reach.lookup ? "on" : "off"})`}; set them in the link section.`),
-			info("through a hub's directory: not available yet."),
+			discovery.browse_mdns ? ok("It looks for other instances on the local network (`know found`).") : off("It does not look for other instances on the local network."),
+			discovery.serves_hub ? ok("It is a directory (a hub) for the instances linked with it.") : off("It is not a directory for the instances linked with it."),
+			discovery.hubs.length === 0 ? off("It uses no hub of its own.") : info(`hubs: ${discovery.hubs.map(hub => `${hub.peer.name}${hub.publish ? " (publishes)" : ""}${hub.query ? " (asks)" : ""}`).join(", ")}.`),
+			listedDefault
+				? ok(`Agents and people with no setting of their own are listed where a way of being found shows the agents you list: ${listed} of ${principals} right now.`)
+				: off(`Agents and people are hidden unless published one by one (\`know discovery publish\`): ${listed} of ${principals} listed right now.`),
 		);
 		return findings;
 	},
 	ask: async (state, ui, answers) => {
-		const now = state.knowd === null ? null : state.knowd.listedDefault ? "listed" : "hidden";
+		if (state.knowd === null) {
+			ui.say(`What this instance can be found by is kept by knowd, which could not be asked: ${state.knowdWhy}.`);
+			return;
+		}
+		const { discovery } = state.knowd;
+		for (const { method, title, what, about } of DISCOVERY_METHODS) {
+			const settings = discovery.methods[method];
+			ui.say(`\n${title}: ${about}`);
+			const on = await askToggle(ui, `Can this instance be found ${what}?`, settings.on);
+			if (on !== undefined) answers[`discovery_${method}`] = on;
+			if (!(on ?? settings.on)) continue;
+			const chosen = await ui.pick<string>(
+				"What is shown to who finds it that way:",
+				[
+					{ value: "instance", label: "this instance only: its name, what it is for, and how it takes requests to be linked." },
+					{ value: "instance,agents:listed", label: "and the agents you list (`know discovery publish`), with what each is for and whether it is busy." },
+					{ value: "instance,people,agents:listed", label: "and your people, so that someone can write to you by name." },
+					{ value: "instance,people,agents:all", label: "and every agent of this instance, listed or not." },
+				],
+				showsText(settings),
+			);
+			if (chosen !== undefined) setAnswer(answers, `discovery_${method}_shows`, chosen);
+		}
+		ui.say("");
+		const browse = await askToggle(ui, "Look for other instances on the local network? This instance can look without being found there itself.", discovery.browse_mdns);
+		if (browse !== undefined) answers.discovery_browse_mdns = browse;
+		const hub = await askToggle(ui, "Be a directory (a hub) for the instances linked with this one, so that they can find each other through it?", discovery.serves_hub);
+		if (hub !== undefined) answers.discovery_serves_hub = hub;
+		const now = state.knowd.listedDefault ? "listed" : "hidden";
 		const chosen = await ui.pick<"hidden" | "listed">(
-			"The default for agents and people with no setting of their own:",
+			"Agents and people with no setting of their own:",
 			[
-				{ value: "hidden", label: "hidden: a linked instance sees only what you publish, one principal at a time." },
-				{ value: "listed", label: "listed: every agent you start shows up for linked instances, with its description and state." },
+				{ value: "hidden", label: "hidden: only what you publish one by one (`know discovery publish`) is shown." },
+				{ value: "listed", label: "listed: every agent you start is shown wherever the agents you list are shown." },
 			],
 			now,
 		);
@@ -264,14 +301,71 @@ const DISCOVERY: Section = {
 	},
 };
 
+/** What an instance accepted without anyone being asked gets, in words. */
+const GRANT_TEXT: Record<AutoGrant, string> = {
+	cleared: "nothing is granted automatically, so no request can be accepted that way",
+	nothing: "it is a peer and may do nothing else until a grant says otherwise",
+	contact: "its principals may start conversations with yours",
+	"contact-and-tasks": "its principals may start conversations with yours and hand them tasks",
+};
+
 const PAIRING: Section = {
 	id: "pairing",
 	title: "Pairing",
-	about: "How another instance becomes a peer of this one. Being found is not being paired: a peer is an instance you accepted.",
-	check: () => [
-		info("with an invite: `know invite` makes an address that carries a key; whoever opens it with `know connect` is linked with what the invite grants."),
-		info("by request: an address without a key makes a request, which waits until you answer it (`know contacts`). Nothing is accepted automatically, and there is no setting that would."),
-	],
+	about:
+		"How another instance becomes a peer of this one. Being found is not being paired: a peer is an instance that was accepted. An invite or a short pairing code (`know invite`) links one straight away; this section is about an instance that asks without either.",
+	check: state => {
+		if (state.knowd === null) return [info(`How requests to be linked are taken could not be read: ${state.knowdWhy}.`)];
+		const { requests, confirm, auto_grant } = state.knowd.pairing;
+		const grant = autoGrantOf(auto_grant);
+		return [
+			requests === "ask"
+				? ok("A request to be linked that carries no invite waits for you (`know contacts`); nothing is accepted without you.")
+				: requests === "invite"
+					? ok("Only an invite or a pairing code links an instance: a request without one is turned away and nothing is recorded.")
+					: problem(`ANY instance that asks to be linked is accepted at once, without anyone being told, and ${GRANT_TEXT[grant]}.`, "`know setup pairing` turns this off; it lets in whoever finds this instance."),
+			confirm
+				? ok("Accepting a request asks for the confirmation digits, which you and the other person compare out of band: that is what proves the request comes from who you think.")
+				: off("Accepting a request does not ask for the confirmation digits, so nothing proves that the instance asking is the one you were told about.", "`know setup pairing` turns them on."),
+			...(requests === "auto" ? [] : [info(`what an instance accepted without anyone being asked would get: ${GRANT_TEXT[grant]}.`)]),
+		];
+	},
+	ask: async (state, ui, answers) => {
+		if (state.knowd === null) {
+			ui.say(`How requests to be linked are taken is kept by knowd, which could not be asked: ${state.knowdWhy}.`);
+			return;
+		}
+		const { requests, confirm, auto_grant } = state.knowd.pairing;
+		const held = autoGrantOf(auto_grant);
+		const chosen = await ui.pick<"invite" | "ask" | "auto">(
+			"An instance asks to be linked, with no invite and no pairing code:",
+			[
+				{ value: "ask", label: "ask: it waits for you (`know contacts`), and nothing happens until you answer." },
+				{ value: "invite", label: "invite: it is turned away and nothing is recorded. Only an invite or a pairing code of yours links an instance." },
+				{ value: "auto", label: "auto: it is accepted at once, without anyone being told. A RISK: whoever finds this instance is let in, so it has to say what they get." },
+			],
+			requests,
+		);
+		if (chosen !== undefined && chosen !== requests) answers.pairing_requests = chosen;
+		if ((chosen ?? requests) === "auto") {
+			ui.say("Accepting whoever asks is a risk: an instance you have never heard of becomes a peer. What it is granted is yours to say, and nothing is a sound answer.");
+			const grant = await ui.pick<AutoGrant>(
+				"One accepted that way is granted:",
+				[
+					{ value: "nothing", label: "nothing: it is a peer, and may do nothing until a grant of yours says otherwise." },
+					{ value: "contact", label: "contact: its principals may start conversations with yours." },
+					{ value: "contact-and-tasks", label: "contact and tasks: and may hand your agents tasks." },
+				],
+				// `cleared`: nothing is kept, so none of them is what is there now.
+				held === "cleared" ? null : held,
+			);
+			answers.pairing_auto_grant = grant ?? (held === "cleared" ? "nothing" : undefined);
+		} else if (held !== "cleared" && (await ui.yes("Drop the grant kept for instances accepted without anyone being asked? Nothing uses it while requests are not accepted automatically.", false))) {
+			answers.pairing_auto_grant = "cleared";
+		}
+		const digits = await askToggle(ui, "Ask for the confirmation digits when you accept a request? You and the other person read them to each other out of band; they are what proves the request comes from who you think.", confirm);
+		if (digits !== undefined) answers.pairing_confirm = digits;
+	},
 };
 
 /** What shows a notification with the backend that is set, and whether that is there. */

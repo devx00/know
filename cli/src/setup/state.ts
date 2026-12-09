@@ -1,7 +1,7 @@
 /** What `know setup` finds on the machine before it asks anything. Reading it changes nothing. */
 import { join } from "node:path";
 import { type Config, type ConfigProblem, isRecord, loadConfig } from "@know/config";
-import type { InstanceInfo } from "@know/protocol";
+import type { DiscoverySettings, InstanceInfo, PairingSettings } from "@know/protocol";
 import type { Host } from "./host.ts";
 
 /** How far the link endpoint can be found and reached; each part is a flag of `know-link run`. */
@@ -95,7 +95,15 @@ export interface State {
 	 * What knowd says about itself; null when it is down or there is no `user.name` to ask as, and
 	 * `knowdWhy` says which. `listed`: how many of its `principals` linked instances may see.
 	 */
-	knowd: { instance: InstanceInfo; listedDefault: boolean; listed: number; principals: number; types: string[] } | null;
+	knowd: {
+		instance: InstanceInfo;
+		listedDefault: boolean;
+		listed: number;
+		principals: number;
+		types: string[];
+		discovery: DiscoverySettings;
+		pairing: PairingSettings;
+	} | null;
 	knowdWhy: string | null;
 	link: {
 		binary: string | null;
@@ -277,22 +285,24 @@ async function omp(host: Host): Promise<Omit<State["omp"], "command">> {
 	return { harness, plugin: { path: found.path, target, enabled: found.enabled !== false } };
 }
 
-async function knowd(host: Host, config: Config, down: string | null): Promise<Pick<State, "knowd" | "knowdWhy">> {
+async function knowd(host: Host, config: Config, down: string | null, user: string | null): Promise<Pick<State, "knowd" | "knowdWhy">> {
 	if (down !== null) return { knowd: null, knowdWhy: "knowd is not reachable" };
-	if (config.user.name === null) return { knowd: null, knowdWhy: "there is no `user.name` to ask knowd as" };
+	if (user === null) return { knowd: null, knowdWhy: "there is no `user.name` to ask knowd as" };
 	try {
-		const client = await host.knowd(config.daemon.url, config.user.name);
+		const client = await host.knowd(config.daemon.url, user);
 		try {
 			const instance = await client.request({ op: "instance.get" });
-			const discovery = await client.request({ op: "discovery.list" });
+			const cards = await client.request({ op: "discovery.list" });
 			const types = await client.request({ op: "type.list" });
 			return {
 				knowd: {
 					instance,
-					listedDefault: discovery.listed_default,
-					listed: discovery.cards.filter(card => card.listed ?? discovery.listed_default).length,
-					principals: discovery.cards.length,
+					listedDefault: cards.listed_default,
+					listed: cards.cards.filter(card => card.listed ?? cards.listed_default).length,
+					principals: cards.cards.length,
 					types: types.map(type => type.name),
+					discovery: await client.request({ op: "discovery.settings" }),
+					pairing: await client.request({ op: "pairing.settings" }),
 				},
 				knowdWhy: null,
 			};
@@ -304,7 +314,11 @@ async function knowd(host: Host, config: Config, down: string | null): Promise<P
 	}
 }
 
-export async function probe(host: Host): Promise<State> {
+/**
+ * What the machine looks like now. `asUser`: ask knowd as that person instead of the one the
+ * configuration names, for a run that is about to set `user.name` to it.
+ */
+export async function probe(host: Host, asUser?: string): Promise<State> {
 	// From the root, so that no project's configuration is read as the machine's.
 	const loaded = loadConfig({ cwd: "/", env: host.env });
 	const { config } = loaded;
@@ -324,7 +338,7 @@ export async function probe(host: Host): Promise<State> {
 		configFile: join(host.knowHome, "config.yaml"),
 		problems: loaded.problems,
 		daemon: { url: config.daemon.url, down, compose: ps !== null && ps.code === 0 ? ps.stdout.split("\n").filter(Boolean) : null },
-		...(await knowd(host, config, down)),
+		...(await knowd(host, config, down, asUser ?? config.user.name)),
 		link: await link(host, linkService),
 		attach: attach(host),
 		omp: {

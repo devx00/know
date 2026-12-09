@@ -19,6 +19,7 @@ import {
 	type PeerInfo,
 	type PeerLogEntry,
 	type PeerPrincipal,
+	PAIRING_CONFIRM,
 	type Policy,
 	type Principal,
 	type Request,
@@ -331,7 +332,7 @@ export async function describePrincipals(sql: SQL, instance: string, ids: string
 }
 
 /** The policy columns `peer_grants` and `invites` share. */
-interface PolicyColumns {
+export interface PolicyColumns {
 	contact: boolean;
 	reach_all: boolean;
 	reach: string[];
@@ -347,7 +348,7 @@ interface PolicyColumns {
 type PolicyInput = Pick<Req<"peer.grant">, "contact" | "agents" | "read" | "write" | "write_mode" | "tasks">;
 
 /** A request's policy as it is stored: the agents it names resolved to local principals. */
-async function policyColumns(sql: SQL, input: PolicyInput): Promise<PolicyColumns> {
+export async function policyColumns(sql: SQL, input: PolicyInput): Promise<PolicyColumns> {
 	const agents = input.agents === "all" ? [] : await resolvePrincipals(sql, input.agents);
 	const remote = agents.find(agent => agent.home !== null);
 	if (remote) {
@@ -372,7 +373,7 @@ async function policyColumns(sql: SQL, input: PolicyInput): Promise<PolicyColumn
 }
 
 /** What the columns grant, as clients read it; `agents` is the reach as principals. */
-function toPolicy(r: PolicyColumns & { agents: Principal[] }, expires: Date | null): Policy {
+export function toPolicy(r: PolicyColumns & { agents: Principal[] }, expires: Date | null): Policy {
 	return {
 		contact: r.contact,
 		agents: r.reach_all ? "all" : r.agents,
@@ -859,6 +860,7 @@ interface InviteRow extends PolicyColumns {
 	created_at: Date;
 	revoked_at: Date | null;
 	usable: boolean;
+	code_until: Date | null;
 	agents: Principal[];
 	principal: Principal | null;
 	created_by: Principal;
@@ -869,7 +871,7 @@ async function selectInvites(sql: SQL, id?: string): Promise<InviteInfo[]> {
 	const rows: InviteRow[] = await sql`
 		select i.id, i.tier, i.contact, i.reach_all, i.reach, i.read_all, i.read_scopes, i.write_all, i.write_scopes,
 			i.write_mode, i.tasks, i.grant_expires_at, i.grant_expires_in, i.per_principal, i.uses, i.used,
-			i.valid_until, i.note, i.created_at, i.revoked_at,
+			i.valid_until, i.note, i.created_at, i.revoked_at, i.code_until,
 			(i.revoked_at is null and i.used < i.uses and (i.valid_until is null or i.valid_until > now())) as usable,
 			coalesce((
 				select jsonb_agg(know_principal(a) order by a.handle) from principals a where a.id = any (i.reach)
@@ -896,6 +898,8 @@ async function selectInvites(sql: SQL, id?: string): Promise<InviteInfo[]> {
 		created_at: r.created_at.toISOString(),
 		revoked_at: r.revoked_at?.toISOString() ?? null,
 		usable: r.usable,
+		code: null,
+		code_until: r.code_until?.toISOString() ?? null,
 	}));
 }
 
@@ -925,7 +929,8 @@ export async function createInvite(sql: SQL, caller: Caller, req: Req<"invite.cr
 	if (!created) throw new Error("invite insert returned no row");
 	const [invite] = await selectInvites(sql, created.id);
 	if (!invite) throw new Error(`invite ${created.id} was not read back`);
-	return { invite, url: knowUrl(instance, principal, token) };
+	const code = req.short ? await mintCode(sql, invite.id, Math.min(CODE_S, req.valid_for ?? CODE_S)) : null;
+	return { invite: { ...invite, code, code_until: code === null ? invite.code_until : new Date(Date.now() + CODE_S * 1000).toISOString() }, url: knowUrl(instance, principal, token) };
 }
 
 export async function listInvites(sql: SQL, caller: Caller): Promise<InviteInfo[]> {
@@ -1065,11 +1070,13 @@ export async function contactRequests(sql: SQL, q: { id?: string; pendingOnly: b
 			left join principals v on v.id = c.resolved_by
 		where (${id}::uuid is null or c.id = ${id}::uuid) and (not ${q.pendingOnly}::boolean or c.status = 'pending')
 		order by c.created_at desc, c.id`;
+	const own = await getInstance(sql);
 	return rows.map(r => ({
 		id: r.id,
 		// A removed peer has no pending requests left, and an answered one reads as it was answered.
 		peer: { id: r.peer_id, name: r.peer_name, status: r.peer_status === "removed" ? "pending" : r.peer_status },
 		from: r.from,
+		confirmation: own.id === null ? null : confirmation(own.id, r.peer_id),
 		to: r.to,
 		note: r.note,
 		status: r.status,
@@ -1147,13 +1154,14 @@ interface CardRow {
 	principal: Principal;
 	listed: boolean | null;
 	description: string | null;
+	auto_accept: boolean;
 }
 
 /** The default and every local principal's own setting, in handle order. */
 export async function discovery(sql: SQL): Promise<Results["discovery.list"]> {
 	const { listed_default } = await getInstance(sql);
 	const cards: DiscoveryCard[] = await sql<CardRow[]>`
-		select know_principal(p) as principal, c.listed, c.description
+		select know_principal(p) as principal, c.listed, c.description, coalesce(c.auto_accept, false) as auto_accept
 		from principals p left join principal_cards c on c.principal_id = p.id
 		where p.home is null
 		order by p.handle`;
@@ -1163,9 +1171,9 @@ export async function discovery(sql: SQL): Promise<Results["discovery.list"]> {
 export async function setDiscovery(sql: SQL, caller: Caller, req: Req<"discovery.set">): Promise<Results["discovery.set"]> {
 	requirePerson(caller, "change what other instances may discover");
 	if (req.principal === undefined) {
-		if (req.listed === null || req.description !== undefined) {
+		if (req.listed === null || req.description !== undefined || req.auto_accept !== undefined) {
 			throw new KnowError(
-				"without `principal` this sets the default for every principal that has no setting of its own: give `listed` as true or false and no `description`. To describe one principal, name it",
+				"without `principal` this sets the default for every principal that has no setting of its own: give `listed` as true or false and nothing else. To describe one principal, or to let one agent take contact unasked, name it",
 			);
 		}
 		await sql`update instance set listed_default = ${req.listed}, updated_at = now()`;
@@ -1174,11 +1182,13 @@ export async function setDiscovery(sql: SQL, caller: Caller, req: Req<"discovery
 	const principal = await localPrincipal(sql, req.principal, "a card");
 	const keep = req.description === undefined;
 	await sql`
-		insert into principal_cards (principal_id, listed, description, updated_by)
-		values (${principal.id}::uuid, ${req.listed}, nullif(${req.description ?? null}::text, ''), ${caller.principal.id}::uuid)
+		insert into principal_cards (principal_id, listed, description, auto_accept, updated_by)
+		values (${principal.id}::uuid, ${req.listed}, nullif(${req.description ?? null}::text, ''), ${req.auto_accept ?? false},
+			${caller.principal.id}::uuid)
 		on conflict (principal_id) do update
 			set listed = excluded.listed,
 				description = case when ${keep}::boolean then principal_cards.description else excluded.description end,
+				auto_accept = case when ${req.auto_accept === undefined}::boolean then principal_cards.auto_accept else excluded.auto_accept end,
 				updated_by = excluded.updated_by, updated_at = now()`;
 	return discovery(sql);
 }
@@ -1290,4 +1300,90 @@ export async function principalsById(sql: SQL, ids: string[]): Promise<Principal
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from principals p where p.id = any(${sql.array(ids, "TEXT")}::text[]::uuid[])`;
 	return rows.map(toPrincipal);
+}
+
+// ─── Pairing codes and confirmation ─────────────────────────────────────────────────────────
+
+/**
+ * The six digits two instances both compute from their ids alone: the first 32 bits of SHA-256
+ * over `know-pairing-v1`, the smaller id and the greater, taken modulo a million. Each side can
+ * show them without asking the other, so reading them out catches an instance in between.
+ */
+export function confirmation(one: string, other: string): string {
+	const [first, second] = one < other ? [one, other] : [other, one];
+	const digits = createHash("sha256").update(`${PAIRING_CONFIRM}${first}${second}`).digest().readUInt32BE(0) % 1_000_000;
+	const text = digits.toString().padStart(6, "0");
+	return `${text.slice(0, 3)} ${text.slice(3)}`;
+}
+
+/** True when `given` is these two instances' confirmation code, however it was typed. */
+export function confirms(given: string, one: string, other: string): boolean {
+	const bare = (text: string): string => text.replace(/\D/g, "");
+	return bare(given).length === 6 && bare(given) === bare(confirmation(one, other));
+}
+
+/** Without I, O, 0 and 1: a pairing code is read out and typed in by people. */
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/** How long a pairing code is good for at most. */
+export const CODE_S = 600;
+
+function newCode(): string {
+	let code = "";
+	for (const byte of randomBytes(8)) code += CODE_ALPHABET[byte % CODE_ALPHABET.length];
+	return `${code.slice(0, 4)}-${code.slice(4)}`;
+}
+
+function codeHash(code: string): string {
+	return createHash("sha256").update(code.replace(/-/g, "").toUpperCase()).digest("hex");
+}
+
+/** Gives an invite a pairing code for entering by hand; returns it, shown as `ABCD-EFGH`. */
+export async function mintCode(sql: SQL, invite: string, seconds: number): Promise<string> {
+	const code = newCode();
+	await sql`
+		update invites set code_hash = ${codeHash(code)}, code_until = now() + make_interval(secs => ${seconds}::int), code_wrong = 0
+		where id = ${invite}::uuid`;
+	return code;
+}
+
+/**
+ * Spends one use of the invite a pairing code names. A wrong code is counted against the invite
+ * and against the instance that sent it: five from one instance, or twenty in all, end it, so
+ * that guessing eight characters is not worth trying.
+ */
+export async function redeemCode(tx: SQL, code: string, from: string): Promise<RedeemedInvite> {
+	const rows: RedeemedInvite[] = await tx`
+		update invites set used = used + 1
+		where code_hash = ${codeHash(code)} and code_until > now() and revoked_at is null and used < uses
+			and (valid_until is null or valid_until > now())
+		returning id, principal_id, tier, contact, reach_all, reach, read_all, read_scopes, write_all, write_scopes,
+			write_mode, tasks, grant_expires_at, grant_expires_in, per_principal, created_by`;
+	const [invite] = rows;
+	if (invite) return invite;
+	const live: { id: string }[] = await tx`
+		select id from invites where code_hash is not null and code_until > now() and revoked_at is null`;
+	for (const one of live) {
+		const tries: { wrong: number }[] = await tx`
+			insert into invite_tries (invite, instance, wrong) values (${one.id}::uuid, ${from}, 1)
+			on conflict (invite, instance) do update set wrong = invite_tries.wrong + 1, last_at = now()
+			returning wrong`;
+		const total: { code_wrong: number }[] = await tx`
+			update invites set code_wrong = code_wrong + 1 where id = ${one.id}::uuid returning code_wrong`;
+		if ((tries[0]?.wrong ?? 0) >= 5 || (total[0]?.code_wrong ?? 0) >= 20) {
+			await tx`update invites set code_hash = null, code_until = null, revoked_at = now() where id = ${one.id}::uuid`;
+		}
+	}
+	throw new PeerError(
+		"invite_unknown",
+		"that pairing code is not one this instance is waiting for, or it has run out: a code lasts ten minutes. Ask whoever read it to you for a new one (invite.create there, `short`)",
+	);
+}
+
+/** A person of this instance to record as the author of what the instance did by itself; its first, when there are several. */
+export async function someone(sql: SQL): Promise<string> {
+	const rows: { id: string }[] = await sql`select id from principals where home is null and kind = 'user' order by first_seen, name limit 1`;
+	const [person] = rows;
+	if (!person) throw new KnowError("this instance has no person yet: connect once as a person (hello) before it acts on its own");
+	return person.id;
 }

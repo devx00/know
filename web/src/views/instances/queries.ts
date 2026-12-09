@@ -146,44 +146,33 @@ export function usePeople() {
 	});
 }
 
-/**
- * The answer to a request of discovery or pairing, or why there is none. A daemon that does not
- * have the op refuses it; one that knows the request but has not built it yet answers with
- * nothing, which is not an answer either.
- */
-function answered<T>(op: string, result: T | undefined): T {
-	if (result === undefined) throw new Error(`This knowd takes \`${op}\` but answers nothing: it has not built that yet.`);
-	return result;
-}
-
-/** How this instance is found, as the daemon has it. Refused by a daemon that has no discovery methods yet. */
+/** What this instance is found by and what each method shows. */
 export function useDiscoverySettings() {
 	const { connection } = useKnowd();
 	return useQuery({
 		queryKey: [...KEY, "discovery-settings"],
-		queryFn: async () => answered("discovery.settings", await connection.planned({ op: "discovery.settings" })),
+		queryFn: () => connection.request({ op: "discovery.settings" }),
 		enabled: useOnline(),
 	});
 }
 
-/** The instances found on the local network and through hubs. `enabled` false: not asked. */
-export function useFound(enabled: boolean) {
+/** The instances found on the local network and through hubs. */
+export function useFound() {
 	const { connection } = useKnowd();
-	const online = useOnline();
 	return useQuery({
 		queryKey: [...KEY, "found"],
-		queryFn: async () => answered("discovery.found", await connection.planned({ op: "discovery.found" })),
-		enabled: online && enabled,
+		queryFn: () => connection.request({ op: "discovery.found" }),
+		enabled: useOnline(),
 		refetchInterval: REFRESH_MS,
 	});
 }
 
-/** How this instance takes requests to be linked. Refused by a daemon that has no pairing settings yet. */
+/** How this instance takes requests to be linked. */
 export function usePairingSettings() {
 	const { connection } = useKnowd();
 	return useQuery({
 		queryKey: [...KEY, "pairing-settings"],
-		queryFn: async () => answered("pairing.settings", await connection.planned({ op: "pairing.settings" })),
+		queryFn: () => connection.request({ op: "pairing.settings" }),
 		enabled: useOnline(),
 	});
 }

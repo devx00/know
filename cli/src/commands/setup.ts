@@ -59,15 +59,23 @@ async function givenAnswers(input: Input): Promise<Answers> {
 	return { ...fromFile, ...readAnswers(flags, "The command line") };
 }
 
-async function interview(ui: Ui, state: State, sections: readonly Section[], answers: Answers, secrets: Secrets): Promise<void> {
+/**
+ * Goes through the sections, asking. The state is read again after `identity` when a name was
+ * given and knowd could not be asked without one, so that the sections after it see knowd.
+ */
+async function interview(host: Host, ui: Ui, first: State, sections: readonly Section[], answers: Answers, secrets: Secrets): Promise<State> {
 	ui.say("This goes through what Know can be set up to do on this machine. Every question shows what is set now; Enter keeps it.\nNothing is changed until you have seen the list of changes at the end and agreed to it.");
+	let state = first;
 	for (const [index, section] of sections.entries()) {
 		ui.say(`\n${bold(`── ${index + 1}/${sections.length}  ${section.title} `)}${dim(`(${section.id})`)}\n${section.about}\n`);
 		ui.say(section.check(state).map(findingText).join("\n"));
-		if (section.ask === undefined) continue;
-		ui.say("");
-		await section.ask(state, ui, answers, secrets);
+		if (section.ask !== undefined) {
+			ui.say("");
+			await section.ask(state, ui, answers, secrets);
+		}
+		if (section.id === "identity" && answers.user !== undefined && state.knowd === null && state.daemon.down === null) state = await probe(host, answers.user);
 	}
+	return state;
 }
 
 /** The plan for `answers`; a wrong combination of them is the caller's to fix, said as the usage error it is. */
@@ -108,7 +116,9 @@ export async function runSetup(ctx: Context, input: Input, host: Host, makeUi: (
 	if (!unattended && !ctx.interactive) {
 		throw new UsageError("`know setup` asks questions, and this is not a terminal. `know setup --check` reports what is set up; `know setup --yes` with answers (flags, or --answers <file>) applies them without asking.");
 	}
-	const state = await probe(host);
+	// A name given here is who knowd is asked as, so that a first run can read and set what knowd keeps.
+	const first = await probe(host);
+	const state = unattended && answers.user !== undefined && first.knowd === null && first.daemon.down === null ? await probe(host, answers.user) : first;
 	const secrets: Secrets = {};
 	const stamp = stampOf(host.now());
 	if (unattended) {
@@ -128,14 +138,14 @@ export async function runSetup(ctx: Context, input: Input, host: Host, makeUi: (
 	}
 	const { ui, close } = makeUi();
 	try {
-		await interview(ui, state, sections, answers, secrets);
-		const actions = planOf(state, answers, secrets, sections);
+		const asked = await interview(host, ui, state, sections, answers, secrets);
+		const actions = planOf(asked, answers, secrets, sections);
 		ui.say(`\n${bold("── What will be done")}\n`);
 		if (actions.length === 0) {
 			ui.say("Nothing: everything stays as it is.");
 			return;
 		}
-		ui.say(describe(host, state, actions, stamp));
+		ui.say(describe(host, asked, actions, stamp));
 		if (doable(actions).length === 0) return;
 		if (dry) {
 			ui.say("\n--dry-run: nothing was changed.");
@@ -146,7 +156,7 @@ export async function runSetup(ctx: Context, input: Input, host: Host, makeUi: (
 			ui.say("Nothing was changed.");
 			return;
 		}
-		const outcomes = await apply(host, state, actions, stamp, ui.say);
+		const outcomes = await apply(host, asked, actions, stamp, ui.say);
 		finish(ctx, actions, outcomes);
 	} catch (err) {
 		if (err instanceof Cancelled) {

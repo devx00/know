@@ -55,6 +55,7 @@ import {
 } from "./crossing.ts";
 import * as federation from "./federation.ts";
 import * as inbox from "./inbox.ts";
+import * as discovery from "./discovery.ts";
 import * as people from "./people.ts";
 import type { Posted, Session } from "./hub.ts";
 import { LinkFailure, type LinkSocket, PeerRefusal } from "./link.ts";
@@ -112,9 +113,14 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 		if (alpn !== "pair") throw new PeerError("unsupported", "peer.pair is asked on know/pair/1");
 		return pair(ctx, me, from, req);
 	}
+	// Anyone may ask what an instance shows; what that is, its owner decides (discovery.configure).
+	if (req.op === "peer.cards") {
+		if (alpn !== "pair") throw new PeerError("unsupported", "peer.cards is asked on know/pair/1");
+		return discovery.answerCards(ctx, me, from, req);
+	}
 	// The answer to a request to be linked may be a no, from an instance that then holds no link to say it over.
 	if (alpn !== "link" && req.op !== "peer.answered") {
-		throw new PeerError("unsupported", `know/pair/1 serves peer.pair only; ${req.op} is asked on know/link/1 once linked`);
+		throw new PeerError("unsupported", `know/pair/1 serves peer.pair and peer.cards; ${req.op} is asked on know/link/1 once linked`);
 	}
 	const peer = await peers.peerById(sql, from);
 	const answering = req.op === "peer.accepted" || req.op === "peer.answered";
@@ -148,7 +154,19 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 		case "peer.certificate":
 			return people.answerCertificate(ctx, me, peer, req);
 		case "peer.read":
+		case "peer.read":
 			return inbox.answerRead(ctx, peer, req);
+		case "hub.publish":
+			return discovery.answerPublish(ctx, me, peer, req);
+		case "hub.query":
+			return discovery.answerQuery(ctx, me, peer, req);
+		case "hub.introduce":
+			return discovery.answerIntroduce(ctx, me, peer, req);
+		case "hub.introduction": {
+			const { result, request } = await discovery.answerIntroduction(ctx, me, peer, req);
+			await inbox.notifyRequest(ctx, request);
+			return result;
+		}
 	}
 }
 
@@ -171,10 +189,10 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 	try {
 		outcome = await sql.begin(async (tx): Promise<Paired> => {
 			const known = await peers.peerById(tx, from);
-			if (req.token !== null) {
+			if (req.token !== null || req.code !== null) {
 				let invite: peers.RedeemedInvite | null;
 				try {
-					invite = await peers.redeemInvite(tx, req.token);
+					invite = req.token !== null ? await peers.redeemInvite(tx, req.token) : await peers.redeemCode(tx, req.code ?? "", from);
 				} catch (err) {
 					// An instance that is linked already may be handed the URL it was linked by once more;
 					// the spent invite then starts nothing, and the link stands as it is.
@@ -189,6 +207,7 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 					return { peer, to: invite.principal_id ?? req.to, pending: false };
 				}
 			}
+			const rule = await discovery.pairingRule(tx);
 			const peer = await peers.recordPeer(tx, {
 				id: from,
 				givenName: req.name,
@@ -203,6 +222,42 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 			}
 			const local = req.to === null ? [] : await peers.principalsById(tx, [req.to]);
 			const to = local.find(principal => principal.home === null)?.id ?? null;
+			// An agent that takes contact unasked is reason enough to let the instance in for it alone.
+			const unasked = to === null ? new Set<string>() : await discovery.autoAccepts(tx, [to]);
+			if (rule.requests === "auto" || unasked.has(to ?? "")) {
+				const taken = await peers.recordPeer(tx, { id: from, givenName: req.name, status: "accepted", where: req });
+				const columns = rule.requests === "auto" ? rule.grant : null;
+				const reach = [...new Set([...(columns?.reach_all ? [] : (columns?.reach ?? [])), ...(to !== null && unasked.has(to) ? [to] : [])])];
+				const grant =
+					columns === null && reach.length === 0
+						? null
+						: await peers.insertGrant(tx, {
+								contact: columns?.contact ?? true,
+								reach_all: columns?.reach_all ?? false,
+								reach,
+								read_all: columns?.read_all ?? false,
+								read_scopes: columns?.read_scopes ?? [],
+								write_all: columns?.write_all ?? false,
+								write_scopes: columns?.write_scopes ?? [],
+								write_mode: columns?.write_mode ?? "proposed",
+								tasks: columns?.tasks ?? false,
+								peer: taken.id,
+								principal: null,
+								expiresAt: columns?.expires_in == null ? null : new Date(Date.now() + columns.expires_in * 1000),
+								invite: null,
+								createdBy: await peers.someone(tx),
+							});
+				const why = rule.requests === "auto" ? "accepted without being asked (pairing.configure)" : "accepted for an agent that takes contact unasked";
+				await peers.logUse(tx, { peer: from, principal: actor, op: req.op, detail: why, allowed: true, grant });
+				return { peer: taken, to, pending: false };
+			}
+			if (rule.requests === "invite") {
+				await peers.logUse(tx, { peer: from, principal: actor, op: req.op, detail: null, allowed: false, reason: "no invite: this instance takes none without one" });
+				throw new PeerError(
+					"refused",
+					`${me.name} is linked only by an invite or a pairing code, so nothing was recorded and nobody there was told. Ask the person who runs it for a know:// URL with an invite, or for a pairing code to redeem (peer.connect with \`code\` and \`instance\`)`,
+				);
+			}
 			const request = await peers.recordContactRequest(tx, { peer: from, from: actor, to, note: req.note ?? null });
 			await peers.logUse(tx, { peer: from, principal: actor, op: req.op, detail: null, allowed: false, reason: "no invite: waits for a person to accept" });
 			return { peer, to: null, pending: true, request };
@@ -472,7 +527,7 @@ async function linkRequest(ctx: Peering, conn: LinkConn, raw: unknown): Promise<
 		link.attach(conn.socket);
 		console.log(`link endpoint attached: instance ${req.instance.name} (${req.instance.id.slice(0, 12)}…)`);
 		// Discovery on the local network is off until a person turns it on.
-		return { version: LINK_VERSION, peers: await peers.gateList(sql), discovery: { mdns: "off", data: null } };
+		return { version: LINK_VERSION, peers: await peers.gateList(sql), discovery: await discovery.linkDiscovery(sql) };
 	}
 	if (!conn.attached) throw new LinkRefusal("unauthorized", "send link.hello first");
 	if (req.op === "link.update") {
@@ -504,6 +559,14 @@ export async function linkFrame(ctx: Peering, conn: LinkConn, text: string): Pro
 				// Who each side's people are is said whenever the two come into touch: it may have changed while they were apart.
 				const peer = await peers.peerById(ctx.sql, frame.peer);
 				if (peer?.status === "accepted") void people.exchangeIdentity(ctx, peer);
+			}
+		} else if (conn.attached && (frame.push === "link.seen" || frame.push === "link.gone") && "id" in frame && typeof frame.id === "string") {
+			// The endpoint reports what it hears on the local network; what an instance announces of itself is a claim.
+			if (frame.push === "link.gone") await discovery.gone(ctx, frame.id);
+			else {
+				const addrs = "addrs" in frame && Array.isArray(frame.addrs) ? frame.addrs.filter((one): one is string => typeof one === "string") : [];
+				const data = "data" in frame && typeof frame.data === "string" ? frame.data : null;
+				await discovery.seen(ctx, { id: frame.id, addrs, data });
 			}
 		}
 		return;
@@ -589,7 +652,31 @@ async function tellAnswer(ctx: Peering, caller: Caller, peerId: string, asker: s
 	}
 }
 
+/**
+ * Where this instance asks for the confirmation code, the person accepting has to have entered
+ * the digits the other side reads out: the two instances compute them from their ids alone.
+ */
+async function requireConfirmation(ctx: Peering, peer: string, given: string | undefined): Promise<void> {
+	const { sql } = ctx;
+	const rule = await discovery.pairingRule(sql);
+	if (!rule.confirm) return;
+	const other = await peers.findPeer(sql, peer);
+	if (other.status === "accepted") return;
+	const own = await peers.requireInstance(sql);
+	if (given === undefined) {
+		throw new KnowError(
+			"this instance asks for the confirmation code before it links with another: have the person on the other side read out the six digits their instance shows them (peer.connect answers with them there), and pass them as `confirmation`. Nothing was accepted",
+		);
+	}
+	if (!peers.confirms(given, own.id, other.id)) {
+		throw new KnowError(
+			`that is not the code ${other.name} shows: this instance has ${peers.confirmation(own.id, other.id)} for it. Different digits mean the two are not talking to each other but to something in between; nothing was accepted`,
+		);
+	}
+}
+
 export async function acceptPeer(ctx: Peering, caller: Caller, req: Req<"peer.accept">): Promise<Results["peer.accept"]> {
+	await requireConfirmation(ctx, req.peer, req.confirmation);
 	const { peer, waited, asked, requests } = await peers.acceptPeer(ctx.sql, caller, req);
 	await syncGate(ctx);
 	if (waited) await tellAccepted(ctx, peer);
@@ -611,6 +698,8 @@ export async function removePeer(ctx: Peering, caller: Caller, req: Req<"peer.re
 }
 
 export async function resolveContact(ctx: Peering, caller: Caller, req: Req<"contact.resolve">): Promise<Results["contact.resolve"]> {
+	const [waiting] = await peers.contactRequests(ctx.sql, { id: req.id, pendingOnly: false });
+	if (req.accept && waiting) await requireConfirmation(ctx, waiting.peer.id, req.confirmation);
 	const { request, accepted: linked } = await peers.resolveContact(ctx.sql, caller, req);
 	if (linked !== null) {
 		await syncGate(ctx);
@@ -627,7 +716,17 @@ export async function resolveContact(ctx: Peering, caller: Caller, req: Req<"con
  */
 export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.connect">): Promise<Results["peer.connect"]> {
 	const { sql, link } = ctx;
-	const url = peers.parseKnowUrl(req.url);
+	// Either a URL someone handed over, or a pairing code read out with the instance it belongs to.
+	if ((req.url === undefined) === (req.code === undefined)) {
+		throw new KnowError("give either `url` (a know:// URL) or `code` with `instance` (a pairing code and the instance to redeem it at), not both");
+	}
+	if (req.code !== undefined && req.instance === undefined) {
+		throw new KnowError("a pairing code names no instance: give `instance` as well, the id of the instance that read it out (discovery.found shows the instances found here)");
+	}
+	const url: peers.KnowUrl =
+		req.url !== undefined
+			? peers.parseKnowUrl(req.url)
+			: { instance: req.instance ?? "", principal: null, name: null, hints: req.hints, relays: [], invite: null };
 	const own = await peers.requireInstance(sql);
 	if (url.instance === own.id) {
 		throw new KnowError("that URL names this very instance; its principals are reached directly (principal.list, channel.direct)");
@@ -649,6 +748,7 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 				op: "peer.pair",
 				name: own.name,
 				token: url.invite,
+				code: req.code ?? null,
 				to: url.principal,
 				note: req.note,
 				hints: own.hints,
@@ -667,7 +767,13 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 		);
 		await peers.recordAsk(sql, { peer: asked.id, principal: caller.principal.id, target: url.principal });
 		await syncGate(ctx);
-		return { peer: await peers.peerInfo(sql, asked.id), principal: null, accepted: asked.status === "accepted", granted: null };
+		return {
+			peer: await peers.peerInfo(sql, asked.id),
+			principal: null,
+			accepted: asked.status === "accepted",
+			granted: null,
+			confirmation: peers.confirmation(own.id, url.instance),
+		};
 	}
 	const result = answer as Partial<PeerResults["peer.pair"]> | null;
 	if (result?.instance?.id !== url.instance || typeof result.instance.name !== "string") {
@@ -688,6 +794,7 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 		principal: named[0] ?? null,
 		accepted: true,
 		granted: await toGranted(sql, result.granted),
+		confirmation: peers.confirmation(own.id, url.instance),
 	};
 }
 

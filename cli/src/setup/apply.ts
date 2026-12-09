@@ -29,9 +29,16 @@ function title(action: Action, state: State): string {
 		case "run":
 			return `run ${commandLine(action.argv)}${action.cwd === undefined ? "" : `  (in ${action.cwd})`}`;
 		case "knowd":
-			return action.request === "discovery-default"
-				? `ask knowd to make ${action.listed ? "listed" : "hidden"} the default for your agents and people`
-				: `ask knowd to define the types ${action.names.join(", ")}`;
+			switch (action.request) {
+				case "discovery-default":
+					return `ask knowd to make ${action.listed ? "listed" : "hidden"} the default for your agents and people`;
+				case "starter-types":
+					return `ask knowd to define the types ${action.names.join(", ")}`;
+				case "discovery":
+				case "pairing":
+					return `ask knowd that ${action.what}`;
+			}
+			break;
 		case "manual":
 			return action.what;
 	}
@@ -139,13 +146,23 @@ export async function apply(host: Host, state: State, actions: readonly Action[]
 			}
 			case "knowd": {
 				const client = await connected();
-				if (action.request === "discovery-default") {
-					await client.request({ op: "discovery.set", listed: action.listed });
-					return;
+				switch (action.request) {
+					case "discovery-default":
+						await client.request({ op: "discovery.set", listed: action.listed });
+						return;
+					case "discovery":
+						await client.request({ op: "discovery.configure", ...action.change });
+						return;
+					case "pairing":
+						await client.request({ op: "pairing.configure", ...action.change });
+						return;
+					case "starter-types": {
+						const there = new Set((await client.request({ op: "type.list" })).map(type => type.name));
+						// A type of that name is somebody's own design: defining over it would give it a new version with another schema.
+						for (const type of STARTER_TYPES) if (action.names.includes(type.name) && !there.has(type.name)) await client.request({ op: "type.define", ...type });
+						return;
+					}
 				}
-				const there = new Set((await client.request({ op: "type.list" })).map(type => type.name));
-				// A type of that name is somebody's own design: defining over it would give it a new version with another schema.
-				for (const type of STARTER_TYPES) if (action.names.includes(type.name) && !there.has(type.name)) await client.request({ op: "type.define", ...type });
 				return;
 			}
 			case "manual":
