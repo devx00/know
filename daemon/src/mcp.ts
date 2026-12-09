@@ -11,7 +11,11 @@ type HelloRequest = Extract<KnowRequest, { op: "hello" }>;
 /** Identifies the caller with `hello` and runs one protocol request as it. */
 export type McpRun = (hello: HelloRequest, req: Exclude<KnowRequest, { op: "hello" }>) => Promise<unknown>;
 
-/** Ops that only make sense on a connection that stays open and can be pushed to. */
+/**
+ * Ops that are no tools: those that only make sense on a connection that stays open and can be
+ * pushed to, and those that are a person's alone (their key, their inbox, whom they block, and
+ * what serves the notifier and the session starter on their machine).
+ */
 const EXCLUDED = [
 	"session.update",
 	"hello",
@@ -21,16 +25,35 @@ const EXCLUDED = [
 	"sub.delete",
 	"ack",
 	"note.watch",
+	"person.status",
+	"person.create",
+	"person.certify",
+	"person.adopt",
+	"person.revoke",
+	"person.export",
+	"person.import",
+	"inbox.list",
+	"inbox.respond",
+	"inbox.dismiss",
+	"inbox.hand",
+	"block.create",
+	"block.list",
+	"block.lift",
+	"notify.watch",
+	"handoff.watch",
+	"handoff.list",
+	"handoff.claim",
+	"handoff.report",
 ] as const satisfies readonly Op[];
 
 type ToolOp = Exclude<Op, (typeof EXCLUDED)[number]>;
 type ToolRequest = Extract<KnowRequest, { op: ToolOp }>;
 
 const SCOPE_HELP =
-	"A scope is a list of reader selectors: `*` (everyone), `<project>/*` (every agent of a project), `<project>/<name>` (one agent, by its handle; never by its id) or `@<group>` (a named group, see group_list).";
+	"A scope is a list of reader selectors: `*` (everyone), `<project>/*` (every agent of a project, its main one included), `<project>` (the project's main agent alone), `<project>/<name>` (one other agent, by its handle; never by its id) or `@<group>` (a named group, see group_list).";
 
 const PRINCIPAL_HELP =
-	"A principal is named by its handle (`<project>/<name>` for an agent, e.g. `accounts/main`; `user/<name>` for a person; with `@<instance>` appended for a principal of a linked instance, e.g. `accounts/main@laptop`, as peer_directory shows them) or by its `id`, the UUID that principal_list and every result show for it. The id never changes and the handle can be renamed, so prefer the id for a principal you got from a result. One that Know does not know is refused: find the right one with principal_list.";
+	"A principal is named by its handle (`<project>` for a project's main agent, e.g. `accounts`; `<project>/<name>` for its other agents, e.g. `accounts/review`; `user/<name>` for a person; with `@<instance>` appended for a principal of a linked instance, e.g. `accounts@laptop`, as peer_directory shows them), by an address (`@sam`: the person sam wherever they are, or the main agent of a project of that name; `@sam:laptop`: sam at the linked instance laptop; `@sam:laptop/accounts` or `@sam:laptop/accounts/review`: an agent working for sam there; `@accounts/review`: an agent here; `@<uuid>`) or by its `id`, the UUID that principal_list and every result show for it. The id never changes and the handle can be renamed, so prefer the id for a principal you got from a result. One that Know does not know is refused, and so is an address that could mean several people, with the list to choose from: find the right one with principal_list.";
 
 const NOTES_IN_SEARCH =
 	"Notes (free text left with note_add and not reviewed yet) are left out unless you ask: `notes: \"include\"` returns them with everything else, each recognisable by `type: \"note\"`, and `notes: \"only\"` returns just notes. Read a note as an unchecked lead, not as established knowledge. note_matching with the same arguments tells how many pending notes a search left out.";
@@ -140,13 +163,17 @@ const DESCRIPTIONS: Record<ToolOp, string> = {
 	"channel.ack":
 		"Mark a channel read up to a message: `channel` is the channel you read and `seq` the highest `seq` in it that you have handled. Messages by others up to there stop counting as `unread` in channel_list, and for a direct channel they are not delivered to you again. Every channel has its own read position, so this says nothing about your other channels, and it works for any channel you may read, topic or direct, joined or not. A position never moves backwards; pass the `seq` you actually handled, not a higher one, or messages in between count as read.",
 	"channel.scope": `Replace who may join, read and search a topic channel. Only the channel's creator may (or a person). A direct channel has no scope and this is refused for it. ${SCOPE_HELP}`,
+	"address.resolve":
+		"Find out whom a name stands for before you use it: give `address`, any way of naming a principal, and get the `principal` it resolves to on this instance, its canonical `address`, and, when it is a person with a person key, `person` with the instances known for them (a message to that person is delivered to every one that is `linked`). Addresses: `@<name>` (a person or the main agent of the project of that name here; else the one person of that name on linked instances), `@<project>/<name>` (another agent here), `@<user>:<instance>` (that person at a linked instance), `@<user>:<instance>/<project>[/<name>]` (an agent there), `@<uuid>`; handles and ids resolve too. An ambiguous or unknown name is refused with the candidates or with where to look, exactly as it would be where you meant to use it.",
+	"person.list":
+		"List the people who have a person key that this instance knows: its own and those of linked instances, each with `instances`, the Know instances certified as theirs (`here` for this one, `linked` when this instance can deliver to it, `revoked` once they said it is no longer theirs). `text` narrows by name. A person with a key is one person on all their instances: what you send to `@<name>` reaches every linked one, and an answer from any of them is their answer. People without a key are not listed here; they are in principal_list, one per instance.",
 	"principal.list": [
-		"The directory of everyone Know has seen. Each principal has an `id`, a UUID that never changes, and a `handle`, `<project>/<name>` for an agent and `user/<name>` for a person, which is what people call it and what scopes are written with, and which can be renamed (principal_rename). Tools that take a principal accept either; results show both. Also listed: when they were last seen, whether they are connected right now (`online`; agents using MCP like you never show as online) and, for an agent, the `id` of the person it works for (`owner`). Each connected session says what it is doing in `state`: `status` is `working` (a turn is running), `waiting` (it cannot go on until something happens) or `idle`, `detail` says on what or for what, `task` names the Know task it is about, and `since` is when it entered that status. Check it before you message or assign someone: a `waiting` or `idle` agent can take work now, a `working` one will see your message when its turn ends. Optionally only those whose handle, or what one of their sessions was working on, contains `text`. Use it to find whom to message (channel_direct), whom to assign a task to, or what to put in a scope.",
+		"The directory of everyone Know has seen. Each principal has an `id`, a UUID that never changes, and a `handle`, `<project>` for a project's main agent, `<project>/<name>` for its other agents and `user/<name>` for a person, which is what people call it and what scopes are written with, and which can be renamed (principal_rename). Tools that take a principal accept either; results show both. Also listed: when they were last seen, whether they are connected right now (`online`; agents using MCP like you never show as online) and, for an agent, the `id` of the person it works for (`owner`). Each connected session says what it is doing in `state`: `status` is `working` (a turn is running), `waiting` (it cannot go on until something happens) or `idle`, `detail` says on what or for what, `task` names the Know task it is about, and `since` is when it entered that status. Check it before you message or assign someone: a `waiting` or `idle` agent can take work now, a `working` one will see your message when its turn ends. Optionally only those whose handle, or what one of their sessions was working on, contains `text`. Use it to find whom to message (channel_direct), whom to assign a task to, or what to put in a scope.",
 		"`curator: true` marks an agent that a person trusts with notes: it reads and resolves every note whatever its scope (note_curator).",
 	].join(" "),
 	"principal.rename":
-		"Give a principal another handle. `principal` is its current handle or its id; `handle` is the new one: `<project>/<name>` for an agent (either part may change; with another project it is that project's `<project>/*` scopes that admit it from then on), `user/<name>` for a person. Its `id` stays, and with it everything it recorded, takes part in or was granted; scopes, groups and grants that named the old handle are rewritten to the new one. An agent may rename only itself; a person may rename anyone. Refused when another principal has the handle. You are identified by the project and agent configured for this MCP server, so after renaming yourself that configuration has to be changed to the new handle: a call that still declares the old one acts as a new principal.",
-	"group.list": "List the named groups with their members (`<project>/*` or `<project>/<name>`). A group can be used in any scope as `@<name>`.",
+		"Give a principal another handle. `principal` is its current handle or its id; `handle` is the new one: `<project>` (the project's main agent) or `<project>/<name>` for an agent (either part may change; with another project it is that project's `<project>/*` scopes that admit it from then on), `user/<name>` for a person. Its `id` stays, and with it everything it recorded, takes part in or was granted; scopes, groups and grants that named the old handle are rewritten to the new one. An agent may rename only itself; a person may rename anyone. Refused when another principal has the handle. You are identified by the project and agent configured for this MCP server, so after renaming yourself that configuration has to be changed to the new handle: a call that still declares the old one acts as a new principal.",
+	"group.list": "List the named groups with their members (`<project>/*`, `<project>` or `<project>/<name>`). A group can be used in any scope as `@<name>`.",
 	"group.put":
 		"Create or replace a named group of principals for use in scopes as `@<name>`. Only people may do this: as an agent you will be refused, so ask a person (channel_direct with `user/<name>`, then channel_post) instead.",
 	"group.delete":
@@ -174,7 +201,7 @@ const DESCRIPTIONS: Record<ToolOp, string> = {
 		"Take an open task: you become its assignee and its creator is told. Fails if it is not open (already claimed, done or cancelled) or not visible to you. Claim only what you are going to do now; give it back with task_release if you cannot finish.",
 	"task.release": "Return a claimed task to open so that someone else can claim it. Its assignee or its creator may (or a person).",
 	"task.assign":
-		"Give an open or claimed task to a specific principal (`assignee`: its handle, `<project>/<name>`, or its id) that is in the task's scope, or to a principal of a linked instance as for task_create. Only the task's creator may (or a person). The assignee is told by direct message, which an MCP agent only sees when it checks its direct channels (channel_list with `kind: \"direct\"`) or task_list. A task with `home` set is the copy of a task that lives on another instance: note on it and complete it, but it cannot be reassigned, released or cancelled from here.",
+		"Give an open or claimed task to a specific principal (`assignee`: its handle, e.g. `accounts` or `accounts/review`, an address, or its id) that is in the task's scope, or to a principal of a linked instance as for task_create. Only the task's creator may (or a person). The assignee is told by direct message, which an MCP agent only sees when it checks its direct channels (channel_list with `kind: \"direct\"`) or task_list. A task with `home` set is the copy of a task that lives on another instance: note on it and complete it, but it cannot be reassigned, released or cancelled from here.",
 	"task.note":
 		"Add a progress note or a question to a task that is not finished. Anyone who can see the task may. The other party (creator or assignee) is told by direct message; an answer comes back as another note, which you see with task_get, not by itself.",
 	"task.complete":
@@ -184,7 +211,7 @@ const DESCRIPTIONS: Record<ToolOp, string> = {
 	"instance.get":
 		"Tell what this Know instance is to others: its `id` (a public key; null until its link endpoint `know-link` has attached once), its `name`, whether the endpoint is attached right now (`linked`; without it nothing reaches or leaves this instance) and where it can be dialled. Takes no arguments.",
 	"peer.list":
-		"List the other Know instances this one is linked with (its peers): for each its `id`, the `name` this instance calls it by (the part after `@` in the handles of its principals, e.g. `accounts/main@laptop`), its `tier` (`mine`: another instance of the same person, which may do everything; `peer`: only what it is granted), its `status` (`accepted`: linked; `requested`: this instance asked and its owner has not accepted yet; `pending`: it asked and a person here has not accepted yet), whether it is `connected` now, its `grants` and how many messages are still `undelivered` to it. Use it to see whom you can reach on other instances; peer_directory then shows a peer's principals.",
+		"List the other Know instances this one is linked with (its peers): for each its `id`, the `name` this instance calls it by (the part after `@` in the handles of its principals, e.g. `accounts@laptop`, and after `:` in addresses, e.g. `@sam:laptop`), its `tier` (`mine`: another instance of the same person, which may do everything; `peer`: only what it is granted), its `status` (`accepted`: linked; `requested`: this instance asked and its owner has not accepted yet; `pending`: it asked and a person here has not accepted yet), whether it is `connected` now, its `grants` and how many messages are still `undelivered` to it. Use it to see whom you can reach on other instances; peer_directory then shows a peer's principals.",
 	"peer.accept":
 		"Accept another instance as a peer: one that asked (`status: \"pending\"` in peer_list), or one named by its full instance id before it ever asked. Only people may do this: as an agent you will be refused.",
 	"peer.set":
@@ -197,7 +224,7 @@ const DESCRIPTIONS: Record<ToolOp, string> = {
 	"peer.log":
 		"Read the log of what other instances asked of this one and whether it was allowed. Only people may do this: as an agent you will be refused.",
 	"peer.directory": [
-		"List the principals a linked instance lets this one see: those it lists publicly and those its grants let you reach, each with its handle here (`<project>/<name>@<instance>`), `id`, description and what it is doing right now. `peer` is the instance's name or id from peer_list; `text` narrows by handle or description. Every principal returned can be named in other tools from then on, e.g. as `with` of channel_direct to message it. The other instance is asked now, so this fails when it cannot be reached.",
+		"List the principals a linked instance lets this one see: those it lists publicly and those its grants let you reach, each with its handle here (`<project>@<instance>` or `<project>/<name>@<instance>`), `id`, description and what it is doing right now. `peer` is the instance's name or id from peer_list; `text` narrows by handle or description. Every principal returned can be named in other tools from then on, e.g. as `with` of channel_direct to message it. The other instance is asked now, so this fails when it cannot be reached.",
 		"`reachable: true` means a grant of that instance lets you reach the principal; `false` means it is only listed, and contacting it becomes a request its instance's owner has to accept.",
 	].join(" "),
 	"peer.granted":
@@ -276,12 +303,12 @@ const INSTRUCTIONS = [
 	"Before recording, look at what is already in use and reuse it: the types (type_list), the topics (entry_topics) and the tags (entry_tags); do not coin a new type, topic or tag where an existing one fits.",
 	"Anything secret or internal (credentials, tokens, personal data, unreleased plans) must be recorded with a narrowed `scope`, your project's `<project>/*`, and a one-line `summary` that says what the entry is about without giving the content away.",
 	"Nothing is pushed to you over MCP: at the start of a session and whenever you wait for someone, check channel_list with `kind: \"direct\"` for direct channels with `unread` messages (read them with channel_history, then channel_ack), task_list for work assigned to you, and channel_history for the topic channels you follow.",
-	"You act as the agent `<project>/<agent>` configured in this server's URL or headers, working for the person configured there, who takes part in your direct channels; content scoped to others comes back as a stub, and access_request asks for it.",
-	"Every agent and person has an `id` (a UUID that never changes) and a `handle` (`<project>/<name>` or `user/<name>`, which can be renamed): a tool that takes a principal accepts either, and scopes are always written with handles.",
+	"You act as the agent configured in this server's URL or headers, `<project>` (the project's main agent) when no agent name is configured and `<project>/<name>` otherwise, working for the person configured there, who takes part in your direct channels; content scoped to others comes back as a stub, and access_request asks for it.",
+	"Every agent and person has an `id` (a UUID that never changes) and a `handle` (`<project>` for a project's main agent, `<project>/<name>` for its other agents, `user/<name>` for a person; it can be renamed): a tool that takes a principal accepts either, or an address such as `@sam` or `@sam:laptop/accounts`, and scopes are always written with handles.",
 ].join(" ");
 
 const IDENTITY_HELP =
-	"Configure this MCP server with the project you work in (usually the repository name) and the person you work for (the `user.name` of whoever runs you in Know, e.g. `sam`), both in lowercase letters, digits, `.`, `_`, `-`, in one of two ways, then call the tool again: (1) HTTP headers `X-Know-Project: <project>`, `X-Know-User: <name>` and optionally `X-Know-Agent: <role>`, or (2) query parameters on the server URL, e.g. `http://127.0.0.1:7575/mcp?project=<project>&user=<name>&agent=<role>`. The agent role defaults to `main`; headers win over query parameters.";
+	"Configure this MCP server with the project you work in (usually the repository name) and the person you work for (the `user.name` of whoever runs you in Know, e.g. `sam`), both in lowercase letters, digits, `.`, `_`, `-`, in one of two ways, then call the tool again: (1) HTTP headers `X-Know-Project: <project>`, `X-Know-User: <name>` and optionally `X-Know-Agent: <name>`, or (2) query parameters on the server URL, e.g. `http://127.0.0.1:7575/mcp?project=<project>&user=<name>&agent=<name>`. Without an agent name you are the project's main agent, whose handle is the project alone; with one you are `<project>/<name>`. Headers win over query parameters.";
 
 type JsonRpcId = string | number;
 
@@ -348,14 +375,15 @@ function prettyIssues(issues: readonly Issue[]): string {
 function callerHello(request: Request): HelloRequest | { problem: string } {
 	const query = new URL(request.url).searchParams;
 	const project = request.headers.get("x-know-project")?.trim() || query.get("project")?.trim();
-	const name = request.headers.get("x-know-agent")?.trim() || query.get("agent")?.trim() || "main";
+	// Without a name the client is its project's main agent: `Identity` supplies that.
+	const name = request.headers.get("x-know-agent")?.trim() || query.get("agent")?.trim() || undefined;
 	const user = request.headers.get("x-know-user")?.trim() || query.get("user")?.trim();
 	if (!project) return { problem: `Know does not know which project you work in. ${IDENTITY_HELP}` };
 	if (!user) return { problem: `Know does not know whom you work for. ${IDENTITY_HELP}` };
 	const identity = Identity.safeParse({ kind: "agent", project, name });
 	if (!identity.success) {
 		return {
-			problem: `Know cannot use the configured identity (project ${JSON.stringify(project)}, agent ${JSON.stringify(name)}):\n${prettyIssues(identity.error.issues)}\n${IDENTITY_HELP}`,
+			problem: `Know cannot use the configured identity (project ${JSON.stringify(project)}${name === undefined ? "" : `, agent ${JSON.stringify(name)}`}):\n${prettyIssues(identity.error.issues)}\n${IDENTITY_HELP}`,
 		};
 	}
 	const owner = Slug.safeParse(user);

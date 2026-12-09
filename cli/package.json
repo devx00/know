@@ -9,9 +9,7 @@
     "start": "bun src/main.ts"
   },
   "dependencies": {
-    "@know/config": "workspace:*"
-  },
-  "devDependencies": {
+    "@know/config": "workspace:*",
     "@know/protocol": "workspace:*"
   }
 }

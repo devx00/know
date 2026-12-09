@@ -32,7 +32,7 @@ import { WikiMode } from "./knowledge/wiki.tsx";
 
 /** How long after the last keystroke what is typed in a filter is applied. */
 const COMMIT_AFTER_MS = 350;
-// `Topic` and `Tag` from @know/protocol, restated: importing the schemas themselves would pull zod into the bundle.
+// `Topic` and `Tag` from @know/protocol, with the limits the fields are cut to.
 const TOPIC = /^[a-z][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*$/;
 const TOPIC_MAX = 120;
 const TAG = /^[a-z0-9][a-z0-9_-]*$/;

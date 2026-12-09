@@ -36,7 +36,7 @@ import { ENTRY_LOCK } from "./db.ts";
 import { EmbeddingUnavailable, embeddingProblem, embedQuery, nudgeEmbedding } from "./embed.ts";
 import { checkKey, dataLinks, describeKey, sameKey, schemaRefs } from "./refs.ts";
 import { type Content, type Draft, type Outcome, type Recorded, record } from "./recording.ts";
-import { normalizeRelated, normalizeScope, type ScopeSearch, searchedScopes } from "./scopes.ts";
+import { normalizeRelated, normalizeScope, requireFreeName, type ScopeSearch, searchedScopes } from "./scopes.ts";
 import { vocabularyHints } from "./vocabulary.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
@@ -129,6 +129,10 @@ export async function identify(sql: SQL, req: Req<"hello">, held: string | null)
 		);
 	}
 	const project = identity.kind === "agent" ? identity.project : null;
+	// A session that kept its principal is that principal, whatever it declares.
+	if (held === null && identity.kind === "agent") await requireFreeName(sql, { project: identity.project });
+	if (worksFor !== undefined) await requireFreeName(sql, { person: worksFor });
+	else if (held === null && identity.kind === "user") await requireFreeName(sql, { person: identity.name });
 	const row: PrincipalColumns = await sql.begin(async tx => {
 		let owner: string | null = null;
 		if (worksFor !== undefined) {

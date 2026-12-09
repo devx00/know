@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+	Runs `know notify` for the logged-in user, from login until logout: whenever something arrives
+	for you in Know (a message, a request from another instance, a proposed write), you are told by
+	a system notification or by a command of your own (`notify.backend`, `notify.command`).
+
+	Install (from the repository root, with `know` built and on your PATH as docs/cli.md describes):
+
+		know notify --test
+		cp cli/macos/dev.know.notify.plist ~/Library/LaunchAgents/
+		launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.know.notify.plist
+
+	Stop and remove:
+
+		launchctl bootout gui/$(id -u)/dev.know.notify
+		rm ~/Library/LaunchAgents/dev.know.notify.plist
+
+	launchd expands neither `~` nor variables in a plist, so the command goes through `sh`, which
+	has HOME from launchd; `exec` leaves know as the process launchd signals. The binary is where
+	docs/cli.md links it; change the path if yours is elsewhere. Log: ~/Library/Logs/know-notify.log
+	(one line per notification, with how it was delivered).
+
+	A launchd job has neither your shell's PATH nor its variables. PATH below covers where Homebrew
+	puts `terminal-notifier`; `osascript` is in /usr/bin. A `notify.command` of yours should name
+	its programs by their paths.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.know.notify</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>exec "$HOME/.local/bin/know" notify >>"$HOME/Library/Logs/know-notify.log" 2>&amp;1</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+</dict>
+</plist>

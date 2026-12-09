@@ -10,8 +10,13 @@ export const ENTRY_LOCK = 75750002;
 /** Serializes channel message inserts so `messages.seq` order equals commit order. */
 export const MESSAGE_LOCK = 75750003;
 
+/**
+ * `KNOW_DB_POOL` caps the connections this daemon holds (Bun's default is 10): several daemons
+ * sharing one Postgres otherwise exhaust its `max_connections`.
+ */
 export function connect(url: string): SQL {
-	return new SQL(url);
+	const pool = Number(process.env.KNOW_DB_POOL);
+	return Number.isInteger(pool) && pool > 0 ? new SQL({ url, max: pool }) : new SQL(url);
 }
 
 /** Applies `migrations/*.sql` in name order, once each, in a single transaction. */

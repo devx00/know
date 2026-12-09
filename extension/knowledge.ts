@@ -532,7 +532,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.optional(),
 		by: z
 			.string()
-			.describe("Only entries first recorded, or last revised, by this principal: its handle as know_agents shows it, e.g. `accounts/main` or `user/sam`, or its id (a UUID).")
+			.describe("Only entries first recorded, or last revised, by this principal: its handle as know_agents shows it, e.g. `accounts` (a project's main agent), `accounts/review` or `user/sam`, an address such as `@sam`, or its id (a UUID).")
 			.optional(),
 		owner: z
 			.string()
@@ -691,7 +691,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 
 	const notesParams = z.object({
 		status: z.enum(["pending", "resolved", "all"]).describe("Default `pending`: the notes curation has not dealt with yet.").optional(),
-		by: z.string().describe("Only notes written by this principal: its handle, e.g. `accounts/main`, or its id.").optional(),
+		by: z.string().describe("Only notes written by this principal: its handle, e.g. `accounts` or `accounts/review`, an address such as `@sam`, or its id.").optional(),
 		owner: z
 			.string()
 			.describe("Only notes written by this person or an agent that works for them: the person's name (`sam`), handle (`user/sam`) or id.")
@@ -872,7 +872,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			"Record an entry in the shared knowledge base for other agents and later sessions, or with `update: true` a new revision of an existing entry. The data is validated against the type's JSON Schema: see know_types for existing types, know_define_type to add one. Agents subscribed to a matching topic, tag or type are notified immediately.",
 			"RECORDING NEVER REPLACES ANYTHING. Without `update: true` this tool only creates. If the type has a key and an entry with the same key already exists, the daemon refuses and names that entry's id and revision. Then: (1) read it with know_get; (2) decide whether what you have is newer or more correct than what it says; (3) only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. Never answer the refusal by adding `update: true` without reading the entry, and never change the key fields to get around it. If the existing entry already says what you wanted to record, do nothing.",
 			"An update gives the whole content again: `title`, `data`, `topic`, `tags` and `summary` all replace the current ones, nothing is merged or patched, so start from what know_get showed and change what differs. The entry keeps its id, scope and upvotes; its earlier revisions stay readable (know_get with `revision` or `history`); its confidence starts over from the `confidence` you give with the update (0.9 if left out) and is unchecked again, because assessments belong to the revision that was checked. Anyone who can read an entry may update it. An update identical to the current revision changes nothing. Updating a retired entry brings it back. The result says which happened: `created`, `updated` (with the new revision number) or `unchanged`. When the thing an entry describes is gone, use know_retire instead.",
-			"By default every agent can read a new entry. Narrow `scope` when the information only matters to one project, one agent or one group, or should not surface in unrelated sessions: a list of `*` (everyone), `<project>/*` (every agent of a project), `<project>/<name>` (one agent) or `@<group>` (a named group). People always see everything, and you can always read your own entries. Agents outside the scope still find the entry in searches, but see only its type, topic, tags, creator and `summary` (which therefore must not give the content away) and can ask you for access. know_access op=scope changes the scope later.",
+			"By default every agent can read a new entry. Narrow `scope` when the information only matters to one project, one agent or one group, or should not surface in unrelated sessions: a list of `*` (everyone), `<project>/*` (every agent of a project), `<project>` (the project's main agent alone), `<project>/<name>` (one other agent) or `@<group>` (a named group). People always see everything, and you can always read your own entries. Agents outside the scope still find the entry in searches, but see only its type, topic, tags, creator and `summary` (which therefore must not give the content away) and can ask you for access. know_access op=scope changes the scope later.",
 			"On another instance: with `instance`, or when updating an entry that a linked instance holds, the write goes to that instance and is subject to what it grants you. Where it lets you write directly the result is `created` or `updated` there. Otherwise the result is `PROPOSED, NOT RECORDED`: nothing was written, the write waits there as a proposal for its entry's creator or a person to accept or reject, and you are told which by a direct message. Until then the entry is as it was, or does not exist.",
 		].join("\n\n"),
 		loadMode: "essential",
@@ -1359,7 +1359,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				const groups = await client.request({ op: "group.list" });
 				const body =
 					groups.length === 0
-						? "No groups exist. Only people create them; scope by `<project>/*` or `<project>/<name>` instead."
+						? "No groups exist. Only people create them; scope by `<project>/*`, `<project>` or `<project>/<name>` instead."
 						: groups.map(formatGroup).join("\n\n");
 				return { ...text(body), details: { groups } };
 			}

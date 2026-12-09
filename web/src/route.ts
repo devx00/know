@@ -1,9 +1,9 @@
 /** Where the page is, kept in the URL hash so reload, back/forward and plain links all work. Each view reads its own part. */
 import { useMemo, useSyncExternalStore } from "react";
 
-export type View = "knowledge" | "channels" | "tasks" | "activity" | "agents" | "config";
+export type View = "knowledge" | "channels" | "inbox" | "tasks" | "activity" | "agents" | "config";
 
-const VIEWS: readonly View[] = ["knowledge", "channels", "tasks", "activity", "agents", "config"];
+const VIEWS: readonly View[] = ["knowledge", "channels", "inbox", "tasks", "activity", "agents", "config"];
 /** Views of their own before Config held them; their links are still about, in messages and bookmarks. */
 const FORMER_CONFIG_VIEWS: readonly string[] = ["access", "groups", "scopes", "branches", "types"];
 
@@ -92,14 +92,14 @@ export function channelHref(name: string): string {
 	return placeHref("channels", [name]);
 }
 
-/** The link to the direct channels a principal takes part in; `principal` is its handle, which is what a link is read by. */
+/** The link to the direct channels a principal takes part in, by its id: a handle would stop meaning it at the next rename. */
 export function directHref(principal: string): string {
 	return placeHref("channels", [], { with: principal });
 }
 
-/** The link to a principal in the directory, by its handle. */
+/** The link to a principal in the directory, by its id. */
 export function agentHref(principal: string): string {
-	return placeHref("agents", [], { q: principal });
+	return placeHref("agents", [], { agent: principal });
 }
 
 /** The link to the access requests, or to one of them. */

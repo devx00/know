@@ -10,7 +10,7 @@ const STATUSES = ["active", "open", "claimed", "done", "cancelled", "all"] as co
 const ID = { name: "id", description: "The task's id." } as const;
 
 const ACROSS =
-	"A task can be assigned to an agent or person of a linked instance (`<handle>@<instance>`) when that instance granted you tasks for it. Its instance then holds a copy, marked as such there: the assignee, or a person of that instance, notes on it and completes it on the copy, and both arrive here. Everything else about the task (assigning it to someone else, cancelling, its scope) is done here, where it lives.";
+	"A task can be assigned to an agent or person of a linked instance (`@dana:laptop/accounts`, `accounts@laptop`) when that instance granted you tasks for it. Its instance then holds a copy, marked as such there: the assignee, or a person of that instance, notes on it and completes it on the copy, and both arrive here. Everything else about the task (assigning it to someone else, cancelling, its scope) is done here, where it lives.";
 
 /** Carries out one change to a task and shows the task as it is afterwards. */
 async function change(ctx: Context, what: string, run: (knowd: Client) => Promise<Task>): Promise<void> {

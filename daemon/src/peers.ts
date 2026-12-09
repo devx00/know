@@ -28,7 +28,7 @@ import {
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import type { Whereabouts } from "./link.ts";
-import { requireGroups, resolvePrincipal, resolvePrincipals } from "./scopes.ts";
+import { requireGroups, resolvePrincipal, resolvePrincipals, slugged } from "./scopes.ts";
 import { KnowError, type PrincipalColumns, toPrincipal } from "./store.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
@@ -110,6 +110,8 @@ export interface PeerRow extends Whereabouts {
 	accepted_at: Date | null;
 	last_seen: Date | null;
 	connected: boolean | null;
+	/** `mine` by a certificate of a key that a person of this instance holds too. */
+	proven: boolean;
 }
 
 export async function peerById(sql: SQL, id: string): Promise<PeerRow | undefined> {
@@ -180,17 +182,6 @@ export function isPublicKey(id: string): boolean {
 	// A point with this y exists when x² = u/v has a root: u/v is zero or a square (Euler's criterion).
 	const xx = (u * powMod(v, P25519 - 2n, P25519)) % P25519;
 	return xx === 0n || powMod(xx, (P25519 - 1n) / 2n, P25519) === 1n;
-}
-
-/** A name as `peers.name` wants it: a slug, from whatever an instance calls itself. */
-function slugged(given: string): string {
-	const slug = given
-		.toLowerCase()
-		.replace(/[^a-z0-9._-]+/g, "-")
-		.replace(/^[^a-z0-9]+/, "")
-		.replace(/-+$/, "")
-		.slice(0, 60);
-	return slug === "" ? "instance" : slug;
 }
 
 /** `wanted` as a slug, with the lowest numeric suffix that makes it no other peer's name. */
@@ -648,6 +639,9 @@ async function toPeerInfo(sql: SQL, peer: PeerRow): Promise<PeerInfo> {
 	if (peer.status === "removed") throw new Error(`peer ${peer.id} was removed and is not shown`);
 	const owed: { undelivered: number }[] = await sql`
 		select count(*)::int as undelivered from peer_outbox where peer = ${peer.id} and refused_at is null`;
+	const people: { id: string; name: string }[] = await sql`
+		select s.id, s.name from principals p join persons s on s.id = p.person
+		where p.home = ${peer.id} and p.kind = 'user' order by s.name limit 1`;
 	return {
 		id: peer.id,
 		name: peer.name,
@@ -660,6 +654,8 @@ async function toPeerInfo(sql: SQL, peer: PeerRow): Promise<PeerInfo> {
 		connected: peer.connected,
 		grants: await selectGrants(sql, { peer: peer.id }),
 		undelivered: owed[0]?.undelivered ?? 0,
+		person: people[0] ?? null,
+		proven: peer.proven,
 	};
 }
 
@@ -679,7 +675,11 @@ export async function listPeers(sql: SQL): Promise<PeerInfo[]> {
  * peer and whether it had been waiting for this, in which case it should be told, and `asked`:
  * the remote principals, by id, whose request to be linked this answers.
  */
-export async function acceptPeer(sql: SQL, caller: Caller, req: Req<"peer.accept">): Promise<{ peer: PeerRow; waited: boolean; asked: string[] }> {
+export async function acceptPeer(
+	sql: SQL,
+	caller: Caller,
+	req: Req<"peer.accept">,
+): Promise<{ peer: PeerRow; waited: boolean; asked: string[]; requests: string[] }> {
 	requirePerson(caller, "accept another instance");
 	const ahead = InstanceId.safeParse(req.peer.toLowerCase());
 	return sql.begin(async tx => {
@@ -698,11 +698,16 @@ export async function acceptPeer(sql: SQL, caller: Caller, req: Req<"peer.accept
 		if (req.tier === "peer" && peer.tier === "mine") peer = await retier(tx, peer, "peer");
 		if (req.name !== undefined && req.name !== peer.name) peer = await renamePeer(tx, peer, req.name);
 		// Its request to be accepted is hereby answered; requests to contact someone stay for their own answer.
-		const answered: { from_principal: string | null }[] = await tx`
+		const answered: { id: string; from_principal: string | null }[] = await tx`
 			update contact_requests set status = 'accepted', resolved_by = ${caller.principal.id}::uuid, resolved_at = now()
 			where peer = ${id} and status = 'pending' and to_principal is null
-			returning from_principal`;
-		return { peer, waited, asked: answered.flatMap(row => (row.from_principal === null ? [] : [row.from_principal])) };
+			returning id, from_principal`;
+		return {
+			peer,
+			waited,
+			asked: answered.flatMap(row => (row.from_principal === null ? [] : [row.from_principal])),
+			requests: answered.map(row => row.id),
+		};
 	});
 }
 
@@ -989,17 +994,21 @@ export async function grantOfInvite(tx: SQL, invite: RedeemedInvite, peer: strin
 	});
 }
 
-/** Records that a remote principal (or an instance) waits for a person's answer; asking again is the same request. */
+/** Records that a remote principal (or an instance) waits for a person's answer; asking again is the same request. Returns the request's id. */
 export async function recordContactRequest(
 	sql: SQL,
 	asked: { peer: string; from: string | null; to: string | null; note: string | null },
-): Promise<void> {
-	await sql`
+): Promise<string> {
+	const rows: { id: string }[] = await sql`
 		insert into contact_requests (peer, from_principal, to_principal, note)
 		values (${asked.peer}, ${asked.from}::uuid, ${asked.to}::uuid, ${asked.note})
 		on conflict (peer, coalesce(from_principal, '00000000-0000-0000-0000-000000000000'),
 			coalesce(to_principal, '00000000-0000-0000-0000-000000000000')) where status = 'pending'
-		do update set note = coalesce(excluded.note, contact_requests.note)`;
+		do update set note = coalesce(excluded.note, contact_requests.note)
+		returning id`;
+	const [row] = rows;
+	if (!row) throw new Error("contact request was not read back");
+	return row.id;
 }
 
 /** What a local principal asked of a peer and waits to be answered: to be linked (`target` null), or to contact its principal `target`. */
@@ -1040,7 +1049,8 @@ interface ContactRow {
 	resolved_by: Principal | null;
 }
 
-async function selectContacts(sql: SQL, q: { id?: string; pendingOnly: boolean }): Promise<ContactRequest[]> {
+/** The requests of other instances that a person answers: one by id, or all, newest first. */
+export async function contactRequests(sql: SQL, q: { id?: string; pendingOnly: boolean }): Promise<ContactRequest[]> {
 	const id = q.id ?? null;
 	const rows: ContactRow[] = await sql`
 		select c.id, p.id as peer_id, p.name as peer_name, p.status as peer_status, c.note, c.status, c.created_at,
@@ -1071,7 +1081,7 @@ async function selectContacts(sql: SQL, q: { id?: string; pendingOnly: boolean }
 
 export async function listContacts(sql: SQL, caller: Caller, req: Req<"contact.list">): Promise<ContactRequest[]> {
 	requirePerson(caller, "see the requests of other instances");
-	return selectContacts(sql, { pendingOnly: req.status === "pending" });
+	return contactRequests(sql, { pendingOnly: req.status === "pending" });
 }
 
 /** A contact request's answer, and whether the instance that asked had been waiting to be accepted at all. */
@@ -1089,7 +1099,7 @@ export async function resolveContact(sql: SQL, caller: Caller, req: Req<"contact
 	requirePerson(caller, "answer the request of another instance");
 	oneExpiry(req.expires, req.expires_in);
 	const me = caller.principal.id;
-	const [asked] = await selectContacts(sql, { id: req.id, pendingOnly: false });
+	const [asked] = await contactRequests(sql, { id: req.id, pendingOnly: false });
 	if (!asked) throw new KnowError(`unknown contact request ${req.id}; list them (contact.list) for the id`);
 	if (asked.status !== "pending") {
 		throw new KnowError(
@@ -1127,7 +1137,7 @@ export async function resolveContact(sql: SQL, caller: Caller, req: Req<"contact
 		}
 		return before?.status === "accepted" ? null : peer;
 	});
-	const [request] = await selectContacts(sql, { id: req.id, pendingOnly: false });
+	const [request] = await contactRequests(sql, { id: req.id, pendingOnly: false });
 	if (!request) throw new Error(`contact request ${req.id} was not read back`);
 	return { request, accepted };
 }

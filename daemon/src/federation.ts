@@ -16,6 +16,7 @@ import {
 	isUuid,
 	type LinkedEntry,
 	PEER_ENTRY_OPS,
+	principalHandle,
 	type PeerEntryRequest,
 	type PeerNotice,
 	type PeerPrincipal,
@@ -33,6 +34,7 @@ import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import * as channels from "./channels.ts";
 import { actorOf, explain, learn, linkedPeer, type Peering, takeNotice, tell, unusable, vouchedIn } from "./crossing.ts";
+import * as inbox from "./inbox.ts";
 import { LinkFailure, PeerRefusal } from "./link.ts";
 import * as peers from "./peers.ts";
 import { PeerError, type PeerRow } from "./peers.ts";
@@ -244,6 +246,7 @@ async function answerPut(ctx: Peering, asker: Asker, caller: Caller, r: Req<"ent
 		await takeNotice(ctx, actor, decider, notice, {});
 		notices.push(notice);
 	}
+	inbox.notifyProposal(ctx, { id, from: actor, entry, title: r.title, change: r.update ? (r.change ?? "") : null, pending: true, at: new Date().toISOString() });
 	return { put: { id: entry, seq: 0, revision: (base ?? 0) + 1, outcome: "proposed", hints: [], proposal: id }, grant, notices };
 }
 
@@ -401,12 +404,15 @@ async function ask(ctx: Peering, caller: Caller, peer: PeerRow, request: PeerEnt
 			// Never as one of this instance's own: a principal it does not know is not that.
 			const home = said === undefined || said.home === own.id ? peer.id : said.home;
 			const at = home === peer.id ? peer.name : home.slice(0, 12);
+			const kind = said?.kind ?? principal.kind;
+			const project = said?.project ?? principal.project;
+			const name = said?.name ?? principal.name;
 			return {
 				id: principal.id,
-				handle: `${said?.project ?? principal.project ?? "user"}/${said?.name ?? principal.name}@${at}`,
-				kind: said?.kind ?? principal.kind,
-				project: said?.project ?? principal.project,
-				name: said?.name ?? principal.name,
+				handle: `${principalHandle(kind === "agent" && project !== null ? { kind, project, name } : { kind: "user", name })}@${at}`,
+				kind,
+				project,
+				name,
 				owner: said?.owner ?? principal.owner,
 				home,
 			};
@@ -900,6 +906,15 @@ export async function resolveProposal(ctx: Peering, caller: Caller, req: Req<"pr
 	}
 	const [resolved] = await selectProposals(sql, { id: req.id, pendingOnly: false, limit: 1 });
 	if (!resolved) throw new Error(`proposal ${req.id} was not read back`);
+	inbox.notifyProposal(ctx, {
+		id: req.id,
+		from: row.proposer,
+		entry: row.entry_id,
+		title: row.put.title,
+		change: row.put.update ? (row.put.change ?? "") : null,
+		pending: false,
+		at: new Date().toISOString(),
+	});
 	return toProposal(resolved);
 }
 

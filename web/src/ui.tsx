@@ -1,5 +1,5 @@
 /** Small pieces shared by the views. */
-import type { EntryScore, Origin, Principal } from "@know/protocol";
+import { type EntryScore, MAIN_AGENT, NOTE_TYPE, type Origin, type Principal, principalHandle } from "@know/protocol";
 import { useEffect, useState } from "react";
 import { useHandles } from "./data.ts";
 import { count, fullTime, shortCommit, shortTime } from "./format.ts";
@@ -29,9 +29,6 @@ export function BranchMark({ branch }: { branch: Origin }) {
 	);
 }
 
-// `NOTE_TYPE` from @know/protocol, restated: importing the value would pull zod into the bundle.
-const NOTE_TYPE = "note";
-
 /** Whether an entry is a note: free text someone left, which nobody has reviewed. */
 export function isNote(entry: { type: string }): boolean {
 	return entry.type === NOTE_TYPE;
@@ -58,20 +55,23 @@ export function homeName(principal: Principal): string | null {
 	return principal.home === null ? null : principal.handle.slice(principal.handle.lastIndexOf("@") + 1);
 }
 
-/** Whether a principal reference (an id, or a handle from a link) names `principal`. */
+/**
+ * Whether a principal reference names `principal`: its id, or as older links have it its handle,
+ * where a project's main agent was `<project>/main`.
+ */
 export function refersTo(ref: string, principal: Principal): boolean {
-	return ref === principal.id || ref === principal.handle;
+	return ref === principal.id || ref === principal.handle || (principal.name === MAIN_AGENT && ref === `${principal.handle}/${MAIN_AGENT}`);
 }
 
 /**
- * Whether `principal` is the person a filter names, or an agent of theirs. `person`: a name
- * (`sam`), a handle (`user/sam`) or an id. `handles`: the directory's handles by id, which say who an owner is.
+ * Whether `principal` is the person a filter names, or an agent of theirs. `person`: an id, or
+ * as older links have it a name (`sam`) or a handle (`user/sam`). `handles`: the directory's handles by id, which say who an owner is.
  */
 export function worksFor(principal: Principal, person: string, handles: Readonly<Record<string, string>>): boolean {
 	const who = principal.kind === "user" ? principal.id : principal.owner;
 	if (who === null) return false;
 	const handle = principal.kind === "user" ? principal.handle : handles[who];
-	return who === person || handle === person || handle === `user/${person}`;
+	return who === person || handle === person || handle === principalHandle({ kind: "user", name: person });
 }
 
 /**

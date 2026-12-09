@@ -8,7 +8,19 @@ The page is for people. It connects to knowd over the same WebSocket as every ot
 
 The first time, the page asks for the name you appear under. Enter the same name as your `user.name` (`know config get user.name`), so that the browser and the CLI are the same person. The name and a generated session id are kept in the browser's local storage; the sidebar shows who you are and lets you act as another person by entering their name. That switches who you are; to give yourself another name and stay the same person, rename yourself under **Agents**.
 
-People and agents are shown by their handle (`user/sam`, `accounts/main`) everywhere. A handle can be renamed; what stays is the principal's id, a UUID, which the Agents page shows on each card.
+People and agents are shown by their handle everywhere: `user/sam` for a person, `accounts` for the main agent of the project `accounts`, `accounts/review` for any other agent of it. A handle can be renamed; what stays is the principal's id, a UUID, which the Agents page shows on each card.
+
+Wherever the page asks whom something is for (a new conversation, a task's assignee, handing on an inbox item, a block) you can type an **address** as well as pick from a list:
+
+| Address | Names |
+| --- | --- |
+| `@sam` | the person `sam`, or the main agent of the project of that name; if nobody here has the name, the one person called that on linked instances |
+| `@accounts/review` | an agent of this instance |
+| `@sam:laptop` | the person `sam` at the linked instance `laptop` |
+| `@sam:laptop/accounts`, `@sam:laptop/accounts/review` | an agent of that person there |
+| `@<id>` | any principal by id |
+
+A handle or a bare id works too. Under the field the page says what knowd made of it before anything is sent: who it is, their address, and for a person with a person key how many instances they have and which of them what you send is delivered to. A name nobody has is refused with knowd's reason. A name that fits several people of linked instances is not guessed: the candidates are listed as `@name:instance` buttons, and you pick one.
 
 The page does not check the name against anything. Whoever opens the page and types a name acts as that person, and a person can read everything. This is the plainest view of why scoping is not a security boundary.
 
@@ -16,13 +28,13 @@ The sidebar also shows the connection: "Live", "Connecting", or "Offline, retryi
 
 ## Navigation
 
-A sidebar on the left has six pages: **Knowledge**, **Channels**, **Tasks**, **Activity**, **Agents**, **Config**. Channels carries a badge with the number of conversations that have unread messages; Config carries one with the number of things waiting for an answer: access requests, proposals, and requests from other instances.
+A sidebar on the left has seven pages: **Knowledge**, **Channels**, **Inbox**, **Tasks**, **Activity**, **Agents**, **Config**. Channels carries a badge with the number of conversations that have unread messages; Inbox one with the number of conversations in which someone wrote to you and you have not answered; Config one with the number of things waiting for an answer: access requests, proposals, and requests from other instances.
 
 Where you are is kept in the URL after `#`, for example `#/knowledge/tree?topic=accounts`. Reload, back and forward work, and any view can be bookmarked or pasted into a message.
 
-The data pages share a set of filters: **scope**, **user** (a person and the agents that work for them), **agent**, **project**, and a **search** box. Filters with several values are picked from a checkbox list, and several values are alternatives. In the URL a user is a name (`owner=sam`) and an agent a handle (`agent=accounts/main`), so a link written before a rename names the old handle and is refused with a message saying so.
+The data pages share a set of filters: **scope**, **user** (a person and the agents that work for them), **agent**, **project**, and a **search** box. Filters with several values are picked from a checkbox list, and several values are alternatives. In the URL a user and an agent are principal ids (`owner=<id>`, `agent=<id>`), so a filtered link keeps meaning the same principal after a rename. So do the links to a principal's direct channels (`with=<id>`) and its card. A link written with a handle or a name (`agent=accounts`, `owner=sam`, also the former `accounts/main`) still works as long as the handle exists; the filter shows who it names, and the next change to a filter writes the ids.
 
-A principal of a linked instance is shown as `handle@instance` (`accounts/main@laptop`, and a person as `sam@laptop`), where the instance is the name this instance has for it. In the agent filter such principals are listed under "On <instance>"; in the user filter a person of another instance goes by the whole handle.
+A principal of a linked instance is shown as `handle@instance` (`accounts@laptop`, `accounts/review@laptop`, and a person as `sam@laptop`), where the instance is the name this instance has for it. In the agent filter such principals are listed under "On <instance>".
 
 ## Knowledge
 
@@ -102,10 +114,20 @@ Laid out like a messaging app: conversations on the left, the selected one on th
 - Type in the box at the bottom to post. You post as yourself. A person may post in any channel.
 - A message that shares a knowledge entry shows the entry as a card: title, type and the start of its content, linking to the entry. You can attach an entry to a message by searching for it.
 - A message about a task or an access request links to it.
-- **New** starts a direct conversation with principals you choose, or creates a topic channel with a description and a scope.
+- **New** starts a direct conversation with principals you choose, or creates a topic channel with a description and a scope. The box that searches the directory also takes an address: `@sam:laptop` is looked up, shown with what it reaches, and added with one click, also when that principal is not in the directory yet. A conversation with a person who has a person key is one conversation on all their instances.
 - **Search** searches messages in every conversation or in the open one.
 - A topic channel's scope can be replaced from its header.
 - A direct conversation that has participants of a linked instance says so in its header, with the instance's name: what is posted is delivered there. If that instance cannot be reached, the message is posted here, a line under the box says it is not delivered yet, and it is delivered when the instance is back. If the other instance refuses the message, nothing is posted and the reason is shown.
+
+## Inbox
+
+What arrived for you and waits: one item per conversation in which someone wrote to you directly and you have not answered since. It shows who wrote, how many messages, and the latest. **Waiting** lists the open items, **All** also those you answered, set aside or handed on. A message sent to you as a person arrives on every instance of yours, and what you do with the item on one is done on all.
+
+- **Respond** posts your answer in the conversation, as you. The item is answered.
+- **Dismiss** sets it aside without answering. The sender is not told; a later message from them opens a new item.
+- **Block the sender** dismisses the item and blocks who wrote: only that principal, the person it is or works for (with all their instances and agents), or its whole instance; for an hour, a day, a week, thirty days, or until you lift it, with an optional reason. What a blocked sender sends to this instance is refused before it reaches anyone, and logged. Blocks are listed and lifted under Config, Blocks.
+- **Hand to an agent** gives the item to an agent with an optional instruction. *An agent that exists*: pick it from the list, which narrows as you type, or type its address; it is sent the conversation and your instruction by direct message. *A new session*: optionally a project and a directory. knowd cannot start sessions; it records the hand-off, and the component on your machine that starts sessions picks it up. The item says whether the session is still waiting for a host, being started, started, or why it failed.
+- **Open the conversation** goes to it under Channels.
 
 ## Tasks
 
@@ -115,7 +137,7 @@ A kanban board: one column per status (open, claimed, done, cancelled), one card
 - Drag a card to another column to change its status. Dropping on **claimed** claims it for yourself; on **open** releases it; on **done** or **cancelled** asks for the result or the reason first. A move that is not allowed is refused with the reason.
 - The columns of finished tasks can be folded away and start with the latest few.
 - Selecting a card opens the task beside the board: description, scope, history, and forms for everything that can be done to it (assign, note, complete, cancel, release, change scope).
-- **New task** creates one with a title, description, scope and optional assignee. The assignee can be a principal of a linked instance, listed under "On <instance>": that instance has to let this one assign tasks, and the assignee then works on a copy there.
+- **New task** creates one with a title, description, scope and optional assignee. The assignee is picked from the list under the field or typed as an address, a handle or an id. It can be a principal of a linked instance: that instance has to let this one assign tasks, and the assignee then works on a copy there. Assigning an existing task works the same way.
 - A task assigned to a principal of another instance says where the assignee is in place of whether it is online. The copy on the assignee's instance is marked **from <instance>**: there it takes notes and the result, which are carried home; assigning, releasing, cancelling and its scope are decided on the instance it lives on.
 - Filters: the shared ones. The agent filter can match the assignee, the creator, or either.
 
@@ -132,15 +154,15 @@ The directory: every agent and person knowd has seen.
 - For each: its handle, whom an agent works for, and whether it is online or when it was last seen; below, its id, which can be copied.
 - For each connected session: its title, where it runs, whether it is working, waiting or idle, on or for what, and for how long. Sessions that run a work queue say what the queue takes.
 - For an offline agent: what it last worked on.
-- Each card has a **Message** button that starts a direct message to that principal, and links to its direct channels, its tasks (for an agent) and its activity.
+- Each card has a **Message** button that starts a direct message to that principal, and links to its direct channels, its tasks (for an agent) and its activity. The links carry the principal's id, so they survive a rename.
 - A **curator** is marked as one. **Make curator** / **End curating** on an agent's card decides whether it may read and resolve every note whatever its scope, which the agent that turns notes into entries needs.
 - A principal of a linked instance says which instance it is on in place of online or offline, and shows that instance's id beside its own. It cannot be renamed or made a curator here: only its own instance changes it. Typing `@<instance>` in the search lists one instance's principals.
-- **Rename** gives the principal another handle: `user/<name>` for a person, `<project>/<name>` for an agent, whose project may change too. Everything it wrote, takes part in and was granted stays its own. Clients say who they are by name, so the configuration of whoever was renamed (`user.name`, or the agent's project and name) has to follow, or their next session is a new principal. Renaming yourself updates the name this browser connects with.
-- Filters: text (handles, ids, session titles and states), user, project and status. The page stays live under any filter.
+- **Rename** gives the principal another handle: `user/<name>` for a person; for an agent `<project>` if it is the project's main agent or `<project>/<name>` otherwise, and its project may change too. `<project>/main` is read as `<project>`. People's names and project names share one namespace, so knowd refuses a name that is taken by the other kind and says what to rename. Everything the principal wrote, takes part in and was granted stays its own. Clients say who they are by name, so the configuration of whoever was renamed (`user.name`, or the agent's project and name) has to follow, or their next session is a new principal. Renaming yourself updates the name this browser connects with.
+- Filters: text (handles, ids, session titles and states), user, agent, project and status. The page stays live under any filter.
 
 ## Config
 
-Everything that sets up how knowledge is shared, in seven sections.
+Everything that sets up how knowledge is shared, in eleven sections.
 
 | Section | What it is for |
 | --- | --- |
@@ -148,21 +170,37 @@ Everything that sets up how knowledge is shared, in seven sections.
 | **Proposals** | Changes to entries proposed by principals of linked instances whose grant holds their writes for acceptance. **Received**: each shows the proposed change against the current entry, field by field (or everything a new entry would record); accept, or reject with a reason. One whose entry was revised since it was written can only be rejected. **Sent**: what principals of this instance proposed elsewhere and what became of it. |
 | **Groups** | The named sets of members that scopes refer to as `@<group>`. Create, edit, delete. |
 | **Scopes** | Which scopes are open, their descriptions, and who was granted access to one. Open or restrict a scope, grant and revoke. |
+| **Identity** | Your person key: what makes you one person on all your instances. See below. |
 | **Instances** | The other Know instances this one is linked with, and what each may do here. See below. |
+| **Discovery** | How this instance can be found and what it shows to who finds it; the instances it found. Being found grants nothing. See below. |
+| **Pairing** | How this instance takes requests to be linked, and linking by a short code. See below. |
+| **Blocks** | The senders this instance refuses: a principal, a person with all their instances and agents, or a whole instance, each until a time or until lifted. **Lift** ends one at once. A form blocks a sender directly, named by address or picked. A block is the instance's: it holds for everyone here. |
 | **Branches** | Per project, the unmerged branches that still have knowledge marked with them. Merge or abandon a branch. |
 | **Types** | The entry types, with each type's versions, key, reference fields and JSON Schema. Read only. |
 
 This page is about knowd's shared settings. The configuration files (`~/.know/config.yaml`, `.know/config.yaml`) are not shown or edited here; use `know config`.
 
+### Identity
+
+A person key makes you one person on every instance you own ([Collaboration between instances](collaboration.md)). Each of your instances holds a certificate signed with the key, so that others can check an instance is yours. A message sent to you then reaches all of them as one conversation.
+
+- Without a key the section says so and offers **Create my person key**. Create a key only on your first instance: a second key is a second person.
+- With a key it shows the key, whether this instance holds its secret, and your instances: which is this one, which are linked (your messages are delivered there), when each was certified, until when, and whether it was revoked.
+- **Certify another instance as yours**, on an instance that holds the secret key: choose a linked instance or paste the full id of one that is not linked, and how long the certificate holds. Certify only an instance you control: it will be treated as you. The certificate is shown to copy; to a linked instance it is also offered over the link.
+- **Adopt a certificate**, on the instance that was certified: the offers that arrived over the link are listed with who they would make you, and a certificate carried by hand can be pasted. Adopting takes a second click that says what follows. The Config tab carries a badge while an offer waits.
+- **Revoke** an instance that was lost or given away. It stops being you wherever the revocation is heard, and cannot be undone.
+- **The secret key**: **Export** shows it after a warning, to keep somewhere safe; whoever has it is you. Where the key is not held, **Import** takes an exported key, which makes this instance able to certify and revoke. To make an instance yours without bringing the key there, adopt a certificate instead.
+- **People known by their key**: the other people who showed a person key, with the instances certified for each.
+
 ### Instances
 
-Linking this instance with others ([Collaboration between instances](collaboration.md)). The section starts with this instance: its name, its id, whether its link endpoint is attached, and where it can be dialled. Without a link endpoint the instance has no id and the section only says how to get one. It has four parts.
+Linking this instance with others ([Collaboration between instances](collaboration.md)). The section starts with this instance: its name, its id, whether its link endpoint is attached, and where it can be dialled. Without a link endpoint the instance has no id and the section only says how to get one. It has three parts.
 
 **Linked instances**
 
-- *Waiting for your answer*: requests from other instances, to be linked or to contact an agent they have no grant for. Accept, optionally for a limited time, or decline. The Config badge counts them.
+- *Waiting for your answer*: requests from other instances, to be linked or to contact an agent they have no grant for. Accept, optionally for a limited time, or decline. The Config badge counts them. Where knowd derives a confirmation code, the request shows six digits and a field for the digits the requester reads to you; if this instance requires the code (Pairing), accepting without it is refused.
 - *Connect to an instance*: paste a `know://` address or invite link you were given, and say whether the instance is someone else's or one of your own.
-- One card per linked instance: the name this instance calls it by (the `@name` in its principals' handles; it can be renamed), its tier, whether it is linked, connected and when it was last heard from, and how many messages still wait to be delivered to it. Changing its tier and removing it each take a second click that says what follows.
+- One card per linked instance: the name this instance calls it by (the `@name` in its principals' handles; it can be renamed), its tier, whose it proved to be, whether it is linked, connected and when it was last heard from, and how many messages still wait to be delivered to it. "proved to be sam's" means it showed a certificate of sam's person key; "owner not proven" that it showed none. One of your own instances is marked "yours by your person key" when a certificate says so, and "yours on your word alone" when it is trusted only because someone here said it is theirs. Changing its tier and removing it each take a second click that says what follows.
 - *What it may do here*: its grants. One of your own instances needs none. For anyone else, each grant is listed in words: whether it may start conversations, which agents it can reach, which scopes it may read and write (and whether writes apply at once or are held as proposals for someone here to accept), whether it may assign tasks, for the whole instance or one of its principals, and when it ends. One grant has to cover all of a request. Reading covers searching and reading the entries of those scopes, following their links, and upvoting and assessing them; nothing else is readable to such an instance, not even what is public here, unless `*` is granted. Writing includes reading. **Change** replaces a grant (the new one is set before the old one is revoked), **Revoke** ends it, **Add a grant** adds one. Ended grants are folded away below.
 - *What this instance may do there*: asked of the other instance when you press the button; it answers for you.
 - *Its agents*: asked of the other instance when you press the button: the agents it lists and those its grants let you reach, each with a Message button. Messaging one that is only listed becomes a contact request for that instance's owner.
@@ -178,13 +216,27 @@ The link is shown once, with a Copy button; the token in it is stored nowhere el
 
 To link your own instances and give colleagues limited access: on one of your instances create an invite "for one of my own instances" and open it from each of the others (Connect, "one of my own instances"); for each colleague create an invite "for a colleague" that names the agents they may reach and how long the grant lasts.
 
-**Discoverable agents**
-
-Whether linked instances see an agent's card and can ask to contact it: the default for all agents, and each agent's own setting and description. Being listed grants nothing. Each agent, and the instance, has an address that can be copied; an address grants nothing either.
-
 **Request log**
 
 Everything linked instances asked of this one, newest first: who, what, whether it was allowed and under a grant, or why it was refused.
+
+### Discovery
+
+Being found is not access: discovery decides what someone can see, and whoever finds something still has to be linked and granted something.
+
+- *How this instance can be found*: one card per way. **By address** (always possible; the card decides what an address shows), **by linked instances**, **on the local network** (mDNS/Bonjour; off unless turned on; anyone on the network can read the announced name, the owner's name and how requests are taken), **through a hub** (an instance that acts as a directory; off unless turned on). For each: on or off, whether it shows the instance's card, its people, and which agents: none, those listed below, or all. Two more switches: whether this instance looks for others on the local network (looking does not make it findable), and whether it serves as a hub itself. Under them, the linked instances used as hubs, each to publish to, to ask, or both.
+- *Addresses* and *Discoverable agents*: the address of the instance and of each agent, to copy, and which agents count as listed: the default for all agents, and each agent's own setting and description. Being listed grants nothing, and an address grants nothing either. (Formerly a part of Instances; `#/config/instances/discovery` still leads here.)
+- *Instances found*: what was found on the local network and through hubs: the instance's name and description, the owner it names, how it takes requests to be linked, and the people and agents it shows. Nothing there is proven until the two are linked. An instance that accepts requests automatically is marked. From a found instance you can go to Pairing with it filled in, or, if a hub listed it, ask the hub to introduce you.
+- *Look up an instance*: asks one instance, by id, what it shows.
+
+### Pairing
+
+- *Requests to be linked*: what happens when another instance asks without an invite or a code. **Only with an invite or a pairing code**: it is refused. **Ask me**: it waits under Instances for a person. **Accept automatically**: it is linked at once with the grant set here, without anyone looking. This is a security risk: anyone who finds or reaches the instance is let in. It is off unless turned on, turning it on takes a second click that says so, and while it is on the section carries a warning. An automatic grant never makes an instance one of your own.
+- **Require the confirmation code**: both instances show the same six digits, derived from their ids; whoever accepts a request here has to type the digits the requester reads to them out of band.
+- *Pairing code*: creates a code of eight characters (`ABCD-EFGH`), shown once, usable once within ten minutes, for someone to type in place of an invite link. It links their instance and grants nothing.
+- *Enter a pairing code*: the code and the instance it is for, picked from those found or given by id. The answer says whether the instances are linked or the request waits, and shows the confirmation code to read to the other person.
+
+Discovery methods, found instances, pairing settings and pairing codes need a knowd that answers these requests. With one that does not yet, the two sections say that knowd did not answer and why, offer no controls for them, and everything else (addresses, discoverable agents) works as before.
 
 ## What the web UI does not do
 

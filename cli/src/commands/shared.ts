@@ -1,6 +1,6 @@
 /** Flags and small conversions that several command groups share. */
-import { isRecord } from "@know/config";
-import type { Message, Origin, RequestInput } from "@know/protocol";
+import { durationMs, isRecord } from "@know/config";
+import { type Message, type Origin, parseAddress, type RequestInput } from "@know/protocol";
 import { type FlagDef, type Input, UsageError } from "../args.ts";
 import { type Client, Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
@@ -10,11 +10,35 @@ import { checkout, mainBranch, projectName } from "../git.ts";
 /** The request of one op, as a client writes it. */
 export type RequestOf<O extends RequestInput["op"]> = Extract<RequestInput, { op: O }>;
 
-export const SELECTORS = "`*` (everyone), `<project>/*`, `<project>/<name>` or `@<group>`";
+export const SELECTORS = "`*` (everyone), `<project>` (its main agent), `<project>/*` (every agent of it), `<project>/<name>` or `@<group>`";
 
-/** How an argument or flag may name a principal; knowd resolves each form. */
+/** How an argument or flag may name a principal; knowd resolves each form, and `know resolve` shows what one names. */
 export const PRINCIPAL_FORMS =
-	"a handle, e.g. accounts/main or user/sam (`<handle>@<instance>` for one of a linked instance, e.g. accounts/main@laptop), or an id (a UUID; `know agents --ids` lists both)";
+	"an address (`@sam`: a person, or the main agent of a project of that name; `@accounts/review`: another agent here; `@sam:laptop`: a person at a linked instance; `@sam:laptop/accounts`: an agent of theirs there), a handle (`accounts`, `accounts/review`, `user/sam`; `accounts@laptop` for one of a linked instance) or an id (a UUID; `know agents --ids`)";
+
+/** The linked instance a principal reference names, by the name it has here; null for one of this instance or an id. */
+export function instanceOf(ref: string): string | null {
+	const address = parseAddress(ref);
+	if (address !== null) return address.kind === "person_at" || address.kind === "agent_at" ? address.instance : null;
+	const at = ref.lastIndexOf("@");
+	return at > 0 ? ref.slice(at + 1) : null;
+}
+
+/** `--for`, `--expires` and the like as seconds: `30m`, `8h`, `7d`, `2w`. Undefined when not given. */
+export function seconds(value: string | undefined, flag: string): number | undefined {
+	if (value === undefined) return undefined;
+	const ms = durationMs(value);
+	if (ms === null) throw new UsageError(`--${flag} takes a length of time, e.g. 30m, 8h, 7d or 2w; got \`${value}\`.`);
+	return ms / 1000;
+}
+
+/** `on`/`off` (also `yes`/`no`, `true`/`false`) as a boolean; undefined when not given. */
+export function onOff(value: string | undefined, what: string): boolean | undefined {
+	if (value === undefined) return undefined;
+	if (/^(on|yes|true)$/i.test(value)) return true;
+	if (/^(off|no|false)$/i.test(value)) return false;
+	throw new UsageError(`${what} is \`on\` or \`off\`; got \`${value}\`.`);
+}
 
 export function scopeFlag(description: string): FlagDef {
 	return { name: "scope", kind: "string", value: "selector", many: true, description: `${description} A selector is ${SELECTORS}.` };
@@ -49,15 +73,15 @@ export async function instanceNames(knowd: Client, ids: readonly (string | null 
 }
 
 /**
- * Runs a request that names principals. A principal of a linked instance (`<handle>@<instance>`)
- * is known here only once that instance has shown it, so when knowd does not know one, the
- * instances named are asked for their directories and the request is made once more.
+ * Runs a request that names principals. A principal of a linked instance (`@sam:laptop`,
+ * `accounts@laptop`) is known here only once that instance has shown it, so when knowd does not
+ * know one, the instances named are asked for their directories and the request is made once more.
  */
 export async function seeing<T>(knowd: Client, refs: readonly string[], run: () => Promise<T>): Promise<T> {
 	try {
 		return await run();
 	} catch (err) {
-		const instances = [...new Set(refs.filter(ref => ref.includes("@")).map(ref => ref.slice(ref.lastIndexOf("@") + 1)))];
+		const instances = [...new Set(refs.map(instanceOf).filter(instance => instance !== null))];
 		if (instances.length === 0 || !(err instanceof Error) || !/^unknown principal/.test(err.message)) throw err;
 		const asked = await Promise.allSettled(instances.map(peer => knowd.request({ op: "peer.directory", peer })));
 		const failed = asked.find((result): result is PromiseRejectedResult => result.status === "rejected");

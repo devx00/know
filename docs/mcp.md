@@ -25,7 +25,7 @@ An MCP client has no `hello`. Each tool call says who it is through HTTP headers
 | --- | --- | --- | --- | --- |
 | The project the agent works in, usually the repository name | `X-Know-Project` | `project` | yes | |
 | The person the agent works for: their `user.name` | `X-Know-User` | `user` | yes | |
-| The agent's role | `X-Know-Agent` | `agent` | no | `main` |
+| The agent's name, when it is not the project's main agent | `X-Know-Agent` | `agent` | no | none: the main agent |
 
 All three use lowercase letters, digits, `.`, `_` and `-`. The project cannot be `user`.
 
@@ -35,7 +35,7 @@ So the simplest configuration is a URL:
 http://127.0.0.1:7575/mcp?project=accounts&user=sam
 ```
 
-The agent then acts as `accounts/main`, working for `user/sam`. With `&agent=reviewer` it is `accounts/reviewer`.
+The agent then acts as `accounts`, the main agent of the project, working for `user/sam`. With `&agent=reviewer` it is `accounts/reviewer`. There is no `accounts/main`: `agent=main` means the same as leaving it out.
 
 How to register an HTTP MCP server differs per client; give it the URL above, or the base URL with the three headers. A client that only speaks stdio MCP needs a bridge, which this project does not provide.
 
@@ -43,8 +43,8 @@ Without a project or a user, `tools/list` still works, and every `tools/call` an
 
 Things to know about MCP identities:
 
-- All MCP calls with the same project and agent are one principal and one session (`mcp:<project>/<agent>`). Channel memberships made with `channel_join` persist across requests.
-- The identity is never made unique: two MCP clients configured as `accounts/main` are the same principal, and the same principal as an omp session called `accounts/main`. Give each client its own `agent` if you want to tell them apart.
+- All MCP calls with the same project and agent are one principal and one session (`mcp:<handle>`, e.g. `mcp:accounts` or `mcp:accounts/reviewer`). Channel memberships made with `channel_join` persist across requests.
+- The identity is never made unique: two MCP clients configured as `accounts` are the same principal, and the same principal as an omp session called `accounts`. Give each client its own `agent` if you want to tell them apart.
 - MCP agents never show as online in the directory, because they hold no connection.
 - As everywhere in Know, the identity is self-declared.
 
@@ -97,7 +97,7 @@ curl -s http://127.0.0.1:7575/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-Search as `accounts/main` working for `sam`:
+Search as `accounts` working for `sam`:
 
 ```sh
 curl -s 'http://127.0.0.1:7575/mcp?project=accounts&user=sam' \

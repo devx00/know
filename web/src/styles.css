@@ -1348,3 +1348,53 @@ legend {
 	background: var(--chip);
 	color: var(--muted);
 }
+
+/* A field that names a principal by address, handle or id (address.tsx). */
+
+.address-field {
+	display: grid;
+	gap: 4px;
+}
+
+.address-resolution {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 8px;
+	margin: 0;
+	font-size: 13px;
+}
+
+.address-resolution > .problem {
+	margin: 0;
+}
+
+/* Who the name turned out to be. */
+.address-found {
+	padding: 4px 8px;
+	border-radius: var(--radius);
+	background: var(--accent-soft);
+}
+
+.address-offered {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.address-offered button {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+/* In the new-conversation pane: what the typed address names, with the button that adds it. */
+.channels-addressed {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+}

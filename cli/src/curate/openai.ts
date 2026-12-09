@@ -226,7 +226,7 @@ const TOOLS: readonly Tool[] = [
 				title: string("For a named thing its name and nothing else; for a finding, decision or the like the statement itself."),
 				data: { type: "object", description: "The fields of the type's schema. A reference field holds the id of another entry." },
 				tags: strings("Lowercase tags; reuse the ones in use."),
-				scope: strings("Who may read a new entry: `*` (everyone), `<project>/*`, `<project>/<name>` or `@<group>`. The note's scope when left out. Not for an update."),
+				scope: strings("Who may read a new entry: `*` (everyone), `<project>` (its main agent), `<project>/*` (every agent of it), `<project>/<name>` or `@<group>`. The note's scope when left out. Not for an update."),
 				summary: string("For an entry that is not readable by everyone: what others are shown instead. It must give nothing away."),
 				confidence: {
 					type: "number",

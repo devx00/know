@@ -5,7 +5,7 @@ import type { Context } from "../context.ts";
 import { bold, dim, listing, requestBlock, when } from "../format.ts";
 import { PRINCIPAL_FORMS, SELECTORS } from "./shared.ts";
 
-const SELECTOR = { name: "selector", description: "The scope: `<project>/*`, `<project>/<name>` or `@<group>`." } as const;
+const SELECTOR = { name: "selector", description: "The scope: `<project>/*` (every agent of a project), `<project>` (its main agent), `<project>/<name>` or `@<group>`." } as const;
 const PRINCIPAL = { name: "principal", description: `The principal: ${PRINCIPAL_FORMS}.` } as const;
 const REQUEST = { name: "id", description: "The request's id (`know access list`)." } as const;
 
@@ -148,7 +148,7 @@ export const ACCESS: readonly Command[] = [
 		args: [{ name: "name", description: "The group's name; scopes name it as `@<name>`." }],
 		flags: [
 			{ name: "description", kind: "text", value: "text", required: true, description: "Who the group is." },
-			{ name: "member", kind: "string", value: "member", many: true, description: "`<project>/*` for a whole project or `<project>/<name>` for one principal." },
+			{ name: "member", kind: "string", value: "member", many: true, description: "`<project>/*` for a whole project, or one principal: `<project>` (a main agent), `<project>/<name>` or `user/<name>`." },
 		],
 		run: groupsPut,
 	},

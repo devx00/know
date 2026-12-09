@@ -70,9 +70,9 @@ function reportText(result: PassResult): string {
 	return lines.join("\n").slice(0, REPORT_MAX);
 }
 
-function curatorAgent(config: Config): { project: string; name: string } {
-	// Checked against the key table when it was read: `<project>/<name>`.
-	const [project = "", name = ""] = config.curation.agent.split("/");
+function curatorAgent(config: Config): { project: string; name: string | undefined } {
+	// Checked against the key table when it was read: `<project>` or `<project>/<name>`.
+	const [project = "", name] = config.curation.agent.split("/");
 	return { project, name };
 }
 

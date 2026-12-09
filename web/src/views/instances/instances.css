@@ -159,3 +159,11 @@ input.instances-url {
 .instances-narrow {
 	max-width: 260px;
 }
+
+/* A code to read out: large, and spaced so that it is read in groups. */
+.pairing-code {
+	margin: 0;
+	font-size: 22px;
+	font-weight: 600;
+	letter-spacing: 0.12em;
+}

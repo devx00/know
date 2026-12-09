@@ -1,7 +1,6 @@
 import type { InstanceInfo } from "@know/protocol";
 import { placeHref, usePlace } from "../route.ts";
 import { QueryNote } from "../ui.tsx";
-import { Discovery } from "./instances/discovery.tsx";
 import "./instances/instances.css";
 import { Invites } from "./instances/invites.tsx";
 import { Log } from "./instances/log.tsx";
@@ -12,7 +11,6 @@ import { useInstance } from "./instances/queries.ts";
 const PARTS = [
 	{ id: "peers", label: "Linked instances" },
 	{ id: "invites", label: "Invites" },
-	{ id: "discovery", label: "Discoverable agents" },
 	{ id: "log", label: "Request log" },
 ] as const;
 type Part = (typeof PARTS)[number]["id"];
@@ -52,8 +50,6 @@ function CurrentPart({ part }: { part: Part }) {
 			return <Peers />;
 		case "invites":
 			return <Invites />;
-		case "discovery":
-			return <Discovery />;
 		case "log":
 			return <Log />;
 	}

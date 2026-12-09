@@ -16,6 +16,10 @@ import {
 	coerce,
 	ConfigError,
 	DEFAULT_CURATION,
+	DEFAULT_HANDOFF,
+	DEFAULT_NOTIFY,
+	NOTIFY_BACKENDS,
+	type NotifyBackend,
 	DEFAULT_DAEMON_URL,
 	DEFAULT_INFERENCE,
 	DEFAULT_SUGGEST,
@@ -143,6 +147,10 @@ export interface Config {
 	inference: { provider: InferenceProvider; command: string; url: string | null; model: string | null; key_env: string; key_file: string | null };
 	/** When `know curate --watch` starts a pass, and who curation acts as. `max_wait` is a duration: see `durationMs`. */
 	curation: { enabled: boolean; min_notes: number; max_wait: string; agent: string };
+	/** How `know notify` shows what arrived; see the `notify.*` keys. `command` null: none is set. */
+	notify: { backend: NotifyBackend; command: string | null };
+	/** What `know handoff --watch` starts a session with. */
+	handoff: { command: string };
 	routines: Record<string, Routine>;
 }
 
@@ -332,6 +340,8 @@ function buildConfig(entries: readonly ConfigEntry[]): Config {
 			max_wait: text("curation.max_wait") ?? DEFAULT_CURATION.max_wait,
 			agent: text("curation.agent") ?? DEFAULT_CURATION.agent,
 		},
+		notify: { backend: pick(NOTIFY_BACKENDS, text("notify.backend"), DEFAULT_NOTIFY.backend), command: text("notify.command") },
+		handoff: { command: text("handoff.command") ?? DEFAULT_HANDOFF.command },
 		routines: {},
 	};
 	for (const { key, value } of entries) {

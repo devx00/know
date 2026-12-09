@@ -10,7 +10,7 @@ export interface ChannelsPlace {
 	channel: string | null;
 	/** Which conversations the list shows. */
 	kind: Kind;
-	/** A principal, by handle (what the page's links carry) or id: the list shows only the direct channels it takes part in. */
+	/** A principal, by id (what the page's links carry) or as older links have it by handle: the list shows only the direct channels it takes part in. */
 	involving: string | null;
 	/** The form for a new conversation is open, on this kind. */
 	creating: NewKind | null;

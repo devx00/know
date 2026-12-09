@@ -138,14 +138,14 @@ function GroupForm({ group, known }: { group: Group | null; known: readonly Grou
 						rows={Math.min(Math.max(members.length + 1, 4), 16)}
 						value={text}
 						onChange={event => setText(event.target.value)}
-						placeholder={"accounts/*\nknow/main"}
+						placeholder={"accounts/*\nknow\nknow/review"}
 						spellCheck={false}
 						autoCapitalize="off"
 					/>
 				</label>
 				<p className="hint">
-					<code>project/*</code> is every agent of a project, <code>project/name</code> one principal. Groups do not contain
-					other groups.
+					<code>project/*</code> is every agent of a project, <code>project</code> its main agent, <code>project/name</code>{" "}
+					another of its agents. Groups do not contain other groups.
 				</p>
 				<div className="actions">
 					<button type="submit" disabled={problem !== null || unchanged || put.isPending}>

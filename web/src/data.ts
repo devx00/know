@@ -109,6 +109,8 @@ const keys = {
 	task: (id: string) => ["task", id],
 	/** Prefix of every `activity.list` result. */
 	activity: ["activity"],
+	/** Prefix of what the Inbox reads (`views/inbox/queries.ts`). */
+	inbox: ["inbox"],
 } satisfies Record<string, QueryKey | ((...args: never[]) => QueryKey)>;
 
 function useOnline(): boolean {
@@ -624,6 +626,8 @@ export function followDaemon(connection: Connection, live: LiveFeed, queryClient
 		switch (push.kind) {
 			case "message":
 				messagePosted(queryClient, push.message, connection.getState().principal?.id);
+				// A message for a person opens or grows an item in their inbox.
+				void queryClient.invalidateQueries({ queryKey: keys.inbox });
 				// Access requests are not pushed themselves; the message announcing or answering one is.
 				if (push.message.request !== null) accessChanged(queryClient);
 				if (push.message.entry !== null) void queryClient.invalidateQueries({ queryKey: keys.entryShared(push.message.entry) });

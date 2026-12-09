@@ -22,6 +22,8 @@ import {
 	type OwnOrigin,
 	readers,
 	type ScopeKind,
+	agentHandle,
+	currentHandle,
 	type Self,
 } from "./client.ts";
 import {
@@ -42,7 +44,7 @@ import { formatTaskDetail, formatTaskLine } from "./tasks.ts";
 import type { Toolset, Toolsets } from "./toolsets.ts";
 
 /** `customType` of the transcript rows that show a command's output to the user only. */
-const OUTPUT_TYPE = "know.command";
+export const OUTPUT_TYPE = "know.command";
 /** `customType` of search results the user shared with the agent. */
 const SHARED_TYPE = "know.search";
 /** `customType` of the session entry that records the identity and default scope chosen for a session. */
@@ -54,14 +56,19 @@ const OPEN_TIMEOUT_MS = 10_000;
 /** `Slug`: one segment of a principal's handle. */
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/;
 const SLUG_MAX = 80;
-/** `PrincipalHandle`. */
-const PRINCIPAL_HANDLE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
+/** `PrincipalHandle`: `<project>` for a project's main agent, `<project>/<name>` for anyone else. */
+const PRINCIPAL_HANDLE = /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)?$/;
 const PRINCIPAL_HANDLE_MAX = 170;
-/** A handle as a command may name one: a local one, or with `@<instance>` that of a linked instance's principal. */
-const NAMED_HANDLE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(@[a-z0-9][a-z0-9._-]*)?$/;
-const NAMED_HANDLE_MAX = 260;
+/** `PrincipalHandle` or `RemoteHandle`: a local handle, or with `@<instance>` that of a linked instance's principal. */
+const NAMED_HANDLE = /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)?(@[a-z0-9][a-z0-9._-]*)?$/;
+/** `Address`: `@<name>`, `@<project>/<name>`, `@<user>:<instance>`, `@<user>:<instance>/<project>[/<name>]`, `@<uuid>`. */
+const ADDRESS = /^@[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*|:[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*){0,2})?$/;
+const PRINCIPAL_REF_MAX = 400;
+/** How a command's usage errors say what names a principal. */
+const PRINCIPAL_USAGE =
+	"a handle (accounts for a project's main agent, accounts/review, user/sam), an address (@sam, @sam:laptop, @sam:laptop/accounts, @accounts/review) or an id; /know agents lists who exists";
 /** `ScopeSelector`; a `Scope` holds 1 to `SCOPE_MAX` of them. */
-const SCOPE_SELECTOR = /^(\*|@[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*\/(\*|[a-z0-9][a-z0-9._-]*))$/;
+const SCOPE_SELECTOR = /^(\*|@[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*(\/(\*|[a-z0-9][a-z0-9._-]*))?)$/;
 const SELECTOR_MAX = 170;
 const SCOPE_MAX = 20;
 /** What an id looks like, a principal's among them: it is what tells one from a handle. */
@@ -194,7 +201,7 @@ export function errorText(err: unknown): string {
 }
 
 function idOf(identity: AgentIdentity): string {
-	return `${identity.project}/${identity.name}`;
+	return agentHandle(identity);
 }
 
 /** Splits off the first whitespace-delimited word of `args`. */
@@ -213,7 +220,7 @@ function parseIdentity(value: string, project: string): AgentIdentity {
 	const wellFormed = [identity.project, identity.name].every(part => part.length <= SLUG_MAX && SLUG.test(part));
 	if (parts.length > 2 || !wellFormed) {
 		throw new UsageError(
-			`"${value}" is not an identity: expected <name> or <project>/<name>, each part lowercase letters, digits, \`.\`, \`_\` or \`-\`, starting with a letter or digit, at most ${SLUG_MAX} characters`,
+			`"${value}" is not an identity: expected <name> (an agent of this project; main is its main agent) or <project>/<name>, each part lowercase letters, digits, \`.\`, \`_\` or \`-\`, starting with a letter or digit, at most ${SLUG_MAX} characters`,
 		);
 	}
 	if (identity.project === "user") throw new UsageError("`user` is reserved for people; an agent session cannot act as one");
@@ -228,7 +235,7 @@ function parseScope(value: string): string[] {
 	const bad = selectors.filter(selector => selector.length > SELECTOR_MAX || !SCOPE_SELECTOR.test(selector));
 	if (bad.length > 0) {
 		throw new UsageError(
-			`not a scope selector: ${bad.join(", ")}; expected \`*\`, \`<project>/*\`, \`<project>/<name>\` or \`@<group>\``,
+			`not a scope selector: ${bad.join(", ")}; expected \`*\`, \`<project>/*\`, \`<project>\` (its main agent), \`<project>/<name>\` or \`@<group>\``,
 		);
 	}
 	return selectors;
@@ -236,12 +243,10 @@ function parseScope(value: string): string[] {
 
 /** `value` as what names a principal, its handle or its id, or a usage error saying what one looks like. */
 export function principalArg(value: string): string {
-	if (value === "") throw new UsageError("name a principal by its handle, <project>/<name>, or by its id");
+	if (value === "") throw new UsageError(`name a principal: ${PRINCIPAL_USAGE}`);
 	if (UUID.test(value)) return value;
-	if (value.length > NAMED_HANDLE_MAX || !NAMED_HANDLE.test(value)) {
-		throw new UsageError(
-			`"${value}" names no principal; expected a handle, <project>/<name>, e.g. accounts/main (with @<instance> for one of a linked instance), or an id (/know agents lists both)`,
-		);
+	if (value.length > PRINCIPAL_REF_MAX || !(NAMED_HANDLE.test(value) || ADDRESS.test(value))) {
+		throw new UsageError(`"${value}" names no principal; expected ${PRINCIPAL_USAGE}`);
 	}
 	return value;
 }
@@ -266,7 +271,7 @@ const DIRECT_MAX = 10;
 /** One principal, or several separated by commas, each by handle or id: the others in a direct channel. */
 function principalsArg(value: string): string[] {
 	const refs = [...new Set(value.split(",").filter(ref => ref !== ""))].map(principalArg);
-	if (refs.length === 0) throw new UsageError("name a principal as <project>/<name>, or several separated by commas");
+	if (refs.length === 0) throw new UsageError(`name a principal, or several separated by commas: ${PRINCIPAL_USAGE}`);
 	if (refs.length > DIRECT_MAX) throw new UsageError(`a direct channel is opened with at most ${DIRECT_MAX} others`);
 	return refs;
 }
@@ -330,7 +335,8 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		assigned: z.object({ identity: storedIdentity, wanted: storedIdentity }).nullable().optional(),
 		// Absent from entries written before principals had ids.
 		principal: z
-			.object({ id: z.string().regex(UUID), declared: z.string().max(PRINCIPAL_HANDLE_MAX).regex(PRINCIPAL_HANDLE) })
+			// A session recorded before the main agent's handle lost its `/main` declared `<project>/main`.
+			.object({ id: z.string().regex(UUID), declared: z.string().max(PRINCIPAL_HANDLE_MAX).regex(PRINCIPAL_HANDLE).transform(currentHandle) })
 			.nullable()
 			.optional(),
 		scope: z.array(z.string().max(SELECTOR_MAX).regex(SCOPE_SELECTOR)).min(1).max(SCOPE_MAX).nullable(),
@@ -1039,7 +1045,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				},
 				{
 					name: "identity",
-					usage: "[<name>|<project>/<name>|reset]",
+					usage: "[<name>|<project>/<name>|main|reset]",
 					description:
 						"show who this session acts as and why (derived, assigned by knowd, named by the environment or the configuration, or chosen), switch it to an identity of your choosing (a bare name stays in the current project; other sessions may share it), or return to the one it has by itself",
 					run: switchIdentity,
@@ -1056,7 +1062,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					name: "scope",
 					usage: "[<selector>...|reset]",
 					description:
-						"show, set or clear the scope given to whatever this session creates without one, in place of the configuration's scope.entries, scope.tasks and scope.channels; selectors are `*`, `<project>/*`, `<project>/<name>`, `@<group>`",
+						"show, set or clear the scope given to whatever this session creates without one, in place of the configuration's scope.entries, scope.tasks and scope.channels; selectors are `*`, `<project>/*`, `<project>` (its main agent), `<project>/<name>`, `@<group>`",
 					run: setScope,
 					complete: index => (index === 0 ? ["reset", ...selectors()] : selectors()),
 				},

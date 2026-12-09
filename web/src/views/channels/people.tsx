@@ -6,7 +6,7 @@ import { homeName, principalInitials } from "../../ui.tsx";
 
 const USER_PREFIX = "user/";
 
-/** A person by name, an agent by its handle `<project>/<name>`; one of a linked instance with `@` and that instance's name. */
+/** A person by name, an agent by its handle (`<project>`, or `<project>/<name>`); one of a linked instance with `@` and that instance's name. */
 export function principalLabel(principal: Principal): string {
 	if (principal.kind !== "user") return principal.handle;
 	const home = homeName(principal);
@@ -108,7 +108,7 @@ export function Who({ principal, me }: { principal: Principal; me: string | null
 	return (
 		<span className="channels-who">
 			{principal.kind === "agent" ? (
-				<a className="channels-who-name" href={agentHref(principal.handle)} title="Show in the agent directory">
+				<a className="channels-who-name" href={agentHref(principal.id)} title="Show in the agent directory">
 					{label}
 				</a>
 			) : (

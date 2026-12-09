@@ -1,4 +1,4 @@
-import type { PrincipalInfo, SessionInfo } from "@know/protocol";
+import { MAIN_AGENT, type PrincipalInfo, type SessionInfo } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useChannelChanged, useHandles, usePrincipalChanged, usePrincipalRenamed, usePrincipals } from "../data.ts";
@@ -7,7 +7,7 @@ import { count, elapsed, fullTime } from "../format.ts";
 import { nameProblem, storeName } from "../identity.ts";
 import { useConnectionState, useKnowd } from "../knowd.tsx";
 import { channelHref, directHref, go, placeHref, taskHref, usePlace } from "../route.ts";
-import { Avatar, homeName, Problem, principalRole, QueryNote, Time, useNow, worksFor } from "../ui.tsx";
+import { Avatar, homeName, Problem, principalRole, QueryNote, refersTo, Time, useNow, worksFor } from "../ui.tsx";
 
 /** What a principal can be listed by: whether it is connected, or what one of its sessions is doing. */
 const STATUSES = ["all", "online", "working", "waiting", "idle", "offline"] as const;
@@ -20,7 +20,7 @@ const STATUS_LABELS: Record<Status, string> = {
 	idle: "Idle",
 	offline: "Offline",
 };
-const FIELDS = ["q", "owner", "project"] as const;
+const FIELDS = ["q", "owner", "agent", "project"] as const;
 /** How often "for 12m" is brought up to date. */
 const CLOCK_MS = 15_000;
 
@@ -39,9 +39,10 @@ function hasStatus(principal: PrincipalInfo, status: Status): boolean {
 
 type Handles = Readonly<Record<string, string>>;
 
-/** Whether a principal passes the text, user and project filters: each by any of its values. `handles`: the directory's, by id. */
+/** Whether a principal passes the text, user, agent and project filters: each by any of its values. `handles`: the directory's, by id. */
 function matches(principal: PrincipalInfo, who: Who, handles: Handles): boolean {
 	const text = who.q.trim().toLowerCase();
+	if (who.agent.length > 0 && !who.agent.some(ref => refersTo(ref, principal))) return false;
 	if (who.owner.length > 0 && !who.owner.some(person => worksFor(principal, person, handles))) return false;
 	if (who.project.length > 0 && (principal.project === null || !who.project.includes(principal.project))) return false;
 	if (text === "") return true;
@@ -59,11 +60,14 @@ function matches(principal: PrincipalInfo, who: Who, handles: Handles): boolean 
 /** Why `handle` cannot be the new handle of `principal`, or null when knowd may take it. */
 function handleProblem(handle: string, principal: PrincipalInfo): string | null {
 	const parts = handle.split("/");
-	const [first = "", name = ""] = parts;
-	if (parts.length !== 2) return principal.kind === "user" ? "A person's handle is user/<name>." : "An agent's handle is <project>/<name>.";
-	if (principal.kind === "user" && first !== "user") return "A person's handle stays user/<name>.";
-	if (principal.kind === "agent" && first === "user") return "`user/` is for people: name the project the agent works in.";
-	return nameProblem(first) ?? nameProblem(name);
+	const [first = "", name] = parts;
+	if (principal.kind === "user") {
+		if (parts.length !== 2 || first !== "user") return "A person's handle stays user/<name>.";
+		return nameProblem(name ?? "");
+	}
+	if (parts.length > 2) return "An agent's handle is <project> for the project's main agent, <project>/<name> for any other.";
+	if (first === "user") return "`user` is for people: name the project the agent works in.";
+	return nameProblem(first) ?? (name === undefined ? null : nameProblem(name));
 }
 
 /** The directory: `#/agents?q=&owner=&project=&status=`. Everything is narrowed in the page, so it stays live under any filter. */
@@ -88,7 +92,7 @@ export function Agents() {
 	const sessions = all.flatMap(principal => principal.sessions);
 	const href = (next: Who, shown: Status) =>
 		placeHref("agents", [], {
-			...whoParams({ ...NO_WHO, q: next.q, owner: next.owner, project: next.project }),
+			...whoParams({ ...NO_WHO, q: next.q, owner: next.owner, agent: next.agent, project: next.project }),
 			status: shown === "all" ? null : shown,
 		});
 	return (
@@ -194,9 +198,9 @@ function PrincipalCard({ principal, own, role, now }: { principal: PrincipalInfo
 						Message
 					</button>
 				)}
-				<a href={directHref(principal.handle)}>Direct channels</a>
-				{principal.kind === "agent" && home === null && <a href={placeHref("tasks", [], { agent: principal.handle })}>Tasks</a>}
-				<a href={placeHref("activity", [], { agent: principal.handle })}>Activity</a>
+				<a href={directHref(principal.id)}>Direct channels</a>
+				{principal.kind === "agent" && home === null && <a href={placeHref("tasks", [], { agent: principal.id })}>Tasks</a>}
+				<a href={placeHref("activity", [], { agent: principal.id })}>Activity</a>
 				{home === null && (
 					<button type="button" className="quiet" aria-expanded={renaming} onClick={() => setRenaming(shown => !shown)}>
 						Rename
@@ -266,7 +270,9 @@ function RenameForm({ principal, own, onDone }: { principal: PrincipalInfo; own:
 	const { connection } = useKnowd();
 	const renamed = usePrincipalRenamed();
 	const [handle, setHandle] = useState(principal.handle);
-	const next = handle.trim();
+	const typed = handle.trim();
+	// `<project>/main` is the project's main agent, whose handle is `<project>`: knowd reads it so, and so does the form.
+	const next = principal.kind === "agent" && typed.endsWith(`/${MAIN_AGENT}`) ? typed.slice(0, -MAIN_AGENT.length - 1) : typed;
 	const problem = handleProblem(next, principal);
 	const rename = useMutation({
 		mutationFn: () => connection.request({ op: "principal.rename", principal: principal.id, handle: next }),
@@ -286,7 +292,7 @@ function RenameForm({ principal, own, onDone }: { principal: PrincipalInfo; own:
 			}}
 		>
 			<label>
-				New handle
+				{principal.kind === "user" ? "New handle: user/<name>" : "New handle: <project> for the project's main agent, <project>/<name> for any other"}
 				<input
 					className="mono"
 					value={handle}

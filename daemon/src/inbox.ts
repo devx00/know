@@ -1,0 +1,683 @@
+/**
+ * What arrives for a person and what they can do about it: the inbox, blocks, the notifications
+ * a notifier on their machine is sent, and the hand-offs a session starter there picks up.
+ * knowd decides what waits for whom and what can be done; showing it and starting sessions is
+ * for what runs on the host.
+ */
+
+import type {
+	Block,
+	ContactRequest,
+	Handoff,
+	InboxItem,
+	Message,
+	Notification,
+	NotifyAction,
+	PeerRequest,
+	PeerResults,
+	Principal,
+	Request,
+} from "@know/protocol";
+import type { SQL } from "bun";
+import type { Caller } from "./caller.ts";
+import { actorOf, type Peering, tell } from "./crossing.ts";
+import type { Posted } from "./hub.ts";
+import * as peers from "./peers.ts";
+import { PeerError, type PeerRow } from "./peers.ts";
+import { resolvePrincipal } from "./scopes.ts";
+import { KnowError } from "./store.ts";
+
+type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
+type PeerReq<O extends PeerRequest["op"]> = Extract<PeerRequest, { op: O }>;
+
+// ─── Items ──────────────────────────────────────────────────────────────────────────────────
+
+/** The select list every read of inbox items shares; `last` is built as a {@link Message}. */
+const ITEM = `
+	select i.id, know_principal(f) as "for", know_principal(fr) as "from", i.channel, i.messages, i.state,
+		i.created_at, i.updated_at, case when h.id is not null then know_principal(h) end as handed_to, i.handoff, i.prompt,
+		jsonb_build_object('id', m.id, 'seq', m.seq, 'channel', m.channel, 'body', m.body, 'created_by', know_principal(a),
+			'session', m.session_id,
+			'created_at', to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+			'request', m.request, 'task', m.task, 'entry', m.entry) as last
+	from inbox_items i
+		join principals f on f.id = i.principal_id
+		join principals fr on fr.id = i.from_principal
+		left join principals h on h.id = i.handed_to
+		join messages m on m.channel = i.channel and m.seq = i.last_seq
+		join principals a on a.id = m.created_by`;
+
+/** Row shape of {@link ITEM}. */
+interface ItemRow {
+	id: string;
+	for: Principal;
+	from: Principal;
+	channel: string;
+	messages: number;
+	state: InboxItem["state"];
+	created_at: Date;
+	updated_at: Date;
+	handed_to: Principal | null;
+	handoff: string | null;
+	prompt: string | null;
+	last: Message;
+}
+
+function toItem(r: ItemRow): InboxItem {
+	return {
+		id: r.id,
+		for: r.for,
+		channel: r.channel,
+		from: r.from,
+		messages: r.messages,
+		last: r.last,
+		state: r.state,
+		created_at: r.created_at.toISOString(),
+		updated_at: r.updated_at.toISOString(),
+		handed_to: r.handed_to,
+		handoff: r.handoff,
+		prompt: r.prompt,
+	};
+}
+
+/** An item by id, whoever it is for: for what was just changed and is read back. */
+export async function itemOf(sql: SQL, id: string): Promise<InboxItem> {
+	const rows: ItemRow[] = await sql`${sql.unsafe(ITEM)} where i.id = ${id}::uuid`;
+	const [row] = rows;
+	if (!row) throw new Error(`inbox item ${id} was not read back`);
+	return toItem(row);
+}
+
+export async function listInbox(sql: SQL, caller: Caller, req: Req<"inbox.list">): Promise<InboxItem[]> {
+	peers.requirePerson(caller, "read an inbox");
+	const rows: ItemRow[] = await sql`
+		${sql.unsafe(ITEM)}
+		where i.principal_id = ${caller.principal.id}::uuid and (${req.state === "all"}::boolean or i.state = 'new')
+		order by i.updated_at desc, i.id
+		limit ${req.limit}`;
+	return rows.map(toItem);
+}
+
+/** The caller's own item that still waits for them; throws for one that does not exist for them or was dealt with. */
+export async function openItem(sql: SQL, caller: Caller, id: string): Promise<InboxItem> {
+	peers.requirePerson(caller, "deal with what is in an inbox");
+	const rows: ItemRow[] = await sql`${sql.unsafe(ITEM)} where i.id = ${id}::uuid and i.principal_id = ${caller.principal.id}::uuid`;
+	const [row] = rows;
+	if (!row) throw new KnowError(`unknown inbox item ${id}; list what waits for you (inbox.list) for the right id`);
+	if (row.state !== "new") {
+		throw new KnowError(`inbox item ${id} was already ${row.state}; to write in that conversation anyway, post in #${row.channel} (channel.post)`);
+	}
+	return toItem(row);
+}
+
+/** Row shape of the lookup in {@link arrived}. */
+interface PartyRow {
+	id: string;
+	kind: Principal["kind"];
+	home: string | null;
+	owner: string | null;
+	/** The person the principal is. */
+	person: string | null;
+	/** The person the principal's owner is. */
+	owner_person: string | null;
+}
+
+/**
+ * A direct message committed here, whoever wrote it and wherever: opens or extends the inbox
+ * item of each person of this instance it is for, and closes the item of the person who wrote
+ * it. A message is FOR a person when someone else's principal wrote it in a conversation in
+ * which no agent of theirs takes part, or when their own agent wrote to them alone; otherwise
+ * they are reading along with their agent and nothing waits for them.
+ */
+export async function arrived(ctx: Peering, posted: Posted): Promise<void> {
+	const { sql } = ctx;
+	const { message } = posted;
+	const ids = [...new Set([...posted.participants, message.created_by.id])];
+	const parties: PartyRow[] = await sql`
+		select p.id, p.kind, p.home, p.owner, p.person, o.person as owner_person
+		from principals p left join principals o on o.id = p.owner
+		where p.id = any(${sql.array(ids, "TEXT")}::text[]::uuid[])`;
+	const author = parties.find(party => party.id === message.created_by.id);
+	if (!author) return;
+	const inChannel = parties.filter(party => posted.participants.includes(party.id));
+	for (const person of inChannel.filter(party => party.kind === "user" && party.home === null)) {
+		const isSelf = (party: PartyRow): boolean => party.id === person.id || (person.person !== null && party.person === person.person);
+		const worksFor = (party: PartyRow): boolean =>
+			party.kind === "agent" && (party.owner === person.id || (person.person !== null && party.owner_person === person.person));
+		if (isSelf(author)) {
+			// They wrote, here or on another of their instances: what waited for them is answered and read.
+			await sql`
+				insert into channel_reads (channel, principal_id, read_seq) values (${message.channel}, ${person.id}::uuid, ${message.seq})
+				on conflict (channel, principal_id) do update set read_seq = greatest(channel_reads.read_seq, excluded.read_seq)`;
+			const answered: { id: string }[] = await sql`
+				update inbox_items set state = 'answered', updated_at = now()
+				where principal_id = ${person.id}::uuid and channel = ${message.channel} and state = 'new'
+				returning id`;
+			for (const item of answered) await notifyItem(ctx, item.id);
+			continue;
+		}
+		const forThem = worksFor(author)
+			? inChannel.every(party => party.id === author.id || isSelf(party))
+			: !inChannel.some(worksFor);
+		if (!forThem) continue;
+		const items: { id: string }[] = await sql`
+			insert into inbox_items (principal_id, channel, from_principal, first_seq, last_seq)
+			values (${person.id}::uuid, ${message.channel}, ${author.id}::uuid, ${message.seq}, ${message.seq})
+			on conflict (principal_id, channel) where state = 'new' do update
+				set last_seq = greatest(inbox_items.last_seq, excluded.last_seq), messages = inbox_items.messages + 1, updated_at = now()
+			returning id`;
+		for (const item of items) await notifyItem(ctx, item.id);
+	}
+}
+
+/** Sets an open item aside, as `dismissed` or `handed`. */
+async function close(sql: SQL, id: string, state: "dismissed" | "handed", handed?: { to?: string; handoff?: string; prompt?: string }): Promise<void> {
+	await sql`
+		update inbox_items
+		set state = ${state}, updated_at = now(), handed_to = ${handed?.to ?? null}::uuid, handoff = ${handed?.handoff ?? null}::uuid,
+			prompt = ${handed?.prompt ?? null}
+		where id = ${id}::uuid and state = 'new'`;
+}
+
+export async function dismiss(ctx: Peering, caller: Caller, req: Req<"inbox.dismiss">): Promise<InboxItem> {
+	const { sql } = ctx;
+	const item = await openItem(sql, caller, req.id);
+	if (req.block !== undefined) {
+		const { what, for_seconds, reason } = req.block;
+		const from = item.from;
+		if (what === "instance" && from.home === null) {
+			throw new KnowError(`${from.handle} is a principal of this instance, which cannot block itself: block the principal (\`what: "principal"\`)`);
+		}
+		await createBlock(sql, caller, {
+			op: "block.create",
+			...(what === "principal" ? { principal: from.id } : what === "person" ? { person: from.id } : { instance: from.home ?? undefined }),
+			for_seconds,
+			reason,
+		});
+	}
+	await close(sql, item.id, "dismissed");
+	await shareRead(ctx, caller, item.channel, item.last.seq, "dismissed");
+	await notifyItem(ctx, item.id);
+	return itemOf(sql, item.id);
+}
+
+/**
+ * What an agent is told when a conversation is handed to it: who wrote, what, the person's own
+ * instruction, and how to answer. The first lines are fixed, so that a client can read them:
+ * `[hand-off] ...`, then `item:`, `from:`, `channel:`, `instruction:`, then a blank line.
+ */
+export async function briefOf(sql: SQL, caller: Caller, item: InboxItem, prompt: string | undefined): Promise<string> {
+	const rows: { handle: string; body: string; created_at: Date }[] = await sql`
+		select * from (
+			select p.handle, m.body, m.created_at, m.seq
+			from messages m join principals p on p.id = m.created_by
+			where m.channel = ${item.channel} and m.seq <= ${item.last.seq}
+			order by m.seq desc limit 10
+		) recent order by seq`;
+	const me = caller.principal.handle;
+	const from = item.from.handle;
+	return [
+		`[hand-off] ${me} hands you a conversation with ${from} to deal with.`,
+		`item: ${item.id}`,
+		`from: ${from} (${item.from.id})`,
+		`channel: ${item.channel}`,
+		`instruction: ${prompt === undefined || prompt.trim() === "" ? "(none)" : prompt.replace(/\s*\n\s*/g, " ").trim()}`,
+		"",
+		...rows.map(row => `${row.handle} at ${row.created_at.toISOString()}: ${row.body}`),
+		"",
+		`To answer ${from}, open your own conversation with them (channel.direct with ["${item.from.id}"]) and post there: you are not a participant of the original channel. To report back to ${me}, post in this channel.`,
+	].join("\n");
+}
+
+/** Records that an item was given to an existing agent, which the caller has told by message. */
+export async function handedTo(ctx: Peering, caller: Caller, item: InboxItem, to: Principal, prompt: string | undefined): Promise<InboxItem> {
+	await close(ctx.sql, item.id, "handed", { to: to.id, prompt });
+	await shareRead(ctx, caller, item.channel, item.last.seq, "handed");
+	await notifyItem(ctx, item.id);
+	return itemOf(ctx.sql, item.id);
+}
+
+// ─── Hand-offs to a new session ─────────────────────────────────────────────────────────────
+
+const HANDOFF = `
+	select h.id, h.item, know_principal(f) as "for", know_principal(fr) as "from", h.channel, h.brief, h.prompt, h.project, h.cwd,
+		h.status, h.host, case when s.id is not null then know_principal(s) end as session, h.error, h.created_at
+	from handoffs h
+		join principals f on f.id = h.principal_id
+		join principals fr on fr.id = h.from_principal
+		left join principals s on s.id = h.session_principal`;
+
+/** Row shape of {@link HANDOFF}. */
+interface HandoffRow extends Omit<Handoff, "created_at"> {
+	created_at: Date;
+}
+
+async function handoffById(sql: SQL, id: string): Promise<Handoff> {
+	const rows: HandoffRow[] = await sql`${sql.unsafe(HANDOFF)} where h.id = ${id}::uuid`;
+	const [row] = rows;
+	if (!row) throw new Error(`hand-off ${id} was not read back`);
+	return { ...row, created_at: row.created_at.toISOString() };
+}
+
+/** Hands an item to a session that does not exist yet: recorded for the host to start one, and pushed to whoever watches. */
+export async function handToNewSession(ctx: Peering, caller: Caller, req: Req<"inbox.hand">): Promise<InboxItem> {
+	const { sql, hub } = ctx;
+	const item = await openItem(sql, caller, req.id);
+	const brief = await briefOf(sql, caller, item, req.prompt);
+	const created: { id: string }[] = await sql`
+		insert into handoffs (item, principal_id, from_principal, channel, brief, prompt, project, cwd)
+		values (${item.id}::uuid, ${caller.principal.id}::uuid, ${item.from.id}::uuid, ${item.channel}, ${brief},
+			${req.prompt ?? null}, ${req.session?.project ?? null}, ${req.session?.cwd ?? null})
+		returning id`;
+	const id = created[0]?.id;
+	if (id === undefined) throw new Error("hand-off insert returned no row");
+	await close(sql, item.id, "handed", { handoff: id, prompt: req.prompt });
+	await shareRead(ctx, caller, item.channel, item.last.seq, "handed");
+	const handoff = await handoffById(sql, id);
+	for (const session of hub.watchers("handoff")) {
+		if (session.caller.principal.id === caller.principal.id) session.send({ push: "handoff", handoff });
+	}
+	await notifyItem(ctx, item.id);
+	return itemOf(sql, item.id);
+}
+
+export async function listHandoffs(sql: SQL, caller: Caller, pendingOnly: boolean): Promise<Handoff[]> {
+	peers.requirePerson(caller, "see the sessions to start for them");
+	const rows: HandoffRow[] = await sql`
+		${sql.unsafe(HANDOFF)}
+		where h.principal_id = ${caller.principal.id}::uuid and (not ${pendingOnly}::boolean or h.status = 'pending')
+		order by h.created_at desc limit 200`;
+	return rows.map(row => ({ ...row, created_at: row.created_at.toISOString() }));
+}
+
+export async function claimHandoff(sql: SQL, caller: Caller, req: Req<"handoff.claim">): Promise<Handoff> {
+	peers.requirePerson(caller, "take a hand-off");
+	const taken: unknown[] = await sql`
+		update handoffs set status = 'claimed', host = ${req.host}, updated_at = now()
+		where id = ${req.id}::uuid and principal_id = ${caller.principal.id}::uuid and status = 'pending'
+		returning id`;
+	if (taken.length === 0) {
+		const rows: { status: string; host: string | null }[] = await sql`
+			select status, host from handoffs where id = ${req.id}::uuid and principal_id = ${caller.principal.id}::uuid`;
+		const [known] = rows;
+		throw new KnowError(
+			known
+				? `hand-off ${req.id} is ${known.status}${known.host ? ` (taken by ${known.host})` : ""}: another host has it, so start nothing for it`
+				: `unknown hand-off ${req.id}; list those waiting for you (handoff.list)`,
+		);
+	}
+	return handoffById(sql, req.id);
+}
+
+export async function reportHandoff(ctx: Peering, caller: Caller, req: Req<"handoff.report">): Promise<Handoff> {
+	peers.requirePerson(caller, "report on a hand-off");
+	const { sql } = ctx;
+	if ((req.started === undefined) === (req.failed === undefined)) {
+		throw new KnowError("say what became of the hand-off: `started` with the principal of the session that was started, or `failed` with why none was");
+	}
+	const session = req.started === undefined ? null : await resolvePrincipal(sql, req.started);
+	const reported: { item: string }[] = await sql`
+		update handoffs
+		set status = ${session === null ? "failed" : "started"}, session_principal = ${session?.id ?? null}::uuid,
+			error = ${req.failed ?? null}, updated_at = now()
+		where id = ${req.id}::uuid and principal_id = ${caller.principal.id}::uuid and status = 'claimed'
+		returning item`;
+	const [done] = reported;
+	if (!done) throw new KnowError(`hand-off ${req.id} is not one you have claimed; claim it first (handoff.claim), and report once`);
+	if (session !== null) {
+		await sql`update inbox_items set handed_to = ${session.id}::uuid, updated_at = now() where id = ${done.item}::uuid`;
+	} else {
+		// Nobody took it after all: it waits for the person again, unless the conversation has since opened a new item.
+		await sql`
+			update inbox_items i set state = 'new', handoff = null, updated_at = now()
+			where i.id = ${done.item}::uuid and i.state = 'handed' and not exists (
+				select 1 from inbox_items o where o.principal_id = i.principal_id and o.channel = i.channel and o.state = 'new')`;
+	}
+	await notifyItem(ctx, done.item);
+	return handoffById(sql, req.id);
+}
+
+// ─── Read state across a person's instances ─────────────────────────────────────────────────
+
+/**
+ * Tells the caller's other instances how far they have read a conversation, and with `item`
+ * that they set aside what waited for them there. Only for a person with a key, to the
+ * instances of theirs that take part in the conversation.
+ */
+export async function shareRead(ctx: Peering, caller: Caller, channel: string, seq: number, item: "dismissed" | "handed" | null): Promise<void> {
+	const { sql } = ctx;
+	if (caller.principal.kind !== "user") return;
+	const homes: { home: string }[] = await sql`
+		select distinct o.home
+		from principals me
+			join principals o on o.person = me.person and o.home is not null
+			join channel_participants cp on cp.principal_id = o.id and cp.channel = ${channel}
+			join channels c on c.name = cp.channel and c.kind = 'direct'
+		where me.id = ${caller.principal.id}::uuid and me.person is not null`;
+	if (homes.length === 0) return;
+	const read: { id: string }[] = await sql`
+		select id from messages where channel = ${channel} and seq <= ${seq} order by seq desc limit 1`;
+	const [upTo] = read;
+	if (!upTo) return;
+	const own = await peers.requireInstance(sql);
+	const principals = await peers.describePrincipals(sql, own.id, [caller.principal.id], true);
+	for (const { home } of homes) {
+		const peer = await peers.peerById(sql, home);
+		if (peer?.status !== "accepted") continue;
+		await tell(ctx, peer, { op: "peer.read", channel, message: upTo.id, item, as: caller.principal.id, principals });
+	}
+}
+
+/** Answers `peer.read`: the same person, on another of their instances, read this far. */
+export async function answerRead(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.read">): Promise<PeerResults["peer.read"]> {
+	const { sql } = ctx;
+	const actor = await actorOf(sql, peer, req);
+	const selves: { id: string }[] = await sql`
+		select me.id from principals them join principals me on me.person = them.person and me.home is null
+		where them.id = ${actor.id}::uuid and them.person is not null`;
+	const [me] = selves;
+	if (!me) {
+		await peers.logUse(sql, { peer: peer.id, principal: actor.id, op: req.op, detail: `#${req.channel}`, allowed: false, reason: "not the same person as anyone here" });
+		throw new PeerError("refused", `${actor.handle} is not proven to be a person of this instance, so what it has read says nothing here`);
+	}
+	const found: { seq: string }[] = await sql`
+		select m.seq from messages m join channel_participants cp on cp.channel = m.channel and cp.principal_id = ${me.id}::uuid
+		where m.id = ${req.message}::uuid and m.channel = ${req.channel}`;
+	const [upTo] = found;
+	if (!upTo) throw new PeerError("refused", `this instance holds no message ${req.message} in #${req.channel} that the person takes part in (yet)`);
+	await sql`
+		insert into channel_reads (channel, principal_id, read_seq) values (${req.channel}, ${me.id}::uuid, ${upTo.seq})
+		on conflict (channel, principal_id) do update set read_seq = greatest(channel_reads.read_seq, excluded.read_seq)`;
+	if (req.item !== null) {
+		const closed: { id: string }[] = await sql`
+			update inbox_items set state = ${req.item}, updated_at = now()
+			where principal_id = ${me.id}::uuid and channel = ${req.channel} and state = 'new' and last_seq <= ${upTo.seq}
+			returning id`;
+		for (const item of closed) await notifyItem(ctx, item.id);
+	}
+	await peers.logUse(sql, { peer: peer.id, principal: actor.id, op: req.op, detail: `#${req.channel}${req.item === null ? "" : `: ${req.item}`}`, allowed: true });
+	return {};
+}
+
+// ─── Blocks ─────────────────────────────────────────────────────────────────────────────────
+
+const BLOCK = `
+	select b.id, case when p.id is not null then know_principal(p) end as principal,
+		case when s.id is not null then jsonb_build_object('id', s.id, 'name', s.name) end as person,
+		case when pe.id is not null then jsonb_build_object('id', pe.id, 'name', pe.name) end as instance,
+		b.reason, know_principal(c) as created_by, b.created_at, b.expires_at, b.lifted_at,
+		(b.lifted_at is null and (b.expires_at is null or b.expires_at > now())) as active, b.with_agents
+	from blocks b
+		join principals c on c.id = b.created_by
+		left join principals p on p.id = b.principal_id
+		left join persons s on s.id = b.person
+		left join peers pe on pe.id = b.instance`;
+
+/** Row shape of {@link BLOCK}. */
+interface BlockRow {
+	id: string;
+	principal: Principal | null;
+	person: { id: string; name: string } | null;
+	instance: { id: string; name: string } | null;
+	reason: string | null;
+	created_by: Principal;
+	created_at: Date;
+	expires_at: Date | null;
+	lifted_at: Date | null;
+	active: boolean;
+	with_agents: boolean;
+}
+
+function toBlock(r: BlockRow): Block {
+	return {
+		id: r.id,
+		what: r.instance !== null ? "instance" : r.person !== null || r.with_agents ? "person" : "principal",
+		principal: r.principal,
+		person: r.person,
+		instance: r.instance,
+		reason: r.reason,
+		created_by: r.created_by,
+		created_at: r.created_at.toISOString(),
+		expires: r.expires_at?.toISOString() ?? null,
+		lifted_at: r.lifted_at?.toISOString() ?? null,
+		active: r.active,
+	};
+}
+
+export async function createBlock(sql: SQL, caller: Caller, req: Req<"block.create">): Promise<Block> {
+	peers.requirePerson(caller, "block a sender");
+	if ([req.principal, req.person, req.instance].filter(target => target !== undefined).length !== 1) {
+		throw new KnowError("name exactly one thing to block: `principal`, `person` (with all their instances and agents) or `instance`");
+	}
+	let principal: string | null = null;
+	let person: string | null = null;
+	let instance: string | null = null;
+	let withAgents = false;
+	if (req.principal !== undefined) {
+		const target = await resolvePrincipal(sql, req.principal);
+		if (target.id === caller.principal.id) throw new KnowError("that is you; nothing was blocked");
+		principal = target.id;
+	} else if (req.person !== undefined) {
+		const target = await resolvePrincipal(sql, req.person);
+		const rows: { person: string | null; self: string | null }[] = await sql`
+			select coalesce(p.person, o.person) as person, case when p.kind = 'user' then p.id else p.owner end as self
+			from principals p left join principals o on o.id = p.owner
+			where p.id = ${target.id}::uuid`;
+		person = rows[0]?.person ?? null;
+		if (person === null) {
+			// Without a person key nothing ties their instances together: the block is on the person as this instance knows them, with the agents that work for them.
+			principal = rows[0]?.self ?? null;
+			if (principal === null) {
+				throw new KnowError(`${target.handle} is an agent that names no person it works for, so there is no person to block: block the agent itself (\`principal\`)`);
+			}
+			withAgents = true;
+		}
+		const mine: unknown[] = await sql`
+			select 1 from principals where id = ${caller.principal.id}::uuid and (id = ${principal}::uuid or person = ${person}::uuid)`;
+		if (mine.length > 0) throw new KnowError("that is you; nothing was blocked");
+	} else if (req.instance !== undefined) {
+		instance = (await peers.findPeer(sql, req.instance)).id;
+	}
+	const expires = req.for_seconds === undefined ? null : new Date(Date.now() + req.for_seconds * 1000);
+	const created: { id: string }[] = await sql`
+		insert into blocks (principal_id, person, instance, with_agents, reason, created_by, expires_at)
+		values (${principal}::uuid, ${person}::uuid, ${instance}, ${withAgents}, ${req.reason ?? null}, ${caller.principal.id}::uuid, ${expires})
+		returning id`;
+	const rows: BlockRow[] = await sql`${sql.unsafe(BLOCK)} where b.id = ${created[0]?.id ?? null}::uuid`;
+	const [row] = rows;
+	if (!row) throw new Error("block was not read back");
+	return toBlock(row);
+}
+
+export async function listBlocks(sql: SQL, caller: Caller, req: Req<"block.list">): Promise<Block[]> {
+	peers.requirePerson(caller, "see who is blocked");
+	const rows: BlockRow[] = await sql`
+		${sql.unsafe(BLOCK)}
+		where ${req.all}::boolean or (b.lifted_at is null and (b.expires_at is null or b.expires_at > now()))
+		order by b.created_at desc limit 500`;
+	return rows.map(toBlock);
+}
+
+export async function liftBlock(sql: SQL, caller: Caller, id: string): Promise<Block> {
+	peers.requirePerson(caller, "lift a block");
+	await sql`update blocks set lifted_at = now() where id = ${id}::uuid and lifted_at is null`;
+	const rows: BlockRow[] = await sql`${sql.unsafe(BLOCK)} where b.id = ${id}::uuid`;
+	const [row] = rows;
+	if (!row) throw new KnowError(`unknown block ${id}; list the blocks (block.list with \`all: true\`) for the right id`);
+	return toBlock(row);
+}
+
+/**
+ * The block that refuses what `acting` asks, if there is one: on it, on the person it is or
+ * works for (`owner`: who it says it works for, when it is not known here), or (`from` given) on
+ * the instance it comes from. Null when nothing blocks it.
+ */
+export async function blockOn(sql: SQL, from: string | null, acting: string | null, owner: string | null): Promise<{ what: Block["what"]; until: Date | null } | null> {
+	const rows: { what: Block["what"]; until: Date | null }[] = await sql`
+		with them as (
+			select p.id, p.person from principals p
+			where p.id = ${acting}::uuid or p.id = ${owner}::uuid or p.id = (select a.owner from principals a where a.id = ${acting}::uuid)
+		)
+		select case when b.instance is not null then 'instance' when b.person is not null or b.with_agents then 'person' else 'principal' end as what,
+			b.expires_at as until
+		from blocks b
+		where b.lifted_at is null and (b.expires_at is null or b.expires_at > now())
+			and (b.instance = ${from}::text
+				or b.principal_id = ${acting}::uuid
+				or (b.with_agents and (b.principal_id = ${owner}::uuid or b.principal_id in (select id from them)))
+				or b.person in (select person from them where person is not null))
+		order by b.expires_at desc nulls first
+		limit 1`;
+	return rows[0] ?? null;
+}
+
+// ─── Notifications ──────────────────────────────────────────────────────────────────────────
+
+const SECONDS = { name: "for_seconds", kind: "seconds", label: "Block for (empty: until lifted)", required: false } as const;
+
+function itemNotification(item: InboxItem): Notification {
+	const id = item.id;
+	const actions: NotifyAction[] =
+		item.state !== "new"
+			? []
+			: [
+					{ id: "respond", label: "Reply", op: "inbox.respond", params: { id }, inputs: [{ name: "body", kind: "text", label: "Reply", required: true }] },
+					{ id: "dismiss", label: "Dismiss", op: "inbox.dismiss", params: { id }, inputs: [] },
+					{
+						id: "block",
+						label: "Dismiss and block the sender",
+						op: "inbox.dismiss",
+						params: { id, block: { what: "principal" } },
+						inputs: [{ ...SECONDS, name: "block.for_seconds" }],
+					},
+					{
+						id: "hand",
+						label: "Hand to an agent",
+						op: "inbox.hand",
+						params: { id },
+						inputs: [
+							{ name: "to", kind: "principal", label: "Agent (empty: a new session)", required: false },
+							{ name: "prompt", kind: "text", label: "Instruction", required: false },
+						],
+					},
+					{ id: "open", label: "Read the conversation", op: "channel.history", params: { channel: item.channel }, inputs: [] },
+				];
+	return {
+		id,
+		kind: "message",
+		for: item.for,
+		from: item.from,
+		title: `${item.from.handle} wrote to you${item.messages > 1 ? ` (${item.messages} messages)` : ""}`,
+		body: item.last.body,
+		at: item.updated_at,
+		item,
+		request: null,
+		actions,
+	};
+}
+
+function requestNotification(request: ContactRequest, person: Principal): Notification {
+	const { id } = request;
+	const who = request.from?.handle ?? `the instance ${request.peer.name}`;
+	const actions: NotifyAction[] =
+		request.status !== "pending"
+			? []
+			: [
+					{ id: "accept", label: "Accept", op: "contact.resolve", params: { id, accept: true }, inputs: [] },
+					{ id: "decline", label: "Decline", op: "contact.resolve", params: { id, accept: false }, inputs: [] },
+					{ id: "block", label: "Block the instance", op: "block.create", params: { instance: request.peer.id }, inputs: [SECONDS] },
+				];
+	return {
+		id,
+		kind: "request",
+		for: person,
+		from: request.from,
+		title: request.to === null ? `${who} asks to link ${request.peer.name} with this instance` : `${who} asks to contact ${request.to.handle}`,
+		body: request.note ?? "",
+		at: request.resolved_at ?? request.created_at,
+		item: null,
+		request,
+		actions,
+	};
+}
+
+/** A proposed write as a notification; see {@link notifyProposal}. */
+interface ProposalNote {
+	id: string;
+	from: Principal;
+	entry: string;
+	title: string;
+	change: string | null;
+	pending: boolean;
+	at: string;
+}
+
+function proposalNotification(note: ProposalNote, person: Principal): Notification {
+	const { id } = note;
+	const actions: NotifyAction[] = !note.pending
+		? []
+		: [
+				{ id: "accept", label: "Accept", op: "proposal.resolve", params: { id, accept: true }, inputs: [] },
+				{ id: "decline", label: "Reject", op: "proposal.resolve", params: { id, accept: false }, inputs: [{ name: "reason", kind: "text", label: "Reason", required: true }] },
+				{ id: "open", label: "Read the proposal", op: "proposal.list", params: { entry: note.entry, status: "all" }, inputs: [] },
+			];
+	return {
+		id,
+		kind: "proposal",
+		for: person,
+		from: note.from,
+		title: `${note.from.handle} proposes ${note.change === null ? "a new entry" : "a change"}: ${note.title}`,
+		body: note.change ?? "",
+		at: note.at,
+		item: null,
+		request: null,
+		actions,
+	};
+}
+
+/** Tells the item's person, on the sessions that watch for it, how the item stands now. */
+export async function notifyItem(ctx: Peering, id: string): Promise<void> {
+	const watchers = ctx.hub.watchers("notify");
+	if (watchers.length === 0) return;
+	const item = await itemOf(ctx.sql, id);
+	for (const session of watchers) {
+		if (session.caller.principal.id === item.for.id) session.send({ push: "notify", notification: itemNotification(item) });
+	}
+}
+
+/** Tells every watching person how a request of another instance stands: any of them may answer it. */
+export async function notifyRequest(ctx: Peering, id: string): Promise<void> {
+	const watchers = ctx.hub.watchers("notify");
+	if (watchers.length === 0) return;
+	const [request] = await peers.contactRequests(ctx.sql, { id, pendingOnly: false });
+	if (!request) return;
+	for (const session of watchers) session.send({ push: "notify", notification: requestNotification(request, session.caller.principal) });
+}
+
+/** Tells every watching person how a proposed write stands. */
+export function notifyProposal(ctx: Peering, note: ProposalNote): void {
+	for (const session of ctx.hub.watchers("notify")) {
+		session.send({ push: "notify", notification: proposalNotification(note, session.caller.principal) });
+	}
+}
+
+/** What waits for the caller now: what `notify.watch` answers before it pushes. */
+export async function waiting(sql: SQL, caller: Caller): Promise<Notification[]> {
+	peers.requirePerson(caller, "be notified");
+	const me = caller.principal;
+	const items: ItemRow[] = await sql`
+		${sql.unsafe(ITEM)} where i.principal_id = ${me.id}::uuid and i.state = 'new' order by i.updated_at desc limit 100`;
+	const requests = await peers.contactRequests(sql, { pendingOnly: true });
+	const proposals: { id: string; from: Principal; entry_id: string; title: string; change: string | null; created_at: Date }[] = await sql`
+		select o.id, know_principal(p) as "from", o.entry_id, o.put ->> 'title' as title, o.put ->> 'change' as change, o.created_at
+		from proposals o join principals p on p.id = o.proposer
+		where o.incoming and o.status = 'pending'
+		order by o.created_at desc limit 100`;
+	return [
+		...items.map(row => itemNotification(toItem(row))),
+		...requests.map(request => requestNotification(request, me)),
+		...proposals.map(row =>
+			proposalNotification({ id: row.id, from: row.from, entry: row.entry_id, title: row.title, change: row.change, pending: true, at: row.created_at.toISOString() }, me),
+		),
+	];
+}

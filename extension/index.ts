@@ -12,7 +12,7 @@
  *   topic channel memberships and their cursors survive restarts and resumes. Direct channels
  *   belong to the session's principal: their messages reach whichever of its sessions are connected.
  * - Gives every top-level session a principal of its own: it asks knowd for its identity
- *   exclusively, and keeps the one knowd assigns when another session holds that (`main-2`). It
+ *   exclusively, and keeps the one knowd assigns when another session holds that (`know/2`). It
  *   also tells knowd its title, which is how other agents and people tell such sessions apart, the
  *   person it works for, without whom it does not connect, and what it is doing right now
  *   (`presence.ts`): working, waiting for someone, or idle.
@@ -35,6 +35,9 @@
  *   adds no tools.
  * - Gives that person `/workqueue` and `/delegate` (`work.ts`): the first turns the session into a
  *   worker for the tasks assigned to it, the second has its agent hand work to another agent.
+ * - Shows the person what was written to them through Know while they sit in a session, with the
+ *   choice to answer, set aside, block or hand it to an agent, and gives them `/inbox` and `/block`
+ *   (`inbox.ts`). That runs on a connection of its own, as the person: none of it is the agent's.
  *
  * Imports from `@know/protocol` are type-only: omp loads these files as-is, with no dependencies.
  * The only runtime imports are relative files, `../config` among them, and built-ins.
@@ -43,6 +46,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { describeMessage, messagingToolset } from "./channels.ts";
 import { Client } from "./client.ts";
 import { registerCommands } from "./commands.ts";
+import { registerInbox } from "./inbox.ts";
 import { describeEvent, knowledgeToolset } from "./knowledge.ts";
 import { registerNote } from "./notes.ts";
 import { Presence } from "./presence.ts";
@@ -88,6 +92,7 @@ export default function know(pi: ExtensionAPI): void {
 	const work: Work = registerWork(pi, { client, toolsets, tasks, presence });
 	registerCommands(pi, { client, toolsets, knowledge, messaging, work });
 	registerNote(pi, client);
+	registerInbox(pi, client);
 	registerSuggestions(pi, { client, toolsets, knowledge, messaging });
 
 	const attach = (_event: unknown, ctx: ExtensionContext): void => {

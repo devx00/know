@@ -12,18 +12,20 @@
  * its principal. An agent session also names the person it works for, its owner.
  *
  * Identity. A principal (an agent or a person) has an `id`, a UUID that never changes and that
- * everything stored refers to, and a `handle`, `<project>/<name>` for agents and `user/<name>` for
- * people: readable, unique on this instance, and renameable (`principal.rename`). Wherever a
- * request names a principal it may give either one ({@link PrincipalRef}); results carry the
- * {@link Principal} or its id. Keep the id and show the handle: a handle kept across a rename
+ * everything stored refers to, and a `handle`: `<project>` for a project's main agent,
+ * `<project>/<name>` for any other agent, and `user/<name>` for people. It is readable, unique on
+ * this instance, and renameable (`principal.rename`). Wherever a request names a principal it may
+ * give the id, the handle, or an address ({@link PrincipalRef}, {@link Address}); results carry
+ * the {@link Principal} or its id. Keep the id and show the handle: a handle kept across a rename
  * names nobody, or somebody else. Scope selectors are the exception: they are patterns over
  * handles and projects, never ids, and are matched against the handle a principal has at the time.
  *
  * Scoping. Entries and channels carry a scope: the list of selectors naming where they belong and
  * who may read them:
  *   `*`               everyone
- *   `<project>/*`     every agent of that project
- *   `<project>/<name>` the principal with that handle
+ *   `<project>/*`     every agent of that project, its main agent included
+ *   `<project>`       the main agent of that project
+ *   `<project>/<name>` the agent with that handle
  *   `@<group>`        the members of that named group
  * A selector ADMITS a reader that it names (by project, handle or group membership) or that a person
  * has granted access to it (`scope.grant`). A reader may READ an item when it is a person, the
@@ -71,31 +73,52 @@ export const Slug = z
 	.regex(/^[a-z0-9][a-z0-9._-]*$/, "expected lowercase letters, digits, `.`, `_` or `-`, e.g. know or code-reviewer");
 
 /**
+ * The name of a project's main agent: the one that is addressed by the project alone. It is an
+ * agent like any other and its `Principal.name` is this; only its handle leaves the name out.
+ */
+export const MAIN_AGENT = "main";
+
+/**
  * Who a session acts as. Stable across sessions: every session of the same agent in the same
  * project is the same principal, and so is a person however often they reload the web UI.
  */
 export const Identity = z.discriminatedUnion("kind", [
 	z.object({
 		kind: z.literal("agent"),
-		/** The project the agent works in, e.g. the repository name. `user` is reserved. */
+		/**
+		 * The project the agent works in, e.g. the repository name. `user` is reserved. Projects and
+		 * people's names share one namespace on an instance, so that `@<name>` means one thing: a
+		 * project named like a person of the instance is refused.
+		 */
 		project: Slug.refine(p => p !== "user", { message: "`user` is reserved for people" }),
-		/** The agent's role in that project, e.g. `main` or `explore`. */
-		name: Slug,
+		/**
+		 * Which agent of the project, when it is not the main one: `explore`, `review`. Left out, or
+		 * `main`, it is the project's main agent, whose handle is the project alone.
+		 */
+		name: Slug.default(MAIN_AGENT),
 	}),
+	/** `name`: unique among the people and the projects of the instance. */
 	z.object({ kind: z.literal("user"), name: Slug }),
 ]);
 export type Identity = z.infer<typeof Identity>;
 
-/** The handle of whoever declares this identity: `<project>/<name>` for agents, `user/<name>` for people. */
+/**
+ * The handle of whoever declares this identity: `<project>` for a project's main agent,
+ * `<project>/<name>` for its other agents, `user/<name>` for people.
+ */
 export function principalHandle(identity: Identity): string {
-	return identity.kind === "agent" ? `${identity.project}/${identity.name}` : `user/${identity.name}`;
+	if (identity.kind === "user") return `user/${identity.name}`;
+	return identity.name === MAIN_AGENT ? identity.project : `${identity.project}/${identity.name}`;
 }
 
-/** A principal's handle as written by a client, e.g. `accounts/main` or `user/sam`. */
+/**
+ * A principal's handle on this instance as written by a client: `accounts` (the main agent of
+ * the project), `accounts/review`, `user/sam`. `accounts/main` is read as `accounts`.
+ */
 export const PrincipalHandle = z
 	.string()
 	.max(170)
-	.regex(/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/, "expected <project>/<name>, e.g. accounts/main");
+	.regex(/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)?$/, "expected <project> or <project>/<name>, e.g. accounts or accounts/review");
 
 const Uuid = z.uuid();
 
@@ -106,32 +129,114 @@ export function isUuid(value: string): boolean {
 
 /**
  * A principal of a linked instance as this instance calls it: its handle at home, `@`, and the
- * name this instance has for its home (`PeerInfo.name`), e.g. `accounts/main@laptop`. This is
- * what `Principal.handle` holds for a remote principal.
+ * name this instance has for its home (`PeerInfo.name`), e.g. `accounts@laptop` or
+ * `accounts/review@laptop`. This is what `Principal.handle` holds for a remote principal.
  */
 export const RemoteHandle = z
 	.string()
 	.max(260)
 	.regex(
-		/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*@[a-z0-9][a-z0-9._-]*$/,
-		"expected <project>/<name>@<instance>, e.g. accounts/main@laptop",
+		/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)?@[a-z0-9][a-z0-9._-]*$/,
+		"expected <project>[/<name>]@<instance>, e.g. accounts@laptop",
 	);
 
 /**
- * How a request names a principal: by its `id` (a UUID), by its handle on this instance, or for
- * a principal of a linked instance by `handle@instance-name`. The daemon resolves it to the
- * principal; one it does not know is refused, with where to look for the right one
- * (`principal.list`; `peer.directory` for what a linked instance shows). A handle always has a
- * `/` and a UUID never does, so the two cannot be mistaken for each other. A remote principal
- * can be named once this instance has seen it: in a directory, a URL, or a conversation.
+ * An address: the one way to name whom something is for, wherever a principal is named.
+ *
+ * | Address | Names |
+ * | --- | --- |
+ * | `@<name>` | on this instance, the person of that name or the main agent of the project of that name (the two cannot both exist); else the one person of that name known on linked instances |
+ * | `@<project>/<name>` | an agent of this instance that is not its project's main one |
+ * | `@<user>:<instance>` | that person at a linked instance |
+ * | `@<user>:<instance>/<project>` | the main agent of a project at that instance, working for that person |
+ * | `@<user>:<instance>/<project>/<name>` | another agent of that project there |
+ * | `@<uuid>` | any principal, by id |
+ *
+ * `<instance>` is the name this instance has for the other (`PeerInfo.name`), or this instance's
+ * own name. A person with a person key is one person on all their instances: `@<name>` and
+ * `@<name>:<instance>` then name the same person, and what is sent to them reaches every
+ * instance known for them. `/main` after a project is accepted and means the project alone.
+ *
+ * Ambiguity is refused, never guessed: when `@<name>` matches several people of linked instances
+ * and nobody here, the error lists each as `@<name>:<instance>`. Where an instance holds, from
+ * before the two shared a namespace, both a person and a project of one name, `@<name>` is the
+ * person and the agent is named by its handle (`<name>`, without the `@`) or its id.
  */
-export const PrincipalRef = z.union([Uuid, PrincipalHandle, RemoteHandle]);
+export const Address = z
+	.string()
+	.max(400)
+	.regex(
+		/^@[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*|:[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*){0,2})?$/,
+		"expected an address: @<name>, @<project>/<name>, @<user>:<instance>, @<user>:<instance>/<project>[/<name>] or @<uuid>",
+	);
+
+/** What an {@link Address} says, taken apart. `name`: a person or a project; which is for the instance to say. */
+export type ParsedAddress =
+	| { kind: "id"; id: string }
+	| { kind: "name"; name: string }
+	| { kind: "agent"; project: string; name: string }
+	| { kind: "person_at"; user: string; instance: string }
+	| { kind: "agent_at"; user: string; instance: string; project: string; name: string };
+
+/** Takes an address apart; null for text that is none. */
+export function parseAddress(text: string): ParsedAddress | null {
+	if (!Address.safeParse(text).success) return null;
+	const rest = text.slice(1);
+	if (isUuid(rest)) return { kind: "id", id: rest };
+	const colon = rest.indexOf(":");
+	if (colon === -1) {
+		const [first = "", second] = rest.split("/");
+		return second === undefined ? { kind: "name", name: first } : { kind: "agent", project: first, name: second };
+	}
+	const user = rest.slice(0, colon);
+	const [instance = "", project, name] = rest.slice(colon + 1).split("/");
+	return project === undefined ? { kind: "person_at", user, instance } : { kind: "agent_at", user, instance, project, name: name ?? MAIN_AGENT };
+}
 
 /**
- * How a filter names a person: like {@link PrincipalRef}, or by bare name (`sam` for `user/sam`).
+ * The address of a principal, for showing and for pasting back. `owner` is the name of the person
+ * an agent of another instance works for, when the caller has it: without it such an agent is
+ * given by its handle, which resolves as well.
+ */
+export function addressOf(principal: Principal, owner?: string | null): string {
+	const agent = principal.name === MAIN_AGENT ? `${principal.project}` : `${principal.project}/${principal.name}`;
+	if (principal.home === null) return principal.kind === "user" ? `@${principal.name}` : `@${agent}`;
+	const instance = principal.handle.slice(principal.handle.lastIndexOf("@") + 1);
+	if (principal.kind === "user") return `@${principal.name}:${instance}`;
+	return owner ? `@${owner}:${instance}/${agent}` : principal.handle;
+}
+
+/** A person key: an Ed25519 public key in lowercase hex. The person's id (`PersonInfo.id`) is derived from it. */
+export const PersonKey = z.string().regex(/^[0-9a-f]{64}$/, "expected a person key: 64 hex characters");
+
+/**
+ * An instance certificate: a person key's signature saying that an instance is that person's.
+ * Two base64url parts joined by a dot: the statement and the signature over it. The statement is
+ * JSON `{ v: 1, t: "know-instance", person: <person key>, name: <the person's name>, instance:
+ * <instance id>, issued: <time>, expires: <time or null> }`. Whoever holds it can check it with
+ * nothing but the key it names; it is meant to be shown.
+ */
+export const Certificate = z
+	.string()
+	.max(2000)
+	.regex(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/, "expected a certificate as person.certify returns it");
+
+/**
+ * How a request names a principal: by its `id` (a UUID), by an {@link Address}, or by its handle:
+ * on this instance `<project>`, `<project>/<name>` or `user/<name>`, and for a principal of a
+ * linked instance `handle@instance-name`. The daemon resolves it to the principal; one it does
+ * not know is refused, with where to look for the right one (`principal.list`; `peer.directory`
+ * for what a linked instance shows). A value that is a UUID is always read as an id. A remote
+ * principal can be named once this instance has seen it: in a directory, a URL, or a conversation.
+ */
+export const PrincipalRef = z.union([Uuid, PrincipalHandle, RemoteHandle, Address]);
+
+/**
+ * How a filter names a person: like {@link PrincipalRef}, or by bare name (`sam` for `user/sam`):
+ * in a field that names a person a bare name is the person, never a project.
  * A value that is a UUID is always read as an id.
  */
-export const PersonRef = z.union([Uuid, PrincipalHandle, RemoteHandle, Slug]);
+export const PersonRef = z.union([Uuid, PrincipalHandle, RemoteHandle, Address, Slug]);
 
 /**
  * The id of a Know instance: its Ed25519 public key in lowercase hex (64 characters), which is
@@ -151,17 +256,18 @@ export interface Principal {
 	 */
 	id: string;
 	/**
-	 * `<project>/<name>` for agents, `user/<name>` for people: see {@link principalHandle}. Unique
-	 * on the home instance and what people and scope selectors call the principal, but renameable:
-	 * show it, and never use it as a key. For a principal of another instance (`home` not null) it
-	 * ends in `@<instance name>` ({@link RemoteHandle}), which no scope selector matches: what a
-	 * remote principal may read or do is decided by its instance's grants, never by scopes.
+	 * `<project>` for a project's main agent, `<project>/<name>` for its other agents,
+	 * `user/<name>` for people: see {@link principalHandle}. Unique on the home instance and what
+	 * people and scope selectors call the principal, but renameable: show it, and never use it as
+	 * a key. For a principal of another instance (`home` not null) it ends in `@<instance name>`
+	 * ({@link RemoteHandle}), which no scope selector matches: what a remote principal may read or
+	 * do is decided by its instance's grants, never by scopes.
 	 */
 	handle: string;
 	kind: Identity["kind"];
-	/** The first part of an agent's handle. Null for people. */
+	/** The project of an agent. Null for people. */
 	project: string | null;
-	/** The last part of the handle. */
+	/** A person's name; an agent's name within its project, `main` ({@link MAIN_AGENT}) for the main agent. */
 	name: string;
 	/** For an agent: the `id` of the person it works for, as its sessions declare. Null for people. */
 	owner: string | null;
@@ -172,24 +278,31 @@ export interface Principal {
 	home: InstanceId | null;
 }
 
-/** One reader pattern of a scope; see the file header. */
+/** `<project>/main` names the project's main agent, whose handle is `<project>`: old selectors and handles are read as the new. */
+function withoutMain(text: string): string {
+	return text.endsWith(`/${MAIN_AGENT}`) ? text.slice(0, -MAIN_AGENT.length - 1) : text;
+}
+
+/** One reader pattern of a scope; see the file header. `<project>/main` is read as `<project>`. */
 export const ScopeSelector = z
 	.string()
 	.max(170)
 	.regex(
-		/^(\*|@[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*\/(\*|[a-z0-9][a-z0-9._-]*))$/,
-		"expected `*`, `<project>/*`, `<project>/<name>` or `@<group>`",
-	);
+		/^(\*|@[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*(\/(\*|[a-z0-9][a-z0-9._-]*))?)$/,
+		"expected `*`, `<project>/*`, `<project>`, `<project>/<name>` or `@<group>`",
+	)
+	.transform(withoutMain);
 
 /** Who may read an item's content. The daemon stores it normalized: any scope containing `*` is `["*"]`. */
 export const Scope = z.array(ScopeSelector).min(1).max(20);
 export type Scope = z.infer<typeof Scope>;
 
-/** What a group may contain: a whole project or one principal, by handle. Groups do not nest. */
+/** What a group may contain: a whole project or one agent, by handle. Groups do not nest. */
 export const GroupMember = z
 	.string()
 	.max(170)
-	.regex(/^[a-z0-9][a-z0-9._-]*\/(\*|[a-z0-9][a-z0-9._-]*)$/, "expected `<project>/*` or `<project>/<name>`");
+	.regex(/^[a-z0-9][a-z0-9._-]*(\/(\*|[a-z0-9][a-z0-9._-]*))?$/, "expected `<project>/*`, `<project>` or `<project>/<name>`")
+	.transform(withoutMain);
 
 /** A selector that can be opened, restricted or granted: anything but `*`, which is always open. */
 export const RestrictableSelector = ScopeSelector.refine(s => s !== "*", { message: "`*` is everyone; name a narrower scope" });
@@ -370,6 +483,137 @@ const elsewhere = { instance: PeerRef.optional() };
 export const Tier = z.enum(["mine", "peer"]);
 export type Tier = z.infer<typeof Tier>;
 
+/** An address an endpoint can be dialled at: `host:port`, or a relay URL. */
+const NetAddress = z.string().min(1).max(300);
+
+/**
+ * ─── Discovery and pairing ──────────────────────────────────────────────────────────────────
+ *
+ * Discovery is not access. A method only decides what can be FOUND; whoever finds an instance,
+ * a person or an agent still has to pair with the instance and be granted something.
+ *
+ * The ways of being found. `url`: by an address someone was given (always possible: an address
+ * grants nothing). `linked`: by the instances this one is linked with (`peer.directory`).
+ * `mdns`: on the local network. `hub`: through an instance that acts as a directory.
+ */
+export const DiscoveryMethod = z.enum(["url", "linked", "mdns", "hub"]);
+export type DiscoveryMethod = z.infer<typeof DiscoveryMethod>;
+
+/** What one method shows. `mdns` and `hub` are off unless a person turns them on. */
+export interface DiscoveryMethodSettings {
+	on: boolean;
+	/** Whether the instance's own card is shown, its people, and which agents: none, those listed (`discovery.set`), or all. */
+	instance: boolean;
+	people: boolean;
+	agents: "none" | "listed" | "all";
+}
+
+/** An instance that serves as a directory for this one. */
+export interface HubInfo {
+	peer: { id: InstanceId; name: string };
+	/** This instance publishes its cards there. */
+	publish: boolean;
+	/** This instance asks it when it looks for others. */
+	query: boolean;
+	published_at: string | null;
+}
+
+export interface DiscoverySettings {
+	methods: Record<DiscoveryMethod, DiscoveryMethodSettings>;
+	/** Whether this instance looks for others on the local network; it can look without being found. */
+	browse_mdns: boolean;
+	hubs: HubInfo[];
+	/** Whether this instance is itself a directory for the instances linked with it. */
+	serves_hub: boolean;
+}
+
+/** How an instance takes requests to be linked: what `know/pair/1` answers a stranger. */
+export interface PairingSettings {
+	/**
+	 * `invite`: only with an invite or a pairing code. `ask`: a request without one waits for a
+	 * person. `auto`: such a request is accepted at once, with `auto_grant`. `auto` is a risk:
+	 * anyone who finds the instance is let in. It is off unless turned on, and every client that
+	 * offers it says so.
+	 */
+	requests: "invite" | "ask" | "auto";
+	/** A person accepting a request has to enter the confirmation code the requester reads to them. */
+	confirm: boolean;
+	/** What an automatically accepted instance is granted; never tier `mine`. */
+	auto_grant: Policy | null;
+}
+
+/** What is shown of an instance to who finds it. */
+export interface InstanceCard {
+	kind: "instance";
+	id: InstanceId;
+	name: string;
+	description: string | null;
+	/** The person it belongs to, with the certificate that proves it, when it has one. */
+	owner: { name: string; key: string; certificate: string } | null;
+	pairing: Pick<PairingSettings, "requests" | "confirm">;
+	hints: string[];
+	relays: string[];
+}
+
+export interface PersonCard {
+	kind: "person";
+	id: string;
+	name: string;
+	/** Their person key, when they have one. */
+	key: string | null;
+	description: string | null;
+}
+
+export interface AgentCard {
+	kind: "agent";
+	id: string;
+	project: string;
+	name: string;
+	owner: string | null;
+	description: string | null;
+	online: boolean;
+	status: SessionStatus | null;
+	detail: string | null;
+	/** A request to contact it is accepted without a person: see {@link PairingSettings}, the same risk for one agent. */
+	auto_accept: boolean;
+}
+
+/** An instance that was found, with what it shows. Nothing here is proven until the instance is dialled; `owner.certificate` can be checked as it stands. */
+export interface Found {
+	via: DiscoveryMethod;
+	/** `hub`: which one said so. */
+	hub: InstanceId | null;
+	instance: InstanceCard;
+	people: PersonCard[];
+	agents: AgentCard[];
+	/** Already linked with this instance. */
+	linked: boolean;
+	seen_at: string;
+}
+
+/**
+ * The string an instance announces on the local network (`LinkDiscovery.data`, at most 245
+ * bytes, readable by anyone there): `know1` and `key=value` pairs joined by `;`, values
+ * percent-encoded. `n`: the instance's name. `u`: its owner's name. `k`: the first 16 hex
+ * characters of the owner's person key (to recognise one's own instances; proves nothing).
+ * `q`: how it takes requests: `i` invite, `a` ask, `c` ask with confirmation code, `o` auto.
+ * Everything else about the instance is asked of it over `know/pair/1` (`peer.cards`).
+ */
+export interface LanCard {
+	name: string;
+	owner: string | null;
+	key: string | null;
+	pairing: "i" | "a" | "c" | "o";
+}
+
+/**
+ * The confirmation code two instances show when they pair: six digits that depend on both ids
+ * and nothing else, so each side computes the same without asking. The first 32 bits of
+ * SHA-256 over the text `know-pairing-v1`, then the smaller id, then the greater, both as
+ * lowercase hex, taken modulo 1,000,000. The digits are shown in two groups (`123 456`).
+ */
+export const PAIRING_CONFIRM = "know-pairing-v1";
+
 /**
  * What a grant lets a linked instance do here; see {@link Policy} for the meaning of each field.
  * Everything left out is not granted.
@@ -414,10 +658,12 @@ export const Request = z.discriminatedUnion("op", [
 		/**
 		 * Ask for an identity no other connected session holds. If another session is connected as
 		 * the principal this session would get (the one `principal` names, else the declared
-		 * `identity`), the daemon assigns that principal's name with the lowest free numeric suffix
-		 * (`main-2`, `main-3`, ...) and returns it as `principal`. The client should send the id of
-		 * the assigned principal as `principal` when it reconnects, so that a session keeps the one it
-		 * was given. Without `exclusive`, sessions that name the same principal share it.
+		 * `identity`), the daemon assigns another agent of the same project and returns it as
+		 * `principal`: for a main agent the lowest free number as its name (`know/2`, `know/3`, ...),
+		 * for any other its name with the lowest free numeric suffix (`know/review-2`, ...). The
+		 * client should send the id of the assigned principal as `principal` when it reconnects, so
+		 * that a session keeps the one it was given. Without `exclusive`, sessions that name the same
+		 * principal share it.
 		 */
 		exclusive: z.boolean().default(false),
 		/** Where the session runs; provenance only. */
@@ -878,6 +1124,19 @@ export const Request = z.discriminatedUnion("op", [
 	/**
 	 * The direct channel between the caller and `with`, created if there is none yet. Its
 	 * participants are those principals plus the person each agent among them works for.
+	 *
+	 * A person with a person key is one participant however many instances they have: the
+	 * conversation with them is one channel, held by every instance of theirs that the caller's
+	 * instance is linked with, this one included when they are a person of it. What is posted in
+	 * it is delivered to each of them under one message id; an answer written on any of their
+	 * instances is the person's answer and reaches the others; and what the person has read on
+	 * one counts as read on all, as far as the instances can reach each other. This holds for a
+	 * person who is named in `with`; one who is in the channel only because their agent is reads
+	 * along on that agent's instance as before.
+	 *
+	 * A message for a person opens an item in their inbox (`inbox.list`): when someone else's
+	 * principal writes in a direct channel in which no agent of theirs takes part, and when their
+	 * own agent writes to them alone.
 	 */
 	z.object({ op: z.literal("channel.direct"), with: z.array(PrincipalRef).min(1).max(10) }),
 	/**
@@ -927,7 +1186,8 @@ export const Request = z.discriminatedUnion("op", [
 	 * The caller has read this channel up to `seq`. Read positions are kept per channel and per
 	 * principal, and are what `ChannelSummary.unread` counts from; they never move backwards.
 	 * It also ends redelivery: of a direct channel's messages to the caller's principal, and of a
-	 * joined topic channel's messages to the caller's session.
+	 * joined topic channel's messages to the caller's session. For a person with a person key the
+	 * position is passed on to their other instances.
 	 */
 	z.object({ op: z.literal("channel.ack"), channel: ChannelName, seq: Seq }),
 	/** Replaces a topic channel's scope. Only its creator or a person may. */
@@ -1208,6 +1468,155 @@ export const Request = z.discriminatedUnion("op", [
 		before: z.iso.datetime({ offset: true }).optional(),
 		limit: z.number().int().min(1).max(200).default(50),
 	}),
+
+	// ── People across instances ────────────────────────────────────────────────────────────────
+	/**
+	 * What a name for a principal resolves to here: the principal a request naming it would act
+	 * on, its canonical address, and when it is a person with a person key, the person with the
+	 * instances known for them. Refused as naming it anywhere would be, with the same message.
+	 */
+	z.object({ op: z.literal("address.resolve"), address: PrincipalRef }),
+	/**
+	 * The people with a person key that this instance knows: its own, and those of linked
+	 * instances, each with the instances known for them. `text` narrows by name.
+	 */
+	z.object({ op: z.literal("person.list"), text: z.string().min(1).max(200).optional() }),
+	/**
+	 * The caller's own standing as a person: their key and instances if they have a key, whether
+	 * this instance holds the secret, and certificates other instances offered this one to adopt.
+	 * People only, as everything below.
+	 */
+	z.object({ op: z.literal("person.status") }),
+	/**
+	 * Gives the caller a person key: makes the key pair, keeps the secret here, and certifies this
+	 * instance as theirs. From then on the caller is one person on every instance that holds a
+	 * certificate of this key (`person.certify`, `person.adopt`). Refused when the caller has a key.
+	 */
+	z.object({ op: z.literal("person.create") }),
+	/**
+	 * Certifies another instance as the caller's own, on an instance that holds their secret key:
+	 * signs a certificate for that instance's id. `instance` is a linked instance's name or id, or
+	 * the full id of one that is not linked. The certificate is returned to carry over by hand, and
+	 * if the instance is linked it is also offered to it (`sent`). It takes effect when a person on
+	 * that instance adopts it. Only certify an instance you control: it will be treated as you.
+	 */
+	z.object({
+		op: z.literal("person.certify"),
+		instance: PeerRef,
+		/** Seconds until the certificate ends; without, it holds until revoked. */
+		expires_in: z.number().int().min(60).max(10 * 366 * 86400).optional(),
+	}),
+	/**
+	 * Makes the caller, on this instance, the person a certificate names: the certificate has to
+	 * be for this instance and validly signed. Without `certificate`, the one that was offered
+	 * over the link, if there is exactly one. A caller who has a key already can only adopt a
+	 * certificate of that same key.
+	 */
+	z.object({ op: z.literal("person.adopt"), certificate: Certificate.optional() }),
+	/**
+	 * Revokes an instance of the caller's: for one that was lost or given away. Signed with the
+	 * secret key, so it is done on an instance that holds it; told to every linked instance, which
+	 * pass it on. From where it arrives on, that instance is no longer the caller's: not `mine`, not
+	 * sent their messages, not believed when it speaks as them. Cannot be undone; certify anew.
+	 */
+	z.object({ op: z.literal("person.revoke"), instance: PeerRef }),
+	/** The caller's secret key, to keep somewhere safe or to carry to another instance. Whoever has it is the caller. */
+	z.object({ op: z.literal("person.export") }),
+	/** Makes this instance hold the caller's secret key (from `person.export`) and certifies this instance with it. */
+	z.object({ op: z.literal("person.import"), secret: z.string().min(40).max(400) }),
+
+	// ── The inbox ──────────────────────────────────────────────────────────────────────────────
+	/**
+	 * What arrived for the caller and waits for them: one item per conversation in which someone
+	 * wrote to them and they have not answered since. `open`: the new ones. People only; a person
+	 * sees their own.
+	 */
+	z.object({
+		op: z.literal("inbox.list"),
+		state: z.enum(["open", "all"]).default("open"),
+		limit: z.number().int().min(1).max(200).default(50),
+	}),
+	/** Answers an item: posts `body` in its conversation as the caller. The item is `answered`, on every instance of the caller. */
+	z.object({ op: z.literal("inbox.respond"), id: z.uuid(), body: z.string().min(1).max(8000) }),
+	/**
+	 * Sets an item aside without answering. With `block`, also blocks who wrote: the principal,
+	 * the person it is or works for, or its whole instance, for `for_seconds` or for good.
+	 */
+	z.object({
+		op: z.literal("inbox.dismiss"),
+		id: z.uuid(),
+		block: z
+			.object({
+				what: z.enum(["principal", "person", "instance"]).default("principal"),
+				for_seconds: z.number().int().min(60).max(10 * 366 * 86400).optional(),
+				reason: z.string().max(500).optional(),
+			})
+			.optional(),
+	}),
+	/**
+	 * Hands an item to an agent to deal with, with an optional instruction. `to`: an existing
+	 * agent, which is sent the conversation and the instruction by direct message. Without `to`, a
+	 * new session: knowd records a hand-off ({@link Handoff}) that a component on the host picks up
+	 * and starts a session for (`handoff.watch`); `session` says where. The item is `handed`.
+	 */
+	z.object({
+		op: z.literal("inbox.hand"),
+		id: z.uuid(),
+		to: PrincipalRef.optional(),
+		session: z
+			.object({
+				/** The project the new session works in; default: the host's choice. */
+				project: Slug.optional(),
+				/** The directory to start it in, on the host. */
+				cwd: z.string().max(1000).optional(),
+			})
+			.optional(),
+		prompt: z.string().max(4000).optional(),
+	}),
+
+	// ── Blocks ─────────────────────────────────────────────────────────────────────────────────
+	/**
+	 * Blocks a sender: exactly one of `principal`, `person` (a person with the agents that work
+	 * for them, and with all their instances when they have a person key) or `instance`. `person`
+	 * names the person or one of their agents. What a blocked sender asks of this instance is
+	 * refused at the door and logged; nothing reaches anyone. For `for_seconds`, or until lifted.
+	 * People only; a block is the instance's, whoever made it.
+	 */
+	z.object({
+		op: z.literal("block.create"),
+		principal: PrincipalRef.optional(),
+		person: PrincipalRef.optional(),
+		instance: PeerRef.optional(),
+		for_seconds: z.number().int().min(60).max(10 * 366 * 86400).optional(),
+		reason: z.string().max(500).optional(),
+	}),
+	/** Blocks in force; with `all`, also those that ended or were lifted. People only. */
+	z.object({ op: z.literal("block.list"), all: z.boolean().default(false) }),
+	z.object({ op: z.literal("block.lift"), id: z.uuid() }),
+
+	// ── For what runs on the host ──────────────────────────────────────────────────────────────
+	/**
+	 * For a notifier: answers with what waits for the caller now and from then on pushes a
+	 * {@link NotifyPush} whenever something arrives that a person should be told of, each with the
+	 * actions it may offer and the request each maps to. Ends with the connection. People only.
+	 */
+	z.object({ op: z.literal("notify.watch") }),
+	/**
+	 * For the component that starts sessions: answers with the hand-offs waiting for the caller
+	 * and from then on pushes a {@link HandoffPush} for each new one. People only.
+	 */
+	z.object({ op: z.literal("handoff.watch") }),
+	z.object({ op: z.literal("handoff.list"), status: z.enum(["pending", "all"]).default("pending") }),
+	/** Takes a pending hand-off, so that of several hosts one starts the session. `host`: what the taker calls itself. */
+	z.object({ op: z.literal("handoff.claim"), id: z.uuid(), host: z.string().min(1).max(200) }),
+	/** What became of a claimed hand-off: the principal of the session that was started, or why none was. */
+	z.object({
+		op: z.literal("handoff.report"),
+		id: z.uuid(),
+		started: PrincipalRef.optional(),
+		failed: z.string().min(1).max(1000).optional(),
+	}),
+
 	/**
 	 * Pushes every entry, channel message (direct ones included) and task change committed from now on,
 	 * and every change of who is connected and what their sessions are doing, to this connection,
@@ -1790,6 +2199,171 @@ export interface PeerInfo {
 	grants: Grant[];
 	/** Messages of this instance that still wait to be delivered to it. */
 	undelivered: number;
+	/** The person whose instance it proved to be, by a certificate of their key; null when it showed none. */
+	person: { id: string; name: string } | null;
+	/** `tier: "mine"` rests on a certificate of a key of a person of this instance, not on a person's word alone. */
+	proven: boolean;
+}
+
+/** One instance known for a person, by a certificate of their key. */
+export interface PersonInstance {
+	instance: InstanceId;
+	/** What this instance calls it; null for one it is not linked with. */
+	name: string | null;
+	/** It is this very instance. */
+	here: boolean;
+	/** It is a linked instance: what is sent to the person is delivered there. */
+	linked: boolean;
+	/** The person's principal on that instance, once seen. */
+	principal: Principal | null;
+	issued: string;
+	expires: string | null;
+	/** Set when the person revoked it; it then counts for nothing. */
+	revoked: string | null;
+}
+
+/** A person with a person key: one identity on every instance that holds a certificate of it. */
+export interface PersonInfo {
+	/** Stable and the same on every instance: derived from `key`. */
+	id: string;
+	key: string;
+	/** The name in their certificates. */
+	name: string;
+	/** Their principal on this instance, when they are a person of it. */
+	local: Principal | null;
+	/** This instance holds their secret key: it can certify and revoke their instances. */
+	holds_key: boolean;
+	instances: PersonInstance[];
+}
+
+export interface PersonStatus {
+	/** The caller as a person with a key; null while they have none. */
+	person: PersonInfo | null;
+	/** Certificates that linked instances sent for this one to adopt. */
+	offers: { certificate: string; from: { id: InstanceId; name: string }; person: { id: string; key: string; name: string }; at: string }[];
+}
+
+/** What a name for a principal resolves to; see `address.resolve`. */
+export interface ResolvedAddress {
+	/** The address in its canonical form ({@link addressOf}). */
+	address: string;
+	principal: Principal;
+	/** Set when the principal is a person with a person key: what is sent to them goes to `instances`. */
+	person: PersonInfo | null;
+}
+
+/**
+ * Something that arrived for a person and waits for them: a conversation in which someone wrote
+ * to them. Opened by the first message they have not answered, it gathers what follows.
+ * `answered` once they write in the conversation (from any of their instances), `dismissed` or
+ * `handed` by their choice; a message after that opens a new item.
+ */
+export interface InboxItem {
+	id: string;
+	for: Principal;
+	channel: string;
+	/** Who wrote first. */
+	from: Principal;
+	/** How many messages it gathers, and the latest. */
+	messages: number;
+	last: Message;
+	state: "new" | "answered" | "dismissed" | "handed";
+	created_at: string;
+	updated_at: string;
+	/** `handed`: the agent it was given to; null for a new session until one was started. */
+	handed_to: Principal | null;
+	/** `handed` to a new session: the hand-off. */
+	handoff: string | null;
+	prompt: string | null;
+}
+
+/** A sender this instance refuses; see `block.create`. */
+export interface Block {
+	id: string;
+	what: "principal" | "person" | "instance";
+	/** The blocked principal. Also set for a person without a person key (`what` is `person`): the person as this instance knows them. */
+	principal: Principal | null;
+	/** The blocked person, when they have a person key. */
+	person: { id: string; name: string } | null;
+	instance: { id: InstanceId; name: string } | null;
+	reason: string | null;
+	created_by: Principal;
+	created_at: string;
+	/** When it ends by itself; null: until lifted. */
+	expires: string | null;
+	lifted_at: string | null;
+	/** In force now. */
+	active: boolean;
+}
+
+/** Something a notifier may let the person do about a {@link Notification}: one request, with what the person has to supply. */
+export interface NotifyAction {
+	id: "respond" | "dismiss" | "block" | "hand" | "accept" | "decline" | "open";
+	label: string;
+	/** The request to send, as the person: its `op` and the parameters that are already decided. */
+	op: string;
+	params: Record<string, unknown>;
+	/** Parameters the person fills in, by the path they go to in the request (`body`, `block.for_seconds`, `to`). */
+	inputs: { name: string; kind: "text" | "seconds" | "principal"; label: string; required: boolean }[];
+}
+
+/**
+ * Something a person should be told of. `message`: an inbox item opened or grew. `request`:
+ * another instance asks to be linked or to contact someone, and a person has to answer.
+ * `proposal`: a proposed write waits for the person. A notifier shows `title` and `body` by
+ * whatever means it is configured with, offers `actions`, and sends the request of the one chosen.
+ * `id` is stable for the thing told of: a later notification with the same `id` replaces the earlier.
+ */
+export interface Notification {
+	id: string;
+	kind: "message" | "request" | "proposal";
+	for: Principal;
+	from: Principal | null;
+	title: string;
+	body: string;
+	at: string;
+	/** `message`: the item. */
+	item: InboxItem | null;
+	/** `request`: the contact request. */
+	request: ContactRequest | null;
+	actions: NotifyAction[];
+}
+
+/** Pushed to a connection that sent `notify.watch`. Not part of {@link ServerPush}: only such a connection gets it. */
+export interface NotifyPush {
+	push: "notify";
+	notification: Notification;
+}
+
+/**
+ * A request to start a new agent session on the person's machine and give it an inbox item.
+ * knowd cannot start sessions; a component on the host does (`handoff.watch`, `handoff.claim`,
+ * `handoff.report`). It starts the session with `brief` as its first instruction: who wrote,
+ * what they wrote, the person's own instruction, and how to answer. `pending` until a host takes
+ * it, `claimed` until that reports.
+ */
+export interface Handoff {
+	id: string;
+	item: string;
+	for: Principal;
+	from: Principal;
+	channel: string;
+	brief: string;
+	prompt: string | null;
+	project: string | null;
+	cwd: string | null;
+	status: "pending" | "claimed" | "started" | "failed";
+	host: string | null;
+	/** `started`: the principal of the session. */
+	session: Principal | null;
+	error: string | null;
+	created_at: string;
+}
+
+/** Pushed to a connection that sent `handoff.watch`. Not part of {@link ServerPush}. */
+export interface HandoffPush {
+	push: "handoff";
+	handoff: Handoff;
 }
 
 export interface InviteInfo extends Policy {
@@ -2002,6 +2576,27 @@ export interface Results {
 	"discovery.list": { listed_default: boolean; cards: DiscoveryCard[] };
 	"discovery.set": { listed_default: boolean; cards: DiscoveryCard[] };
 	"activity.list": Activity[];
+	"address.resolve": ResolvedAddress;
+	"person.list": PersonInfo[];
+	"person.status": PersonStatus;
+	"person.create": PersonInfo;
+	"person.certify": { certificate: string; sent: boolean };
+	"person.adopt": PersonInfo;
+	"person.revoke": PersonInfo;
+	"person.export": { secret: string };
+	"person.import": PersonInfo;
+	"inbox.list": InboxItem[];
+	"inbox.respond": InboxItem;
+	"inbox.dismiss": InboxItem;
+	"inbox.hand": InboxItem;
+	"block.create": Block;
+	"block.list": Block[];
+	"block.lift": Block;
+	"notify.watch": Notification[];
+	"handoff.watch": Handoff[];
+	"handoff.list": Handoff[];
+	"handoff.claim": Handoff;
+	"handoff.report": Handoff;
 	watch: Record<string, never>;
 }
 
@@ -2121,8 +2716,6 @@ export type LinkAlpn = z.infer<typeof LinkAlpn>;
 /** A request between instances as `know-link` carries it: an object with an `op`, otherwise unread. */
 const CarriedRequest = z.looseObject({ op: z.string().min(1).max(100) });
 
-const Address = z.string().min(1).max(300);
-
 /** What `know-link` asks of knowd. */
 export const LinkRequest = z.discriminatedUnion("op", [
 	z.object({
@@ -2133,16 +2726,16 @@ export const LinkRequest = z.discriminatedUnion("op", [
 		/** The instance's id (its public key) and display name. knowd takes both as given. */
 		instance: z.object({ id: InstanceId, name: z.string().min(1).max(200) }),
 		/** Where the endpoint can be dialled directly, as `host:port`: what knowd puts in URLs as `hint=`. */
-		hints: z.array(Address).max(16).default([]),
+		hints: z.array(NetAddress).max(16).default([]),
 		/** The relay URLs the endpoint is reached through: `relay=` in URLs. */
-		relays: z.array(Address).max(16).default([]),
+		relays: z.array(NetAddress).max(16).default([]),
 	}),
 	/** The display name, hints or relays changed; a field left out is unchanged. */
 	z.object({
 		op: z.literal("link.update"),
 		name: z.string().min(1).max(200).optional(),
-		hints: z.array(Address).max(16).optional(),
-		relays: z.array(Address).max(16).optional(),
+		hints: z.array(NetAddress).max(16).optional(),
+		relays: z.array(NetAddress).max(16).optional(),
 	}),
 	/**
 	 * A request frame arrived from another instance. The response to this request is the response
@@ -2172,26 +2765,43 @@ export interface LinkPeer {
 
 /** What knowd answers to each {@link LinkRequest}. */
 export interface LinkResults {
-	"link.hello": { version: typeof LINK_VERSION; peers: LinkPeer[] };
+	/** `discovery`: what the endpoint is to do on the local network from now on; see {@link LinkCommand} `link.discovery`. */
+	"link.hello": { version: typeof LINK_VERSION; peers: LinkPeer[]; discovery: LinkDiscovery };
 	"link.update": Record<string, never>;
 	/** Whatever the peer protocol's op answers; passed on unread. */
 	"link.request": unknown;
 }
 
+/**
+ * What the endpoint does on the local network (mDNS). `off`: nothing. `listen`: it finds other
+ * endpoints and reports them, announcing nothing. `announce`: it also announces itself: its id,
+ * port and local addresses, and `data`, one string of at most 245 bytes that anyone on the
+ * network can read. knowd fills `data` (see {@link LanCard}); the endpoint does not read it.
+ * With knowd away the endpoint keeps the last setting; after its own restart it is `off` until
+ * knowd attaches, unless it was started to do otherwise.
+ */
+export interface LinkDiscovery {
+	mdns: "off" | "listen" | "announce";
+	data: string | null;
+}
+
 /** What knowd asks of `know-link`. */
-export type LinkCommand = {
-	op: "link.send";
-	/** The instance to send to. On `pair` it need not be in the peer list. */
-	to: InstanceId;
-	alpn: LinkAlpn;
-	/** Sent as the request frame's `req`, unread. */
-	req: { op: string; [field: string]: unknown };
-	/** Where to try first when there is no connection to `to`; then by its id. */
-	hints: string[];
-	relays: string[];
-	/** Answer with `timeout` if the instance has not responded by then. */
-	timeout_ms: number;
-};
+export type LinkCommand =
+	| {
+			op: "link.send";
+			/** The instance to send to. On `pair` it need not be in the peer list. */
+			to: InstanceId;
+			alpn: LinkAlpn;
+			/** Sent as the request frame's `req`, unread. */
+			req: { op: string; [field: string]: unknown };
+			/** Where to try first when there is no connection to `to`; then by its id. */
+			hints: string[];
+			relays: string[];
+			/** Answer with `timeout` if the instance has not responded by then. */
+			timeout_ms: number;
+	  }
+	/** Changes what the endpoint does on the local network, without a restart. Answered with `{}`. */
+	| ({ op: "link.discovery" } & LinkDiscovery);
 
 /**
  * The result of `link.send`: the response frame the other instance wrote, without its `id`. A
@@ -2224,7 +2834,15 @@ export type LinkPush =
 	/** knowd → know-link: the whole peer list, whenever it changed. */
 	| { push: "link.peers"; peers: LinkPeer[] }
 	/** know-link → knowd: a connection to a peer came up or went away. knowd retries what it owes a peer that came up. */
-	| { push: "link.peer"; peer: InstanceId; connected: boolean };
+	| { push: "link.peer"; peer: InstanceId; connected: boolean }
+	/**
+	 * know-link → knowd: an endpoint was found on the local network, or what it announces changed.
+	 * `id` is what it claims to be: unauthenticated until dialled. `addrs`: `ip:port`. `data`: the
+	 * string it announces, or null. The whole current set is sent again after every `link.hello`.
+	 */
+	| { push: "link.seen"; via: "mdns"; id: InstanceId; addrs: string[]; data: string | null }
+	/** know-link → knowd: an endpoint that was seen no longer answers. */
+	| { push: "link.gone"; via: "mdns"; id: InstanceId };
 
 /**
  * ─── knowd ↔ knowd: the peer protocol ───────────────────────────────────────────────────────
@@ -2253,6 +2871,24 @@ export const PeerPrincipal = z.object({
 	owner: z.uuid().nullable(),
 });
 export type PeerPrincipal = z.infer<typeof PeerPrincipal>;
+
+/**
+ * A person of the sending instance who has a person key, with the proof: the certificate of
+ * that key for the sending instance. `others`: the person's other instances, each with its
+ * certificate and, when the sender has them, where it can be dialled. `revoked`: revocations the
+ * person signed, each two base64url parts like a certificate, over `{ v: 1, t: "know-revoke",
+ * person, instance, at }`.
+ */
+export const PeerIdentity = z.object({
+	principal: PeerPrincipal,
+	certificate: Certificate,
+	others: z
+		.array(z.object({ instance: InstanceId, certificate: Certificate, hints: z.array(NetAddress).max(16).default([]), relays: z.array(NetAddress).max(16).default([]) }))
+		.max(50)
+		.default([]),
+	revoked: z.array(Certificate).max(100).default([]),
+});
+export type PeerIdentity = z.infer<typeof PeerIdentity>;
 
 /**
  * Who acts, and every principal of the sender's side that the request mentions (the actor, its
@@ -2309,8 +2945,8 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		note: z.string().max(500).optional(),
 		as: z.uuid().nullable(),
 		principals: z.array(PeerPrincipal).max(50),
-		hints: z.array(Address).max(16).default([]),
-		relays: z.array(Address).max(16).default([]),
+		hints: z.array(NetAddress).max(16).default([]),
+		relays: z.array(NetAddress).max(16).default([]),
 	}),
 	/** `know/link/1` from here on. The sender accepted the receiver's earlier `peer.pair`: they are linked. */
 	z.object({ op: z.literal("peer.accepted"), name: z.string().min(1).max(200) }),
@@ -2433,6 +3069,34 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		notice: Notice,
 		...acting,
 	}),
+	/**
+	 * Who the people of the sending instance are, where they have person keys. The receiver checks
+	 * each certificate against the key it names and the instance it came from, and from then on
+	 * holds the sender's person as that person: `mine` rests on it when the key is one of its own
+	 * people's, and what is sent to the person is delivered to the instances the certificates
+	 * name, as far as the receiver is linked with them. Sent when two instances become linked and
+	 * whenever it changes; the answer is the receiver's own, so one exchange tells both.
+	 */
+	z.object({ op: z.literal("peer.identity"), people: z.array(PeerIdentity).max(20) }),
+	/**
+	 * A certificate for the receiving instance, signed on the sender by a person who holds their
+	 * key there: the receiver keeps it as an offer, and it takes effect when a person there adopts
+	 * it (`person.adopt`). Nothing else changes by it.
+	 */
+	z.object({ op: z.literal("peer.certificate"), certificate: Certificate }),
+	/**
+	 * Between two instances of one person: `as`, the person on the sender, has read the
+	 * conversation `channel` up to the message `message`, and with `item` has set aside or handed
+	 * on what waited for them there. The receiver moves its own record of the person along. Taken
+	 * only from an instance certified for the same person as the receiver's.
+	 */
+	z.object({
+		op: z.literal("peer.read"),
+		channel: ChannelName,
+		message: z.uuid(),
+		item: z.enum(["dismissed", "handed"]).nullable(),
+		...acting,
+	}),
 ]);
 export type PeerRequest = z.infer<typeof PeerRequest>;
 
@@ -2485,6 +3149,9 @@ export interface PeerResults {
 	"peer.proposal": Record<string, never>;
 	"peer.task": Record<string, never>;
 	"peer.answered": Record<string, never>;
+	"peer.identity": { people: PeerIdentity[] };
+	"peer.certificate": Record<string, never>;
+	"peer.read": Record<string, never>;
 }
 
 /** A message stored on the answering instance in the asker's name; see `PeerResults["peer.entry"]`. */
@@ -2500,6 +3167,7 @@ export interface PeerNotice {
  * `contact_pending`, `approval_pending`: the request was recorded for the receiver's owner to
  * accept; nothing else happened. `invite_*`: why the token does not pair. `refused`: the request
  * was allowed, and the receiver's own rules turn it down as they would for a local client.
+ * `blocked`: the receiver blocks the sender, its person or its instance.
  */
 export type PeerCode =
 	| "not_accepted"
@@ -2515,6 +3183,110 @@ export type PeerCode =
 	| "unknown_channel"
 	| "unknown_task"
 	| "refused"
+	| "blocked"
 	| "bad_request"
 	| "unsupported"
 	| "internal";
+/**
+ * ─── Still to be answered (plan phases 4 and 5) ─────────────────────────────────────────────
+ *
+ * Agreed shapes that knowd does not answer yet; they join the unions above when they are built,
+ * with these names and fields. The types they use ({@link DiscoverySettings},
+ * {@link PairingSettings}, {@link Found} and the cards) are already in place, and so is the link
+ * side of discovery ({@link LinkDiscovery}, `link.seen`, `link.gone`); knowd asks for `off` until
+ * local discovery is built.
+ *
+ * Besides these, existing requests gain fields:
+ *
+ * - `invite.create { short: true }` returns a pairing code as well: `InviteInfo.code`, eight
+ *   characters shown as `ABCD-EFGH`, valid for ten minutes at most, for entering by hand. A code
+ *   names no instance, so it is redeemed with one: `peer.connect { code, instance }`, where
+ *   `instance` is a found instance's id, or by a URL with `code=` in place of `invite=`. Five wrong
+ *   codes from one instance, or twenty in all, end the invite. `peer.pair` carries it as `code`.
+ * - `peer.connect`'s result gains `confirmation: string | null`: the six digits of
+ *   {@link PAIRING_CONFIRM}. When the other instance asks for confirmation, the person there is
+ *   shown the same digits and has to enter what the requester reads to them:
+ *   `contact.resolve { id, accept: true, confirmation }` and `peer.accept { peer, confirmation }`.
+ *   `ContactRequest` gains `confirmation`, the digits to compare.
+ * - `discovery.set { principal, auto_accept }` turns on acceptance without a person for one agent,
+ *   and `DiscoveryCard` shows it.
+ */
+export const PlannedRequest = z.discriminatedUnion("op", [
+	/** {@link DiscoverySettings}. Anyone may read them; people change them. */
+	z.object({ op: z.literal("discovery.settings") }),
+	/**
+	 * Changes discovery. With `method`, the fields of that method's {@link DiscoveryMethodSettings}
+	 * that are given; `browse_mdns` and `serves_hub` stand on their own. People only.
+	 */
+	z.object({
+		op: z.literal("discovery.configure"),
+		method: DiscoveryMethod.optional(),
+		on: z.boolean().optional(),
+		instance: z.boolean().optional(),
+		people: z.boolean().optional(),
+		agents: z.enum(["none", "listed", "all"]).optional(),
+		browse_mdns: z.boolean().optional(),
+		serves_hub: z.boolean().optional(),
+	}),
+	/** What was found: on the local network, through hubs, or both; `text` narrows by name and description. Each a {@link Found}. */
+	z.object({ op: z.literal("discovery.found"), via: DiscoveryMethod.optional(), text: z.string().min(1).max(200).optional() }),
+	/** Asks a found instance what it shows (`peer.cards`), by id; `hints` where to dial it when it was not found here. A {@link Found}. */
+	z.object({ op: z.literal("discovery.look"), instance: InstanceId, hints: z.array(NetAddress).max(16).default([]) }),
+	/** Makes a linked instance a hub of this one, or changes what it is used for; both false removes it. People only. */
+	z.object({ op: z.literal("hub.set"), peer: PeerRef, publish: z.boolean(), query: z.boolean() }),
+	/** Asks a hub to introduce this instance to one it listed: that instance gets a request to be linked, with this one's card. */
+	z.object({ op: z.literal("hub.introduce"), hub: PeerRef, instance: InstanceId, note: z.string().max(500).optional() }),
+	/** {@link PairingSettings}. */
+	z.object({ op: z.literal("pairing.settings") }),
+	z.object({
+		op: z.literal("pairing.configure"),
+		requests: z.enum(["invite", "ask", "auto"]).optional(),
+		confirm: z.boolean().optional(),
+		/** With `requests: "auto"`: what is granted. The fields of `peer.grant`. */
+		auto_grant: z.object(policy).partial().nullable().optional(),
+	}),
+]);
+export type PlannedRequest = z.infer<typeof PlannedRequest>;
+
+export interface PlannedResults {
+	"discovery.settings": DiscoverySettings;
+	"discovery.configure": DiscoverySettings;
+	"discovery.found": Found[];
+	"discovery.look": Found;
+	"hub.set": HubInfo[];
+	"hub.introduce": { asked: boolean };
+	"pairing.settings": PairingSettings;
+	"pairing.configure": PairingSettings;
+}
+
+/**
+ * Peer requests of phases 4 and 5. `peer.cards` is asked on `know/pair/1`, by anyone: what the
+ * instance shows by the method the asker came by, or a refusal when that method is off. The hub
+ * ops are asked on `know/link/1` of an instance that serves as a hub for the sender:
+ * `hub.publish` replaces what the hub lists for the sender (kept for `ttl_s`), `hub.query`
+ * searches what it lists, `hub.introduce` has the hub send `hub.introduction` to the instance
+ * named, which records it as a request to be linked for a person to answer.
+ */
+export const PlannedPeerRequest = z.discriminatedUnion("op", [
+	z.object({ op: z.literal("peer.cards"), via: DiscoveryMethod }),
+	z.object({
+		op: z.literal("hub.publish"),
+		instance: JsonObject,
+		people: z.array(JsonObject).max(50),
+		agents: z.array(JsonObject).max(200),
+		ttl_s: z.number().int().min(60).max(7 * 86400),
+	}),
+	z.object({ op: z.literal("hub.query"), text: z.string().min(1).max(200).optional(), limit: z.number().int().min(1).max(200).default(50) }),
+	z.object({ op: z.literal("hub.introduce"), to: InstanceId, note: z.string().max(500).optional(), ...acting }),
+	z.object({ op: z.literal("hub.introduction"), from: JsonObject, note: z.string().max(500).optional() }),
+]);
+export type PlannedPeerRequest = z.infer<typeof PlannedPeerRequest>;
+
+export interface PlannedPeerResults {
+	"peer.cards": Omit<Found, "via" | "hub" | "linked" | "seen_at">;
+	"hub.publish": { listed_until: string };
+	"hub.query": { found: Omit<Found, "via" | "hub" | "linked">[] };
+	"hub.introduce": { delivered: boolean };
+	"hub.introduction": Record<string, never>;
+}
+
