@@ -1,0 +1,54 @@
+/**
+ * How `know` reads its command line, in particular that `BUN_OPTIONS` cannot reach it.
+ *
+ *   bun test cli/test/args.test.ts
+ */
+import { describe, expect, test } from "bun:test";
+import { commandLine } from "../src/args.ts";
+import { findCommand } from "../src/commands/index.ts";
+
+const PRELOAD = "--preload=/tmp/omp/_omp_preload.cjs";
+
+/** The command a line resolves to, as `main` resolves it. */
+function resolve(argv: readonly string[], bunOptions?: string): { path: readonly string[]; lead: readonly string[]; rest: readonly string[] } {
+	const { lead, words } = commandLine(argv, bunOptions);
+	const found = findCommand(words);
+	if ("group" in found) throw new Error(`a group: ${found.group}`);
+	return { path: found.command.path, lead, rest: found.rest };
+}
+
+describe("commandLine", () => {
+	test("reads a plain line", () => {
+		const { path, lead, rest } = resolve(["--json", "search", "cli"]);
+		expect(path).toEqual(["search"]);
+		expect(lead).toEqual(["--json"]);
+		expect(rest).toEqual(["cli"]);
+	});
+
+	test("the command resolves when bun leaves BUN_OPTIONS in argv", () => {
+		expect(resolve([PRELOAD, "search", "cli"], PRELOAD).path).toEqual(["search"]);
+		expect(resolve([PRELOAD, "--json", "search", "cli"], PRELOAD).lead).toEqual(["--json"]);
+		// The space form arrives as two words, the first with bun's separating space still on it.
+		const spaced = "--preload /tmp/pre.ts";
+		expect(resolve(["--preload ", "/tmp/pre.ts", "status"], spaced).path).toEqual(["status"]);
+	});
+
+	test("keeps the same word when the user types it too", () => {
+		const { path, rest } = resolve([PRELOAD, "search", PRELOAD], PRELOAD);
+		expect(path).toEqual(["search"]);
+		expect(rest).toEqual([PRELOAD]);
+	});
+
+	test("keeps a word the user types that BUN_OPTIONS did not contribute", () => {
+		expect(commandLine(["status"], PRELOAD).words).toEqual(["status"]);
+		expect(commandLine(["--loader=x", "status"], PRELOAD).words).toEqual(["--loader=x", "status"]);
+		expect(commandLine([PRELOAD, "status"], undefined).words).toEqual([PRELOAD, "status"]);
+		expect(commandLine([PRELOAD, "status"], "   ").words).toEqual([PRELOAD, "status"]);
+	});
+
+	test("reads BUN_OPTIONS the way a shell words it", () => {
+		expect(commandLine(["--preload", "/tmp/a b.ts", "status"], '--preload "/tmp/a b.ts"').words).toEqual(["status"]);
+		expect(commandLine(["--preload", "/tmp/a b.ts", "status"], "--preload '/tmp/a b.ts'").words).toEqual(["status"]);
+		expect(commandLine(["--preload", "/tmp/a b.ts", "status"], "--preload /tmp/a\\ b.ts").words).toEqual(["status"]);
+	});
+});

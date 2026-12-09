@@ -63,6 +63,74 @@ export function isLeadingFlag(word: string): boolean {
 	return GLOBAL_FLAGS.some(flag => long === `--${flag.name}`);
 }
 
+/** How a command line is read: the global flags before the command's name, then the rest. */
+export interface CommandLine {
+	lead: readonly string[];
+	words: readonly string[];
+}
+
+/**
+ * `argv` (what follows the program's name) split into leading global flags and the command, with
+ * the words of `bunOptions` taken off the front first.
+ *
+ * A binary compiled by bun 1.2.15 through 1.3.6 hands the words of `BUN_OPTIONS` to its own
+ * `process.argv` instead of acting on them (1.2.14 and older ignore the variable in a compiled
+ * binary; 1.3.7 and newer honour it and keep it out of `argv`), so under a harness that exports
+ * `BUN_OPTIONS=--preload=...` every `know` invocation died with "There is no command
+ * `--preload=...`". Only words that `BUN_OPTIONS` contributed, in its own order and from the
+ * front, are dropped: the first word that is not one of them ends the scan, so the same flag
+ * typed again by the user survives.
+ */
+export function commandLine(argv: readonly string[], bunOptions?: string): CommandLine {
+	const rest = withoutBunOptions(argv, bunOptions);
+	const split = rest.findIndex(word => !isLeadingFlag(word));
+	return split === -1 ? { lead: rest, words: [] } : { lead: rest.slice(0, split), words: rest.slice(split) };
+}
+
+function withoutBunOptions(argv: readonly string[], bunOptions: string | undefined): readonly string[] {
+	if (bunOptions === undefined || bunOptions.trim() === "") return argv;
+	const tokens = shellWords(bunOptions);
+	let next = 0;
+	let dropped = 0;
+	for (const word of argv) {
+		// Bun leaves the separating space on the word, so `--preload x` arrives as `"--preload "`.
+		const at = tokens.indexOf(word.trim(), next);
+		if (at === -1) break;
+		next = at + 1;
+		dropped++;
+	}
+	return dropped === 0 ? argv : argv.slice(dropped);
+}
+
+/** `text` word-split the way a shell would: on whitespace, honouring quotes and backslashes. */
+function shellWords(text: string): string[] {
+	const words: string[] = [];
+	let word = "";
+	let started = false;
+	let quote: string | undefined;
+	for (let index = 0; index < text.length; index++) {
+		const char = text[index] ?? "";
+		if (quote === undefined && (char === " " || char === "\t" || char === "\n" || char === "\r")) {
+			if (started) words.push(word);
+			word = "";
+			started = false;
+			continue;
+		}
+		started = true;
+		if (char === "\\" && quote !== "'" && index + 1 < text.length) {
+			word += text[++index] ?? "";
+		} else if (quote === undefined && (char === '"' || char === "'")) {
+			quote = char;
+		} else if (char === quote) {
+			quote = undefined;
+		} else {
+			word += char;
+		}
+	}
+	if (started) words.push(word);
+	return words;
+}
+
 /** The checked arguments and flags of one invocation. */
 export class Input {
 	readonly #args: ReadonlyMap<string, string>;

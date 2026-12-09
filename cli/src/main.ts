@@ -5,16 +5,14 @@
  * Exit codes: 0 done; 1 the command line was wrong or knowd refused the request (message on
  * standard error); 2 knowd cannot be reached.
  */
-import { isLeadingFlag, parseInput } from "./args.ts";
+import { commandLine, parseInput } from "./args.ts";
 import { Unreachable } from "./client.ts";
 import { findCommand, helpFor } from "./commands/index.ts";
 import { createContext } from "./context.ts";
 
 async function main(argv: readonly string[]): Promise<void> {
 	// Global flags may come before the command's name: `know --json search ...`.
-	const split = argv.findIndex(word => !isLeadingFlag(word));
-	const lead = split === -1 ? argv : argv.slice(0, split);
-	const words = split === -1 ? [] : argv.slice(split);
+	const { lead, words } = commandLine(argv, process.env.BUN_OPTIONS);
 	if (words.length === 0) {
 		process.stdout.write(`${helpFor([])}\n`);
 		return;
