@@ -1,7 +1,7 @@
 //! The `know-link` binary end to end: two endpoints as separate processes with separate state
 //! directories, each attached to a stand-in `knowd`, driven only through the command line.
 //! The endpoints run as they do by default, bound to loopback: nothing is on that reaches
-//! further, and an endpoint on loopback alone announces nothing.
+//! further or that announces them.
 
 use std::{
 	os::unix::fs::PermissionsExt,
@@ -141,7 +141,7 @@ async fn two_processes_attach_to_their_knowds_and_ping_each_other() {
 		"relay            off: connects to no relay.",
 		"lookup by id     off: its id is published nowhere",
 		"port mapping     off: the router is not asked to open a port",
-		"local discovery  off: announces nothing",
+		"local discovery  off: announces nothing and looks for nobody",
 	] {
 		assert!(status.contains(line), "{line}: {status}");
 	}
@@ -168,9 +168,10 @@ async fn two_processes_attach_to_their_knowds_and_ping_each_other() {
 	let status: Value = serde_json::from_str(&alpha.ok(&["status", "--json"])).unwrap();
 	assert_eq!(status["knowd"], json!({ "url": alpha.knowd.url(), "state": "attached" }));
 	assert_eq!(status["peers"], json!([{ "id": beta.id, "name": "beta", "connected": true }]));
+	let quiet = json!({ "mdns": "off", "flag": false, "knowd": null, "data": null, "unavailable": null, "seen": 0 });
 	assert_eq!(
 		status["exposure"],
-		json!({ "relay": { "use": "off" }, "lookup": false, "port_mapping": false, "local_discovery": "off" })
+		json!({ "relay": { "use": "off" }, "lookup": false, "port_mapping": false, "local_discovery": quiet })
 	);
 	assert_eq!(status["relays"], json!([]));
 	assert!(
@@ -190,14 +191,7 @@ async fn two_processes_attach_to_their_knowds_and_ping_each_other() {
 	assert!(beta.ok(&["ping", "laptop", "--count", "1"]).contains("--- alpha two: 1 answered"));
 
 	// One endpoint per state directory.
-	let second = alpha.fails(&[
-		"run",
-		"--knowd",
-		&alpha.knowd.url(),
-		"--no-local-discovery",
-		"--bind",
-		"127.0.0.1:0",
-	]);
+	let second = alpha.fails(&["run", "--knowd", &alpha.knowd.url(), "--bind", "127.0.0.1:0"]);
 	assert!(second.contains("already running"), "{second}");
 
 	let log = alpha.terminate();
@@ -256,6 +250,7 @@ fn commands_that_need_no_endpoint_and_commands_that_are_knowds_now() {
 		// The earlier defaults were on; there is nothing left to turn off by these names.
 		(&["run", "--no-relay"][..], "unexpected argument '--no-relay'"),
 		(&["run", "--no-lookup"][..], "unexpected argument '--no-lookup'"),
+		(&["run", "--no-local-discovery"][..], "unexpected argument '--no-local-discovery'"),
 		(&["--log", "loud", "id"][..], "not a log level"),
 	] {
 		let output = cli(home.path(), args);
@@ -281,7 +276,7 @@ fn commands_that_need_no_endpoint_and_commands_that_are_knowds_now() {
 		"KNOW_LINK_RELAY",
 		"KNOW_LINK_LOOKUP",
 		"KNOW_LINK_PORT_MAPPING",
-		"KNOW_LINK_NO_LOCAL_DISCOVERY",
+		"KNOW_LINK_LOCAL_DISCOVERY",
 	] {
 		assert!(help.contains(&format!("[env: {name}=")), "{name}: {help}");
 	}

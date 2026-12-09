@@ -6,8 +6,9 @@ use iroh::RelayUrl;
 use know_link::{
 	control::{self, Client, DaemonStatus},
 	daemon, knowd,
-	net::{Bind, DEFAULT_PORT, Exposure, LocalDiscovery, NetConfig, RelayUse, Relays},
+	net::{Bind, DEFAULT_PORT, Exposure, NetConfig, RelayUse, Relays},
 	node::{PathKind, PathReport, PingReport},
+	proto::Mdns,
 	state::{HOME_ENV, StateDir},
 };
 use serde_json::Value;
@@ -26,9 +27,10 @@ const FORCE_AFTER: Duration = Duration::from_secs(1);
 /// knowd and the knowd of another instance say to each other; who is a peer, invites and what
 /// a peer may do are knowd's (see `know`).
 ///
-/// Unless told otherwise the endpoint keeps to the local network: it connects to no relay,
-/// publishes its id nowhere, and asks nothing of the router. `know-link run --help` lists what
-/// can be turned on, and `know-link status` says what is.
+/// Unless told otherwise the endpoint keeps to the local network and is quiet there: it
+/// connects to no relay, announces its id to nobody, and asks nothing of the router. knowd can
+/// have it look for other instances on the local network, or announce itself there.
+/// `know-link run --help` lists what can be turned on, and `know-link status` says what is.
 #[derive(Debug, Parser)]
 #[command(name = "know-link", version)]
 struct Cli {
@@ -62,10 +64,11 @@ enum Command {
 	Name { name: Option<String> },
 	/// Run the link endpoint
 	///
-	/// With no options the endpoint keeps to the local network. Peers reach it at its local
-	/// addresses and find it there by mDNS; it connects to no server on the internet. Each way
-	/// of being found or reached from further away is turned on by name: a relay
-	/// (--public-relays or --relay), lookup by id (--lookup), port mapping (--port-mapping).
+	/// With no options the endpoint keeps to the local network and announces nothing: peers
+	/// reach it at the local addresses they were given for it, and it connects to no server
+	/// on the internet. Each way of being found or reached is turned on by name: discovery on
+	/// the local network (--local-discovery), a relay (--public-relays or --relay), lookup by
+	/// id (--lookup), port mapping (--port-mapping).
 	Run {
 		/// The local knowd to attach to
 		#[arg(long, env = "KNOW_LINK_KNOWD", default_value = knowd::DEFAULT_URL, value_name = "URL")]
@@ -106,9 +109,12 @@ struct NetArgs {
 	/// machine, and give out the public address it answers with
 	#[arg(long, env = "KNOW_LINK_PORT_MAPPING")]
 	port_mapping: bool,
-	/// Do not announce this instance on the local network, or look for peers there (mDNS)
-	#[arg(long, env = "KNOW_LINK_NO_LOCAL_DISCOVERY")]
-	no_local_discovery: bool,
+	/// Announce this instance's id and local addresses to the network the machine is on, and
+	/// find peers there the same way (mDNS): anyone on that network can then see that a Know
+	/// instance is there, and peers find it without being given an address. Without this the
+	/// endpoint does on the local network what knowd asks of it, which is nothing until it does
+	#[arg(long, env = "KNOW_LINK_LOCAL_DISCOVERY")]
+	local_discovery: bool,
 	/// Socket address to bind, one per address family [default: UDP port 7576 on every
 	/// interface, or a free port when that one is taken]
 	#[arg(long, value_name = "ADDR")]
@@ -141,7 +147,7 @@ impl NetArgs {
 			relays,
 			lookup: self.lookup,
 			port_mapping: self.port_mapping,
-			local_discovery: !self.no_local_discovery,
+			local_discovery: self.local_discovery,
 			bind,
 		})
 	}
@@ -379,17 +385,36 @@ fn explain(exposure: &Exposure, at: &[String]) -> [(&'static str, String); 4] {
 			"on: the router is asked (UPnP, PCP, NAT-PMP) to forward a UDP port from the internet to this machine, and the public address it gives is among the hints"
 		}
 	};
-	let local_discovery = match exposure.local_discovery {
-		LocalDiscovery::On => {
-			"on: announces its id and local addresses to the network it is on (mDNS), so peers there find it without an address. Nothing a router passes on"
+	let local = &exposure.local_discovery;
+	let asked_by = match (local.flag, local.knowd.is_some_and(|asked| asked != Mdns::Off)) {
+		(true, true) => "--local-discovery and knowd",
+		(true, false) => "--local-discovery",
+		(false, _) => "knowd",
+	};
+	let local_discovery = match (local.mdns, &local.unavailable) {
+		(Mdns::Announce, _) => {
+			let what = match &local.data {
+				Some(data) => format!("its id, its local addresses and a line about it (\"{data}\")"),
+				None => "its id and its local addresses".to_owned(),
+			};
+			format!(
+				"announce: {what} are announced to the network it is on (mDNS), and it looks for others there: {} seen. Anyone on that network can see that this instance is there, and peers find it without an address. Nothing a router passes on. Asked for by {asked_by}",
+				local.seen
+			)
 		}
-		LocalDiscovery::Off => "off: announces nothing; peers need an address for it, and it needs one for them",
-		LocalDiscovery::Unavailable => "unavailable: it could not be started on this network (see the log); as if off",
+		(Mdns::Listen, _) => format!(
+			"listen: looks for other instances on the network it is on (mDNS) and announces nothing of itself: {} seen. That it is looking can be seen on that network; its id cannot. Asked for by {asked_by}",
+			local.seen
+		),
+		(Mdns::Off, Some(reason)) => format!("unavailable: asked for by {asked_by}, and not done: {reason}. As if off"),
+		(Mdns::Off, None) => {
+			"off: announces nothing and looks for nobody. Peers need an address for this instance, and it needs one for them".to_owned()
+		}
 	};
 	[
 		("relay", relay),
 		("lookup by id", lookup.to_owned()),
 		("port mapping", port_mapping.to_owned()),
-		("local discovery", local_discovery.to_owned()),
+		("local discovery", local_discovery),
 	]
 }

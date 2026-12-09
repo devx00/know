@@ -2,10 +2,11 @@
 //!
 //! `knowd` decides everything: who is a peer, what a peer may do, what is said. This endpoint
 //! carries. The two talk over one WebSocket (`ws://<knowd>/link`) on which both send requests:
-//! this side hands over what other instances ask (`link.request`) and says what it is
-//! (`link.hello`, `link.update`); `knowd` has requests carried to other instances
-//! (`link.send`) and pushes its peer list (`link.peers`). The contract is in
-//! `docs/collaboration.md`, "knowd ↔ know-link".
+//! this side hands over what other instances ask (`link.request`), says what it is
+//! (`link.hello`, `link.update`) and what it hears on the local network (`link.seen`,
+//! `link.gone`); `knowd` has requests carried to other instances (`link.send`), pushes its peer
+//! list (`link.peers`) and says what to do on the local network (`link.discovery`). The
+//! contract is in `docs/collaboration.md`, "knowd ↔ know-link".
 //!
 //! The module knows the socket and the order of things on it. What the frames mean to the
 //! endpoint is behind [`Handler`].
@@ -32,7 +33,7 @@ use url::Url;
 
 use crate::{
 	frame::{ErrorBody, Frame, FrameError, Push, Request},
-	proto::{Alpn, Described, KNOWD_VERSION, LinkPeer, code, op, push},
+	proto::{Alpn, Described, Discovery, KNOWD_VERSION, LinkPeer, Seen, code, op, push},
 };
 
 pub const DEFAULT_URL: &str = "ws://127.0.0.1:7575/link";
@@ -90,7 +91,15 @@ pub trait Handler: Send + Sync + 'static {
 	/// from none.
 	fn connected(&self) -> Vec<EndpointId>;
 
-	/// Carries out a request of `knowd`'s (`link.send`). Many run at once.
+	/// What `knowd` wants done on the local network from now on, as it says when attaching.
+	fn discovery(&self, asked: Discovery);
+
+	/// The endpoints seen on the local network, for `knowd` to be told after it attached: it
+	/// starts from none.
+	fn seen(&self) -> Vec<Seen>;
+
+	/// Carries out a request of `knowd`'s (`link.send`, `link.discovery`). Many run at once;
+	/// what must take effect in the order asked is done before this returns.
 	fn command(&self, req: Request) -> BoxFuture<Result<Value, ErrorBody>>;
 }
 
@@ -201,6 +210,21 @@ impl Knowd {
 		}
 	}
 
+	/// Tells `knowd` of an endpoint on the local network (`link.seen`). Like `link.peer`, not
+	/// kept for a `knowd` that is away.
+	pub fn seen(&self, seen: &Seen) {
+		if let Ok(push) = seen_push(seen) {
+			let _ = self.pushes.send(push);
+		}
+	}
+
+	/// Tells `knowd` that an endpoint it was told of no longer answers (`link.gone`).
+	pub fn gone(&self, id: EndpointId) {
+		if let Ok(push) = Push::new(push::GONE, json!({ "via": "mdns", "id": id })) {
+			let _ = self.pushes.send(push);
+		}
+	}
+
 	/// What [`Handler::describe`] returns has changed: `knowd` is told the difference.
 	pub fn described_changed(&self) {
 		self.described.notify_one();
@@ -225,11 +249,20 @@ fn internal(err: FrameError) -> ErrorBody {
 	ErrorBody::new(code::INTERNAL, err.to_string())
 }
 
+fn seen_push(seen: &Seen) -> Result<Push, FrameError> {
+	Push::new(
+		push::SEEN,
+		json!({ "via": "mdns", "id": seen.id, "addrs": seen.addrs, "data": seen.data }),
+	)
+}
+
 #[derive(Debug, Deserialize)]
 struct HelloResult {
 	version: u32,
 	#[serde(deserialize_with = "listed_peers")]
 	peers: Vec<LinkPeer>,
+	#[serde(default, deserialize_with = "asked_discovery")]
+	discovery: Option<Discovery>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -254,6 +287,19 @@ fn listed_peers<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec
 			}
 		})
 		.collect())
+}
+
+/// What `knowd` asks of the local network when attaching, or nothing: a `knowd` from before
+/// the question does not say, and one answer that cannot be read must not cost the attachment.
+/// The endpoint then goes on as it was.
+fn asked_discovery<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Discovery>, D::Error> {
+	let asked = Value::deserialize(deserializer)?;
+	if asked.is_null() {
+		return Ok(None);
+	}
+	Ok(Discovery::deserialize(&asked)
+		.inspect_err(|err| warn!(%err, "knowd asked something of the local network that cannot be read; going on as before"))
+		.ok())
 }
 
 enum Ended {
@@ -405,12 +451,22 @@ impl Driver {
 		while self.pushes.try_recv().is_ok() {}
 		let listed = hello.peers.len();
 		handler.peers(hello.peers);
+		if let Some(asked) = hello.discovery {
+			handler.discovery(asked);
+		}
 		self.state.send_replace(KnowdState::Attached);
 		info!(url = %self.url, peers = listed, "attached to knowd");
 		for peer in handler.connected() {
 			let announce = Push::new(push::PEER, json!({ "peer": peer, "connected": true }));
 			if let Ok(announce) = announce
 				&& let Err(err) = send(&mut sink, &Frame::Push(announce)).await
+			{
+				return Ended::Lost(err.to_string());
+			}
+		}
+		for seen in handler.seen() {
+			if let Ok(seen) = seen_push(&seen)
+				&& let Err(err) = send(&mut sink, &Frame::Push(seen)).await
 			{
 				return Ended::Lost(err.to_string());
 			}
@@ -532,6 +588,7 @@ mod tests {
 	use tokio_tungstenite::accept_async;
 
 	use super::*;
+	use crate::proto::Mdns;
 
 	const SECRET: &str = "s3cret";
 
@@ -540,6 +597,8 @@ mod tests {
 		described: Mutex<Described>,
 		peers: Mutex<Vec<Vec<LinkPeer>>>,
 		connected: Vec<EndpointId>,
+		asked: Mutex<Vec<Discovery>>,
+		seen: Mutex<Vec<Seen>>,
 	}
 
 	impl Stub {
@@ -553,6 +612,8 @@ mod tests {
 				}),
 				peers: Mutex::default(),
 				connected: vec![id()],
+				asked: Mutex::default(),
+				seen: Mutex::default(),
 			})
 		}
 
@@ -576,6 +637,14 @@ mod tests {
 
 		fn connected(&self) -> Vec<EndpointId> {
 			self.connected.clone()
+		}
+
+		fn discovery(&self, asked: Discovery) {
+			self.asked.lock().unwrap().push(asked);
+		}
+
+		fn seen(&self) -> Vec<Seen> {
+			self.seen.lock().unwrap().clone()
 		}
 
 		fn command(&self, req: Request) -> BoxFuture<Result<Value, ErrorBody>> {
@@ -886,6 +955,79 @@ mod tests {
 			json!(stub.connected[0]),
 			"what was pushed at a knowd that was away is not replayed"
 		);
+		cancel.cancel();
+	}
+
+	#[tokio::test]
+	async fn what_knowd_asks_of_the_local_network_is_passed_on_and_it_is_told_what_is_seen() {
+		let Started {
+			listener,
+			knowd,
+			stub,
+			cancel,
+			..
+		} = start().await;
+		let desk = Seen {
+			id: id(),
+			addrs: vec!["192.168.1.30:7576".into()],
+			data: Some("know1;n=desk".into()),
+		};
+		*stub.seen.lock().unwrap() = vec![desk.clone()];
+		let answer = |hello: &Value, discovery: Value| {
+			let mut result = json!({ "version": 1, "peers": [] });
+			if !discovery.is_null() {
+				result["discovery"] = discovery;
+			}
+			json!({ "id": hello["id"], "ok": true, "result": result })
+		};
+
+		let mut server = accept(&listener).await;
+		let hello = read(&mut server).await;
+		write(&mut server, answer(&hello, json!({ "mdns": "announce", "data": "know1;n=laptop" }))).await;
+		wait_for(&knowd, |state| *state == KnowdState::Attached).await;
+		let announce = Discovery {
+			mdns: Mdns::Announce,
+			data: Some("know1;n=laptop".into()),
+		};
+		assert_eq!(*stub.asked.lock().unwrap(), std::slice::from_ref(&announce));
+		// knowd starts from nothing seen, so it is told all that is, after who is connected.
+		assert_eq!(read(&mut server).await["push"], "link.peer");
+		assert_eq!(
+			read(&mut server).await,
+			json!({ "push": "link.seen", "via": "mdns", "id": desk.id, "addrs": ["192.168.1.30:7576"], "data": "know1;n=desk" })
+		);
+
+		let silent = Seen {
+			id: id(),
+			addrs: Vec::new(),
+			data: None,
+		};
+		knowd.seen(&silent);
+		knowd.gone(desk.id);
+		assert_eq!(
+			read(&mut server).await,
+			json!({ "push": "link.seen", "via": "mdns", "id": silent.id, "addrs": [], "data": null })
+		);
+		assert_eq!(
+			read(&mut server).await,
+			json!({ "push": "link.gone", "via": "mdns", "id": desk.id })
+		);
+
+		// A knowd from before the question says nothing of it, and one may say what cannot be
+		// read: the endpoint attaches all the same and is asked nothing new.
+		for discovery in [Value::Null, json!({ "mdns": "loud" }), json!({ "mdns": "listen", "data": null })] {
+			drop(server);
+			wait_for(&knowd, |state| matches!(state, KnowdState::Disconnected { .. })).await;
+			server = accept(&listener).await;
+			let hello = read(&mut server).await;
+			write(&mut server, answer(&hello, discovery)).await;
+			wait_for(&knowd, |state| *state == KnowdState::Attached).await;
+		}
+		let listen = Discovery {
+			mdns: Mdns::Listen,
+			data: None,
+		};
+		assert_eq!(*stub.asked.lock().unwrap(), [announce, listen]);
 		cancel.cancel();
 	}
 
