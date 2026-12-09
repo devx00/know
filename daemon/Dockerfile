@@ -13,6 +13,8 @@ COPY cli/package.json cli/
 # installed into the image below, which only receives `web/dist`.
 FROM manifests AS web
 RUN bun install --frozen-lockfile --filter @know/web
+# The page runs the protocol's own parsers (addresses, handles, scope selectors), so its source is bundled.
+COPY protocol protocol
 COPY web web
 WORKDIR /app/web
 RUN bun --bun run build
