@@ -53,6 +53,7 @@ import {
 	unusable,
 	vouchedIn,
 } from "./crossing.ts";
+import * as desk from "./desk.ts";
 import * as federation from "./federation.ts";
 import * as inbox from "./inbox.ts";
 import * as discovery from "./discovery.ts";
@@ -98,6 +99,11 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 	if (own.id === null || own.name === null) throw new PeerError("internal", "this instance does not know its own id yet");
 	const me: peers.Instance = { id: own.id, name: own.name, hints: own.hints, relays: own.relays };
 	if (from === me.id) throw new PeerError("bad_request", "an instance is not its own peer");
+	// A report to the desk comes from an instance that is not linked; the desk keeps its own door.
+	if (req.op === "desk.report" || req.op === "desk.follow" || req.op === "desk.status") {
+		if (alpn !== "pair") throw new PeerError("unsupported", `${req.op} is asked on know/pair/1`);
+		return desk.answer(ctx, me, from, req);
+	}
 	// At the door: a blocked instance, principal or person gets no further than this, whatever it asks.
 	const acting = "as" in req && typeof req.as === "string" ? req.as : null;
 	const behind = acting === null || !("principals" in req) ? [] : req.principals.flatMap(p => (p.id === acting && p.owner !== null ? [p.owner] : []));
