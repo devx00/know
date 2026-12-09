@@ -29,6 +29,18 @@ function trustLines(trust: DeskSettings["trust"]): string[] {
 		: ["Agents here may report to these desks only (`know desk trust --any` lifts the restriction):", ...named];
 }
 
+function admittedLines(desk: DeskSettings): string[] {
+	const { mine, persons, instances } = desk.admitted;
+	return [
+		"  Its agent is given the reports of those you admitted; a report from anyone else is held until you do (`know desk admit`):",
+		mine === null
+			? "    your own instances: none can show it, since you have no person key here (`know person`)"
+			: `    every instance of your own: ${mine.name}, person key ${mine.key.slice(0, 16)}… (shown by a certificate, needs no admitting)`,
+		...persons.map(one => `    every instance of the person ${one.name ?? "(name not known)"}, key ${one.key}`),
+		...instances.map(one => `    the instance ${one.id}${one.name === null ? "" : `  ${one.name}`}`),
+	];
+}
+
 function settingsText(desk: DeskSettings): string {
 	const reach =
 		desk.reach === "none"
@@ -43,7 +55,8 @@ function settingsText(desk: DeskSettings): string {
 				...(desk.description === null ? [] : [`  it says of itself: ${desk.description}`]),
 				`  ${reach}`,
 				`  ${desk.announced ? "It is announced on the local network." : "It is not announced: the `mdns` method is off (`know discovery method mdns --on`). It is reached by this instance's address or id."}`,
-				`  limits: ${desk.per_instance_hour} an hour from one instance, ${desk.total_hour} an hour in all, ${desk.open_max} open at once; ${desk.open} open now (\`know desk reports\`).`,
+				`  limits: ${desk.per_instance_hour} an hour from one instance, ${desk.total_hour} an hour in all, ${desk.open_max} open or held at once; ${desk.open} open and ${desk.held} held now (\`know desk reports\`).`,
+				...admittedLines(desk),
 			]
 			: [
 				"The desk is off: this instance takes no reports from instances that are not linked with it.",
@@ -89,14 +102,32 @@ async function off(ctx: Context): Promise<void> {
 }
 
 function reportLine(report: DeskReport): string {
-	const who = `${report.instance.slice(0, 12)}… "${report.name}"${report.filed_as === null ? "" : ` (${report.filed_as})`}${report.blocked ? "  BLOCKED" : ""}`;
-	return `${report.kind}  ${report.status}  ${when(report.created_at)}  ${report.subject}\n  from ${who}\n  ${dim(`task ${report.task} · ticket ${report.ticket}`)}`;
+	const person = report.person === null ? "" : `; of the person ${report.person.name ?? "(name not known)"}, key ${report.person.key.slice(0, 16)}… (certificate checked)`;
+	const who = `${report.instance.slice(0, 12)}… "${report.name}"${report.filed_as === null ? "" : ` (${report.filed_as})`}${person}${report.blocked ? "  BLOCKED" : ""}`;
+	const where =
+		report.task === null
+			? `HELD: nobody admitted who filed it, so the agent was not given it. \`know desk admit ${report.instance.slice(0, 12)}\`${report.person === null ? "" : ` or \`know desk admit --person ${report.person.key.slice(0, 16)}\``} lets it through; \`know desk block ${report.instance.slice(0, 12)}\` refuses the instance.`
+			: dim(`task ${report.task} · ticket ${report.ticket}`);
+	return `${report.kind}  ${report.status}  ${when(report.created_at)}  ${report.subject}\n  from ${who}\n  ${where}`;
+}
+
+async function admit(ctx: Context, input: Input): Promise<void> {
+	const instance = input.rest[0]?.toLowerCase();
+	const person = input.text("person")?.toLowerCase();
+	const desk = await (await ctx.knowd()).request({ op: "desk.admit", instance, person, remove: input.on("remove") });
+	ctx.show(desk, () =>
+		[
+			input.on("remove") ? "Taken out: what it reports from now on is held." : "Admitted: what was held of it went to the desk's agent, and what it reports from now on does.",
+			...admittedLines(desk),
+			`  ${desk.held} held now.`,
+		].join("\n"),
+	);
 }
 
 async function reports(ctx: Context, input: Input): Promise<void> {
 	const taken = await (await ctx.knowd()).request({ op: "desk.reports", all: input.on("all"), limit: input.number("limit") });
 	ctx.show(taken, () =>
-		listing(taken.map(reportLine), input.on("all") ? "No report was ever taken at the desk." : "No report is open at the desk. `know desk reports --all` shows the finished ones.", "\n"),
+		listing(taken.map(reportLine), input.on("all") ? "No report was ever taken at the desk." : "No report is open or held at the desk. `know desk reports --all` shows the finished ones.", "\n"),
 	);
 }
 
@@ -160,6 +191,7 @@ function sentBlock(report: DeskSent): string {
 	return [
 		`${report.kind}  ${report.status}  ${when(report.created_at)}  ${report.subject}`,
 		`  at ${report.desk.name} (${report.desk.id.slice(0, 12)}…) · filed by ${report.filed_by.handle} · ticket ${report.ticket}`,
+		...(report.status === "held" ? ["  HELD: the desk has it, and its agent does not until the desk's owner admits this instance or its person. Nothing to do from here but ask them."] : []),
 		...report.notes.map(note => `  ${dim(when(note.at))} ${note.body.replaceAll("\n", "\n    ")}`),
 		...(report.result === null ? [] : [`  result: ${report.result.replaceAll("\n", "\n    ")}`]),
 		dim(report.asked_at === null ? "  the desk has not been asked after it yet" : `  the desk was last asked ${when(report.asked_at)}`),
@@ -177,7 +209,11 @@ async function report(ctx: Context, input: Input): Promise<void> {
 		body: input.need("body"),
 		hints: input.texts("hint"),
 	});
-	ctx.show(sent, () => `Filed.\n${sentBlock(sent)}\n\nWhat the desk writes on it arrives as a direct message to you; \`know desk check ${sent.ticket}\` asks at once.`);
+	ctx.show(sent, () =>
+		sent.status === "held"
+			? `Filed, and held.\n${sentBlock(sent)}\n\nOn the desk's side, \`know desk admit <this instance's id>\` lets it through (\`know instance\` here shows the id). You will be told by direct message when it is taken up.`
+			: `Filed.\n${sentBlock(sent)}\n\nWhat the desk writes on it arrives as a direct message to you; \`know desk check ${sent.ticket}\` asks at once.`,
+	);
 }
 
 async function follow(ctx: Context, input: Input): Promise<void> {
@@ -241,6 +277,18 @@ export const DESK: readonly Command[] = [
 		run: block,
 	},
 	{ path: ["desk", "unblock"], summary: "Lift a block at the desk.", args: [INSTANCE], run: unblock },
+	{
+		path: ["desk", "admit"],
+		summary: "Say whose reports reach the desk's agent: an instance, or every instance of a person.",
+		details:
+			"The desk's agent is given a report only from an instance you admitted, or from one that shows a valid certificate of a person you admitted. A report from anyone else is held: kept, shown in `know desk reports`, and given to nobody until you admit who filed it, when it goes to the agent. The instances of your own person (those that hold a certificate of your person key, `know person`) are always admitted. An instance is named by its id, which the link endpoint checks; a person by their key, which the certificate is checked against. Being admitted is not authority: the agent is still told that a report is another machine's claim.",
+		flags: [
+			{ name: "person", kind: "string", value: "key", description: "Admit every instance of this person instead: their person key, or the start of the key of one whose instance reported." },
+			{ name: "remove", kind: "boolean", description: "Take the instance or person out again." },
+		],
+		args: [{ name: "instance", description: "The instance's id, or the start of the id of one that reported (`know desk reports`).", rest: true, optional: true }],
+		run: admit,
+	},
 	{
 		path: ["desk", "found"],
 		summary: "List the desks this instance found, on the local network and through hubs.",

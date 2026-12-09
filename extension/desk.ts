@@ -26,7 +26,9 @@ function foundLine(desk: DeskFound): string {
 function sentBlock(report: DeskSent): string {
 	return [
 		`Report ${report.ticket} (${report.kind}) at ${report.desk.name}: ${report.subject}`,
-		`  status: ${report.status}${report.asked_at === null ? "; the desk has not been asked after it yet" : `, as of ${report.asked_at}`}`,
+		report.status === "held"
+			? "  status: held. The desk has it, but its agent does not: the desk's owner has not admitted this instance. Nothing more to do from here; tell the person you work for if it is urgent. You will be told when it is taken up."
+			: `  status: ${report.status}${report.asked_at === null ? "; the desk has not been asked after it yet" : `, as of ${report.asked_at}`}`,
 		...report.notes.map(note => `  the desk wrote, ${note.at}: ${note.body}`),
 		...(report.result === null ? [] : [`  result: ${report.result}`]),
 	].join("\n");

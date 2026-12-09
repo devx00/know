@@ -1731,6 +1731,21 @@ export const Request = z.discriminatedUnion("op", [
 		reason: z.string().max(500).optional(),
 	}),
 	z.object({ op: z.literal("desk.unblock"), instance: z.string().regex(/^[0-9a-f]{8,64}$/, "expected an instance id or the start of one: at least 8 hex characters") }),
+	/**
+	 * Says whose reports reach the desk's agent, and lets through what was held of them. Exactly one
+	 * of `instance` (its id, or the start of the id of one that reported) and `person` (a person's
+	 * key, or the start of the key of one whose instance reported): an instance is admitted by
+	 * itself, a person with every instance that shows a valid certificate of their key. `remove`
+	 * takes one out again; what it reports from then on is held. A report from anyone not admitted
+	 * is kept and given to nobody. The instances of this instance's own person are always admitted.
+	 * People only.
+	 */
+	z.object({
+		op: z.literal("desk.admit"),
+		instance: z.string().regex(/^[0-9a-f]{8,64}$/, "expected an instance id or the start of one: at least 8 hex characters").optional(),
+		person: z.string().regex(/^[0-9a-f]{8,64}$/, "expected a person key or the start of one: at least 8 hex characters").optional(),
+		remove: z.boolean().default(false),
+	}),
 	/** The desks among the instances this one found (`discovery.found`), each with whether agents here may report to it. */
 	z.object({ op: z.literal("desk.found") }),
 	/**
@@ -2480,12 +2495,26 @@ export interface DeskSettings {
 	reach: "none" | "local" | "beyond";
 	/** Whether the desk is announced on the local network: it is on, and so is the `mdns` method. */
 	announced: boolean;
-	/** Reports whose task is not finished. */
+	/** Reports whose task is not finished, and reports that are held because nobody admitted who filed them. */
 	open: number;
+	held: number;
+	/**
+	 * Whose reports reach the desk's agent: `mine` is this instance's own person, whose instances
+	 * need no admitting (null while they have no person key); then the people and instances a person
+	 * here admitted. A report from anyone else is held.
+	 */
+	admitted: {
+		mine: { key: string; name: string } | null;
+		persons: { key: string; name: string | null }[];
+		instances: { id: InstanceId; name: string | null }[];
+	};
 	trust: { any: boolean; instances: { id: InstanceId; name: string | null }[] };
 }
 
-/** A report taken at this instance's desk. Everything but `instance` is the reporter's word. */
+/** `held`: the desk has the report and its agent does not, until the desk's owner admits who filed it. */
+export type DeskStatus = TaskStatus | "held";
+
+/** A report taken at this instance's desk. `instance` is checked, and so is `person` when set; the rest is the reporter's word. */
 export interface DeskReport {
 	ticket: string;
 	instance: InstanceId;
@@ -2493,9 +2522,11 @@ export interface DeskReport {
 	filed_as: string | null;
 	kind: DeskKind;
 	subject: string;
-	/** The task it became. */
-	task: string;
-	status: TaskStatus;
+	/** The person the reporting instance showed a valid certificate of, with what that certificate calls them. */
+	person: { key: string; name: string | null } | null;
+	/** The task it became; null while it is held. */
+	task: string | null;
+	status: DeskStatus;
 	created_at: string;
 	/** Whether the reporting instance is blocked at the desk now. */
 	blocked: boolean;
@@ -2525,7 +2556,7 @@ export interface DeskFound {
 
 /** What a desk says of one report: its state and what the desk agent wrote on it. */
 export interface DeskState {
-	status: TaskStatus;
+	status: DeskStatus;
 	notes: { at: string; body: string }[];
 	/** Set once done. */
 	result: string | null;
@@ -2870,6 +2901,7 @@ export interface Results {
 	"desk.reports": DeskReport[];
 	"desk.block": DeskReporter;
 	"desk.unblock": DeskReporter;
+	"desk.admit": DeskSettings;
 	"desk.found": DeskFound[];
 	"desk.trust": DeskSettings["trust"];
 	"desk.send": DeskSent;
@@ -3423,12 +3455,15 @@ export const PeerRequest = z.discriminatedUnion("op", [
 	}),
 	/**
 	 * On `know/pair/1`, from anyone, when the receiver has a desk and it is on: a report for its
-	 * desk agent, from an instance that is not linked and does not become so. It becomes a task of
-	 * the receiver, assigned to that agent. `ticket` and `token` are made by the sender: the
-	 * ticket names the report from then on, and the token (of which the receiver keeps a hash) has
-	 * to be shown to ask after it, so sending the same report again changes nothing. `name` and
-	 * `filed_as` (the handle of who filed it there) are the sender's word. Refused with `refused` when there is no desk or the kind is not
-	 * taken, `blocked` for a blocked instance, `busy` when a limit is reached.
+	 * desk agent, from an instance that is not linked and does not become so. From an instance its
+	 * owner admitted, or one that shows with `certificate` (its own, of its person's key) that it
+	 * belongs to a person they admitted, it becomes a task of the receiver, assigned to that agent.
+	 * From anyone else it is held: kept, given to nobody, and answered with `held: true`. `ticket`
+	 * and `token` are made by the sender: the ticket names the report from then on, and the token
+	 * (of which the receiver keeps a hash) has to be shown to ask after it, so sending the same
+	 * report again changes nothing. `name` and `filed_as` (the handle of who filed it there) are the
+	 * sender's word. Refused with `refused` when there is no desk or the kind is not taken,
+	 * `blocked` for a blocked instance, `busy` when a limit is reached.
 	 */
 	z.object({
 		op: z.literal("desk.report"),
@@ -3439,6 +3474,7 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		body: DeskBody,
 		name: z.string().min(1).max(200),
 		filed_as: z.string().min(1).max(200).nullable(),
+		certificate: Certificate.nullable().default(null),
 	}),
 	/** On `know/pair/1`, from the instance that filed the report: adds to it while it is open. Counts as a report against the limits. */
 	z.object({ op: z.literal("desk.follow"), ticket: z.uuid(), token: DeskToken, body: DeskBody }),
@@ -3513,8 +3549,8 @@ export interface PeerResults {
 	"peer.identity": { people: PeerIdentity[] };
 	"peer.certificate": Record<string, never>;
 	"peer.read": Record<string, never>;
-	/** `desk`: the agent the report went to. `poll_s`: how often asking after it is welcome. */
-	"desk.report": { ticket: string; desk: { project: string; name: string }; poll_s: number };
+	/** `desk`: the agent the report is for. `held`: it waits for the desk's owner to admit the sender. `poll_s`: how often asking after it is welcome. */
+	"desk.report": { ticket: string; desk: { project: string; name: string }; held: boolean; poll_s: number };
 	"desk.follow": { ticket: string };
 	"desk.status": DeskState;
 }

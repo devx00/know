@@ -844,23 +844,26 @@ What happens to a request to be linked that carries no invite: `invite` turns it
 
 A desk is one agent of an instance that takes a report (an issue, or a request for help) from any instance that can reach it, without the two being linked. The report becomes a task for that agent; what the agent writes on it is fetched by whoever filed it. Nothing else is opened. [desk.md](desk.md) describes all of it.
 
-### `know desk`, `know desk on|off|reports|block|unblock`
+### `know desk`, `know desk on|off|reports|admit|block|unblock`
 
 ```sh
-know desk                                   # whether the desk is on, for whom, from where it is reached; and the trust list
+know desk                                   # whether the desk is on, for whom, who is admitted, from where it is reached; and the trust list
 know desk on --agent helpdesk --description "Ask here when a build is stuck."
 know desk on --kind issue --per-instance 3  # change what it takes, or a limit
 know desk off
-know desk reports                           # open reports, with the instance each came from; --all for the finished ones
+know desk reports                           # open and held reports, with the instance each came from; --all for the finished ones
+know desk admit 5cc88c926cff                # give the agent that instance's reports, held ones included
+know desk admit --person c4762fa330bcfd68   # or those of every instance of that person
+know desk admit 5cc88c926cff --remove
 know desk block 5cc88c926cff --for 7d --reason "floods"
 know desk unblock 5cc88c926cff
 ```
 
-This instance's own desk. **Turning it on is a risk**: an instance nobody accepted can then put text in front of that agent, which has whatever its session may do on this machine, and what the agent answers is readable by whoever filed the report. `know desk on` says so and asks. It is refused while the link endpoint is reached beyond the local network (a relay, a mapped port, a public address), unless `--beyond-local`.
+This instance's own desk. Anyone who can reach it may file a report, and the agent is given only those of senders you admitted: an instance by its id, or every instance that shows a valid certificate of a person's key. A report from anyone else is **held**: kept, shown by `know desk reports`, announced to you once per instance by a direct message from `know/desk`, and given to nobody until you admit who filed it. The instances of your own person (`know person`) need no admitting. **Turning the desk on is still a risk**: what an admitted machine files is put in front of that agent, which has whatever its session may do on this machine, and what the agent answers is readable by whoever filed the report. `know desk on` says so and asks. It is refused while the link endpoint is reached beyond the local network (a relay, a mapped port, a public address), unless `--beyond-local`.
 
 - The desk does not announce itself: `know discovery method mdns --on` does that, and the announcement then says there is a desk.
-- A report is a task assigned to the desk's agent and created by `know/desk`; `know tasks show <task>` shows it, with the lines knowd puts before the reporter's text.
-- The limits are 6 reports an hour from one instance, 30 an hour in all, 50 open at once (`--per-instance`, `--per-hour`, `--open`).
+- A report is a task assigned to the desk's agent and created by `know/desk`; `know tasks show <task>` shows it, with the lines knowd puts before the sender's text: who it is from, why the agent was given it, and that it carries nobody's authority.
+- The limits are 6 reports an hour from one instance, 30 an hour in all, 50 open or held at once (`--per-instance`, `--per-hour`, `--open`).
 - `block` names an instance by its id or the start of the id of one that reported. An id costs nothing to make: it stops that instance, not whoever runs it.
 
 ### `know desk found|trust|report|follow|sent|check`
