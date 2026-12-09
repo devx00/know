@@ -3458,7 +3458,7 @@ export const PeerRequest = z.discriminatedUnion("op", [
 	 * desk agent, from an instance that is not linked and does not become so. From an instance its
 	 * owner admitted, or one that shows with `certificate` (its own, of its person's key) that it
 	 * belongs to a person they admitted, it becomes a task of the receiver, assigned to that agent.
-	 * From anyone else it is held: kept, given to nobody, and answered with `held: true`. `ticket`
+	 * From anyone else it is held: kept for seven days at most, given to nobody, and answered with `held: true`. `ticket`
 	 * and `token` are made by the sender: the ticket names the report from then on, and the token
 	 * (of which the receiver keeps a hash) has to be shown to ask after it, so sending the same
 	 * report again changes nothing. `name` and `filed_as` (the handle of who filed it there) are the

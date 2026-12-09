@@ -51,6 +51,11 @@ const DESK_SESSION = "know-desk";
 const POLL_S = 60;
 /** What a reporter may add to one report after filing it. */
 const FOLLOWS_MAX = 5;
+/**
+ * How long a held report is kept. Nobody admitted its sender in that time: the report goes, text
+ * and all, and its sender hears `unknown_report` when it next asks.
+ */
+const HELD_DAYS = 7;
 
 const HOUR_MS = 3_600_000;
 /**
@@ -433,11 +438,18 @@ async function closedFor(ctx: Peering, me: peers.Instance, from: string, op: str
 	}
 }
 
+/** Drops what was held longer than {@link HELD_DAYS}: text of a sender nobody admitted is not kept for ever. */
+async function dropStale(sql: SQL): Promise<void> {
+	await sql`delete from desk_reports where task is null and created_at < now() - make_interval(days => ${HELD_DAYS})`;
+}
+
 async function report(ctx: Peering, me: peers.Instance, from: string, req: PeerReq<"desk.report">): Promise<PeerResults["desk.report"]> {
 	const { sql } = ctx;
 	const now = await row(sql);
 	const [agent] = now.agent === null ? [] : await peers.principalsById(sql, [now.agent]);
 	const desk = { project: agent?.project ?? "", name: agent?.name ?? "" };
+	// Before anything is counted: what lapsed neither fills the desk nor answers for a ticket.
+	await dropStale(sql);
 	// The same report sent again, e.g. after an answer that was lost on the way: it is there, and nothing is done twice.
 	const again: ReportRow[] = await sql`select ticket, instance, task, token_hash, follows from desk_reports where ticket = ${req.ticket}::uuid`;
 	if (again.length > 0) {
@@ -491,7 +503,7 @@ async function tellOwner(ctx: Peering, held: Held, person: { key: string; name: 
 	const lines = [
 		`A report to the desk is held: it came from an instance nobody here admitted, so ${agent.handle} was not given it.`,
 		`From ${held.instance}, which calls itself ${JSON.stringify(held.name)}${person === null ? "; it showed no certificate of a person" : `; it showed a valid certificate of the person ${JSON.stringify(person.name)}, key ${person.key.slice(0, 16)}…`}. Its subject, in its words: ${JSON.stringify(held.subject)}.`,
-		`\`know desk reports\` shows what is held. \`know desk admit ${short}\` lets this instance's reports through${person === null ? "" : `, \`know desk admit --person ${person.key.slice(0, 16)}\` those of every instance of that person`}, and \`know desk block ${short}\` refuses it. Until then nothing of it reaches the agent.`,
+		`\`know desk reports\` shows what is held. \`know desk admit ${short}\` lets this instance's reports through${person === null ? "" : `, \`know desk admit --person ${person.key.slice(0, 16)}\` those of every instance of that person`}, and \`know desk block ${short}\` refuses it. Until then nothing of it reaches the agent, and a report nobody let through is dropped after ${HELD_DAYS} days.`,
 	];
 	const posted = await sendDirect(sql, await self(sql), await peers.someone(sql), lines.join("\n"));
 	ctx.hub.publish({ kind: "message", ...posted });
@@ -991,14 +1003,15 @@ const TICK_MS = 20_000;
 
 /**
  * The reports to ask after now. An open report is asked after once a minute for its first ten
- * minutes and every five minutes from then on, for seven days. One whose desk did not answer is
+ * minutes and every five minutes from then on, for eight days: a day longer than a desk keeps a
+ * report it holds, so that its dropping is heard. One whose desk did not answer is
  * left alone for twice as long each time, up to an hour, unless the desk's instance has been
  * heard on the local network since: nothing is gained by dialling a machine that is asleep.
  */
 async function due(sql: SQL): Promise<SentRow[]> {
 	return sql`
 		${sql.unsafe(SENT)}
-		where s.status in ('held', 'open', 'claimed') and s.created_at > now() - interval '7 days'
+		where s.status in ('held', 'open', 'claimed') and s.created_at > now() - interval '8 days'
 			and (s.asked_at is null
 				or (s.failures = 0 and s.asked_at < now() - case when s.created_at > now() - interval '10 minutes' then interval '1 minute' else interval '5 minutes' end)
 				or (s.failures > 0 and (
@@ -1007,8 +1020,13 @@ async function due(sql: SQL): Promise<SentRow[]> {
 		order by s.asked_at nulls first limit 10`;
 }
 
-/** Keeps asking after the reports this instance filed, so that no session has to. */
+/** Keeps asking after the reports this instance filed, so that no session has to, and drops what its own desk held too long. */
 export function start(ctx: Peering): void {
+	const drop = (): void => {
+		dropStale(ctx.sql).catch(err => console.warn("the desk could not drop the reports it held too long:", err instanceof Error ? err.message : err));
+	};
+	drop();
+	setInterval(drop, HOUR_MS);
 	let busy = false;
 	setInterval(async () => {
 		if (busy || !ctx.link.attached) return;
