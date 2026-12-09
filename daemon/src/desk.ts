@@ -51,6 +51,8 @@ const DESK_SESSION = "know-desk";
 const POLL_S = 60;
 /** What a reporter may add to one report after filing it. */
 const FOLLOWS_MAX = 5;
+/** Notices one report filed elsewhere may cause here before it ends: a desk is another party's machine, and each notice wakes a session. */
+const NOTICES_MAX = 20;
 /**
  * How long a held report is kept. Nobody admitted its sender in that time: the report goes, text
  * and all, and its sender hears `unknown_report` when it next asks.
@@ -297,13 +299,15 @@ interface ReportRow {
 	ticket: string;
 	instance: string;
 	task: string;
+	/** The agent the report was given to; null while it is held. */
+	agent: string | null;
 	token_hash: string;
 	follows: number;
 }
 
 /** The report a ticket and token name, when it is `from`'s; one answer for every way it is not. */
 async function reportOf(sql: SQL, me: peers.Instance, from: string, op: string, ticket: string, token: string): Promise<ReportRow> {
-	const rows: ReportRow[] = await sql`select ticket, instance, task, token_hash, follows from desk_reports where ticket = ${ticket}::uuid`;
+	const rows: ReportRow[] = await sql`select ticket, instance, task, agent, token_hash, follows from desk_reports where ticket = ${ticket}::uuid`;
 	const [report] = rows;
 	const shown = Buffer.from(hashOf(token), "hex");
 	const kept = Buffer.from(report?.token_hash ?? "".padEnd(64, "0"), "hex");
@@ -322,8 +326,8 @@ async function ownPerson(sql: SQL, own: string): Promise<{ key: string; name: st
 		select s.key, p.name, pi.certificate
 		from person_instances pi join persons s on s.id = pi.person
 			join principals p on p.person = s.id and p.home is null and p.kind = 'user'
-		where pi.instance = ${own}
-			and not exists (select 1 from person_revocations r where r.person = pi.person and r.instance = pi.instance and r.at > pi.issued_at)
+		where pi.instance = ${own} and (pi.expires_at is null or pi.expires_at > now())
+			and not exists (select 1 from person_revocations r where r.person = pi.person and r.instance = pi.instance and r.at >= pi.issued_at)
 		order by p.name limit 1`;
 	return rows[0] ?? null;
 }
@@ -403,6 +407,10 @@ export async function answer(ctx: Peering, me: peers.Instance, from: string, req
 	const counted = within(asked, askedInAll, from, ASKS_PER_INSTANCE, ASKS_IN_ALL, Date.now());
 	askedInAll = counted.all;
 	if (!counted.ok) throw new PeerError("busy", `${me.name}'s desk has been asked too often this hour and answers nothing for now; try again later`);
+	// An instance that has no desk and never took a report writes nothing for a stranger, whatever it asks.
+	const none: { none: boolean }[] = await sql`
+		select not coalesce((select enabled and agent is not null from desk), false) and not exists (select 1 from desk_reports) as none`;
+	if (none[0]?.none) throw new PeerError("refused", `${me.name} has no desk: it takes no reports from instances that are not linked with it`);
 	// A linked instance that is blocked is blocked here too; one that is not linked has the desk's own block.
 	const barred = await inbox.blockOn(sql, from, null, null);
 	const reporters: { blocked: boolean; until: Date | null }[] = await sql`
@@ -448,10 +456,8 @@ async function report(ctx: Peering, me: peers.Instance, from: string, req: PeerR
 	const now = await row(sql);
 	const [agent] = now.agent === null ? [] : await peers.principalsById(sql, [now.agent]);
 	const desk = { project: agent?.project ?? "", name: agent?.name ?? "" };
-	// Before anything is counted: what lapsed neither fills the desk nor answers for a ticket.
-	await dropStale(sql);
 	// The same report sent again, e.g. after an answer that was lost on the way: it is there, and nothing is done twice.
-	const again: ReportRow[] = await sql`select ticket, instance, task, token_hash, follows from desk_reports where ticket = ${req.ticket}::uuid`;
+	const again: ReportRow[] = await sql`select ticket, instance, task, agent, token_hash, follows from desk_reports where ticket = ${req.ticket}::uuid`;
 	if (again.length > 0) {
 		const known = await reportOf(sql, me, from, req.op, req.ticket, req.token);
 		return { ticket: known.ticket, desk, held: known.task === null, poll_s: POLL_S };
@@ -461,16 +467,26 @@ async function report(ctx: Peering, me: peers.Instance, from: string, req: PeerR
 	if (!now.kinds.includes(req.kind)) {
 		await refuse(sql, from, req.op, "refused", `the desk does not take ${req.kind}`, `${me.name}'s desk does not take reports of the kind \`${req.kind}\`; it takes ${now.kinds.map(kind => `\`${kind}\``).join(" and ")}`);
 	}
-	const waiting: { all: number; held_of_it: number }[] = await sql`
-		select count(*) filter (where r.task is null or t.status in ('open', 'claimed'))::int as all,
-			count(*) filter (where r.task is null and r.instance = ${from})::int as held_of_it
-		from desk_reports r left join tasks t on t.id = r.task`;
-	if ((waiting[0]?.all ?? 0) >= now.open_max) {
-		await refuse(sql, from, req.op, "busy", "as many reports are open as the desk holds", `${me.name}'s desk has as many reports open as it holds (${now.open_max}); try again once some are finished`);
-	}
+	// Before anything is counted: what lapsed does not fill the desk.
+	await dropStale(sql);
 	// Who it is, as far as that can be checked: the instance by the endpoint, its person by a certificate of their key.
 	const person = req.certificate === null ? null : await people.certifiedOwner(sql, req.certificate, from);
 	const admitted = await admission(sql, me, from, person);
+	// Held reports and open ones are counted apart: what nobody admitted must not close the desk to those who were.
+	const waiting: { open: number; held: number; held_of_it: number }[] = await sql`
+		select count(*) filter (where t.status in ('open', 'claimed'))::int as open,
+			count(*) filter (where r.task is null)::int as held,
+			count(*) filter (where r.task is null and r.instance = ${from})::int as held_of_it
+		from desk_reports r left join tasks t on t.id = r.task`;
+	if (admitted !== null && (waiting[0]?.open ?? 0) >= now.open_max) {
+		await refuse(sql, from, req.op, "busy", "as many reports are open as the desk holds", `${me.name}'s desk has as many reports open as it holds (${now.open_max}); try again once some are finished`);
+	}
+	if (admitted === null && (waiting[0]?.held ?? 0) >= now.open_max) {
+		// As many are held as are kept: the oldest make room, so that holding neither grows nor refuses.
+		await sql`
+			delete from desk_reports where ticket in (
+				select ticket from desk_reports where task is null order by created_at limit ${(waiting[0]?.held ?? 0) - now.open_max + 1})`;
+	}
 	await sql`
 		insert into desk_reporters (instance, name, person_key, person_name)
 		values (${from}, ${req.name}, ${person?.key ?? null}, ${person?.name ?? null})
@@ -489,8 +505,8 @@ async function report(ctx: Peering, me: peers.Instance, from: string, req: PeerR
 	}
 	const created = await take(ctx, filed, admitted, agent);
 	await sql`
-		insert into desk_reports (ticket, instance, name, filed_as, kind, subject, task, person_key, token_hash)
-		values (${req.ticket}::uuid, ${from}, ${req.name}, ${req.filed_as}, ${req.kind}, ${req.subject}, ${created.task.id}::uuid, ${person?.key ?? null}, ${hashOf(req.token)})`;
+		insert into desk_reports (ticket, instance, name, filed_as, kind, subject, task, agent, person_key, token_hash)
+		values (${req.ticket}::uuid, ${from}, ${req.name}, ${req.filed_as}, ${req.kind}, ${req.subject}, ${created.task.id}::uuid, ${agent.id}::uuid, ${person?.key ?? null}, ${hashOf(req.token)})`;
 	await peers.logUse(sql, { peer: from, principal: null, op: req.op, detail: `ticket ${req.ticket}, task ${created.task.id}`, allowed: true });
 	settle(ctx, created);
 	return { ticket: req.ticket, desk, held: false, poll_s: POLL_S };
@@ -539,7 +555,7 @@ async function follow(ctx: Peering, me: peers.Instance, from: string, req: PeerR
 /** What the reporter may know of its report: that it is held, or the task's state, what its assignee wrote, and the result. */
 async function status(sql: SQL, known: ReportRow): Promise<DeskState> {
 	if (known.task === null) return { status: "held", notes: [], result: null };
-	const tasksOf: { status: TaskStatus; assignee: string | null }[] = await sql`select status, assignee from tasks where id = ${known.task}::uuid`;
+	const tasksOf: { status: TaskStatus }[] = await sql`select status from tasks where id = ${known.task}::uuid`;
 	const [task] = tasksOf;
 	if (!task) throw new Error(`task ${known.task} of a report is gone`);
 	const events: { kind: "note" | "completed"; body: string | null; at: Date; by: string }[] = await sql`
@@ -547,8 +563,8 @@ async function status(sql: SQL, known: ReportRow): Promise<DeskState> {
 		where task = ${known.task}::uuid and kind in ('note', 'completed') order by seq`;
 	return {
 		status: task.status,
-		// Only what the agent the report went to wrote. What the owner, or the desk for the reporter, noted stays here.
-		notes: events.filter(event => event.kind === "note" && event.by === task.assignee && event.body !== null).map(event => ({ at: event.at.toISOString(), body: event.body ?? "" })),
+		// Only what the agent the report was given to wrote. What the owner noted stays here, also when they take the task over, and so does what the desk noted for the reporter.
+		notes: events.filter(event => event.kind === "note" && event.by === known.agent && event.body !== null).map(event => ({ at: event.at.toISOString(), body: event.body ?? "" })),
 		result: task.status === "done" ? (events.findLast(event => event.kind === "completed")?.body ?? null) : null,
 	};
 }
@@ -632,7 +648,7 @@ export async function admit(ctx: Peering, caller: Caller, req: Req<"desk.admit">
 		for (const one of held) {
 			const how: Admission = kind === "person" && one.person_key !== null ? { by: "person", key: one.person_key, name: one.person_name ?? "" } : { by: "instance" };
 			const created = await take(ctx, one, how, agent);
-			await sql`update desk_reports set task = ${created.task.id}::uuid, body = null where ticket = ${one.ticket}::uuid and task is null`;
+			await sql`update desk_reports set task = ${created.task.id}::uuid, agent = ${agent.id}::uuid, body = null where ticket = ${one.ticket}::uuid and task is null`;
 			settle(ctx, created);
 		}
 	}
@@ -716,7 +732,7 @@ export async function found(ctx: Peering): Promise<DeskFound[]> {
 		desks.set(one.instance.id, {
 			instance: { id: one.instance.id, name: one.instance.name },
 			desk: {
-				agent: { project: String(desk.agent.project ?? ""), name: desk.agent.name },
+				agent: { project: String(desk.agent.project ?? "").slice(0, 100), name: desk.agent.name.slice(0, 100) },
 				description: typeof desk.description === "string" ? desk.description.slice(0, 300) : null,
 				kinds: desk.kinds.filter((kind): kind is DeskKind => kind === "issue" || kind === "help"),
 			},
@@ -759,11 +775,13 @@ interface SentRow extends PrincipalColumns {
 	created_at: Date;
 	asked_at: Date | null;
 	failures: number;
+	/** Notices this report has caused here. */
+	told: number;
 }
 
 const SENT = `
 	select s.ticket, s.desk, s.desk_name, s.hints, s.relays, s.token, s.kind, s.subject, s.body, s.status, s.notes, s.result,
-		s.created_at, s.asked_at, s.failures,
+		s.created_at, s.asked_at, s.failures, s.told,
 		p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind, p.home as principal_home,
 		p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 	from desk_sent s join principals p on p.id = s.filed_by`;
@@ -811,10 +829,14 @@ async function sentBy(sql: SQL, caller: Caller, ticket: string): Promise<SentRow
 }
 
 /** The desk a report names: an instance id, the start of one, or the name a desk was found under. */
-async function deskNamed(ctx: Peering, ref: string, hints: string[]): Promise<{ id: string; name: string; hints: string[]; relays: string[]; card: DeskCard | null }> {
+async function deskNamed(ctx: Peering, ref: string, hints: string[], byName: boolean): Promise<{ id: string; name: string; hints: string[]; relays: string[]; card: DeskCard | null }> {
+	// A name is whatever a machine on the network announces: only a person may pick a desk by one.
+	if (!byName && !/^[0-9a-f]{8,64}$/.test(ref.toLowerCase())) {
+		throw new KnowError(`an agent names a desk by its instance id, or the start of it, not by a name: anything on the network can announce a name. desk.found lists the desks with their ids; ${JSON.stringify(ref.slice(0, 80))} is not an id`);
+	}
 	const wanted = ref.toLowerCase();
 	const all = await discovery.found(ctx, { op: "discovery.found" });
-	const fits = all.filter(one => one.instance.id === wanted || (/^[0-9a-f]{8,63}$/.test(wanted) && one.instance.id.startsWith(wanted)) || one.instance.name.toLowerCase() === wanted);
+	const fits = all.filter(one => one.instance.id === wanted || (/^[0-9a-f]{8,63}$/.test(wanted) && one.instance.id.startsWith(wanted)) || (byName && one.instance.name.toLowerCase() === wanted));
 	const ids = [...new Set(fits.map(one => one.instance.id))];
 	if (ids.length > 1) {
 		throw new KnowError(`${ref} fits more than one instance that was found (${ids.map(id => id.slice(0, 12)).join(", ")}); name the desk by its id`);
@@ -841,7 +863,7 @@ export async function send(ctx: Peering, caller: Caller, req: Req<"desk.send">):
 	const me = caller.principal;
 	if (me.home !== null) throw new KnowError("a principal of another instance files reports from its own instance, not through this one");
 	const own = await peers.requireInstance(sql);
-	const desk = await deskNamed(ctx, req.desk, req.hints);
+	const desk = await deskNamed(ctx, req.desk, req.hints, isPerson(caller));
 	if (desk.id === own.id) throw new KnowError("that is this very instance; a task for its desk agent is created with task.create");
 	if (!isPerson(caller)) {
 		const allowed: { ok: boolean }[] = await sql`
@@ -938,10 +960,10 @@ function readState(raw: unknown): DeskState | null {
 	const status = STATUSES.find(one => one === said.status);
 	if (status === undefined || !Array.isArray(said.notes)) return null;
 	const notes = said.notes
-		.slice(0, 100)
+		.slice(0, 50)
 		.flatMap((note: unknown) => {
 			const one = note as { at?: unknown; body?: unknown } | null;
-			return typeof one?.at === "string" && typeof one.body === "string" ? [{ at: one.at.slice(0, 40), body: one.body.slice(0, 8000) }] : [];
+			return typeof one?.at === "string" && typeof one.body === "string" ? [{ at: one.at.slice(0, 40), body: one.body.slice(0, 4000) }] : [];
 		});
 	return { status, notes, result: typeof said.result === "string" ? said.result.slice(0, 8000) : null };
 }
@@ -970,14 +992,20 @@ async function refresh(ctx: Peering, one: SentRow): Promise<SentRow> {
 		throw new KnowError(`${one.desk_name} answered, but not in a shape this instance can read; the two may run different versions of Know`);
 	}
 	const before = notesOf(one.notes);
-	const fresh = said.notes.slice(before.length);
+	// Only what was added to what is kept is new: a desk that rewrites what it said wakes nobody with it, and what is kept stays.
+	const grew = before.every((note, at) => said.notes[at]?.at === note.at && said.notes[at]?.body === note.body);
+	const fresh = grew ? said.notes.slice(before.length) : [];
 	const changed = said.status !== one.status || fresh.length > 0 || said.result !== one.result;
+	// The end of a report is always told; before that, no more often than a report may.
+	const ended = (said.status === "done" || said.status === "cancelled") && said.status !== one.status;
+	const telling = changed && (ended || one.told < NOTICES_MAX);
 	await sql`
 		update desk_sent
-		set asked_at = now(), failures = 0, status = ${said.status}, notes = ${JSON.stringify(said.notes)}::jsonb, result = ${said.result},
-			changed_at = case when ${changed}::boolean then now() else changed_at end
+		set asked_at = now(), failures = 0, status = ${said.status}, notes = ${JSON.stringify(grew ? said.notes : before)}::jsonb, result = ${said.result},
+			changed_at = case when ${changed}::boolean then now() else changed_at end,
+			told = told + ${telling ? 1 : 0}
 		where ticket = ${one.ticket}::uuid`;
-	if (changed) {
+	if (telling) {
 		const what = said.status === "done" ? "finished" : said.status === "cancelled" ? "closed, without a result," : fresh.length > 0 ? "wrote on" : "took up";
 		const lines = [
 			`${desk} ${what} your report ${one.ticket} ${JSON.stringify(one.subject)}.`,
