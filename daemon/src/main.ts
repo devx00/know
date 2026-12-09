@@ -26,6 +26,7 @@ import { Link } from "./link.ts";
 import { handleMcp } from "./mcp.ts";
 import * as inbox from "./inbox.ts";
 import * as notes from "./notes.ts";
+import * as discovery from "./discovery.ts";
 import * as peering from "./peering.ts";
 import * as people from "./people.ts";
 import * as peers from "./peers.ts";
@@ -476,6 +477,22 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return peers.discovery(sql);
 		case "discovery.set":
 			return peers.setDiscovery(sql, caller, req);
+		case "discovery.settings":
+			return discovery.settings(sql);
+		case "discovery.configure":
+			return discovery.configure(crossing, caller, req);
+		case "discovery.found":
+			return discovery.found(crossing, req);
+		case "discovery.look":
+			return discovery.look(crossing, req);
+		case "hub.set":
+			return discovery.setHub(crossing, caller, req);
+		case "hub.introduce":
+			return discovery.introduce(crossing, caller, req);
+		case "pairing.settings":
+			return discovery.pairing(sql);
+		case "pairing.configure":
+			return discovery.configurePairing(crossing, caller, req);
 
 		case "principal.list": {
 			const online = hub.online();

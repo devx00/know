@@ -2,20 +2,19 @@
  * How this instance can be found and what it shows to who finds it, and the instances it found
  * itself: `#/config/discovery`. Being found grants nothing; that is Pairing and grants.
  */
-import { type DiscoveryMethod, type DiscoveryMethodSettings, type DiscoverySettings, type Found, principalHandle } from "@know/protocol";
+import { type DiscoveryMethod, type DiscoveryMethodSettings, type DiscoverySettings, type Found, type HubInfo, principalHandle, type RequestInput } from "@know/protocol";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { count } from "../format.ts";
 import { useKnowd } from "../knowd.tsx";
-import type { PlannedInput } from "../planned.ts";
 import { placeHref } from "../route.ts";
 import { Problem, QueryNote, Time } from "../ui.tsx";
 import { Discovery as Listed } from "./instances/discovery.tsx";
 import "./instances/instances.css";
-import { Confirmed, shortId, Unanswered } from "./instances/parts.tsx";
+import { Confirmed, shortId } from "./instances/parts.tsx";
 import { useDiscoverySettings, useFound, useInstancesChanged, usePeers } from "./instances/queries.ts";
 
-type ConfigureRequest = Extract<PlannedInput, { op: "discovery.configure" }>;
+type ConfigureRequest = Extract<RequestInput, { op: "discovery.configure" }>;
 type Change = Omit<ConfigureRequest, "op">;
 
 const METHODS: readonly { id: DiscoveryMethod; label: string; what: string }[] = [
@@ -39,7 +38,7 @@ const METHODS: readonly { id: DiscoveryMethod; label: string; what: string }[] =
 const VIA: Record<DiscoveryMethod, string> = { url: "by its address", linked: "through a linked instance", mdns: "on the local network", hub: "through a hub" };
 const REQUESTS: Record<Found["instance"]["pairing"]["requests"], string> = {
 	invite: "links only with an invite or a pairing code",
-	ask: "a request to be linked waits for its owner",
+	ask: "takes a request to be linked to its owner",
 	auto: "accepts requests to be linked without anyone looking",
 };
 const INSTANCE_ID = /^[0-9a-f]{64}$/;
@@ -47,7 +46,8 @@ const KEY_SHOWN = 16;
 
 export function Discovery() {
 	const settings = useDiscoverySettings();
-	const answered = settings.data !== undefined;
+	// An instance found anywhere can be introduced through a hub this one asks.
+	const hubs = (settings.data?.hubs ?? []).filter(hub => hub.query);
 	return (
 		<section className="stream">
 			<div className="instances-part">
@@ -58,14 +58,14 @@ export function Discovery() {
 						agents. Whoever finds something still has to be linked with this instance (see{" "}
 						<a href={placeHref("config", ["pairing"])}>Pairing</a>) and be granted something before they can do anything.
 					</p>
-					{settings.error ? <Unanswered what="the ways of being found" error={settings.error} /> : <QueryNote query={settings} />}
+					<QueryNote query={settings} />
 					{settings.data && <Methods settings={settings.data} />}
 				</section>
 			</div>
 			<Listed />
 			<div className="instances-part">
-				<FoundList enabled={answered} />
-				<Look enabled={answered} />
+				<FoundList hubs={hubs} />
+				<Look hubs={hubs} />
 			</div>
 		</section>
 	);
@@ -76,7 +76,7 @@ function Methods({ settings }: { settings: DiscoverySettings }) {
 	const queryClient = useQueryClient();
 	const changed = useInstancesChanged();
 	const configure = useMutation({
-		mutationFn: (change: Change) => connection.planned({ op: "discovery.configure", ...change }),
+		mutationFn: (change: Change) => connection.request({ op: "discovery.configure", ...change }),
 		onSuccess: answer => {
 			queryClient.setQueryData(["instances", "discovery-settings"], answer);
 			changed();
@@ -168,7 +168,7 @@ function Hubs({ settings }: { settings: DiscoverySettings }) {
 	const peers = usePeers().data ?? [];
 	const [adding, setAdding] = useState("");
 	const set = useMutation({
-		mutationFn: (hub: { peer: string; publish: boolean; query: boolean }) => connection.planned({ op: "hub.set", ...hub }),
+		mutationFn: (hub: { peer: string; publish: boolean; query: boolean }) => connection.request({ op: "hub.set", ...hub }),
 		onSuccess: () => {
 			setAdding("");
 			void queryClient.invalidateQueries({ queryKey: ["instances", "discovery-settings"] });
@@ -236,8 +236,8 @@ function Hubs({ settings }: { settings: DiscoverySettings }) {
 	);
 }
 
-function FoundList({ enabled }: { enabled: boolean }) {
-	const found = useFound(enabled);
+function FoundList({ hubs }: { hubs: readonly HubInfo[] }) {
+	const found = useFound();
 	const list = found.data ?? [];
 	return (
 		<section>
@@ -246,15 +246,11 @@ function FoundList({ enabled }: { enabled: boolean }) {
 				What this instance found on the local network and through its hubs. Nothing here is proven: a name is what the
 				instance says of itself until the two are linked. Finding one does not link it.
 			</p>
-			{!enabled ? (
-				<p className="note">Shown once knowd answers for the ways of being found, above.</p>
-			) : (
-				<QueryNote query={found} empty={list.length === 0 && "Nothing was found. Looking on the local network and asking a hub are both off unless turned on above."} />
-			)}
+			<QueryNote query={found} empty={list.length === 0 && "Nothing was found. Looking on the local network and asking a hub are both off unless turned on above."} />
 			<ul className="cards">
 				{list.map(one => (
 					<li key={`${one.via} ${one.instance.id}`}>
-						<FoundCard found={one} />
+						<FoundCard found={one} hubs={hubs} />
 					</li>
 				))}
 			</ul>
@@ -262,11 +258,13 @@ function FoundList({ enabled }: { enabled: boolean }) {
 	);
 }
 
-function FoundCard({ found }: { found: Found }) {
+function FoundCard({ found, hubs }: { found: Found; hubs: readonly HubInfo[] }) {
 	const { connection } = useKnowd();
 	const { instance } = found;
+	// The hub that listed it, else any hub this instance asks: the request goes through one of them.
+	const through = found.hub ?? hubs[0]?.peer.id ?? null;
 	const introduce = useMutation({
-		mutationFn: (hub: string) => connection.planned({ op: "hub.introduce", hub, instance: instance.id }),
+		mutationFn: (hub: string) => connection.request({ op: "hub.introduce", hub, instance: instance.id }),
 	});
 	return (
 		<article className="card">
@@ -319,13 +317,13 @@ function FoundCard({ found }: { found: Found }) {
 			{!found.linked && (
 				<div className="actions">
 					<a href={placeHref("config", ["pairing"], { instance: instance.id })}>Pair with a code</a>
-					{found.via === "hub" && found.hub !== null && (
+					{through !== null && (
 						<Confirmed
-							label="Ask the hub to introduce you"
+							label="Ask a hub to introduce you"
 							consequence={`${instance.name} gets a request to be linked, with this instance's card. Its owner decides.`}
 							confirm="Send the request"
 							pending={introduce.isPending}
-							onConfirm={() => found.hub !== null && introduce.mutate(found.hub)}
+							onConfirm={() => introduce.mutate(through)}
 						/>
 					)}
 					{introduce.data && <span className="hint">{introduce.data.asked ? "Asked. Its owner has to accept." : "The hub could not pass the request on."}</span>}
@@ -337,14 +335,14 @@ function FoundCard({ found }: { found: Found }) {
 }
 
 /** Asks one instance, by id, what it shows. */
-function Look({ enabled }: { enabled: boolean }) {
+function Look({ hubs }: { hubs: readonly HubInfo[] }) {
 	const { connection } = useKnowd();
 	const [id, setId] = useState("");
 	const [hints, setHints] = useState("");
 	const instance = id.trim().toLowerCase();
 	const problem = instance === "" ? "Give the instance's id." : !INSTANCE_ID.test(instance) ? "An instance id is 64 hex characters." : null;
 	const look = useMutation({
-		mutationFn: () => connection.planned({ op: "discovery.look", instance, hints: hints.split(/[\s,]+/).filter(hint => hint !== "") }),
+		mutationFn: () => connection.request({ op: "discovery.look", instance, hints: hints.split(/[\s,]+/).filter(hint => hint !== "") }),
 	});
 	return (
 		<section>
@@ -354,7 +352,7 @@ function Look({ enabled }: { enabled: boolean }) {
 				className="instances-form"
 				onSubmit={event => {
 					event.preventDefault();
-					if (enabled && problem === null && !look.isPending) look.mutate();
+					if (problem === null && !look.isPending) look.mutate();
 				}}
 			>
 				<label>
@@ -366,15 +364,14 @@ function Look({ enabled }: { enabled: boolean }) {
 					<input className="mono" value={hints} onChange={event => setHints(event.target.value)} spellCheck={false} autoComplete="off" />
 				</label>
 				<div className="actions">
-					<button type="submit" disabled={!enabled || problem !== null || look.isPending}>
+					<button type="submit" disabled={problem !== null || look.isPending}>
 						Look it up
 					</button>
-					{!enabled && <span className="hint">Not available: knowd does not answer for discovery.</span>}
-					{enabled && problem !== null && id !== "" && <span className="problem">{problem}</span>}
+					{problem !== null && id !== "" && <span className="problem">{problem}</span>}
 				</div>
 				<Problem error={look.error} />
 			</form>
-			{look.data && <FoundCard found={look.data} />}
+			{look.data && <FoundCard found={look.data} hubs={hubs} />}
 		</section>
 	);
 }

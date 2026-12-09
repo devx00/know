@@ -17,7 +17,7 @@
  */
 import { closeSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import type { Block, InboxItem, Message, Notification, NotifyAction, RequestInput, ResponseFrame, Results } from "@know/protocol";
+import type { Block, ContactRequest, InboxItem, Message, Notification, NotifyAction, RequestInput, ResponseFrame, Results } from "@know/protocol";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ExtensionUIContext } from "@oh-my-pi/pi-coding-agent";
 import { durationMs, globalDir } from "../config/index.ts";
 import { formatMessage, indent, oneLine } from "./channels.ts";
@@ -370,6 +370,14 @@ function outcome(action: NotifyAction, result: unknown): string {
 				: `Handed to ${item.handed_to.handle}: it was sent the conversation and your instruction by direct message, answers ${from} as itself, and reports back to you.`;
 		}
 	}
+	if (typeof result === "object" && result !== null && "status" in result && "peer" in result) {
+		const request = result as ContactRequest;
+		const who = request.from?.handle ?? request.peer.name;
+		if (request.status === "accepted") {
+			return `Accepted: ${request.peer.name} is linked with this instance, and ${who} can reach what you grant it. Being linked grants nothing by itself; grants are made with the know command or the web UI.`;
+		}
+		if (request.status === "denied") return `Declined: nothing of ${request.peer.name} reaches this instance, and ${who} is told no more than that.`;
+	}
 	return `Done: ${action.label}.`;
 }
 
@@ -500,9 +508,18 @@ export function registerInbox(pi: ExtensionAPI, client: Client): void {
 		}
 	};
 
+	/**
+	 * The digits this instance computed for a pairing, when the notification is about one: they are
+	 * shown wherever it is, because accepting means comparing them with what the other side reads out.
+	 */
+	const digits = (notification: Notification): string => {
+		const code = notification.request?.confirmation;
+		return code === null || code === undefined ? "" : `\nConfirmation code here: ${code}. Compare it with what the other side reads out before you accept.`;
+	};
+
 	const headline = (notification: Notification): string => {
 		const body = oneLine(notification.body, 600);
-		return `know: ${notification.title}${body === "" ? "" : `\n${body}`}`;
+		return `know: ${notification.title}${body === "" ? "" : `\n${body}`}${digits(notification)}`;
 	};
 
 	/**
@@ -537,7 +554,8 @@ export function registerInbox(pi: ExtensionAPI, client: Client): void {
 				.then(async () => {
 					// Replaced while it waited its turn: the later one is in the queue, or another session shows it.
 					if (latest.get(notification.id) !== notification) return;
-					await choose(dialogs, `${notification.title}: what do you want to do?`, notification.actions, PROMPT_TIMEOUT_MS);
+					// The title carries the digits too: the choice may be on screen without the notice beside it.
+					await choose(dialogs, `${notification.title}: what do you want to do?${digits(notification)}`, notification.actions, PROMPT_TIMEOUT_MS);
 				})
 				.catch(err => warn(`know: a notification could not be shown: ${errorText(err)}`));
 		},

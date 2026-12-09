@@ -8,7 +8,6 @@ import { type DiscoveryMethod, type DiscoveryMethodSettings, type DiscoverySetti
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
 import { bold, count, dim, listing, when } from "../format.ts";
-import { planned, setAutoAccept } from "../planned.ts";
 import { allowances, policyFlags, policyOf } from "./linking.ts";
 import { choice, INSTANCE_FORMS, onOff, PRINCIPAL_FORMS, seeing } from "./shared.ts";
 
@@ -54,7 +53,7 @@ function settingsText(settings: DiscoverySettings): string {
 
 async function methods(ctx: Context): Promise<void> {
 	const knowd = await ctx.knowd();
-	const settings = await planned(knowd, { op: "discovery.settings" });
+	const settings = await knowd.request({ op: "discovery.settings" });
 	ctx.show(settings, () => settingsText(settings));
 }
 
@@ -77,13 +76,13 @@ async function method(ctx: Context, input: Input): Promise<void> {
 		);
 	}
 	const knowd = await ctx.knowd();
-	const settings = await planned(knowd, { op: "discovery.configure", method: which, ...change });
+	const settings = await knowd.request({ op: "discovery.configure", method: which, ...change });
 	ctx.show(settings, () => settingsText(settings));
 }
 
 async function browse(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const settings = await planned(knowd, { op: "discovery.configure", browse_mdns: onOff(input.arg("setting"), "<setting>") });
+	const settings = await knowd.request({ op: "discovery.configure", browse_mdns: onOff(input.arg("setting"), "<setting>") });
 	ctx.show(settings, () => settingsText(settings));
 }
 
@@ -118,7 +117,7 @@ const FOUND_NOTE =
 
 async function found(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const all = await planned(knowd, { op: "discovery.found", via: choice(METHODS, input.text("via")), text: input.optionalArg("filter") });
+	const all = await knowd.request({ op: "discovery.found", via: choice(METHODS, input.text("via")), text: input.optionalArg("filter") });
 	ctx.show(all, () =>
 		[listing(all.map(foundBlock), "Nothing was found. Looking on the local network is `know discovery browse on`; a hub is asked once one is set (`know hub set <peer> --query`).", "\n"), ...(all.length > 0 ? [dim(FOUND_NOTE)] : [])].join("\n\n"),
 	);
@@ -128,7 +127,7 @@ async function look(ctx: Context, input: Input): Promise<void> {
 	const instance = input.arg("instance").toLowerCase();
 	if (!/^[0-9a-f]{64}$/.test(instance)) throw new UsageError("<instance> is an instance's full id: 64 hex characters, as `know discovery found` or `know instance` on it shows.");
 	const knowd = await ctx.knowd();
-	const card = await planned(knowd, { op: "discovery.look", instance, hints: input.texts("hint") });
+	const card = await knowd.request({ op: "discovery.look", instance, hints: input.texts("hint") });
 	ctx.show(card, () => `${foundBlock(card)}\n\n${dim("This is what the instance itself answered. It grants nothing: `know connect` asks to be linked.")}`);
 }
 
@@ -145,7 +144,7 @@ async function autoAccept(ctx: Context, input: Input): Promise<void> {
 		// `listed` is said in full by this op, so what the principal is listed as now is read and kept.
 		const resolved = await knowd.request({ op: "address.resolve", address: principal });
 		const listed = (await knowd.request({ op: "discovery.list" })).cards.find(card => card.principal.id === resolved.principal.id)?.listed ?? null;
-		return setAutoAccept(knowd, principal, listed, on);
+		return knowd.request({ op: "discovery.set", principal, listed, auto_accept: on });
 	});
 	ctx.show(result, () =>
 		on
@@ -156,7 +155,7 @@ async function autoAccept(ctx: Context, input: Input): Promise<void> {
 
 async function hubs(ctx: Context): Promise<void> {
 	const knowd = await ctx.knowd();
-	const settings = await planned(knowd, { op: "discovery.settings" });
+	const settings = await knowd.request({ op: "discovery.settings" });
 	ctx.show({ hubs: settings.hubs, serves_hub: settings.serves_hub, method: settings.methods.hub }, () =>
 		[
 			listing(settings.hubs.map(hubLine), "No instance serves this one as a hub. `know hub set <peer> --publish --query` makes a linked instance one.", "\n"),
@@ -173,13 +172,13 @@ async function hubSet(ctx: Context, input: Input): Promise<void> {
 	const query = input.on("query");
 	if (!publish && !query) throw new UsageError("Say what the hub is for: --publish (list this instance there), --query (ask it when looking for others), or both. `know hub remove` stops using one.");
 	const knowd = await ctx.knowd();
-	const all = await planned(knowd, { op: "hub.set", peer, publish, query });
+	const all = await knowd.request({ op: "hub.set", peer, publish, query });
 	ctx.show(all, () => `${listing(all.map(hubLine), "No hub is used.", "\n")}${publish ? `\n\n${dim("What is published there is what `know discovery method hub` shows; nothing while that method is off.")}` : ""}`);
 }
 
 async function hubRemove(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const all = await planned(knowd, { op: "hub.set", peer: input.arg("peer"), publish: false, query: false });
+	const all = await knowd.request({ op: "hub.set", peer: input.arg("peer"), publish: false, query: false });
 	ctx.show(all, () => `No longer used as a hub; the instance stays linked.\n${listing(all.map(hubLine), "No hub is used now.", "\n")}`);
 }
 
@@ -187,7 +186,7 @@ async function hubServe(ctx: Context, input: Input): Promise<void> {
 	const on = onOff(input.arg("setting"), "<setting>") ?? false;
 	if (on) await ctx.confirm("Make this instance a directory? Every instance linked with it can then publish its cards here and find the others that did.");
 	const knowd = await ctx.knowd();
-	const settings = await planned(knowd, { op: "discovery.configure", serves_hub: on });
+	const settings = await knowd.request({ op: "discovery.configure", serves_hub: on });
 	ctx.show(settings, () => `This instance ${settings.serves_hub ? "is now a directory for the instances linked with it" : "is no directory any more: what was published here is dropped"}.`);
 }
 
@@ -195,7 +194,7 @@ async function hubIntroduce(ctx: Context, input: Input): Promise<void> {
 	const hub = input.arg("hub");
 	const instance = input.arg("instance").toLowerCase();
 	const knowd = await ctx.knowd();
-	const result = await planned(knowd, { op: "hub.introduce", hub, instance, note: input.text("note") });
+	const result = await knowd.request({ op: "hub.introduce", hub, instance, note: input.text("note") });
 	ctx.show(result, () =>
 		result.asked
 			? `Asked ${hub} to introduce this instance. The other instance gets a request to be linked, with this instance's card${input.text("note") === undefined ? "" : " and your note"}; its owner decides. \`know peers\` shows when it is linked.`
@@ -203,7 +202,7 @@ async function hubIntroduce(ctx: Context, input: Input): Promise<void> {
 	);
 }
 
-/** `auto_grant` as knowd returns it. A record on the wire; its fields are those of a grant. */
+/** What an automatically accepted instance is granted, as knowd resolved it. */
 function grantLines(grant: Policy | null): string[] {
 	if (grant === null) return ["  it is granted nothing: linked, and able to do nothing here until you grant it something"];
 	const may = allowances(grant);
@@ -225,7 +224,7 @@ function pairingText(settings: PairingSettings): string {
 
 async function pairing(ctx: Context): Promise<void> {
 	const knowd = await ctx.knowd();
-	const settings = await planned(knowd, { op: "pairing.settings" });
+	const settings = await knowd.request({ op: "pairing.settings" });
 	ctx.show(settings, () => pairingText(settings));
 }
 
@@ -240,12 +239,13 @@ async function pairingSet(ctx: Context, input: Input): Promise<void> {
 		await ctx.confirm(`${AUTO_RISK}\nTurn automatic acceptance on${granting ? ", with the grant given" : ", granting nothing (linked only)"}?`);
 	}
 	const knowd = await ctx.knowd();
-	const settings = await planned(knowd, {
+	const settings = await knowd.request({
 		op: "pairing.configure",
 		requests,
 		confirm,
-		// Leaving `auto` drops what it granted; entering it sets the grant anew, to nothing when none is given.
-		auto_grant: requests === undefined ? undefined : requests === "auto" && granting ? { ...policy } : null,
+		// Leaving `auto` drops what it granted; entering it sets the grant anew, and with no grant flags
+		// that is an empty one: accepted and granted nothing, which knowd takes while a missing grant it refuses.
+		auto_grant: requests === undefined ? undefined : requests !== "auto" ? null : granting ? { ...policy } : {},
 	});
 	ctx.show(settings, () => pairingText(settings));
 }
@@ -349,7 +349,7 @@ export const FINDING: readonly Command[] = [
 	{
 		path: ["pairing", "set"],
 		summary: "Change how requests to be linked are taken, and whether accepting one needs the confirmation code.",
-		details: `${AUTO_RISK}\n\nWith --requests auto, the grant flags say what an automatically accepted instance may do; without any it is linked and may do nothing. It never becomes an instance of your own.`,
+		details: `${AUTO_RISK}\n\nWith --requests auto the grant flags say what an automatically accepted instance may do; with none of them it is linked and granted nothing. It never becomes an instance of your own.`,
 		flags: [
 			{ name: "requests", kind: "string", choices: REQUESTS, description: "`invite`: only invites and pairing codes link. `ask`: a request waits for you. `auto`: a request is accepted at once (a risk)." },
 			{ name: "confirm", kind: "string", value: "on|off", description: "Whether accepting a request needs the six-digit confirmation code its sender reads to you." },

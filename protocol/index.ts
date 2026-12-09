@@ -1337,6 +1337,8 @@ export const Request = z.discriminatedUnion("op", [
 		tier: Tier.optional(),
 		/** The name this instance calls it by, and the `@name` of its principals' handles. */
 		name: Slug.optional(),
+		/** With `PairingSettings.confirm`: the six digits the other side reads out (`ContactRequest.confirmation`). */
+		confirmation: z.string().min(6).max(13).optional(),
 	}),
 	/** Changes a peer's tier or the name this instance calls it by. People only. */
 	z.object({ op: z.literal("peer.set"), peer: PeerRef, tier: Tier.optional(), name: Slug.optional() }),
@@ -1389,7 +1391,13 @@ export const Request = z.discriminatedUnion("op", [
 	 */
 	z.object({
 		op: z.literal("peer.connect"),
-		url: z.string().min(8).max(2000),
+		/** A `know://` URL. Left out, `code` and `instance` take its place. */
+		url: z.string().min(8).max(2000).optional(),
+		/** A pairing code (`invite.create { short: true }`), with `instance`: the instance to redeem it at. */
+		code: z.string().min(8).max(9).optional(),
+		instance: InstanceId.optional(),
+		/** Where to dial `instance`, when it was found rather than given by a URL. */
+		hints: z.array(NetAddress).max(16).default([]),
 		tier: Tier.optional(),
 		/** Shown to the other instance's owner with the request, when there is no invite. */
 		note: z.string().max(500).optional(),
@@ -1412,6 +1420,12 @@ export const Request = z.discriminatedUnion("op", [
 		uses: z.number().int().min(1).max(1000).default(1),
 		/** The invite itself can be redeemed for this many seconds; null: until revoked. Default: a day. */
 		valid_for: z.number().int().positive().max(10 * 365 * 86400).nullable().default(86400),
+		/**
+		 * Also mints a pairing code for entering by hand: eight characters shown as `ABCD-EFGH`,
+		 * valid for ten minutes at most, redeemed with `peer.connect { code, instance }`. Five wrong
+		 * codes from one instance, or twenty in all, end the invite.
+		 */
+		short: z.boolean().default(false),
 		/** What it is for; shown in `invite.list`. */
 		note: z.string().max(500).optional(),
 	}),
@@ -1435,6 +1449,8 @@ export const Request = z.discriminatedUnion("op", [
 		accept: z.boolean(),
 		expires: policy.expires,
 		expires_in: policy.expires_in,
+		/** With `PairingSettings.confirm`: the six digits the other side reads out (`ContactRequest.confirmation`). */
+		confirmation: z.string().min(6).max(13).optional(),
 	}),
 	/** What other instances may discover: the default for this instance's principals, and each principal's own setting. */
 	z.object({ op: z.literal("discovery.list") }),
@@ -1449,6 +1465,47 @@ export const Request = z.discriminatedUnion("op", [
 		principal: PrincipalRef.optional(),
 		listed: z.boolean().nullable(),
 		description: z.string().max(500).optional(),
+		/**
+		 * For one agent: a request from another instance to contact it is accepted without a person
+		 * being asked. The same risk as `pairing.configure { requests: "auto" }`, for one agent.
+		 */
+		auto_accept: z.boolean().optional(),
+	}),
+	/** What this instance is found by and what each method shows ({@link DiscoverySettings}). Anyone may read it. */
+	z.object({ op: z.literal("discovery.settings") }),
+	/**
+	 * Changes discovery. With `method`, the fields of that method's {@link DiscoveryMethodSettings}
+	 * that are given; `browse_mdns` and `serves_hub` stand on their own. Turning `mdns` on has the
+	 * link endpoint announce this instance on the local network; `browse_mdns` has it listen
+	 * without announcing. People only.
+	 */
+	z.object({
+		op: z.literal("discovery.configure"),
+		method: DiscoveryMethod.optional(),
+		on: z.boolean().optional(),
+		instance: z.boolean().optional(),
+		people: z.boolean().optional(),
+		agents: z.enum(["none", "listed", "all"]).optional(),
+		browse_mdns: z.boolean().optional(),
+		serves_hub: z.boolean().optional(),
+	}),
+	/** What was found: on the local network, through hubs, or both; `text` narrows by name and description. Each a {@link Found}. */
+	z.object({ op: z.literal("discovery.found"), via: DiscoveryMethod.optional(), text: z.string().min(1).max(200).optional() }),
+	/** Asks a found instance what it shows (`peer.cards`), by id; `hints` where to dial it when it was not found here. A {@link Found}. */
+	z.object({ op: z.literal("discovery.look"), instance: InstanceId, hints: z.array(NetAddress).max(16).default([]) }),
+	/** Makes a linked instance a hub of this one, or changes what it is used for; both false removes it. People only. */
+	z.object({ op: z.literal("hub.set"), peer: PeerRef, publish: z.boolean(), query: z.boolean() }),
+	/** Asks a hub to introduce this instance to one it listed: that instance gets a request to be linked, with this one's card. */
+	z.object({ op: z.literal("hub.introduce"), hub: PeerRef, instance: InstanceId, note: z.string().max(500).optional() }),
+	/** How this instance takes requests to be linked ({@link PairingSettings}). Anyone may read it. */
+	z.object({ op: z.literal("pairing.settings") }),
+	/** Changes pairing; the fields given. People only. */
+	z.object({
+		op: z.literal("pairing.configure"),
+		requests: z.enum(["invite", "ask", "auto"]).optional(),
+		confirm: z.boolean().optional(),
+		/** With `requests: "auto"`: what is granted. The fields of `peer.grant`. */
+		auto_grant: z.object(policy).partial().extend({ expires_in: policy.expires_in }).nullable().optional(),
 	}),
 
 	/**
@@ -2384,6 +2441,9 @@ export interface InviteInfo extends Policy {
 	revoked_at: string | null;
 	/** Not revoked, not past `valid_until`, uses left. */
 	usable: boolean;
+	/** The pairing code (`ABCD-EFGH`) while it is good for, when the invite was made `short`; null otherwise. */
+	code: string | null;
+	code_until: string | null;
 }
 
 /** A request from another instance that waits for, or got, a person's answer. */
@@ -2392,6 +2452,8 @@ export interface ContactRequest {
 	peer: { id: InstanceId; name: string; status: PeerInfo["status"] };
 	/** The remote principal that asked; null when an instance asked to be accepted without naming one. */
 	from: Principal | null;
+	/** The six digits both sides can compute, to read out and compare before accepting; see {@link PAIRING_CONFIRM}. */
+	confirmation: string | null;
 	/** The local principal it wants to reach; null for a request only to be accepted. */
 	to: Principal | null;
 	note: string | null;
@@ -2442,6 +2504,8 @@ export interface DiscoveryCard {
 	/** The principal's own setting; null: the default applies. */
 	listed: boolean | null;
 	description: string | null;
+	/** An agent that takes contact requests without a person being asked. */
+	auto_accept: boolean;
 }
 
 export interface Results {
@@ -2567,7 +2631,7 @@ export interface Results {
 	 * other instance lets the caller do now, e.g. what the invite gave; null when nothing, or when
 	 * the link still waits to be accepted.
 	 */
-	"peer.connect": { peer: PeerInfo; principal: Principal | null; accepted: boolean; granted: Granted | null };
+	"peer.connect": { peer: PeerInfo; principal: Principal | null; accepted: boolean; granted: Granted | null; confirmation: string | null };
 	"invite.create": { invite: InviteInfo; url: string };
 	"invite.list": InviteInfo[];
 	"invite.revoke": InviteInfo;
@@ -2575,6 +2639,14 @@ export interface Results {
 	"contact.resolve": ContactRequest;
 	"discovery.list": { listed_default: boolean; cards: DiscoveryCard[] };
 	"discovery.set": { listed_default: boolean; cards: DiscoveryCard[] };
+	"discovery.settings": DiscoverySettings;
+	"discovery.configure": DiscoverySettings;
+	"discovery.found": Found[];
+	"discovery.look": Found;
+	"hub.set": HubInfo[];
+	"hub.introduce": { asked: boolean };
+	"pairing.settings": PairingSettings;
+	"pairing.configure": PairingSettings;
 	"activity.list": Activity[];
 	"address.resolve": ResolvedAddress;
 	"person.list": PersonInfo[];
@@ -2941,6 +3013,8 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		/** What the sender calls itself. */
 		name: z.string().min(1).max(200),
 		token: z.string().min(1).max(200).nullable(),
+		/** A pairing code in place of a token: eight characters, with or without the dash. */
+		code: z.string().min(8).max(9).nullable().default(null),
 		to: z.uuid().nullable(),
 		note: z.string().max(500).optional(),
 		as: z.uuid().nullable(),
@@ -2950,6 +3024,36 @@ export const PeerRequest = z.discriminatedUnion("op", [
 	}),
 	/** `know/link/1` from here on. The sender accepted the receiver's earlier `peer.pair`: they are linked. */
 	z.object({ op: z.literal("peer.accepted"), name: z.string().min(1).max(200) }),
+	/**
+	 * On `know/pair/1`, from anyone: what the instance shows to who came by `via`. The receiver
+	 * decides what each method shows (`discovery.configure`); a method that is off is refused with
+	 * `refused`, and so is `linked` from an instance that is not linked. Nothing in the answer is
+	 * proof of anything except `instance.owner.certificate`, which stands by itself.
+	 */
+	z.object({ op: z.literal("peer.cards"), via: DiscoveryMethod }),
+	/**
+	 * On `know/link/1`, of an instance that serves as a hub for the sender: the hub replaces what
+	 * it lists for the sender and keeps it for `ttl_s` seconds. The cards are {@link InstanceCard},
+	 * {@link PersonCard} and {@link AgentCard}; the hub passes them on as given and vouches for
+	 * nothing but which instance published them.
+	 */
+	z.object({
+		op: z.literal("hub.publish"),
+		instance: JsonObject,
+		people: z.array(JsonObject).max(50),
+		agents: z.array(JsonObject).max(200),
+		ttl_s: z.number().int().min(60).max(7 * 86400),
+	}),
+	/** Searches what a hub lists; `text` narrows by name and description. What the sender published is left out. */
+	z.object({ op: z.literal("hub.query"), text: z.string().min(1).max(200).optional(), limit: z.number().int().min(1).max(200).default(50) }),
+	/** Asks a hub to carry an introduction to `to`, an instance it lists. */
+	z.object({ op: z.literal("hub.introduce"), to: InstanceId, note: z.string().max(500).optional(), ...acting }),
+	/**
+	 * From a hub: an instance it lists asks to be linked with the receiver. The receiver records a
+	 * request for a person to answer; `from` is that instance's card as it published it. Only from
+	 * an instance the receiver publishes to (a hub of its own).
+	 */
+	z.object({ op: z.literal("hub.introduction"), from: JsonObject, note: z.string().max(500).optional() }),
 	/** The principals the receiver lists, and those its grants let `as` reach; `text` narrows by handle or description. */
 	z.object({ op: z.literal("peer.directory"), text: z.string().min(1).max(200).optional(), ...acting }),
 	/**
@@ -3133,6 +3237,11 @@ export interface PeerResults {
 		granted: PeerGranted | null;
 	};
 	"peer.accepted": Record<string, never>;
+	"peer.cards": Omit<Found, "via" | "hub" | "linked" | "seen_at">;
+	"hub.publish": { listed_until: string };
+	"hub.query": { found: Omit<Found, "via" | "hub" | "linked">[] };
+	"hub.introduce": { delivered: boolean };
+	"hub.introduction": Record<string, never>;
 	/** `granted`: as for `peer.pair`. `owners` describes whoever else the answer mentions: owners, and agents `granted` names that are not among `principals`. */
 	"peer.directory": { principals: PeerCard[]; owners: PeerPrincipal[]; granted: PeerGranted | null };
 	"peer.direct": { channel: string; participants: PeerPrincipal[] };
@@ -3187,106 +3296,3 @@ export type PeerCode =
 	| "bad_request"
 	| "unsupported"
 	| "internal";
-/**
- * ─── Still to be answered (plan phases 4 and 5) ─────────────────────────────────────────────
- *
- * Agreed shapes that knowd does not answer yet; they join the unions above when they are built,
- * with these names and fields. The types they use ({@link DiscoverySettings},
- * {@link PairingSettings}, {@link Found} and the cards) are already in place, and so is the link
- * side of discovery ({@link LinkDiscovery}, `link.seen`, `link.gone`); knowd asks for `off` until
- * local discovery is built.
- *
- * Besides these, existing requests gain fields:
- *
- * - `invite.create { short: true }` returns a pairing code as well: `InviteInfo.code`, eight
- *   characters shown as `ABCD-EFGH`, valid for ten minutes at most, for entering by hand. A code
- *   names no instance, so it is redeemed with one: `peer.connect { code, instance }`, where
- *   `instance` is a found instance's id, or by a URL with `code=` in place of `invite=`. Five wrong
- *   codes from one instance, or twenty in all, end the invite. `peer.pair` carries it as `code`.
- * - `peer.connect`'s result gains `confirmation: string | null`: the six digits of
- *   {@link PAIRING_CONFIRM}. When the other instance asks for confirmation, the person there is
- *   shown the same digits and has to enter what the requester reads to them:
- *   `contact.resolve { id, accept: true, confirmation }` and `peer.accept { peer, confirmation }`.
- *   `ContactRequest` gains `confirmation`, the digits to compare.
- * - `discovery.set { principal, auto_accept }` turns on acceptance without a person for one agent,
- *   and `DiscoveryCard` shows it.
- */
-export const PlannedRequest = z.discriminatedUnion("op", [
-	/** {@link DiscoverySettings}. Anyone may read them; people change them. */
-	z.object({ op: z.literal("discovery.settings") }),
-	/**
-	 * Changes discovery. With `method`, the fields of that method's {@link DiscoveryMethodSettings}
-	 * that are given; `browse_mdns` and `serves_hub` stand on their own. People only.
-	 */
-	z.object({
-		op: z.literal("discovery.configure"),
-		method: DiscoveryMethod.optional(),
-		on: z.boolean().optional(),
-		instance: z.boolean().optional(),
-		people: z.boolean().optional(),
-		agents: z.enum(["none", "listed", "all"]).optional(),
-		browse_mdns: z.boolean().optional(),
-		serves_hub: z.boolean().optional(),
-	}),
-	/** What was found: on the local network, through hubs, or both; `text` narrows by name and description. Each a {@link Found}. */
-	z.object({ op: z.literal("discovery.found"), via: DiscoveryMethod.optional(), text: z.string().min(1).max(200).optional() }),
-	/** Asks a found instance what it shows (`peer.cards`), by id; `hints` where to dial it when it was not found here. A {@link Found}. */
-	z.object({ op: z.literal("discovery.look"), instance: InstanceId, hints: z.array(NetAddress).max(16).default([]) }),
-	/** Makes a linked instance a hub of this one, or changes what it is used for; both false removes it. People only. */
-	z.object({ op: z.literal("hub.set"), peer: PeerRef, publish: z.boolean(), query: z.boolean() }),
-	/** Asks a hub to introduce this instance to one it listed: that instance gets a request to be linked, with this one's card. */
-	z.object({ op: z.literal("hub.introduce"), hub: PeerRef, instance: InstanceId, note: z.string().max(500).optional() }),
-	/** {@link PairingSettings}. */
-	z.object({ op: z.literal("pairing.settings") }),
-	z.object({
-		op: z.literal("pairing.configure"),
-		requests: z.enum(["invite", "ask", "auto"]).optional(),
-		confirm: z.boolean().optional(),
-		/** With `requests: "auto"`: what is granted. The fields of `peer.grant`. */
-		auto_grant: z.object(policy).partial().nullable().optional(),
-	}),
-]);
-export type PlannedRequest = z.infer<typeof PlannedRequest>;
-
-export interface PlannedResults {
-	"discovery.settings": DiscoverySettings;
-	"discovery.configure": DiscoverySettings;
-	"discovery.found": Found[];
-	"discovery.look": Found;
-	"hub.set": HubInfo[];
-	"hub.introduce": { asked: boolean };
-	"pairing.settings": PairingSettings;
-	"pairing.configure": PairingSettings;
-}
-
-/**
- * Peer requests of phases 4 and 5. `peer.cards` is asked on `know/pair/1`, by anyone: what the
- * instance shows by the method the asker came by, or a refusal when that method is off. The hub
- * ops are asked on `know/link/1` of an instance that serves as a hub for the sender:
- * `hub.publish` replaces what the hub lists for the sender (kept for `ttl_s`), `hub.query`
- * searches what it lists, `hub.introduce` has the hub send `hub.introduction` to the instance
- * named, which records it as a request to be linked for a person to answer.
- */
-export const PlannedPeerRequest = z.discriminatedUnion("op", [
-	z.object({ op: z.literal("peer.cards"), via: DiscoveryMethod }),
-	z.object({
-		op: z.literal("hub.publish"),
-		instance: JsonObject,
-		people: z.array(JsonObject).max(50),
-		agents: z.array(JsonObject).max(200),
-		ttl_s: z.number().int().min(60).max(7 * 86400),
-	}),
-	z.object({ op: z.literal("hub.query"), text: z.string().min(1).max(200).optional(), limit: z.number().int().min(1).max(200).default(50) }),
-	z.object({ op: z.literal("hub.introduce"), to: InstanceId, note: z.string().max(500).optional(), ...acting }),
-	z.object({ op: z.literal("hub.introduction"), from: JsonObject, note: z.string().max(500).optional() }),
-]);
-export type PlannedPeerRequest = z.infer<typeof PlannedPeerRequest>;
-
-export interface PlannedPeerResults {
-	"peer.cards": Omit<Found, "via" | "hub" | "linked" | "seen_at">;
-	"hub.publish": { listed_until: string };
-	"hub.query": { found: Omit<Found, "via" | "hub" | "linked">[] };
-	"hub.introduce": { delivered: boolean };
-	"hub.introduction": Record<string, never>;
-}
-

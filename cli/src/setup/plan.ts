@@ -3,8 +3,9 @@
  * without touching anything, so that it can be shown, confirmed and tested before it is applied.
  */
 import { basename, join } from "node:path";
+import type { Policy, RequestInput } from "@know/protocol";
 import { STARTER_TYPES } from "../starter.ts";
-import { AnswerError, type AnswerKey, type Answers } from "./answers.ts";
+import { AnswerError, type AnswerKey, type Answers, type AutoGrant, DISCOVERY_METHODS } from "./answers.ts";
 import { CURRENT_SWITCHES, defaultReach, expandHome, type LinkSwitches, PLUGIN, type Reach, type Service, type ServiceId, type State } from "./state.ts";
 
 /** A key held for writing to a file and for nothing else: it prints and serializes as a placeholder. */
@@ -54,6 +55,10 @@ export type Step =
 	  }
 	| { kind: "knowd"; request: "discovery-default"; listed: boolean }
 	| { kind: "knowd"; request: "starter-types"; names: string[] }
+	/** What this instance can be found by, and what each way of being found shows. */
+	| { kind: "knowd"; request: "discovery"; change: DiscoveryChange; what: string }
+	/** How a request to be linked that carries no invite is taken. */
+	| { kind: "knowd"; request: "pairing"; change: PairingChange; what: string }
 	/** Something the wizard does not do, said so the person can. */
 	| { kind: "manual"; what: string };
 
@@ -289,10 +294,114 @@ function instance(state: State, answers: Answers): Step[] {
 	return [{ kind: "run", argv: [binary, "name", name], what: "name this instance; a running endpoint tells knowd, which gives the name to peers" }];
 }
 
+export type DiscoveryChange = Omit<Extract<RequestInput, { op: "discovery.configure" }>, "op">;
+export type PairingChange = Omit<Extract<RequestInput, { op: "pairing.configure" }>, "op">;
+
+/** The answer that stands for a policy an automatically accepted instance is granted. */
+export function autoGrantOf(policy: Policy | null): AutoGrant {
+	if (policy === null) return "cleared";
+	if (policy.contact && policy.tasks) return "contact-and-tasks";
+	return policy.contact ? "contact" : "nothing";
+}
+
+function autoGrantChange(grant: AutoGrant): PairingChange["auto_grant"] {
+	if (grant === "cleared") return null;
+	// Everything the person did not ask for stays off: a peer granted nothing until a grant says otherwise.
+	return { contact: grant !== "nothing", tasks: grant === "contact-and-tasks" };
+}
+
+/** Why what knowd keeps cannot be changed now, or null when it can (blind: it is up, and was not asked). */
+function unreachable(state: State, what: string, section: string): Step | null {
+	if (state.knowd !== null || state.daemon.down === null) return null;
+	return { kind: "manual", what: `${what} is kept by knowd, which could not be asked: ${state.knowdWhy ?? "it did not answer"}. Run \`know setup ${section}\` again once it is up.` };
+}
+
 function discovery(state: State, answers: Answers): Step[] {
-	if (answers.discovery_default === undefined) return [];
-	const listed = answers.discovery_default === "listed";
-	return state.knowd?.listedDefault === listed ? [] : [{ kind: "knowd", request: "discovery-default", listed }];
+	const now = state.knowd;
+	const asked =
+		answers.discovery_default !== undefined ||
+		answers.discovery_browse_mdns !== undefined ||
+		answers.discovery_serves_hub !== undefined ||
+		DISCOVERY_METHODS.some(({ method }) => answers[`discovery_${method}`] !== undefined || answers[`discovery_${method}_shows`] !== undefined);
+	if (!asked) return [];
+	const stopped = unreachable(state, "What this instance can be found by", "discovery");
+	if (stopped !== null) return [stopped];
+	const steps: Step[] = [];
+	if (answers.discovery_default !== undefined) {
+		const listed = answers.discovery_default === "listed";
+		// Without knowd's answer nothing can be compared: what was asked for is sent as it stands.
+		if (listed !== now?.listedDefault) steps.push({ kind: "knowd", request: "discovery-default", listed });
+	}
+	for (const { method, what } of DISCOVERY_METHODS) {
+		const on = answers[`discovery_${method}`];
+		const shows = answers[`discovery_${method}_shows`];
+		const settings = now?.discovery.methods[method];
+		const change: DiscoveryChange = { method };
+		if (on !== undefined && on !== settings?.on) change.on = on;
+		if (shows !== undefined) {
+			if (shows.instance !== settings?.instance) change.instance = shows.instance;
+			if (shows.people !== settings?.people) change.people = shows.people;
+			if (shows.agents !== settings?.agents) change.agents = shows.agents;
+		}
+		// `method` alone changes nothing, and knowd refuses it.
+		if (Object.keys(change).length === 1) continue;
+		const told = [
+			...(change.on === undefined ? [] : [change.on ? "can be found" : "cannot be found"]),
+			...(shows === undefined || change.instance === undefined ? [] : [change.instance ? "shows its own card" : "does not show its own card"]),
+			...(shows === undefined || change.people === undefined ? [] : [change.people ? "shows its people" : "does not show its people"]),
+			...(change.agents === undefined ? [] : [change.agents === "none" ? "shows no agents" : change.agents === "all" ? "shows every agent" : "shows the agents you list"]),
+		];
+		steps.push({ kind: "knowd", request: "discovery", change, what: `${what}, this instance ${told.join(", ")}` });
+	}
+	const own: DiscoveryChange = {};
+	if (answers.discovery_browse_mdns !== undefined && answers.discovery_browse_mdns !== now?.discovery.browse_mdns) own.browse_mdns = answers.discovery_browse_mdns;
+	if (answers.discovery_serves_hub !== undefined && answers.discovery_serves_hub !== now?.discovery.serves_hub) own.serves_hub = answers.discovery_serves_hub;
+	if (Object.keys(own).length > 0) {
+		const told = [
+			...(own.browse_mdns === undefined ? [] : [own.browse_mdns ? "looks for other instances on the local network" : "stops looking for instances on the local network"]),
+			...(own.serves_hub === undefined ? [] : [own.serves_hub ? "is a directory for the instances linked with it" : "stops being a directory for the instances linked with it"]),
+		];
+		steps.push({ kind: "knowd", request: "discovery", change: own, what: `this instance ${told.join(", and ")}` });
+	}
+	return steps;
+}
+
+function pairing(state: State, answers: Answers): Step[] {
+	const asked = answers.pairing_requests !== undefined || answers.pairing_confirm !== undefined || answers.pairing_auto_grant !== undefined;
+	if (!asked) return [];
+	const now = state.knowd?.pairing ?? null;
+	const stopped = unreachable(state, "How requests to be linked are taken", "pairing");
+	if (stopped !== null) return [stopped];
+	const requests = answers.pairing_requests ?? now?.requests;
+	const held = now === null ? null : autoGrantOf(now.auto_grant);
+	const grant = answers.pairing_auto_grant ?? held;
+	if (requests === "auto" && grant !== "contact" && grant !== "contact-and-tasks" && grant !== "nothing") {
+		throw new AnswerError(
+			"`pairing_requests: auto` lets in whoever asks to be linked, without anyone being told, so it has to say what they get: give `pairing_auto_grant` as well (`nothing` is a peer granted nothing until a grant says otherwise, which is the safest of them).",
+		);
+	}
+	const change: PairingChange = {};
+	if (requests !== undefined && requests !== now?.requests) change.requests = requests;
+	if (answers.pairing_confirm !== undefined && answers.pairing_confirm !== now?.confirm) change.confirm = answers.pairing_confirm;
+	// knowd refuses `auto` unless a grant is stored, so it goes with the change even when it is the one that is there.
+	if (grant !== null && (grant !== held || (change.requests === "auto" && now?.auto_grant == null))) change.auto_grant = autoGrantChange(grant);
+	if (Object.keys(change).length === 0) return [];
+	const told = [
+		...(change.requests === undefined
+			? []
+			: [
+					change.requests === "ask"
+						? "a request to be linked that carries no invite waits for you"
+						: change.requests === "invite"
+							? "only an invite or a pairing code links an instance; a request without one is turned away"
+							: "ANY instance that asks to be linked is accepted at once, without anyone being told",
+				]),
+		...(change.confirm === undefined ? [] : [change.confirm ? "accepting one asks for the confirmation digits" : "accepting one does not ask for the confirmation digits"]),
+		...(change.auto_grant === undefined || grant === null
+			? []
+			: [grant === "cleared" ? "nothing is granted automatically" : `one accepted that way is granted ${grant === "nothing" ? "nothing" : grant.replaceAll("-", " ")}`]),
+	];
+	return [{ kind: "knowd", request: "pairing", change, what: told.join("; ") }];
 }
 
 function notifications(state: State, answers: Answers): Step[] {
@@ -446,6 +555,7 @@ export const PLANNERS: Readonly<Record<string, (state: State, answers: Answers, 
 	link,
 	instance,
 	discovery,
+	pairing,
 	notifications,
 	curation,
 	inference,

@@ -7,13 +7,12 @@
  * `peer`: someone else's, which may do what it is granted and nothing more.
  */
 import { durationMs } from "@know/config";
-import { type DiscoveryCard, type Grant, type Granted, type InstanceInfo, type InviteInfo, isUuid, type PeerInfo, type PeerLogEntry, type Policy, type RemoteCard } from "@know/protocol";
+import { type ContactRequest, type DiscoveryCard, type Grant, type Granted, type InstanceInfo, type InviteInfo, isUuid, type PeerInfo, type PeerLogEntry, type Policy, type RemoteCard, type Results } from "@know/protocol";
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
 import { bold, count, dim, indent, listing, when } from "../format.ts";
-import { acceptPeer, type ConfirmedRequest, type Connected, connectPeer, createInvite, listContacts, resolveContact } from "../planned.ts";
-import { choice, instanceOf, limitFlag, PRINCIPAL_FORMS, type RequestOf, SELECTORS } from "./shared.ts";
+import { choice, given, instanceOf, limitFlag, PRINCIPAL_FORMS, type RequestOf, SELECTORS } from "./shared.ts";
 
 const TIERS = ["mine", "peer"] as const;
 const WRITE_MODES = ["proposed", "direct"] as const;
@@ -282,13 +281,13 @@ function digits(code: string | undefined): string | undefined {
 	return code?.replace(/\D/g, "");
 }
 
-function contactBlock(request: ConfirmedRequest): string {
+function contactBlock(request: ContactRequest): string {
 	const who = request.from === null ? `the instance ${request.peer.name}` : request.from.handle;
 	const wants = request.to === null ? "asks to be linked with this instance" : `asks to reach ${request.to.handle}`;
 	const answered = request.resolved_by === null || request.resolved_at === null ? "" : ` by ${request.resolved_by.handle}, ${when(request.resolved_at)}`;
 	const lines = [`${bold(who)} ${wants}`, `  ${request.id}  ${request.status}${answered} · asked ${when(request.created_at)} · instance ${request.peer.name} (${shortId(request.peer.id)})`];
 	if (request.note !== null) lines.push(indent(request.note, "  "));
-	const confirmation = request.confirmation ?? null;
+	const { confirmation } = request;
 	if (request.status === "pending" && confirmation !== null) {
 		lines.push(
 			`  confirmation code ${bold(confirmation)}: have whoever asked read you theirs, over a call or in person. Accept only when the two are the same, by entering it: know contacts accept ${request.id} --confirmation <their code>`,
@@ -397,7 +396,7 @@ async function peersShow(ctx: Context, input: Input): Promise<void> {
 
 async function peersAccept(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const peer = await acceptPeer(knowd, {
+	const peer = await knowd.request({
 		op: "peer.accept",
 		peer: input.arg("peer"),
 		tier: input.on("mine") ? "mine" : undefined,
@@ -481,7 +480,7 @@ async function invite(ctx: Context, input: Input): Promise<void> {
 	const one = policy.contact && Array.isArray(policy.agents) && policy.agents.length === 1 ? policy.agents[0] : undefined;
 	const knowd = await ctx.knowd();
 	const short = input.on("short");
-	const made = await createInvite(knowd, {
+	const made = await knowd.request({
 		op: "invite.create",
 		tier: mine ? "mine" : "peer",
 		principal: one,
@@ -490,12 +489,12 @@ async function invite(ctx: Context, input: Input): Promise<void> {
 		uses: input.number("uses"),
 		valid_for: redeemableFor(input.text("valid-for")),
 		note: input.text("note"),
-		...(short ? { short: true as const } : {}),
+		short,
 	});
 	ctx.show(made, () => {
 		const issued = made.invite;
 		const tail = `It is ${redeemable(issued)}. This is the only copy of the URL: it cannot be shown again. \`know invites revoke ${issued.id}\` takes it back.`;
-		const code = issued.code ?? null;
+		const { code } = issued;
 		const head = [
 			made.url,
 			...(code === null
@@ -506,7 +505,7 @@ async function invite(ctx: Context, input: Input): Promise<void> {
 						"",
 						`Pairing code: ${bold(code)}`,
 						"It stands for the URL, short enough to read out or type. On the other instance: know connect --code <code> --instance <this instance's id> (`know instance` here shows the id; `know discovery found` there lists the instances it can see).",
-						"The code works for ten minutes at most, whatever the URL allows, and a few wrong tries end the invite. Whoever has the code and can find this instance is in: say it only to whom it is for.",
+						`The code works ${issued.code_until === null ? "for ten minutes at most" : `until ${when(issued.code_until)}`}, whatever the URL allows, and a few wrong tries end the invite. Whoever has the code and can find this instance is in: say it only to whom it is for.`,
 					]),
 		];
 		if (issued.tier === "mine") {
@@ -566,11 +565,11 @@ async function connect(ctx: Context, input: Input): Promise<void> {
 	const code = input.text("code");
 	const at = input.text("instance");
 	const rest = { tier: input.on("mine") ? ("mine" as const) : undefined, note: input.text("note") };
-	let result: Connected;
+	let result: Results["peer.connect"];
 	if (code === undefined) {
 		if (url === undefined) throw new UsageError("Give the URL you were handed, or a pairing code with the instance it is for: know connect --code ABCD-EFGH --instance <instance id>.");
 		if (at !== undefined) throw new UsageError("--instance says which instance a pairing code is for: give it with --code. A URL names its instance itself.");
-		result = await connectPeer(knowd, { op: "peer.connect", url, ...rest });
+		result = await knowd.request({ op: "peer.connect", url, ...rest });
 	} else {
 		if (url !== undefined) throw new UsageError("Give the URL or --code, not both: each is an invite of its own.");
 		if (at === undefined) {
@@ -578,7 +577,7 @@ async function connect(ctx: Context, input: Input): Promise<void> {
 		}
 		const typed = code.replace(/[^0-9a-z]/gi, "").toUpperCase();
 		if (typed.length !== 8) throw new UsageError(`A pairing code has eight characters, shown as ABCD-EFGH; got \`${code}\`.`);
-		result = await connectPeer(knowd, { op: "peer.connect", code: `${typed.slice(0, 4)}-${typed.slice(4)}`, instance: at, ...rest });
+		result = await knowd.request({ op: "peer.connect", code: `${typed.slice(0, 4)}-${typed.slice(4)}`, instance: at, hints: given(input.texts("hint")), ...rest });
 	}
 	const name = input.text("name");
 	if (name !== undefined && name !== result.peer.name) {
@@ -597,7 +596,7 @@ async function connect(ctx: Context, input: Input): Promise<void> {
 				`Asked ${bold(peer.name)}${principal === null ? " to be linked" : ` to reach ${principal.handle}`}. The request carries no invite, so its owner has to accept first; nothing can be sent until then.`,
 				`\`know peers\` shows when it is linked.${principal === null ? "" : ` Then: know message ${principal.handle} <text>`}`,
 			);
-			const confirmation = result.confirmation ?? null;
+			const { confirmation } = result;
 			if (confirmation !== null) {
 				lines.push(
 					`Confirmation code: ${bold(confirmation)}`,
@@ -679,13 +678,13 @@ async function grantsRevoke(ctx: Context, input: Input): Promise<void> {
 
 async function contactsList(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const requests = await listContacts(knowd, { op: "contact.list", status: input.on("all") ? "all" : "pending" });
+	const requests = await knowd.request({ op: "contact.list", status: input.on("all") ? "all" : "pending" });
 	ctx.show(requests, () => listing(requests.map(contactBlock), input.on("all") ? "No instance has asked for anything yet." : "No requests are waiting for an answer.", "\n"));
 }
 
 async function contactsAccept(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const request = await resolveContact(knowd, { op: "contact.resolve", id: input.arg("id"), accept: true, confirmation: digits(input.text("confirmation")), ...lifetime(input.text("expires")) });
+	const request = await knowd.request({ op: "contact.resolve", id: input.arg("id"), accept: true, confirmation: digits(input.text("confirmation")), ...lifetime(input.text("expires")) });
 	ctx.show(request, () => {
 		const what =
 			request.from === null || request.to === null
@@ -883,6 +882,13 @@ export const LINKING: readonly Command[] = [
 			{ name: "note", kind: "text", value: "text", description: "For a URL without an invite: what the other instance's owner is shown with your request." },
 			{ name: "code", kind: "string", value: "code", description: "A pairing code in place of the URL, as `know invite --short` printed it there: ABCD-EFGH. With --instance." },
 			{ name: "instance", kind: "string", value: "id", description: "With --code: the id of the instance the code is for (64 hex characters)." },
+			{
+				name: "hint",
+				kind: "string",
+				value: "address",
+				many: true,
+				description: "With --code: where to dial that instance, when this one has not found it on the network (`know instance` there shows its addresses under `directly`).",
+			},
 		],
 		run: connect,
 	},

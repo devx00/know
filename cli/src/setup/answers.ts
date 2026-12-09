@@ -4,6 +4,7 @@
  * An answer that is absent means "leave it as it is".
  */
 import { checkValue, coerce, isRecord, type NotifyBackend, resolveKey, specText } from "@know/config";
+import type { DiscoveryMethod, DiscoveryMethodSettings, PairingSettings } from "@know/protocol";
 import type { Reach } from "./state.ts";
 
 export interface Answers {
@@ -18,6 +19,19 @@ export interface Answers {
 	stack_restart?: boolean;
 	instance_name?: string;
 	discovery_default?: "hidden" | "listed";
+	discovery_url?: boolean;
+	discovery_url_shows?: Shows;
+	discovery_linked?: boolean;
+	discovery_linked_shows?: Shows;
+	discovery_mdns?: boolean;
+	discovery_mdns_shows?: Shows;
+	discovery_hub?: boolean;
+	discovery_hub_shows?: Shows;
+	discovery_browse_mdns?: boolean;
+	discovery_serves_hub?: boolean;
+	pairing_requests?: PairingSettings["requests"];
+	pairing_confirm?: boolean;
+	pairing_auto_grant?: AutoGrant;
 	notify_backend?: NotifyBackend;
 	notify_command?: string;
 	handoff_command?: string;
@@ -40,6 +54,18 @@ export interface Answers {
 }
 
 export type ServiceChoice = "install" | "remove";
+
+/** What one way of being found shows of this instance: {@link DiscoveryMethodSettings}, without `on`. */
+export type Shows = Omit<DiscoveryMethodSettings, "on">;
+
+/**
+ * What an instance accepted without anyone being asked is granted (`pairing_requests: auto`).
+ * `nothing`: a peer that may do nothing until a grant says otherwise, which is the safest of them.
+ * `cleared`: no automatic grant at all, which `auto` cannot be turned on without.
+ */
+export const AUTO_GRANTS = ["cleared", "nothing", "contact", "contact-and-tasks"] as const;
+export type AutoGrant = (typeof AUTO_GRANTS)[number];
+
 export type AnswerKey = keyof Answers;
 
 type AnswerSpec =
@@ -50,7 +76,9 @@ type AnswerSpec =
 	| { kind: "config"; key: string }
 	| { kind: "text"; what: string; check(value: string): string | null }
 	/** `none`, `public`, or relay URLs separated by commas. */
-	| { kind: "relays" };
+	| { kind: "relays" }
+	/** What a way of being found shows: `nothing`, or `instance`, `people` and `agents:none|listed|all` separated by commas. */
+	| { kind: "shows" };
 
 export interface AnswerDef {
 	key: AnswerKey;
@@ -64,6 +92,14 @@ const toggle: AnswerSpec = { kind: "toggle" };
 const config = (key: string): AnswerSpec => ({ kind: "config", key });
 const choice = (...values: string[]): AnswerSpec => ({ kind: "choice", values });
 
+/** The ways of being found, in the order the wizard asks about them, each with what it is. */
+export const DISCOVERY_METHODS: readonly { method: DiscoveryMethod; title: string; what: string; about: string }[] = [
+	{ method: "url", title: "By address", what: "by an address of it that someone was given", about: "A `know://` address (`know instance url`) names this instance and can be handed out; it grants nothing. Turning this off leaves whoever opens one with nothing to see." },
+	{ method: "linked", title: "By a linked instance", what: "by the instances it is already linked with", about: "A peer can list what this instance shows and ask to contact an agent of yours, which you still answer." },
+	{ method: "mdns", title: "On the local network", what: "on the local network (mDNS)", about: "knowd has the link endpoint announce this instance to the network the machine is on. Anyone on that network can then see it and what it shows. Off unless you turn it on." },
+	{ method: "hub", title: "Through a hub", what: "through a hub's directory", about: "An instance you made a hub keeps a directory; this instance publishes its cards there, and others can find it without being on your network. Off unless you turn it on." },
+];
+
 export const ANSWERS: readonly AnswerDef[] = [
 	{ key: "user", section: "identity", spec: config("user.name"), description: "Who you are: the person `user/<name>`." },
 	{ key: "daemon_start", section: "daemon", spec: toggle, description: "Start the compose stack (`docker compose up -d`) when knowd does not answer." },
@@ -76,6 +112,15 @@ export const ANSWERS: readonly AnswerDef[] = [
 	{ key: "stack_restart", section: "link", spec: toggle, description: "Allow `docker compose up -d` to recreate knowd when attaching changes. Without it that step is left to you." },
 	{ key: "instance_name", section: "instance", spec: { kind: "text", what: "name", check: value => (value.trim() !== "" && value.length <= 80 ? null : "a name of 1 to 80 characters") }, description: "What other instances see this one called." },
 	{ key: "discovery_default", section: "discovery", spec: choice("hidden", "listed"), description: "Whether your agents and people are listed to linked instances unless set otherwise." },
+	...DISCOVERY_METHODS.flatMap(({ method, what }): AnswerDef[] => [
+		{ key: `discovery_${method}`, section: "discovery", spec: toggle, description: `Whether this instance can be found ${what}.` },
+		{ key: `discovery_${method}_shows`, section: "discovery", spec: { kind: "shows" }, description: `What is shown to who finds this instance ${what}: \`nothing\`, or \`instance\`, \`people\` and \`agents:none|listed|all\` separated by commas.` },
+	]),
+	{ key: "discovery_browse_mdns", section: "discovery", spec: toggle, description: "Whether this instance looks for others on the local network. It can look without being found." },
+	{ key: "discovery_serves_hub", section: "discovery", spec: toggle, description: "Whether this instance is a directory for the instances linked with it." },
+	{ key: "pairing_requests", section: "pairing", spec: choice("invite", "ask", "auto"), description: "How a request to be linked that carries no invite is taken: `invite` (turned away), `ask` (waits for you), `auto` (accepted at once, a risk)." },
+	{ key: "pairing_confirm", section: "pairing", spec: toggle, description: "Whether accepting a request asks for the confirmation digits the other side reads to you." },
+	{ key: "pairing_auto_grant", section: "pairing", spec: choice(...AUTO_GRANTS), description: "What an instance accepted by `pairing_requests: auto` is granted: `nothing`, `contact`, `contact-and-tasks`, or `cleared` for no automatic grant at all." },
 	{ key: "notify_backend", section: "notifications", spec: config("notify.backend"), description: "How `know notify` shows what arrived for you: `auto`, `terminal-notifier`, `osascript`, `command` or `none`." },
 	{ key: "notify_command", section: "notifications", spec: config("notify.command"), description: "A command of your own that is run for each notification, through `sh -c`." },
 	{ key: "handoff_command", section: "notifications", spec: config("handoff.command"), description: "What starts an agent session for a message handed to a new session; the brief is appended as one argument." },
@@ -111,6 +156,8 @@ export function valueText(spec: AnswerSpec): string {
 			return spec.values.join("|");
 		case "relays":
 			return "none|public|url,...";
+		case "shows":
+			return "nothing|instance,people,agents:none|listed|all";
 		case "text":
 			return spec.what;
 		case "config": {
@@ -152,6 +199,20 @@ export function readAnswer(def: AnswerDef, raw: unknown): unknown {
 			const urls = items.filter(item => typeof item === "string" && URL.canParse(item) && /^https?:$/.test(new URL(item).protocol));
 			return urls.length > 0 && urls.length === items.length ? urls : fail("`none`, `public`, or http(s) relay URLs separated by commas");
 		}
+		case "shows": {
+			const items = typeof raw === "string" ? raw.split(",").map(item => item.trim().toLowerCase()).filter(item => item !== "") : [];
+			if (items.length === 0) return fail("`nothing`, or `instance`, `people` and `agents:none|listed|all` separated by commas");
+			const shows: Shows = { instance: false, people: false, agents: "none" };
+			for (const item of items) {
+				const agents = item.startsWith("agents:") ? item.slice("agents:".length) : null;
+				if (item === "nothing") continue;
+				else if (item === "instance") shows.instance = true;
+				else if (item === "people") shows.people = true;
+				else if (agents === "none" || agents === "listed" || agents === "all") shows.agents = agents;
+				else return fail(`\`${item}\` to be \`nothing\`, \`instance\`, \`people\` or \`agents:none|listed|all\``);
+			}
+			return shows;
+		}
 		case "config": {
 			const address = resolveKey(spec.key);
 			if (address.kind !== "value") throw new Error(`the answer ${def.key} names \`${spec.key}\`, which is not one value`);
@@ -186,4 +247,10 @@ export function answersOfFile(parsed: unknown, path: string): Answers {
 /** Sets one answer from what a person typed; throws `AnswerError` when it is not a value the answer takes. */
 export function setAnswer(answers: Answers, key: AnswerKey, raw: unknown): void {
 	Object.assign(answers, readAnswers([[key, raw]], "The wizard"));
+}
+
+/** What a way of being found shows, as the answer of that name is written. */
+export function showsText(shows: Shows): string {
+	const parts = [...(shows.instance ? ["instance"] : []), ...(shows.people ? ["people"] : []), ...(shows.agents === "none" ? [] : [`agents:${shows.agents}`])];
+	return parts.length === 0 ? "nothing" : parts.join(",");
 }

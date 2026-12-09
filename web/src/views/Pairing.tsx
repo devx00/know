@@ -2,19 +2,19 @@
  * How this instance takes requests to be linked, and linking by a short code:
  * `#/config/pairing[?instance=<id>]`. Being found is Discovery; this is who is let in.
  */
-import type { PairingSettings } from "@know/protocol";
+import type { PairingSettings, RequestInput } from "@know/protocol";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { count } from "../format.ts";
 import { useKnowd } from "../knowd.tsx";
-import type { PlannedInput } from "../planned.ts";
 import { placeHref, usePlace } from "../route.ts";
 import { Problem, QueryNote, useNow } from "../ui.tsx";
 import { GrantedSummary, NO_POLICY, PolicyFields, PolicySummary, policyDraft, policyProblem, policyRequest } from "./instances/grant.tsx";
 import "./instances/instances.css";
-import { Confirmed, CopyButton, shortId, Unanswered } from "./instances/parts.tsx";
+import { Confirmed, CopyButton, shortId } from "./instances/parts.tsx";
 import { useFound, useInstancesChanged, usePairingSettings } from "./instances/queries.ts";
 
-type ConfigureRequest = Extract<PlannedInput, { op: "pairing.configure" }>;
+type ConfigureRequest = Extract<RequestInput, { op: "pairing.configure" }>;
 type Requests = PairingSettings["requests"];
 
 /** A pairing code is valid for ten minutes at most. */
@@ -34,7 +34,6 @@ const REQUESTS: readonly { id: Requests; label: string; what: string }[] = [
 
 export function Pairing() {
 	const settings = usePairingSettings();
-	const answered = settings.data !== undefined;
 	return (
 		<section className="stream">
 			<div className="instances-part">
@@ -45,12 +44,12 @@ export function Pairing() {
 						decides what happens when one asks without either. Being linked grants nothing by itself: what a linked instance may
 						do is its grants, under <a href={placeHref("config", ["instances"])}>Instances</a>.
 					</p>
-					{settings.error ? <Unanswered what="the pairing settings" error={settings.error} /> : <QueryNote query={settings} />}
+					<QueryNote query={settings} />
 					{/* Keyed by what is stored, so the grant fields start from it again once a change is saved. */}
 					{settings.data && <Settings key={JSON.stringify(settings.data.auto_grant)} settings={settings.data} />}
 				</section>
-				<CreateCode enabled={answered} />
-				<RedeemCode enabled={answered} />
+				<CreateCode />
+				<RedeemCode />
 			</div>
 		</section>
 	);
@@ -61,7 +60,7 @@ function Settings({ settings }: { settings: PairingSettings }) {
 	const queryClient = useQueryClient();
 	const [draft, setDraft] = useState(settings.auto_grant === null ? NO_POLICY : policyDraft(settings.auto_grant));
 	const configure = useMutation({
-		mutationFn: (change: Omit<ConfigureRequest, "op">) => connection.planned({ op: "pairing.configure", ...change }),
+		mutationFn: (change: Omit<ConfigureRequest, "op">) => connection.request({ op: "pairing.configure", ...change }),
 		onSuccess: answer => queryClient.setQueryData(["instances", "pairing-settings"], answer),
 	});
 	const busy = configure.isPending;
@@ -88,14 +87,19 @@ function Settings({ settings }: { settings: PairingSettings }) {
 							{settings.requests !== choice.id && (
 								<div className="actions">
 									{choice.id === "auto" ? (
-										<Confirmed
-											label="Accept automatically"
-											consequence="Every instance that asks is linked at once, with no person looking. Anyone who can find or reach this instance gets in. Only for an instance that holds nothing you would not publish."
-											confirm="Take the risk: accept automatically"
-											destructive
-											pending={busy}
-											onConfirm={() => configure.mutate({ requests: "auto" })}
-										/>
+										// knowd refuses `auto` with nothing granted: a stranger would be linked for nothing.
+										settings.auto_grant === null ? (
+											<span className="hint">Set below what an automatically accepted instance is granted first.</span>
+										) : (
+											<Confirmed
+												label="Accept automatically"
+												consequence="Every instance that asks is linked at once, with no person looking. Anyone who can find or reach this instance gets in. Only for an instance that holds nothing you would not publish."
+												confirm="Take the risk: accept automatically"
+												destructive
+												pending={busy}
+												onConfirm={() => configure.mutate({ requests: "auto" })}
+											/>
+										)
 									) : (
 										<button type="button" disabled={busy} onClick={() => configure.mutate({ requests: choice.id })}>
 											Use this
@@ -116,47 +120,45 @@ function Settings({ settings }: { settings: PairingSettings }) {
 				has to type the digits the requester reads to them, by phone or in person. It proves the request comes from the
 				instance you think it does, not from one that only uses its name.
 			</p>
-			{auto && (
-				<>
-					<h4 className="instances-direction">What an automatically accepted instance is granted</h4>
-					{settings.auto_grant === null ? <p className="note">Nothing: it is linked and can do nothing here.</p> : <PolicySummary policy={settings.auto_grant} />}
-					<details>
-						<summary className="instances-fold">Change what is granted</summary>
-						<div className="instances-form">
-							<p className="instances-warning">This is given to everyone who asks, unseen. It can never make an instance one of your own.</p>
-							<PolicyFields draft={draft} onChange={setDraft} starts="once the instance is accepted" />
-							<div className="actions">
-								<button type="button" disabled={grantProblem !== null || busy} onClick={() => configure.mutate({ auto_grant: policyRequest(draft) })}>
-									Save the grant
-								</button>
-								<button type="button" className="quiet" disabled={busy || settings.auto_grant === null} onClick={() => configure.mutate({ auto_grant: null })}>
-									Grant nothing
-								</button>
-								{grantProblem !== null && <span className="problem">{grantProblem}</span>}
-							</div>
-						</div>
-					</details>
-				</>
+			{/* Shown whether or not requests are accepted automatically: the grant has to be set before they can be. */}
+			<h4 className="instances-direction">What an automatically accepted instance is granted</h4>
+			{settings.auto_grant === null ? (
+				<p className="note">Nothing yet, so requests cannot be accepted automatically.</p>
+			) : (
+				<PolicySummary policy={settings.auto_grant} />
 			)}
+			<details open={auto || settings.auto_grant === null}>
+				<summary className="instances-fold">Change what is granted</summary>
+				<div className="instances-form">
+					<p className="instances-warning">This is given to everyone who asks, unseen. It can never make an instance one of your own.</p>
+					<PolicyFields draft={draft} onChange={setDraft} starts="once the instance is accepted" />
+					<div className="actions">
+						<button type="button" disabled={grantProblem !== null || busy} onClick={() => configure.mutate({ auto_grant: policyRequest(draft) })}>
+							Save the grant
+						</button>
+						<button type="button" className="quiet" disabled={busy || settings.auto_grant === null} onClick={() => configure.mutate({ auto_grant: null })}>
+							Grant nothing
+						</button>
+						{grantProblem !== null && <span className="problem">{grantProblem}</span>}
+					</div>
+				</div>
+			</details>
 			<Problem error={configure.error} />
 		</>
 	);
 }
 
 /** A short code for someone to type in on their instance, in place of a long invite link. */
-function CreateCode({ enabled }: { enabled: boolean }) {
+function CreateCode() {
 	const { connection } = useKnowd();
 	const changed = useInstancesChanged();
+	const now = useNow(CLOCK_MS);
 	const create = useMutation({
-		mutationFn: async () => {
-			const answer = await connection.planned({ op: "invite.create", short: true, tier: "peer", uses: 1, valid_for: CODE_VALID_S });
-			if (typeof answer.invite.code === "string") return { code: answer.invite.code, until: answer.invite.valid_until };
-			// A knowd without pairing codes made an ordinary invite, whose link nobody asked for.
-			await connection.request({ op: "invite.revoke", id: answer.invite.id });
-			throw new Error("This knowd does not make pairing codes yet. Create an invite link under Instances, Invites instead.");
-		},
+		mutationFn: () => connection.request({ op: "invite.create", short: true, tier: "peer", uses: 1, valid_for: CODE_VALID_S }),
 		onSettled: () => changed(),
 	});
+	const made = create.data?.invite;
+	const left = made?.code_until == null ? null : Math.max(0, Math.floor((Date.parse(made.code_until) - now) / 60_000));
 	return (
 		<section>
 			<h3>Pairing code</h3>
@@ -166,19 +168,20 @@ function CreateCode({ enabled }: { enabled: boolean }) {
 				nothing: give it a grant under Instances once it is linked.
 			</p>
 			<div className="actions">
-				<button type="button" disabled={!enabled || create.isPending} onClick={() => create.mutate()}>
+				<button type="button" disabled={create.isPending} onClick={() => create.mutate()}>
 					Create a pairing code
 				</button>
-				{!enabled && <span className="hint">Not available: knowd does not answer for pairing.</span>}
 			</div>
-			{create.data && (
+			{made?.code != null && (
 				<div className="instances-result" role="status">
-					<p className="pairing-code mono">{create.data.code}</p>
+					<p className="pairing-code mono">{made.code}</p>
 					<p className="hint">
-						Shown only this once. It can be used once, within ten minutes. A few wrong guesses end it, and you make a new one.
+						Shown only this once.{" "}
+						{left === null ? "It can be used once." : left > 0 ? `It can be used once, for another ${count(left, "minute")}.` : "Its ten minutes are up: make a new one."}{" "}
+						A few wrong guesses end it.
 					</p>
 					<div className="actions">
-						<CopyButton text={create.data.code} label="Copy code" />
+						<CopyButton text={made.code} label="Copy code" />
 						<button type="button" className="quiet" onClick={() => create.reset()}>
 							Dismiss
 						</button>
@@ -191,12 +194,12 @@ function CreateCode({ enabled }: { enabled: boolean }) {
 }
 
 /** Entering a code someone else made. A code names no instance, so the instance is chosen with it. */
-function RedeemCode({ enabled }: { enabled: boolean }) {
+function RedeemCode() {
 	const { connection } = useKnowd();
 	const changed = useInstancesChanged();
 	const { params } = usePlace();
 	const now = useNow(CLOCK_MS);
-	const found = useFound(enabled).data ?? [];
+	const found = useFound().data ?? [];
 	const [code, setCode] = useState("");
 	const [instance, setInstance] = useState(params.get("instance") ?? "");
 	const typed = code.trim().toUpperCase();
@@ -208,7 +211,9 @@ function RedeemCode({ enabled }: { enabled: boolean }) {
 			? "Say which instance the code is for: pick one that was found, or paste its id."
 			: null;
 	const connect = useMutation({
-		mutationFn: () => connection.planned({ op: "peer.connect", code: typed, instance: target }),
+		// A code names no instance: where one was found here, its addresses go with it, as a found
+		// instance need not be dialable by its id alone.
+		mutationFn: () => connection.request({ op: "peer.connect", code: typed, instance: target, hints: known?.instance.hints ?? [] }),
 		onSuccess: () => {
 			changed(true);
 			setCode("");
@@ -222,7 +227,7 @@ function RedeemCode({ enabled }: { enabled: boolean }) {
 				className="instances-form"
 				onSubmit={event => {
 					event.preventDefault();
-					if (enabled && problem === null && !connect.isPending) connect.mutate();
+					if (problem === null && !connect.isPending) connect.mutate();
 				}}
 			>
 				<label>
@@ -260,11 +265,10 @@ function RedeemCode({ enabled }: { enabled: boolean }) {
 					</label>
 				)}
 				<div className="actions">
-					<button type="submit" disabled={!enabled || problem !== null || connect.isPending}>
+					<button type="submit" disabled={problem !== null || connect.isPending}>
 						Pair
 					</button>
-					{!enabled && <span className="hint">Not available: knowd does not answer for pairing.</span>}
-					{enabled && problem !== null && (code !== "" || instance !== "") && <span className="problem">{problem}</span>}
+					{problem !== null && (code !== "" || instance !== "") && <span className="problem">{problem}</span>}
 				</div>
 				<Problem error={connect.error} />
 			</form>
@@ -281,7 +285,7 @@ function RedeemCode({ enabled }: { enabled: boolean }) {
 							</>
 						)}
 					</p>
-					{typeof answer.confirmation === "string" && (
+					{answer.confirmation !== null && (
 						<>
 							<p className="pairing-code mono">{answer.confirmation}</p>
 							<p className="hint">

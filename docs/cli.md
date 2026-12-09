@@ -6,6 +6,9 @@ It acts as **you**, the person `user/<user.name>`. What you record, post or asse
 
 `know help` and `know <command> --help` print the current reference; this page follows them.
 
+`know tui` is the same thing to look at and work in rather than to script: the web UI's pages in a
+terminal, live, from the keyboard. See [the terminal UI](tui.md).
+
 ## Building it
 
 ```sh
@@ -715,8 +718,8 @@ know connect 'know://9843…/1481…?name=ops' --note "Dana from Acme: release s
 - With an invite in the URL the instances are linked at once, and the answer says what the other instance lets you do there.
 - Without one, the other instance records the request (with `--note`) and its owner decides. `know peers` shows the instance as asked until then.
 - When the URL names an agent or person, it is known here afterwards (`accounts@laptop`, `@dana:laptop`).
-- `--code ABCD-EFGH --instance <id>` redeems a pairing code (`know invite --short` on the other instance) in place of a URL. A code names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it.
-- Without an invite or a code, a six-digit **confirmation code** is printed. It depends on the two instances and nothing else, and the other side sees the same digits beside your request. When its owner asks, read yours to them over a call or in person: that is how they know the request came from you and not from someone else who has the address.
+- `--code ABCD-EFGH --instance <id>` redeems a pairing code (`know invite --short` on the other instance) in place of a URL. A code names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it; `--hint <address>` says where to dial it when this instance has not found it on the network. A code works for ten minutes at most, and a few wrong tries end the invite it belongs to.
+- Without an invite or a code, a six-digit **confirmation code** is printed. It depends on the two instances and nothing else, and the other side sees the same digits beside your request. When its owner asks, read yours to them over a call or in person: that is how they know the request came from you and not from someone else who has the address. Entering different digits is refused with the ones this instance has.
 - `--name` says what to call the instance here. Without it the name is made from what the instance calls itself; a bare address does not carry that, so an instance first met through one is called by the start of its id until you name it (`know peers rename`).
 
 Linking does not decide what the *other* instance may do *here*: nothing, until you grant it something or say it is yours (`--mine`, or later `know peers tier <peer> mine`). An agent handed a URL opens it the same way, through its own tools; it cannot say `--mine`.
@@ -820,7 +823,7 @@ know pairing set --requests ask --confirm on
 know pairing set --requests auto --agent support --expires 8h
 ```
 
-What happens to a request to be linked that carries no invite: `invite` turns it away, `ask` (the default) leaves it for you in `know contacts`, `auto` accepts it at once with the grant given (none: linked, and able to do nothing). **`auto` is a risk**: any instance that finds this one, by its address, on the local network or through a hub, is let in without anyone being asked. It is off unless you turn it on, and `know pairing set` asks before it does. `--confirm on` makes accepting a request conditional on entering the confirmation code its sender reads to you.
+What happens to a request to be linked that carries no invite: `invite` turns it away, `ask` (the default) leaves it for you in `know contacts`, `auto` accepts it at once with the grant the same command gives (`--agent`, `--read`, `--write`, `--tasks`, `--expires`). **`auto` is a risk**: any instance that finds this one, by its address, on the local network or through a hub, is let in without anyone being asked. It is off unless you turn it on, `know pairing set` asks before it does, and knowd refuses `auto` unless the grant is said, so that what strangers get is never left open. `--confirm on` makes accepting a request conditional on entering the confirmation code its sender reads to you.
 
 ## Tasks
 
@@ -890,6 +893,7 @@ All take `--project <name>`; the default is `identity.project`, else the reposit
 
 | Command | What it does |
 | --- | --- |
+| `know tui [--view <page>] [--mouse]` | The terminal UI: the web UI's pages, live, from the keyboard. See [tui.md](tui.md). |
 | `know open [--print]` | Opens the web UI in the browser; `--print` only prints its address. |
 | `know version` | Prints the version. |
 | `know help [<command>...]` | Describes the commands, a group of them, or one: `know help config set`. |

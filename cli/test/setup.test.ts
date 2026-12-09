@@ -14,6 +14,7 @@ import { check, runSetup, SETUP } from "../src/commands/setup.ts";
 import type { Context } from "../src/context.ts";
 import { AnswerError, type Answers, answersOfFile, readAnswers } from "../src/setup/answers.ts";
 import { apply, describe as describePlan, stampOf } from "../src/setup/apply.ts";
+import type { Host } from "../src/setup/host.ts";
 import { type Action, buildPlan, linkFlags, linkServiceCommand, plist, Secret, type Secrets } from "../src/setup/plan.ts";
 import { SECTIONS } from "../src/setup/sections.ts";
 import { CURRENT_SWITCHES, defaultReach, probe, type Reach, reachOfPlist, switchesOf } from "../src/setup/state.ts";
@@ -63,7 +64,16 @@ function brief(box: Sandbox, actions: readonly Action[]): string[] {
 			case "run":
 				return short(`${action.section}: run ${action.argv.join(" ")}${action.stack === true ? " [stack]" : ""}`);
 			case "knowd":
-				return `${action.section}: knowd ${action.request === "discovery-default" ? `discovery-default listed=${action.listed}` : `starter-types ${action.names.join(",")}`}`;
+				switch (action.request) {
+					case "discovery-default":
+						return `${action.section}: knowd discovery-default listed=${action.listed}`;
+					case "starter-types":
+						return `${action.section}: knowd starter-types ${action.names.join(",")}`;
+					case "discovery":
+					case "pairing":
+						return `${action.section}: knowd ${action.request} ${JSON.stringify(action.change)}`;
+				}
+				break;
 			case "manual":
 				return `${action.section}: manual`;
 		}
@@ -322,6 +332,87 @@ describe("the plan for a set of answers", () => {
 	});
 });
 
+describe("discovery and pairing", () => {
+	test("only what differs from knowd is sent, and `--check` reads it back", async () => {
+		const box = sandbox({}, { ".know/config.yaml": "user:\n  name: sam\n" });
+		const state = await probe(box.host);
+		expect(state.knowd?.discovery.methods).toMatchObject({ url: { on: true }, linked: { on: true }, mdns: { on: false }, hub: { on: false } });
+		expect(state.knowd?.pairing).toEqual({ requests: "ask", confirm: false, auto_grant: null });
+		const answers: Answers = {
+			// `url` is on already and shows this much: nothing to do for it.
+			discovery_url: true,
+			discovery_url_shows: { instance: true, people: false, agents: "listed" },
+			discovery_mdns: true,
+			discovery_mdns_shows: { instance: true, people: true, agents: "all" },
+			discovery_browse_mdns: true,
+			discovery_default: "listed",
+			pairing_confirm: true,
+		};
+		const actions = buildPlan(state, answers, {}, ALL);
+		expect(brief(box, actions)).toEqual([
+			"discovery: knowd discovery-default listed=true",
+			`discovery: knowd discovery ${JSON.stringify({ method: "mdns", on: true, people: true, agents: "all" })}`,
+			`discovery: knowd discovery ${JSON.stringify({ browse_mdns: true })}`,
+			`pairing: knowd pairing ${JSON.stringify({ confirm: true })}`,
+		]);
+		expect(describePlan(box.host, state, actions, STAMP)).toContain("ask knowd that on the local network (mDNS), this instance can be found, shows its people, shows every agent");
+		const outcomes = await apply(box.host, state, actions, STAMP, () => {});
+		expect(outcomes.filter(outcome => outcome.failure !== null)).toEqual([]);
+		expect(box.knowd.discovery.methods.mdns).toEqual({ on: true, instance: true, people: true, agents: "all" });
+		expect(box.knowd.discovery.browse_mdns).toBe(true);
+		expect(box.knowd.pairing.confirm).toBe(true);
+		const after = await probe(box.host);
+		expect(buildPlan(after, answers, {}, ALL)).toEqual([]);
+		const lines = SECTIONS.find(section => section.id === "discovery")?.check(after).map(finding => `${finding.level} ${finding.text}`) ?? [];
+		expect(lines).toContain("ok on the local network (mDNS): on, showing this instance's own card, its people, every agent (`instance,people,agents:all`).");
+		expect(lines).toContain("off through a hub's directory: off. Whoever looks that way finds nothing of this instance.");
+		// The endpoint is not running, so nothing announces it there.
+		expect(lines.some(line => line.startsWith("warn The local network is on"))).toBe(true);
+	});
+
+	test("accepting whoever asks has to say what they get, and is reported as a problem", async () => {
+		const box = sandbox({}, { ".know/config.yaml": "user:\n  name: sam\n" });
+		const state = await probe(box.host);
+		expect(() => buildPlan(state, { pairing_requests: "auto" }, {}, ALL)).toThrow("has to say what they get");
+		const actions = buildPlan(state, { pairing_requests: "auto", pairing_auto_grant: "contact" }, {}, ALL);
+		expect(brief(box, actions)).toEqual([`pairing: knowd pairing ${JSON.stringify({ requests: "auto", auto_grant: { contact: true, tasks: false } })}`]);
+		await apply(box.host, state, actions, STAMP, () => {});
+		expect(box.knowd.pairing).toMatchObject({ requests: "auto", auto_grant: { contact: true, tasks: false, read: [], write: [] } });
+		const after = await probe(box.host);
+		const findings = SECTIONS.find(section => section.id === "pairing")?.check(after) ?? [];
+		expect(findings[0]?.level).toBe("problem");
+		expect(findings[0]?.text).toContain("ANY instance that asks to be linked is accepted at once");
+		const back = buildPlan(after, { pairing_requests: "ask", pairing_auto_grant: "cleared" }, {}, ALL);
+		expect(brief(box, back)).toEqual([`pairing: knowd pairing ${JSON.stringify({ requests: "ask", auto_grant: null })}`]);
+		await apply(box.host, after, back, STAMP, () => {});
+		expect(box.knowd.pairing).toEqual({ requests: "ask", confirm: false, auto_grant: null });
+	});
+
+	test("with knowd up but no `user.name` yet, the answers are sent as they stand", async () => {
+		const box = sandbox();
+		const state = await probe(box.host);
+		expect(state.knowd).toBeNull();
+		const actions = buildPlan(state, { user: "sam", discovery_mdns: true, pairing_requests: "invite" }, {}, ALL);
+		expect(brief(box, actions)).toEqual([
+			"identity: config user.name=sam",
+			`discovery: knowd discovery ${JSON.stringify({ method: "mdns", on: true })}`,
+			`pairing: knowd pairing ${JSON.stringify({ requests: "invite" })}`,
+		]);
+		await apply(box.host, state, actions, STAMP, () => {});
+		expect(box.knowd.discovery.methods.mdns.on).toBe(true);
+		expect(box.knowd.pairing.requests).toBe("invite");
+	});
+
+	test("knowd down: the section says so instead of planning", async () => {
+		const box = sandbox();
+		const down: Host = { ...box.host, unhealthy: async () => "connection refused" };
+		const state = await probe(down);
+		const actions = buildPlan(state, { discovery_mdns: true, pairing_confirm: true }, {}, ALL);
+		expect(actions.map(action => action.kind)).toEqual(["manual", "manual"]);
+		expect(actions[0]?.kind === "manual" && actions[0].what).toContain("could not be asked: knowd is not reachable");
+	});
+});
+
 describe("answers", () => {
 	test("combinations that cannot be are refused before anything is planned", async () => {
 		const box = sandbox({ linkHelp: LINK_HELP.oldest }, { ".know/config.yaml": "user:\n  name: sam\n" });
@@ -470,7 +561,18 @@ describe("the wizard", () => {
 		"y", // have knowd take the endpoint
 		"n", // recreate the stack
 		"", // instance name
+		"", // found by address: keep on
+		"", // what it shows: keep as it is
+		"", // found by a linked instance: keep on
+		"", // what it shows: keep as it is
+		"y", // found on the local network: on
+		"3", // what it shows: and your people
+		"", // found through a hub: keep off
+		"y", // look for others on the local network
+		"", // be a hub: keep off
 		"2", // discovery default: listed
+		"", // requests to be linked: keep `ask`
+		"y", // ask for the confirmation digits
 		"", // notification backend
 		"", // hand-off command
 		"", // curation on
@@ -502,7 +604,8 @@ describe("the wizard", () => {
 		expect(box.commands).toEqual([]);
 		expect(existsSync(join(box.home, ".know"))).toBe(false);
 		expect(existsSync(join(box.repo, ".env"))).toBe(false);
-		expect(box.knowd.requests.every(request => ["instance.get", "discovery.list", "type.list"].includes(request.op))).toBe(true);
+		// Only reads: nothing was asked of knowd that changes it.
+		expect(box.knowd.requests.every(request => ["instance.get", "discovery.list", "discovery.settings", "pairing.settings", "type.list"].includes(request.op))).toBe(true);
 	});
 
 	test("applies what was agreed to", async () => {
@@ -524,6 +627,11 @@ describe("the wizard", () => {
 		expect(readFileSync(join(box.home, ".know", "config.yaml"), "utf8")).not.toContain("sk-typed");
 		expect(box.knowd.listedDefault).toBe(true);
 		expect(box.knowd.types).toEqual(STARTER_NAMES);
+		expect(box.knowd.discovery.methods.mdns).toEqual({ on: true, instance: true, people: true, agents: "listed" });
+		expect(box.knowd.discovery).toMatchObject({ browse_mdns: true, serves_hub: false });
+		// Untouched: what was passed with Enter.
+		expect(box.knowd.discovery.methods.hub).toEqual({ on: false, instance: true, people: false, agents: "listed" });
+		expect(box.knowd.pairing).toEqual({ requests: "ask", confirm: true, auto_grant: null });
 		// The person did not agree to a restart of the stack.
 		expect(box.commands.some(command => command.argv[0] === "docker")).toBe(false);
 	});

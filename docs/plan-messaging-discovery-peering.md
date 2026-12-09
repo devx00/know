@@ -38,8 +38,8 @@ Status: in progress. The person's requirements are quoted; decisions and phases 
 1. **Addressing and person identity** (knowd, link): the grammar; person keys and instance certificates; resolving a person to their instances.
 2. **User messaging** (knowd): fan-out to a person's instances, shared read state, the inbox and its actions, blocks.
 3. **Notifications and hand-off** (host side): backends (terminal harness, system notification, command hook), "send to agent" into an existing session or a new one with an optional prompt.
-4. **Discovery** (knowd, link): per-method settings and cards; mDNS; hub directory.
-5. **Peering** (knowd, link, clients): short pairing codes; request with approval and confirmation code; auto-accept.
+4. **Discovery** (knowd, link): per-method settings and cards; mDNS; hub directory. Built in knowd: `daemon/src/discovery.ts`, migration `022_discovery.sql`, peer op `peer.cards` and the hub ops; see "Discovery and pairing as built" in `collaboration.md`.
+5. **Peering** (knowd, link, clients): short pairing codes; request with approval and confirmation code; auto-accept. Built in knowd (same section); the clients are phase 6.
 6. **Clients**: web, CLI and extension for 1 to 5.
 7. **TUI** (starts at once against today's protocol, follows the phases).
 8. **Setup wizard** (starts at once, grows with the phases).

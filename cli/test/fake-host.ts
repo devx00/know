@@ -6,7 +6,7 @@
  */
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import type { RequestInput, Results } from "@know/protocol";
+import type { DiscoveryMethodSettings, DiscoverySettings, PairingSettings, Policy, RequestInput, Results } from "@know/protocol";
 import type { Host, Knowd, Ran } from "../src/setup/host.ts";
 import { STARTER_TYPES } from "../src/starter.ts";
 
@@ -285,14 +285,31 @@ export interface KnowdMemory {
 	listedDefault: boolean;
 	types: string[];
 	linked: boolean;
+	/** As the daemon's migration leaves them: `url` and `linked` on, the rest off. */
+	discovery: DiscoverySettings;
+	pairing: PairingSettings;
 	/** Who connected, in order. */
 	users: string[];
 	requests: RequestInput[];
 }
 
-export function knowdMemory(): KnowdMemory {
-	return { listedDefault: false, types: [], linked: false, users: [], requests: [] };
+function method(on: boolean, people = false): DiscoveryMethodSettings {
+	return { on, instance: true, people, agents: "listed" };
 }
+
+export function knowdMemory(): KnowdMemory {
+	return {
+		listedDefault: false,
+		types: [],
+		linked: false,
+		discovery: { methods: { url: method(true), linked: method(true, true), mdns: method(false), hub: method(false) }, browse_mdns: false, hubs: [], serves_hub: false },
+		pairing: { requests: "ask", confirm: false, auto_grant: null },
+		users: [],
+		requests: [],
+	};
+}
+
+const NO_POLICY: Policy = { contact: false, agents: "all", read: [], write: [], write_mode: "proposed", tasks: false, expires: null };
 
 /** A knowd that answers the ops the wizard sends from `memory`, and refuses the rest. */
 export function memoryKnowd(memory: KnowdMemory): Host["knowd"] {
@@ -311,6 +328,34 @@ export function memoryKnowd(memory: KnowdMemory): Host["knowd"] {
 			case "type.define":
 				memory.types.push(req.name);
 				return { name: req.name, version: 1, created: true };
+			case "discovery.settings":
+				return memory.discovery;
+			case "discovery.configure": {
+				const { discovery } = memory;
+				if (req.method !== undefined) {
+					const settings = discovery.methods[req.method];
+					discovery.methods[req.method] = {
+						on: req.on ?? settings.on,
+						instance: req.instance ?? settings.instance,
+						people: req.people ?? settings.people,
+						agents: req.agents ?? settings.agents,
+					};
+				}
+				discovery.browse_mdns = req.browse_mdns ?? discovery.browse_mdns;
+				discovery.serves_hub = req.serves_hub ?? discovery.serves_hub;
+				return discovery;
+			}
+			case "pairing.settings":
+				return memory.pairing;
+			case "pairing.configure": {
+				const { pairing } = memory;
+				pairing.requests = req.requests ?? pairing.requests;
+				pairing.confirm = req.confirm ?? pairing.confirm;
+				// As knowd does: the fields given over a policy that grants nothing.
+				if (req.auto_grant !== undefined) pairing.auto_grant = req.auto_grant === null ? null : { ...NO_POLICY, contact: req.auto_grant.contact ?? false, tasks: req.auto_grant.tasks ?? false };
+				if (pairing.requests === "auto" && pairing.auto_grant === null) throw new Error("`requests: \"auto\"` has to say what is granted: give `auto_grant` as well");
+				return pairing;
+			}
 			default:
 				throw new Error(`the fake knowd has no answer for ${req.op}`);
 		}
