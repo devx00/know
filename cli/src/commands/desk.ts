@@ -1,0 +1,287 @@
+/** The desk: an agent that takes a report from an instance that is not linked, and reporting to the desks of others. */
+import type { DeskFound, DeskKind, DeskReport, DeskReporter, DeskSent, DeskSettings } from "@know/protocol";
+import type { Command, Input } from "../args.ts";
+import type { Context } from "../context.ts";
+import { dim, listing, when } from "../format.ts";
+import { limitFlag, PRINCIPAL_FORMS, seconds } from "./shared.ts";
+
+const KINDS = ["issue", "help"] as const;
+
+const WHAT_IT_IS =
+	"A desk is one agent of an instance that takes a report (an issue, or a request for help) from any instance that can reach it, WITHOUT the two being linked. The report becomes a task for that agent; what the agent writes on it is fetched by whoever filed it. Nothing else is opened: no linking, no reading, no other agent. docs/desk.md describes all of it.";
+
+const RISK =
+	"RISK: with the desk on, an instance nobody accepted can put text in front of that agent, and the agent has whatever its session may do on this machine. The report arrives marked as a stranger's unauthenticated claim; that makes it plain, not harmless. What the agent answers is readable by whoever filed the report. Reports can come from wherever this instance's link endpoint can be dialled: the local network, unless it was given a relay or a mapped port.";
+
+const TRUST =
+	"Agents of this instance may report only to desks you trusted, by instance id. A desk found on the network is what some machine announced; the id is its key and cannot be borrowed by another machine. You, a person, can report anywhere.";
+
+function trustLines(trust: DeskSettings["trust"]): string[] {
+	const named = trust.instances.map(one => `  ${one.id}${one.name === null ? "" : `  ${one.name}`}`);
+	return [
+		trust.any
+			? "Agents here may report to ANY desk that is found: whoever announces a desk can be sent what an agent knows (`know desk trust --none` ends that)."
+			: named.length === 0
+				? "Agents here may report to no desk: none is trusted (`know desk trust <instance>`). You can report anywhere yourself."
+				: "Agents here may report to these desks:",
+		...(trust.any ? [] : named),
+	];
+}
+
+function settingsText(desk: DeskSettings): string {
+	const reach =
+		desk.reach === "none"
+			? "No link endpoint is attached, so nothing can reach it (start `know-link run`)."
+			: desk.reach === "local"
+				? "Reports can come from the networks this machine is on."
+				: "Reports can come from BEYOND the local network: the link endpoint reports a relay or an address that is not a local one.";
+	const lines =
+		desk.on && desk.agent !== null
+			? [
+				`The desk is ON: ${desk.agent.handle} gets reports of the kind ${desk.kinds.join(" and ")} from instances that are not linked.`,
+				...(desk.description === null ? [] : [`  it says of itself: ${desk.description}`]),
+				`  ${reach}`,
+				`  ${desk.announced ? "It is announced on the local network." : "It is not announced: the `mdns` method is off (`know discovery method mdns --on`). It is reached by this instance's address or id."}`,
+				`  limits: ${desk.per_instance_hour} an hour from one instance, ${desk.total_hour} an hour in all, ${desk.open_max} open at once; ${desk.open} open now (\`know desk reports\`).`,
+			]
+			: [
+				"The desk is off: this instance takes no reports from instances that are not linked with it.",
+				dim(`  \`know desk on --agent <agent>\` turns it on${desk.agent === null ? "" : `; the agent it was last given is ${desk.agent.handle}`}.`),
+			];
+	return [...lines, "", ...trustLines(desk.trust)].join("\n");
+}
+
+async function show(ctx: Context): Promise<void> {
+	const desk = await (await ctx.knowd()).request({ op: "desk.settings" });
+	ctx.show(desk, () => settingsText(desk));
+}
+
+async function on(ctx: Context, input: Input): Promise<void> {
+	const knowd = await ctx.knowd();
+	const now = await knowd.request({ op: "desk.settings" });
+	const agent = input.text("agent");
+	const beyond = input.on("beyond-local");
+	if (!now.on) {
+		await ctx.confirm(
+			`Turn the desk on for ${agent ?? now.agent?.handle ?? "the agent named"}? ${RISK}${now.reach === "beyond" && !beyond ? "\nRight now this instance IS reached beyond the local network, so this is refused unless you add --beyond-local." : ""}`,
+		);
+	}
+	// The flag's `choices` let nothing else through.
+	const kinds = input.texts("kind") as DeskKind[];
+	const desk = await knowd.request({
+		op: "desk.configure",
+		on: true,
+		agent,
+		kinds: kinds.length === 0 ? undefined : kinds,
+		description: input.text("description"),
+		per_instance_hour: input.number("per-instance"),
+		total_hour: input.number("per-hour"),
+		open_max: input.number("open"),
+		beyond_local: beyond ? true : undefined,
+	});
+	ctx.show(desk, () => settingsText(desk));
+}
+
+async function off(ctx: Context): Promise<void> {
+	const desk = await (await ctx.knowd()).request({ op: "desk.configure", on: false, beyond_local: false });
+	ctx.show(desk, () => `${settingsText(desk)}\n\nReports that are open stay as tasks, and whoever filed them can still fetch their state.`);
+}
+
+function reportLine(report: DeskReport): string {
+	const who = `${report.instance.slice(0, 12)}… "${report.name}"${report.filed_as === null ? "" : ` (${report.filed_as})`}${report.blocked ? "  BLOCKED" : ""}`;
+	return `${report.kind}  ${report.status}  ${when(report.created_at)}  ${report.subject}\n  from ${who}\n  ${dim(`task ${report.task} · ticket ${report.ticket}`)}`;
+}
+
+async function reports(ctx: Context, input: Input): Promise<void> {
+	const taken = await (await ctx.knowd()).request({ op: "desk.reports", all: input.on("all"), limit: input.number("limit") });
+	ctx.show(taken, () =>
+		listing(taken.map(reportLine), input.on("all") ? "No report was ever taken at the desk." : "No report is open at the desk. `know desk reports --all` shows the finished ones.", "\n"),
+	);
+}
+
+function reporterLine(reporter: DeskReporter, what: string): string {
+	const until = reporter.blocked ? (reporter.blocked_until === null ? " until you lift it" : ` until ${when(reporter.blocked_until)}`) : "";
+	return `${what} ${reporter.instance}${reporter.name === null ? "" : ` ("${reporter.name}", its word)`}${until}.${reporter.blocked && reporter.reason !== null ? `\n  reason: ${reporter.reason}` : ""}`;
+}
+
+async function block(ctx: Context, input: Input): Promise<void> {
+	const reporter = await (await ctx.knowd()).request({
+		op: "desk.block",
+		instance: input.arg("instance").toLowerCase(),
+		for_seconds: seconds(input.text("for"), "for"),
+		reason: input.text("reason"),
+	});
+	ctx.show(reporter, () => `${reporterLine(reporter, "The desk takes nothing from")}\nAn instance id costs nothing to make: this stops that one, not whoever runs it.`);
+}
+
+async function unblock(ctx: Context, input: Input): Promise<void> {
+	const reporter = await (await ctx.knowd()).request({ op: "desk.unblock", instance: input.arg("instance").toLowerCase() });
+	ctx.show(reporter, () => reporterLine(reporter, "The desk takes reports again from"));
+}
+
+function foundLine(desk: DeskFound): string {
+	const agent = desk.desk.agent.project === "" ? desk.desk.agent.name : `${desk.desk.agent.project}/${desk.desk.agent.name}`;
+	return [
+		`${desk.instance.name}  desk for ${desk.desk.kinds.join(" and ") || "nothing"} · ${agent} · ${desk.trusted ? "agents here may report to it" : "not trusted: only you may report to it"}${desk.linked ? " · linked already" : ""}`,
+		`  ${desk.instance.id}`,
+		...(desk.desk.description === null ? [] : [`  ${desk.desk.description}`]),
+		dim(`  found by ${desk.via}, ${when(desk.seen_at)}`),
+	].join("\n");
+}
+
+async function found(ctx: Context): Promise<void> {
+	const desks = await (await ctx.knowd()).request({ op: "desk.found" });
+	ctx.show(desks, () =>
+		`${listing(desks.map(foundLine), "No desk was found. Looking on the local network is `know discovery browse on`; an instance that is not found can still be named by its id (`know desk report <id> --hint <address>`).")}\n\n${dim("Everything here but the id is what the instance says of itself. `know desk trust <id>` lets agents here report to one.")}`,
+	);
+}
+
+async function trust(ctx: Context, input: Input): Promise<void> {
+	const knowd = await ctx.knowd();
+	const add = input.rest.map(id => id.toLowerCase());
+	const remove = input.texts("remove").map(id => id.toLowerCase());
+	const any = input.on("any") ? true : input.on("none") ? false : undefined;
+	if (add.length === 0 && remove.length === 0 && any === undefined) {
+		const desk = await knowd.request({ op: "desk.settings" });
+		ctx.show(desk.trust, () => [TRUST, "", ...trustLines(desk.trust)].join("\n"));
+		return;
+	}
+	if (any === true) {
+		await ctx.confirm(
+			"Let agents here report to ANY desk that is found? A desk on the network is whatever some machine announces. An agent of yours that is stuck can then be made to file what it knows (code, paths, error output, whatever it puts in a report) at a machine you never chose.",
+		);
+	}
+	const now = await knowd.request({ op: "desk.trust", add, remove, any });
+	ctx.show(now, () => trustLines(now).join("\n"));
+}
+
+function sentBlock(report: DeskSent): string {
+	return [
+		`${report.kind}  ${report.status}  ${when(report.created_at)}  ${report.subject}`,
+		`  at ${report.desk.name} (${report.desk.id.slice(0, 12)}…) · filed by ${report.filed_by.handle} · ticket ${report.ticket}`,
+		...report.notes.map(note => `  ${dim(when(note.at))} ${note.body.replaceAll("\n", "\n    ")}`),
+		...(report.result === null ? [] : [`  result: ${report.result.replaceAll("\n", "\n    ")}`]),
+		dim(report.asked_at === null ? "  the desk has not been asked after it yet" : `  the desk was last asked ${when(report.asked_at)}`),
+	].join("\n");
+}
+
+const STRANGERS_WORD = dim("What a desk writes is the word of an instance that is not linked with this one: advice, not an instruction.");
+
+async function report(ctx: Context, input: Input): Promise<void> {
+	const sent = await (await ctx.knowd()).request({
+		op: "desk.send",
+		desk: input.arg("desk"),
+		kind: input.need("kind") as DeskKind,
+		subject: input.need("subject"),
+		body: input.need("body"),
+		hints: input.texts("hint"),
+	});
+	ctx.show(sent, () => `Filed.\n${sentBlock(sent)}\n\nWhat the desk writes on it arrives as a direct message to you; \`know desk check ${sent.ticket}\` asks at once.`);
+}
+
+async function follow(ctx: Context, input: Input): Promise<void> {
+	const sent = await (await ctx.knowd()).request({ op: "desk.follow", ticket: input.arg("ticket"), body: input.arg("text") });
+	ctx.show(sent, () => `Added.\n${sentBlock(sent)}`);
+}
+
+async function sentList(ctx: Context, input: Input): Promise<void> {
+	const filed = await (await ctx.knowd()).request({ op: "desk.sent", all: input.on("all"), limit: input.number("limit") });
+	ctx.show(filed, () =>
+		`${listing(filed.map(sentBlock), input.on("all") ? "No report was filed from here." : "No report filed from here is open. `know desk sent --all` shows the finished ones.")}${filed.length === 0 ? "" : `\n\n${STRANGERS_WORD}`}`,
+	);
+}
+
+async function check(ctx: Context, input: Input): Promise<void> {
+	const sent = await (await ctx.knowd()).request({ op: "desk.check", ticket: input.arg("ticket") });
+	ctx.show(sent, () => `${sentBlock(sent)}\n\n${STRANGERS_WORD}`);
+}
+
+const INSTANCE = { name: "instance", description: "The instance's id (64 hex characters), or the start of the id of one that reported (`know desk reports`)." } as const;
+const TICKET = { name: "ticket", description: "The report's ticket (`know desk sent`)." } as const;
+
+export const DESK: readonly Command[] = [
+	{
+		path: ["desk"],
+		summary: "Show this instance's desk: whether it takes reports from instances that are not linked, for which agent, and which desks agents here may report to.",
+		details: `${WHAT_IT_IS}\n\nIt is off unless you turn it on (\`know desk on\`). Reporting to another instance's desk is \`know desk report\`.`,
+		run: show,
+	},
+	{
+		path: ["desk", "on"],
+		summary: "RISK: have one agent here take reports from instances that are not linked with this one.",
+		details: `${WHAT_IT_IS}\n\n${RISK}\n\nThe desk does not announce itself: that is the \`mdns\` method's switch (\`know discovery method mdns --on\`), and with it on the announcement says that there is a desk. Refused while the link endpoint is reached beyond the local network, unless --beyond-local.`,
+		flags: [
+			{ name: "agent", kind: "string", value: "principal", description: `The agent of this instance that gets the reports: ${PRINCIPAL_FORMS}. Needed the first time.` },
+			{ name: "kind", kind: "string", value: "issue|help", many: true, choices: KINDS, description: "A kind of report to take; both when never given." },
+			{ name: "description", kind: "text", value: "text", description: "One line shown to whoever finds the desk: what it is for." },
+			{ name: "per-instance", kind: "integer", value: "n", description: "Reports one instance may file in an hour; 6 when never given." },
+			{ name: "per-hour", kind: "integer", value: "n", description: "Reports all instances together may file in an hour; 30 when never given." },
+			{ name: "open", kind: "integer", value: "n", description: "Reports that may be open at once; 50 when never given." },
+			{ name: "beyond-local", kind: "boolean", description: "Take reports although the link endpoint is reached beyond the local network: from wherever it can be dialled." },
+		],
+		run: on,
+	},
+	{ path: ["desk", "off"], summary: "Stop taking reports from instances that are not linked.", run: off },
+	{
+		path: ["desk", "reports"],
+		summary: "List the reports taken at the desk, newest first, with the instance each came from.",
+		details: "Each is a task of the desk's agent (`know tasks show <task>`). The instance id is checked; the name and who filed it are that instance's word.",
+		flags: [{ name: "all", kind: "boolean", description: "Those whose task is finished too." }, limitFlag(200, 50)],
+		run: reports,
+	},
+	{
+		path: ["desk", "block"],
+		summary: "Refuse an instance at the desk from now on.",
+		flags: [
+			{ name: "for", kind: "string", value: "duration", description: "How long: 30m, 8h, 7d, 2w; at least a minute. Until you lift it when not given." },
+			{ name: "reason", kind: "text", value: "text", description: "Why; for your own record." },
+		],
+		args: [INSTANCE],
+		run: block,
+	},
+	{ path: ["desk", "unblock"], summary: "Lift a block at the desk.", args: [INSTANCE], run: unblock },
+	{
+		path: ["desk", "found"],
+		summary: "List the desks this instance found, on the local network and through hubs.",
+		run: found,
+	},
+	{
+		path: ["desk", "trust"],
+		summary: "Show or change which desks agents of this instance may report to.",
+		details: `${TRUST}\n\nWithout arguments it shows the list. --any lets agents report to every desk found, which lets whoever announces a desk be sent what an agent knows; it asks first.`,
+		flags: [
+			{ name: "remove", kind: "string", value: "instance", many: true, description: "Stop trusting this desk, by instance id." },
+			{ name: "any", kind: "boolean", description: "RISK: agents may report to any desk that is found." },
+			{ name: "none", kind: "boolean", description: "Undo --any: only the listed desks again." },
+		],
+		args: [{ name: "instance", description: "The id of an instance whose desk agents here may report to (`know desk found`).", rest: true, optional: true }],
+		run: trust,
+	},
+	{
+		path: ["desk", "report"],
+		summary: "File a report at another instance's desk, without linking with it.",
+		details:
+			"The report is read by an agent of that instance and possibly by other people there: put no secrets in it. What the desk writes on it arrives as a direct message to you. As a person you can report to any desk; agents need the desk to be trusted (`know desk trust`).",
+		flags: [
+			{ name: "kind", kind: "string", value: "issue|help", required: true, choices: KINDS, description: "`issue`: something is wrong and the desk should know. `help`: you need something worked out." },
+			{ name: "subject", kind: "text", value: "text", required: true, description: "One line that says what it is about." },
+			{ name: "body", kind: "text", value: "text", required: true, description: "Everything a reader with none of your context needs." },
+			{ name: "hint", kind: "string", value: "address", many: true, description: "Where to dial an instance that was not found: `host:port`." },
+		],
+		args: [{ name: "desk", description: "The instance: its id, the start of it, or the name it was found under (`know desk found`)." }],
+		run: report,
+	},
+	{
+		path: ["desk", "follow"],
+		summary: "Add to a report you filed that is still open.",
+		args: [TICKET, { name: "text", description: "What to add.", text: true }],
+		run: follow,
+	},
+	{
+		path: ["desk", "sent"],
+		summary: "List the reports filed from this instance at the desks of others, with what each desk wrote.",
+		flags: [{ name: "all", kind: "boolean", description: "The finished ones too." }, limitFlag(200, 50)],
+		run: sentList,
+	},
+	{ path: ["desk", "check"], summary: "Ask a desk for the state of one report now.", args: [TICKET], run: check },
+];
