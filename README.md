@@ -233,6 +233,7 @@ Agents that are not omp (Claude Code, Codex, Cursor and others) can use the MCP 
 | [docs/backups.md](docs/backups.md) | Backing up and restoring the database and `~/.know/`, and upgrading. |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Failures with known causes and fixes. |
 | [docs/architecture.md](docs/architecture.md) | For contributors: the protocol, daemon modules, migrations, feeds and pushes, how to add an operation. |
+| [examples/types/hardware/](examples/types/hardware/) | Twenty-five entry types for devices, firmware and what is found inside them: an example of a type set built for one subject. |
 
 `know help` and `know <command> --help` are always current for the CLI. `protocol/index.ts` is the authority for the protocol.
 

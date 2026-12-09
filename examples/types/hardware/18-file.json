@@ -1,0 +1,94 @@
+{
+	"name": "file",
+	"description": "One file by its content: a binary, library, script, configuration file or key taken from a firmware image or a device, identified by its SHA-256. One entry per content; the same file found in other firmware is added to the same entry, which is how shared code is found across devices.",
+	"key": [
+		"sha256"
+	],
+	"embed": false,
+	"notify": false,
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"sha256"
+		],
+		"properties": {
+			"sha256": {
+				"type": "string",
+				"description": "SHA-256 of the file's content, lowercase hex. It identifies the file.",
+				"pattern": "^[0-9a-f]{64}$"
+			},
+			"paths": {
+				"type": "array",
+				"items": {
+					"type": "string"
+				},
+				"description": "The paths it was found at, e.g. `/usr/sbin/httpd`."
+			},
+			"size": {
+				"type": "integer",
+				"minimum": 0,
+				"description": "Its size in bytes."
+			},
+			"kind": {
+				"type": "string",
+				"description": "What sort of file it is.",
+				"enum": [
+					"executable",
+					"library",
+					"kernel",
+					"kernel-module",
+					"script",
+					"config",
+					"certificate",
+					"key",
+					"web",
+					"data",
+					"other"
+				]
+			},
+			"format": {
+				"type": "string",
+				"description": "Its format, e.g. `ELF 32-bit LSB ARM`, `shell script`."
+			},
+			"architecture": {
+				"type": "string",
+				"x-know-ref": "architecture",
+				"description": "Id of the `architecture` entry it is built for."
+			},
+			"firmware": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "firmware"
+				},
+				"description": "Ids of the `firmware` entries it was found in."
+			},
+			"software": {
+				"type": "string",
+				"x-know-ref": "software",
+				"description": "Id of the `software` entry it is part of."
+			},
+			"stripped": {
+				"type": "boolean",
+				"description": "Whether its symbols were removed."
+			},
+			"analysis": {
+				"type": "string",
+				"description": "Where its analysis is kept: a database or project path."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

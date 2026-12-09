@@ -1,0 +1,82 @@
+{
+	"name": "document",
+	"description": "A document about anything recorded here: a datasheet, manual, schematic, teardown, set of photos, advisory, write-up, journal or report. One entry per document, identified by its title; it points at what it covers with `about`.",
+	"key": [
+		"title"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"title"
+		],
+		"properties": {
+			"title": {
+				"type": "string",
+				"description": "Its title, with enough to tell it from others, e.g. `BCM4709 datasheet rev 1.2`. It identifies the document.",
+				"minLength": 1,
+				"maxLength": 200
+			},
+			"kind": {
+				"type": "string",
+				"description": "What sort of document it is.",
+				"enum": [
+					"datasheet",
+					"manual",
+					"schematic",
+					"teardown",
+					"photos",
+					"advisory",
+					"write-up",
+					"source",
+					"other"
+				]
+			},
+			"url": {
+				"type": "string",
+				"description": "Where it is on the web."
+			},
+			"location": {
+				"type": "string",
+				"description": "Where a copy is kept: a path or archive."
+			},
+			"sha256": {
+				"type": "string",
+				"description": "SHA-256 of the kept copy, lowercase hex.",
+				"pattern": "^[0-9a-f]{64}$"
+			},
+			"published": {
+				"type": "string",
+				"description": "When it was published, as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`."
+			},
+			"author": {
+				"type": "string",
+				"description": "Who wrote or published it."
+			},
+			"summary": {
+				"type": "string",
+				"description": "What it covers and what is useful in it."
+			},
+			"about": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "*"
+				},
+				"description": "Ids of the entries the document covers, of any type: devices, chips, firmware, software, vulnerabilities, findings, or anything else recorded."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

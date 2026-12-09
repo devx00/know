@@ -1,0 +1,139 @@
+{
+	"name": "firmware",
+	"description": "One released firmware image: a named firmware at one version, e.g. `Netgear R7000 firmware` `1.0.11.136`. One entry per name and version; it refers to the devices it runs on, so the entries that refer to a device are its firmware history.",
+	"key": [
+		"name",
+		"version"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"name",
+			"version"
+		],
+		"properties": {
+			"name": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 160,
+				"description": "What the firmware line is called, the same for every version of it, e.g. `Netgear R7000 firmware`, `DD-WRT`."
+			},
+			"version": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 120,
+				"description": "The version exactly as the vendor writes it, e.g. `1.0.11.136_10.2.120`. With `name` it identifies the image."
+			},
+			"vendor": {
+				"type": "string",
+				"x-know-ref": "oem",
+				"description": "Id of the `oem` entry of whoever released it."
+			},
+			"devices": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "device"
+				},
+				"description": "Ids of the `device` entries it is released for or known to run on."
+			},
+			"os": {
+				"type": "string",
+				"x-know-ref": "os",
+				"description": "Id of the `os` entry of the operating system it contains."
+			},
+			"os_release": {
+				"type": "string",
+				"x-know-ref": "os-version",
+				"description": "Id of the `os-version` entry of the exact release it contains."
+			},
+			"os_version": {
+				"type": "string",
+				"description": "The version of that operating system or its kernel as text, when there is no `os-version` entry for it yet."
+			},
+			"architecture": {
+				"type": "string",
+				"x-know-ref": "architecture",
+				"description": "Id of the `architecture` entry it is built for."
+			},
+			"released": {
+				"type": "string",
+				"description": "When it was released, as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`."
+			},
+			"sha256": {
+				"type": "string",
+				"pattern": "^[0-9a-f]{64}$",
+				"description": "SHA-256 of the image file as distributed, lowercase hex. The same hash on two entries means the same file."
+			},
+			"size": {
+				"type": "integer",
+				"minimum": 0,
+				"description": "Size of the image file in bytes."
+			},
+			"filename": {
+				"type": "string",
+				"description": "The file's name as distributed."
+			},
+			"source": {
+				"type": "string",
+				"description": "Where it was obtained: a download URL, or how it was read off a device."
+			},
+			"format": {
+				"type": "string",
+				"description": "How the image is packaged and what it holds, e.g. `TRX with SquashFS root`, `UBI`, `encrypted vendor container`."
+			},
+			"stored_on": {
+				"type": "string",
+				"x-know-ref": "media",
+				"description": "Id of the `media` entry it is stored on in the device."
+			},
+			"bootloader": {
+				"type": "string",
+				"x-know-ref": "bootloader",
+				"description": "Id of the `bootloader` entry it ships or requires."
+			},
+			"encrypted": {
+				"type": "boolean",
+				"description": "Whether the image as distributed is encrypted."
+			},
+			"signed": {
+				"type": "boolean",
+				"description": "Whether the device checks a signature before accepting it."
+			},
+			"features": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "feature"
+				},
+				"description": "Ids of the `feature` entries this version has."
+			},
+			"protocols": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "protocol"
+				},
+				"description": "Ids of the `protocol` entries this version speaks."
+			},
+			"supersedes": {
+				"type": "string",
+				"x-know-ref": "firmware",
+				"description": "Id of the `firmware` entry of the version it replaces."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

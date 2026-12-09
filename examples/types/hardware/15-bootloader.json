@@ -1,0 +1,73 @@
+{
+	"name": "bootloader",
+	"description": "A bootloader that starts devices and that firmware ships or relies on, e.g. `U-Boot 2016.01`, `CFE`, a vendor's own loader. One entry per bootloader, identified by its name; give a version its own entry when the difference matters.",
+	"key": [
+		"name"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"name"
+		],
+		"properties": {
+			"name": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 160,
+				"description": "What it is called, e.g. `U-Boot 2016.01`, `Broadcom CFE`. It identifies the entry: recording the same name again is an update. Look up what is recorded before adding one."
+			},
+			"vendor": {
+				"type": "string",
+				"x-know-ref": "oem",
+				"description": "Id of the `oem` entry of whoever made or adapted it."
+			},
+			"based_on": {
+				"type": "string",
+				"x-know-ref": "bootloader",
+				"description": "Id of the `bootloader` entry it derives from."
+			},
+			"console": {
+				"type": "string",
+				"x-know-ref": "io",
+				"description": "Id of the `io` entry its console is reached through."
+			},
+			"interrupt": {
+				"type": "string",
+				"description": "How to stop it and get its prompt: the key, the timing, the pin to pull."
+			},
+			"recovery": {
+				"type": "string",
+				"description": "How it recovers a bad flash: TFTP, a recovery web page, USB, a serial protocol."
+			},
+			"protocols": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "protocol"
+				},
+				"description": "Ids of the `protocol` entries it speaks, e.g. TFTP, XMODEM."
+			},
+			"features": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "feature"
+				},
+				"description": "Ids of the `feature` entries it has, e.g. secure boot."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

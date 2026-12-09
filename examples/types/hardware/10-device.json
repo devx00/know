@@ -1,0 +1,160 @@
+{
+	"name": "device",
+	"description": "A device model: a product as its maker sells it, e.g. `Netgear R7000`, not one physical unit of it. One entry per model, identified by its name; what is learned about the model later updates its entry. Firmware refers to the devices it runs on.",
+	"key": [
+		"name"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"name"
+		],
+		"properties": {
+			"name": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 160,
+				"description": "The maker's name followed by the model, e.g. `Netgear R7000`. It identifies the device: recording the same name again is an update. A hardware revision that differs inside gets its own entry, e.g. `TP-Link Archer C7 v2`."
+			},
+			"oem": {
+				"type": "string",
+				"x-know-ref": "oem",
+				"description": "Id of the `oem` entry of the company that sells it."
+			},
+			"manufacturer": {
+				"type": "string",
+				"x-know-ref": "oem",
+				"description": "Id of the `oem` entry of the company that designed or built it, when that is not the seller."
+			},
+			"product_line": {
+				"type": "string",
+				"x-know-ref": "product-line",
+				"description": "Id of the `product-line` entry of the family it belongs to."
+			},
+			"model": {
+				"type": "string",
+				"description": "The model number as printed on the device or its label."
+			},
+			"aliases": {
+				"type": "array",
+				"items": {
+					"type": "string"
+				},
+				"description": "Other names for the same hardware: codenames, regional names, carrier names, board names."
+			},
+			"category": {
+				"type": "string",
+				"description": "What sort of device it is, lowercase, e.g. `router`, `ip camera`, `phone`, `printer`, `plc`, `smart speaker`."
+			},
+			"form_factor": {
+				"type": "string",
+				"x-know-ref": "form-factor",
+				"description": "Id of the `form-factor` entry that describes its shape."
+			},
+			"architecture": {
+				"type": "string",
+				"x-know-ref": "architecture",
+				"description": "Id of the `architecture` entry of its main processor."
+			},
+			"chipsets": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "chipset"
+				},
+				"description": "Ids of the `chipset` entries of the chips it contains, the main one first."
+			},
+			"processor": {
+				"type": "string",
+				"description": "Its main chip as text, when there is no `chipset` entry for it yet."
+			},
+			"memory": {
+				"type": "string",
+				"description": "Its RAM, e.g. `256 MB`."
+			},
+			"storage": {
+				"type": "string",
+				"description": "Its built-in storage, e.g. `128 MB NAND`."
+			},
+			"operating_systems": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "os"
+				},
+				"description": "Ids of the `os` entries it runs: the one it ships with and others it is known to run."
+			},
+			"bootloader": {
+				"type": "string",
+				"x-know-ref": "bootloader",
+				"description": "Id of the `bootloader` entry it starts with."
+			},
+			"features": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "feature"
+				},
+				"description": "Ids of the `feature` entries it has."
+			},
+			"protocols": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "protocol"
+				},
+				"description": "Ids of the `protocol` entries it speaks."
+			},
+			"io": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "io"
+				},
+				"description": "Ids of the `io` entries it has: ports, headers, buttons, radios."
+			},
+			"media": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "media"
+				},
+				"description": "Ids of the `media` entries it contains or accepts."
+			},
+			"released": {
+				"type": "string",
+				"description": "When it was released, as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`."
+			},
+			"status": {
+				"type": "string",
+				"enum": [
+					"unreleased",
+					"current",
+					"discontinued",
+					"end-of-life"
+				],
+				"description": "`discontinued`: no longer sold. `end-of-life`: no longer given updates."
+			},
+			"identifiers": {
+				"type": "array",
+				"items": {
+					"type": "string"
+				},
+				"description": "Regulatory and catalogue identifiers, each with what it is, e.g. `FCC ID PY314200233`."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

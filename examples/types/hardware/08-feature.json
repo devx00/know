@@ -1,0 +1,19 @@
+{
+	"name": "feature",
+	"description": "A capability a device, firmware or operating system has, e.g. `secure boot`, `remote management`, `over-the-air update`, `VPN server`, `guest network`. One entry per feature, identified by its name; the things that have it refer to it.",
+	"key": ["name"],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": ["name"],
+		"properties": {
+			"name": { "type": "string", "minLength": 1, "maxLength": 120, "description": "What it is called, lowercase, e.g. `secure boot`. Look up the features recorded before adding one." },
+			"category": { "type": "string", "description": "The area it belongs to, e.g. `security`, `networking`, `update`, `management`, `multimedia`, `power`." },
+			"description": { "type": "string", "description": "What it does, in a sentence or two." },
+			"requires": { "type": "array", "items": { "type": "string", "x-know-ref": "feature" }, "description": "Ids of the `feature` entries it depends on." },
+			"protocols": { "type": "array", "items": { "type": "string", "x-know-ref": "protocol" }, "description": "Ids of the `protocol` entries it uses or implements." },
+			"properties": { "type": "array", "items": { "type": "string", "x-know-ref": "property" }, "description": "Ids of `property` entries that hold for it." },
+			"notes": { "type": "string", "description": "Anything worth knowing that fits none of the other fields." }
+		}
+	}
+}

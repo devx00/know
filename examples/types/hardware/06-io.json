@@ -1,0 +1,19 @@
+{
+	"name": "io",
+	"description": "A kind of input or output a device has: a port, connector, debug header, button, display, indicator, sensor or radio, e.g. `USB-C`, `RJ45 Ethernet`, `UART header`, `reset button`. One entry per kind, identified by its name; devices refer to the ones they have.",
+	"key": ["name"],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": ["name"],
+		"properties": {
+			"name": { "type": "string", "minLength": 1, "maxLength": 120, "description": "What it is called, e.g. `USB-A 3.0`, `UART header`. Look up the ones recorded before adding one." },
+			"kind": { "type": "string", "enum": ["port", "connector", "header", "button", "switch", "display", "indicator", "sensor", "radio", "audio", "camera", "slot", "other"], "description": "`header`: pins or pads on the board, usually not exposed. `slot`: takes a card or module. `radio`: an antenna or wireless interface." },
+			"direction": { "type": "string", "enum": ["input", "output", "both"], "description": "Which way it carries data or signals, seen from the device." },
+			"protocols": { "type": "array", "items": { "type": "string", "x-know-ref": "protocol" }, "description": "Ids of the `protocol` entries spoken over it." },
+			"description": { "type": "string", "description": "What it is for and how to recognise it." },
+			"properties": { "type": "array", "items": { "type": "string", "x-know-ref": "property" }, "description": "Ids of `property` entries that hold for it." },
+			"notes": { "type": "string", "description": "Anything worth knowing that fits none of the other fields." }
+		}
+	}
+}

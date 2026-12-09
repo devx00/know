@@ -1,0 +1,105 @@
+{
+	"name": "chipset",
+	"description": "A chip a device is built around: a system-on-chip, processor, microcontroller, radio or other significant integrated circuit, e.g. `Broadcom BCM4709A0`, `ESP32-D0WD`. One entry per chip, identified by its name; devices refer to the chips they contain.",
+	"key": [
+		"name"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"name"
+		],
+		"properties": {
+			"name": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 160,
+				"description": "What it is called, e.g. `Broadcom BCM4709A0` (maker, then part number). It identifies the entry: recording the same name again is an update. Look up what is recorded before adding one."
+			},
+			"vendor": {
+				"type": "string",
+				"x-know-ref": "oem",
+				"description": "Id of the `oem` entry of the company that makes it."
+			},
+			"kind": {
+				"type": "string",
+				"description": "What sort of chip it is.",
+				"enum": [
+					"soc",
+					"cpu",
+					"mcu",
+					"radio",
+					"switch",
+					"modem",
+					"flash-controller",
+					"secure-element",
+					"fpga",
+					"pmic",
+					"other"
+				]
+			},
+			"architecture": {
+				"type": "string",
+				"x-know-ref": "architecture",
+				"description": "Id of the `architecture` entry of its processor cores."
+			},
+			"cores": {
+				"type": "integer",
+				"minimum": 1,
+				"description": "How many processor cores it has."
+			},
+			"clock": {
+				"type": "string",
+				"description": "Its clock speed, e.g. `1 GHz`."
+			},
+			"part_numbers": {
+				"type": "array",
+				"items": {
+					"type": "string"
+				},
+				"description": "Other markings and part numbers for the same chip."
+			},
+			"io": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "io"
+				},
+				"description": "Ids of the `io` entries it provides, e.g. a UART or JTAG interface."
+			},
+			"protocols": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "protocol"
+				},
+				"description": "Ids of the `protocol` entries it implements."
+			},
+			"features": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "feature"
+				},
+				"description": "Ids of the `feature` entries it has, e.g. secure boot."
+			},
+			"datasheet": {
+				"type": "string",
+				"description": "Where its datasheet is."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

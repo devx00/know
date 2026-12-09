@@ -1,0 +1,18 @@
+{
+	"name": "media",
+	"description": "A kind of storage medium a device contains or accepts, e.g. `eMMC`, `SPI NOR flash`, `NAND flash`, `microSD`, `DVD`. One entry per kind, identified by its name; devices refer to the ones they use, and firmware to the one it is stored on.",
+	"key": ["name"],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": ["name"],
+		"properties": {
+			"name": { "type": "string", "minLength": 1, "maxLength": 120, "description": "What it is called, e.g. `SPI NOR flash`. Look up the media recorded before adding one." },
+			"kind": { "type": "string", "enum": ["flash", "disk", "card", "optical", "tape", "memory", "other"], "description": "`flash`: soldered flash memory. `card`: a removable flash card. `memory`: volatile or battery-backed memory that holds data." },
+			"removable": { "type": "boolean", "description": "Whether it can be taken out of the device without tools." },
+			"description": { "type": "string", "description": "What it is and how it is read or written: the interface, the usual tools." },
+			"properties": { "type": "array", "items": { "type": "string", "x-know-ref": "property" }, "description": "Ids of `property` entries that hold for it." },
+			"notes": { "type": "string", "description": "Anything worth knowing that fits none of the other fields." }
+		}
+	}
+}

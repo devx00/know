@@ -1,0 +1,19 @@
+{
+	"name": "architecture",
+	"description": "A processor architecture that devices have and that firmware and operating systems are built for, e.g. `aarch64`, `mipsel`, `x86_64`. One entry per architecture, identified by its name.",
+	"key": ["name"],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": ["name"],
+		"properties": {
+			"name": { "type": "string", "minLength": 1, "maxLength": 60, "description": "The name toolchains use for it, lowercase, e.g. `aarch64`, `armv7`, `mipsel`. Other spellings go in `aliases`." },
+			"family": { "type": "string", "description": "The family it belongs to, e.g. `arm`, `mips`, `x86`, `risc-v`, `powerpc`." },
+			"bits": { "type": "integer", "enum": [8, 16, 32, 64], "description": "Its word size." },
+			"endianness": { "type": "string", "enum": ["little", "big", "bi"], "description": "`bi`: either, chosen by the system." },
+			"aliases": { "type": "array", "items": { "type": "string" }, "description": "Other names for the same architecture, e.g. `arm64` for `aarch64`." },
+			"properties": { "type": "array", "items": { "type": "string", "x-know-ref": "property" }, "description": "Ids of `property` entries that hold for it." },
+			"notes": { "type": "string", "description": "Anything worth knowing that fits none of the other fields." }
+		}
+	}
+}

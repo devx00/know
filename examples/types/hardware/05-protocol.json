@@ -1,0 +1,20 @@
+{
+	"name": "protocol",
+	"description": "A protocol or standard that devices, their inputs and outputs, and their features speak: network, wireless, bus, management, update or debug, e.g. `TR-069`, `Bluetooth LE`, `I2C`, `JTAG`. One entry per protocol, identified by its name; give a version its own entry only when the difference matters (`TLS 1.0`).",
+	"key": ["name"],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": ["name"],
+		"properties": {
+			"name": { "type": "string", "minLength": 1, "maxLength": 120, "description": "The name it is commonly known by, e.g. `UPnP`. Look up the protocols recorded before adding one." },
+			"category": { "type": "string", "enum": ["network", "wireless", "bus", "serial", "storage", "management", "update", "debug", "security", "application", "other"], "description": "What it is mainly for. `bus`: between components on a board. `management`: configuring and monitoring a device. `update`: delivering firmware." },
+			"description": { "type": "string", "description": "What it does and where it is found, in a sentence or two." },
+			"specification": { "type": "string", "description": "The standard or document that defines it: an RFC, an IEEE or vendor specification, a URL." },
+			"ports": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 65535 }, "description": "The TCP or UDP ports it usually uses." },
+			"builds_on": { "type": "array", "items": { "type": "string", "x-know-ref": "protocol" }, "description": "Ids of the `protocol` entries it runs over or extends." },
+			"properties": { "type": "array", "items": { "type": "string", "x-know-ref": "property" }, "description": "Ids of `property` entries that hold for it." },
+			"notes": { "type": "string", "description": "Anything worth knowing that fits none of the other fields." }
+		}
+	}
+}

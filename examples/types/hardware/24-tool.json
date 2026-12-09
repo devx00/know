@@ -1,0 +1,86 @@
+{
+	"name": "tool",
+	"description": "A tool used to extract, flash, debug or analyse devices and firmware: software such as binwalk or a hardware adapter such as a JTAG probe. One entry per tool, identified by its name; it refers to the media, interfaces and protocols it works with.",
+	"key": [
+		"name"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"name"
+		],
+		"properties": {
+			"name": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 160,
+				"description": "What it is called, e.g. `binwalk`, `Bus Pirate v3`. It identifies the entry: recording the same name again is an update. Look up what is recorded before adding one."
+			},
+			"kind": {
+				"type": "string",
+				"description": "`hardware`: a physical adapter, probe or programmer.",
+				"enum": [
+					"software",
+					"hardware"
+				]
+			},
+			"purpose": {
+				"type": "string",
+				"description": "What it is used for, in a sentence."
+			},
+			"usage": {
+				"type": "string",
+				"description": "How to use it for that: the command line or the wiring that worked."
+			},
+			"url": {
+				"type": "string",
+				"description": "Where to get it."
+			},
+			"media": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "media"
+				},
+				"description": "Ids of the `media` entries it reads or writes."
+			},
+			"io": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "io"
+				},
+				"description": "Ids of the `io` entries it connects to."
+			},
+			"protocols": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "protocol"
+				},
+				"description": "Ids of the `protocol` entries it speaks."
+			},
+			"devices": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "device"
+				},
+				"description": "Ids of the `device` entries it is known to work with."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

@@ -1,0 +1,84 @@
+{
+	"name": "unit",
+	"description": "One physical device: a specimen of a device model that someone holds, with its serial number, what is installed on it and where it is. One entry per unit, identified by its model and serial number.",
+	"key": [
+		"device",
+		"serial"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"device",
+			"serial"
+		],
+		"properties": {
+			"device": {
+				"type": "string",
+				"x-know-ref": "device",
+				"description": "Id of the `device` entry of its model. With `serial` it identifies the unit."
+			},
+			"serial": {
+				"type": "string",
+				"description": "Its serial number as printed on it; if it has none or it is unknown, a label you give it and mark on the unit, e.g. `lab-03`.",
+				"minLength": 1,
+				"maxLength": 160
+			},
+			"firmware": {
+				"type": "string",
+				"x-know-ref": "firmware",
+				"description": "Id of the `firmware` entry currently installed on it."
+			},
+			"hardware_revision": {
+				"type": "string",
+				"description": "The hardware or board revision printed on it."
+			},
+			"identifiers": {
+				"type": "array",
+				"items": {
+					"type": "string"
+				},
+				"description": "Other identifiers of this unit, each with what it is, e.g. `MAC a0:63:91:00:11:22`, `IMEI ...`."
+			},
+			"location": {
+				"type": "string",
+				"description": "Where it is kept or installed."
+			},
+			"holder": {
+				"type": "string",
+				"description": "Who has it."
+			},
+			"condition": {
+				"type": "string",
+				"description": "Its state.",
+				"enum": [
+					"working",
+					"modified",
+					"bricked",
+					"parts",
+					"unknown"
+				]
+			},
+			"modifications": {
+				"type": "string",
+				"description": "What was changed on it: soldered headers, replaced flash, unlocked bootloader."
+			},
+			"acquired": {
+				"type": "string",
+				"description": "When and how it was obtained."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

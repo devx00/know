@@ -1,0 +1,68 @@
+{
+	"name": "finding",
+	"description": "Something learned by looking: an observation about a device, firmware, unit, piece of software or any other recorded thing, how it behaves or is configured, a quirk, a measurement, the cause of a bug, a negative result. One entry per finding, with what was observed and how, so that someone else can see it again. Knowledge that is specific to one device or image goes here rather than into the shared entries for architectures, protocols, inputs and outputs, operating systems and the like: the finding points at everything it is about with `about`. A security weakness is a `vulnerability` instead.",
+	"key": [],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"finding"
+		],
+		"properties": {
+			"finding": {
+				"type": "string",
+				"minLength": 1,
+				"description": "What was found, stated so that it stands on its own."
+			},
+			"evidence": {
+				"type": "string",
+				"description": "How it is known: what was read, measured or observed, and where (a file and offset, a path in the image, a section of the notes)."
+			},
+			"kind": {
+				"type": "string",
+				"enum": [
+					"observation",
+					"configuration",
+					"behaviour",
+					"analysis",
+					"negative-result",
+					"how-to",
+					"bug",
+					"gotcha",
+					"measurement",
+					"risk",
+					"other"
+				],
+				"description": "`negative-result`: something checked and found absent, sound or not working, recorded so that nobody repeats it."
+			},
+			"cause": {
+				"type": "string",
+				"description": "Why it is so, if that is known. Say so when it is a hypothesis."
+			},
+			"implication": {
+				"type": "string",
+				"description": "What to do, or to avoid, because of it."
+			},
+			"observed_in": {
+				"type": "string",
+				"description": "The version, commit or environment it was observed in."
+			},
+			"observed_on": {
+				"type": "string",
+				"description": "The day it was observed, as YYYY-MM-DD."
+			},
+			"about": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "*"
+				},
+				"description": "Ids of every entry the finding is about or involves, of any type: the device, firmware or unit it was observed on, and the architecture, chipset, operating system, protocol, input or output, software, service, file, component or other entry it concerns. Look each up (or record it) first."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

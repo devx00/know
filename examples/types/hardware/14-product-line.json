@@ -1,0 +1,43 @@
+{
+	"name": "product-line",
+	"description": "A family of devices sold under one name that share hardware or firmware, e.g. `Netgear Nighthawk`, `TP-Link Archer`. One entry per line, identified by its name; devices refer to the line they belong to.",
+	"key": [
+		"name"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"name"
+		],
+		"properties": {
+			"name": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 160,
+				"description": "What it is called, e.g. `Netgear Nighthawk` (maker, then line). It identifies the entry: recording the same name again is an update. Look up what is recorded before adding one."
+			},
+			"oem": {
+				"type": "string",
+				"x-know-ref": "oem",
+				"description": "Id of the `oem` entry of the company that sells it."
+			},
+			"description": {
+				"type": "string",
+				"description": "What the devices of the line have in common."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

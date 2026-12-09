@@ -1,0 +1,16 @@
+{
+	"name": "form-factor",
+	"description": "The physical shape and class of a device, e.g. `desktop router`, `rack-mount 1U`, `handheld`, `single-board computer`, `wearable`. One entry per form factor, identified by its name; devices refer to it.",
+	"key": ["name"],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": ["name"],
+		"properties": {
+			"name": { "type": "string", "minLength": 1, "maxLength": 120, "description": "What it is called, lowercase, e.g. `rack-mount 1U`. Look up the form factors in use before adding one." },
+			"description": { "type": "string", "description": "What makes a device this form factor: size, mounting, how it is carried or powered." },
+			"properties": { "type": "array", "items": { "type": "string", "x-know-ref": "property" }, "description": "Ids of `property` entries that hold for it." },
+			"notes": { "type": "string", "description": "Anything worth knowing that fits none of the other fields." }
+		}
+	}
+}

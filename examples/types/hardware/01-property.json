@@ -1,0 +1,50 @@
+{
+	"name": "property",
+	"description": "A named property with a value that several entries share: the catch-all for what the other types have no field for, e.g. `secure-boot` = `enforced`, `fcc-class` = `B`, `end-of-life` = `2027-06`. One entry per name and value. Entries of any type can have it: types with a `properties` field point at it from there, and it can name any other entry in `applies_to`. Either way, the entries linked with a property are everything that has it.",
+	"key": [
+		"name",
+		"value"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"name",
+			"value"
+		],
+		"properties": {
+			"name": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 120,
+				"description": "What the property is, lowercase with hyphens, e.g. `secure-boot`. Look up the names in use before adding one."
+			},
+			"value": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 300,
+				"description": "Its value as text, e.g. `enforced`, `yes`, `128`. With `name` it identifies the property: the same name with another value is another entry."
+			},
+			"unit": {
+				"type": "string",
+				"description": "The unit of a numeric value, e.g. `MB`, `MHz`, `V`."
+			},
+			"description": {
+				"type": "string",
+				"description": "What having this property means, when the name and value do not say it."
+			},
+			"applies_to": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "*"
+				},
+				"description": "Ids of entries of any type that have this property, for entries whose type has no `properties` field of its own. Where the entry has a `properties` field, list the property there instead: that does not require changing this entry."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

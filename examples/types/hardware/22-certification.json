@@ -1,0 +1,67 @@
+{
+	"name": "certification",
+	"description": "A regulatory or industry filing for a device: FCC, CE, Wi-Fi Alliance, Bluetooth SIG and the like, which often hold internal photos, chip lists and test reports. One entry per filing, identified by the scheme and its identifier.",
+	"key": [
+		"scheme",
+		"identifier"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"scheme",
+			"identifier"
+		],
+		"properties": {
+			"scheme": {
+				"type": "string",
+				"description": "Who certifies, e.g. `FCC`, `Wi-Fi Alliance`, `Bluetooth SIG`, `CE`. With `identifier` it identifies the filing.",
+				"minLength": 1,
+				"maxLength": 80
+			},
+			"identifier": {
+				"type": "string",
+				"description": "The filing's identifier, e.g. the FCC ID `PY314200233`.",
+				"minLength": 1,
+				"maxLength": 160
+			},
+			"holder": {
+				"type": "string",
+				"x-know-ref": "oem",
+				"description": "Id of the `oem` entry of the company that filed it."
+			},
+			"devices": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "device"
+				},
+				"description": "Ids of the `device` entries it covers."
+			},
+			"granted": {
+				"type": "string",
+				"description": "When it was granted, as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`."
+			},
+			"url": {
+				"type": "string",
+				"description": "Where the filing can be read."
+			},
+			"contents": {
+				"type": "string",
+				"description": "What useful material it holds: internal photos, block diagrams, the chips it names."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

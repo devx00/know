@@ -1,0 +1,105 @@
+{
+	"name": "service",
+	"description": "Something a device exposes while it runs: a listening network service, a local interface or a cloud endpoint it talks to, e.g. `Netgear R7000 admin web UI`, `telnetd on port 23`. One entry per service, identified by its name; it refers to the devices and firmware that have it.",
+	"key": [
+		"name"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"name"
+		],
+		"properties": {
+			"name": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 160,
+				"description": "What it is called, e.g. `Netgear httpd admin UI`. It identifies the entry: recording the same name again is an update. Look up what is recorded before adding one."
+			},
+			"protocol": {
+				"type": "string",
+				"x-know-ref": "protocol",
+				"description": "Id of the `protocol` entry it speaks."
+			},
+			"port": {
+				"type": "integer",
+				"minimum": 0,
+				"maximum": 65535,
+				"description": "The port it listens on or connects to."
+			},
+			"transport": {
+				"type": "string",
+				"description": "How it is carried.",
+				"enum": [
+					"tcp",
+					"udp",
+					"serial",
+					"usb",
+					"bluetooth",
+					"other"
+				]
+			},
+			"exposure": {
+				"type": "string",
+				"description": "Where it can be reached from. `cloud`: the device connects out to it.",
+				"enum": [
+					"wan",
+					"lan",
+					"local",
+					"cloud"
+				]
+			},
+			"enabled_by_default": {
+				"type": "boolean",
+				"description": "Whether it runs without the owner turning it on."
+			},
+			"authentication": {
+				"type": "string",
+				"description": "How it authenticates callers, or that it does not."
+			},
+			"software": {
+				"type": "string",
+				"x-know-ref": "software",
+				"description": "Id of the `software` entry that implements it."
+			},
+			"binary": {
+				"type": "string",
+				"x-know-ref": "file",
+				"description": "Id of the `file` entry of the program that serves it."
+			},
+			"devices": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "device"
+				},
+				"description": "Ids of the `device` entries that expose it."
+			},
+			"firmware": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "firmware"
+				},
+				"description": "Ids of the `firmware` entries that contain it."
+			},
+			"description": {
+				"type": "string",
+				"description": "What it is for and what it lets a caller do."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}

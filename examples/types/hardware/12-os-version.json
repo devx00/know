@@ -1,0 +1,70 @@
+{
+	"name": "os-version",
+	"description": "One release of an operating system, e.g. Android 13, OpenWrt 23.05.2. One entry per operating system and version; firmware refers to the release it contains, so the firmware and, through it, the devices that run an exact version can be found.",
+	"key": [
+		"os",
+		"version"
+	],
+	"schema": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"os",
+			"version"
+		],
+		"properties": {
+			"os": {
+				"type": "string",
+				"x-know-ref": "os",
+				"description": "Id of the `os` entry this is a release of. With `version` it identifies the release."
+			},
+			"version": {
+				"type": "string",
+				"description": "The version as its maker writes it, e.g. `23.05.2`.",
+				"minLength": 1,
+				"maxLength": 120
+			},
+			"codename": {
+				"type": "string",
+				"description": "Its codename, if it has one."
+			},
+			"kernel": {
+				"type": "string",
+				"description": "The kernel version it ships, e.g. `Linux 5.15.137`."
+			},
+			"released": {
+				"type": "string",
+				"description": "When it was released, as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`."
+			},
+			"end_of_life": {
+				"type": "string",
+				"description": "When it stopped or stops receiving updates, in the same form."
+			},
+			"supersedes": {
+				"type": "string",
+				"x-know-ref": "os-version",
+				"description": "Id of the `os-version` entry of the release before it."
+			},
+			"features": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "feature"
+				},
+				"description": "Ids of the `feature` entries this release has."
+			},
+			"properties": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"x-know-ref": "property"
+				},
+				"description": "Ids of `property` entries that hold for it."
+			},
+			"notes": {
+				"type": "string",
+				"description": "Anything worth knowing that fits none of the other fields."
+			}
+		}
+	}
+}
