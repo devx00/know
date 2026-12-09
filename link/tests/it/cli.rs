@@ -129,7 +129,7 @@ async fn two_processes_attach_to_their_knowds_and_ping_each_other() {
 
 	let status = alpha.ok(&["status"]);
 	assert!(
-		status.contains(&format!("id:      {}", alpha.id)) && status.contains("name:    alpha"),
+		status.contains(&format!("id:      {}", alpha.id)) && status.contains("name:    alpha (chosen)"),
 		"{status}"
 	);
 	assert!(status.contains(&format!("knowd:   {} attached", alpha.knowd.url())), "{status}");
@@ -222,8 +222,17 @@ fn commands_that_need_no_endpoint_and_commands_that_are_knowds_now() {
 	let id = ok(&["id"]);
 	assert_eq!(id.len(), 64);
 	assert_eq!(ok(&["id"]), id, "the key is created once");
+	// Derived from the host name on the first ask, and kept from then on: this process cannot
+	// change the host name, so what it says is only that the second ask reads the first's answer.
+	let derived = ok(&["name"]);
+	assert!(!derived.is_empty());
+	assert_eq!(ok(&["name"]), derived);
+	let stored: Value = serde_json::from_str(&std::fs::read_to_string(home.path().join("instance.json")).unwrap()).unwrap();
+	assert_eq!(stored, json!({ "name": derived, "name_source": "derived" }));
 	assert_eq!(ok(&["name", "studio"]), "studio");
 	assert_eq!(ok(&["name"]), "studio");
+	let stored: Value = serde_json::from_str(&std::fs::read_to_string(home.path().join("instance.json")).unwrap()).unwrap();
+	assert_eq!(stored, json!({ "name": "studio", "name_source": "chosen" }));
 	let help = ok(&["--help"]);
 	for gone in ["invite", "pair", "unpair"] {
 		assert!(!help.contains(&format!("\n  {gone}")), "{help}");
