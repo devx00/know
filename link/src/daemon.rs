@@ -22,7 +22,7 @@ use crate::{
 	control::{self, DaemonStatus, KnowdStatus, MAX_CONTROL_FRAME, SOCKET_FILE},
 	frame::{ErrorBody, Frame, Request, read_frame, write_frame},
 	knowd::Knowd,
-	net::NetConfig,
+	net::{NetConfig, RelayUse},
 	node::{Link, LinkError},
 	proto::code,
 	state::{KNOWD_SECRET_FILE, StateDir},
@@ -62,13 +62,18 @@ pub async fn run(state: &StateDir, options: Options, shutdown: CancellationToken
 		id = %status.id,
 		name = %status.name,
 		home = %state.root().display(),
+		listening = ?status.bound,
+		reach = %status.exposure.summary(),
+		local_discovery = ?status.exposure.local_discovery,
 		hints = ?status.hints,
 		knowd = %options.knowd,
 		knowd_secret = %secret_file.display(),
 		"know-link is running"
 	);
 	tasks.spawn(attachment.run(Arc::new(link.clone()), tasks.clone(), stop.clone()));
-	tasks.spawn(announce_online(link.clone(), stop.clone()));
+	if status.exposure.relay != RelayUse::Off {
+		tasks.spawn(announce_online(link.clone(), stop.clone()));
+	}
 	tokio::select! {
 		() = shutdown.cancelled() => {}
 		() = serve_control(listener, daemon, &tasks, &stop) => {}
@@ -140,7 +145,7 @@ async fn announce_online(link: Link, stop: CancellationToken) {
 		() = stop.cancelled() => {}
 		() = link.online() => {
 			let status = link.status();
-			info!(relays = ?status.relays, hints = ?status.hints, "online: reachable by instance id");
+			info!(relays = ?status.relays, hints = ?status.hints, "connected to a relay: reachable through it from anywhere");
 		}
 	}
 }

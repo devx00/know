@@ -88,7 +88,7 @@ pub struct Instance {
 }
 
 impl Instance {
-	/// On loopback, with no relay and no lookup.
+	/// On loopback, announcing nothing: no relay, no lookup, no port mapping, no mDNS.
 	pub async fn start(name: &str) -> Self {
 		Self::start_with(name, NetConfig::loopback()).await
 	}

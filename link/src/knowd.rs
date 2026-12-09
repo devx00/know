@@ -815,14 +815,19 @@ mod tests {
 		let mut server = accept(&listener).await;
 
 		// 64 hex characters, as knowd checks, but not a point on the curve.
-		let unreadable = json!({ "id": "2d3a8377cb80c33642388acc547761dcf1ff73892088780babb8c7e19d960b9d", "name": "typo", "hints": [], "relays": [] });
+		let unreadable =
+			json!({ "id": "2d3a8377cb80c33642388acc547761dcf1ff73892088780babb8c7e19d960b9d", "name": "typo", "hints": [], "relays": [] });
 		let hello = read(&mut server).await;
 		write(
 			&mut server,
 			json!({ "id": hello["id"], "ok": true, "result": { "version": 1, "peers": [unreadable, peer("desk")] } }),
 		)
 		.await;
-		write(&mut server, json!({ "push": "link.peers", "peers": [peer("desk"), unreadable, peer("new")] })).await;
+		write(
+			&mut server,
+			json!({ "push": "link.peers", "peers": [peer("desk"), unreadable, peer("new")] }),
+		)
+		.await;
 		write(&mut server, json!({ "id": 1, "req": { "op": "lists" } })).await;
 		let answer = loop {
 			let frame = read(&mut server).await;

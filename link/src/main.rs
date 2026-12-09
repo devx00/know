@@ -6,7 +6,7 @@ use iroh::RelayUrl;
 use know_link::{
 	control::{self, Client, DaemonStatus},
 	daemon, knowd,
-	net::{Bind, DEFAULT_PORT, NetConfig, Relays},
+	net::{Bind, DEFAULT_PORT, Exposure, LocalDiscovery, NetConfig, RelayUse, Relays},
 	node::{PathKind, PathReport, PingReport},
 	state::{HOME_ENV, StateDir},
 };
@@ -22,10 +22,13 @@ const FORCE_AFTER: Duration = Duration::from_secs(1);
 
 /// Connects this Know instance to other instances.
 ///
-/// An instance is identified by its public key and reached directly where the network allows
-/// it, through a relay where it does not. `know-link run` is the endpoint. It carries what
+/// An instance is identified by its public key. `know-link run` is the endpoint. It carries what
 /// knowd and the knowd of another instance say to each other; who is a peer, invites and what
 /// a peer may do are knowd's (see `know`).
+///
+/// Unless told otherwise the endpoint keeps to the local network: it connects to no relay,
+/// publishes its id nowhere, and asks nothing of the router. `know-link run --help` lists what
+/// can be turned on, and `know-link status` says what is.
 #[derive(Debug, Parser)]
 #[command(name = "know-link", version)]
 struct Cli {
@@ -58,6 +61,11 @@ enum Command {
 	/// Print this instance's display name, or set it
 	Name { name: Option<String> },
 	/// Run the link endpoint
+	///
+	/// With no options the endpoint keeps to the local network. Peers reach it at its local
+	/// addresses and find it there by mDNS; it connects to no server on the internet. Each way
+	/// of being found or reached from further away is turned on by name: a relay
+	/// (--public-relays or --relay), lookup by id (--lookup), port mapping (--port-mapping).
 	Run {
 		/// The local knowd to attach to
 		#[arg(long, env = "KNOW_LINK_KNOWD", default_value = knowd::DEFAULT_URL, value_name = "URL")]
@@ -81,15 +89,26 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct NetArgs {
-	/// Relay to use instead of the public ones; repeat for several
-	#[arg(long, value_name = "URL")]
+	/// Stay connected to the public relays of number 0 (n0.computer): whoever has this
+	/// instance's id and its relay's address can then dial it from anywhere, and it can reach
+	/// peers that are at a relay. The relay's operator sees which instances talk, not what they say
+	#[arg(long, env = "KNOW_LINK_PUBLIC_RELAYS", conflicts_with = "relay")]
+	public_relays: bool,
+	/// As --public-relays, with a relay of your choosing; repeat (or separate with commas) for several
+	#[arg(long, env = "KNOW_LINK_RELAY", value_name = "URL", value_delimiter = ',')]
 	relay: Vec<RelayUrl>,
-	/// Use no relay: only directly reachable addresses
-	#[arg(long, conflicts_with = "relay")]
-	no_relay: bool,
-	/// Do not publish this instance's relay, or look others up, by instance id
-	#[arg(long)]
-	no_lookup: bool,
+	/// Publish the relay this instance is at under its id (at dns.iroh.link, run by number 0),
+	/// and find other instances the same way: whoever has the id can then find the instance
+	/// and see that it is up. Needs a relay
+	#[arg(long, env = "KNOW_LINK_LOOKUP")]
+	lookup: bool,
+	/// Ask the router (UPnP, PCP, NAT-PMP) to forward a UDP port from the internet to this
+	/// machine, and give out the public address it answers with
+	#[arg(long, env = "KNOW_LINK_PORT_MAPPING")]
+	port_mapping: bool,
+	/// Do not announce this instance on the local network, or look for peers there (mDNS)
+	#[arg(long, env = "KNOW_LINK_NO_LOCAL_DISCOVERY")]
+	no_local_discovery: bool,
 	/// Socket address to bind, one per address family [default: UDP port 7576 on every
 	/// interface, or a free port when that one is taken]
 	#[arg(long, value_name = "ADDR")]
@@ -103,13 +122,16 @@ impl NetArgs {
 				bail!("--bind takes one IPv4 and one IPv6 address at most");
 			}
 		}
-		let relays = if self.no_relay {
-			Relays::Disabled
-		} else if self.relay.is_empty() {
-			Relays::Default
-		} else {
-			Relays::Custom(self.relay)
+		let relays = match (self.public_relays, self.relay.is_empty()) {
+			(true, _) => Relays::Public,
+			(false, false) => Relays::Custom(self.relay),
+			(false, true) => Relays::Disabled,
 		};
+		if self.lookup && relays == Relays::Disabled {
+			bail!(
+				"--lookup needs a relay (--public-relays or --relay <url>): what is published and looked up under an instance id is the relay it is reached through"
+			);
+		}
 		let bind = if self.bind.is_empty() {
 			Bind::Preferred(DEFAULT_PORT)
 		} else {
@@ -117,7 +139,9 @@ impl NetArgs {
 		};
 		Ok(NetConfig {
 			relays,
-			lookup: !self.no_lookup,
+			lookup: self.lookup,
+			port_mapping: self.port_mapping,
+			local_discovery: !self.no_local_discovery,
 			bind,
 		})
 	}
@@ -298,17 +322,74 @@ async fn status(state: &StateDir, json: bool) -> Result<()> {
 	}
 	let list = |items: &[String]| if items.is_empty() { "none".to_owned() } else { items.join(", ") };
 	let link = &status.link;
-	println!("id:     {}", link.id);
-	println!("name:   {}", link.name);
-	println!("pid:    {}", status.pid);
-	println!("relay:  {}", list(&link.relays));
-	println!("hints:  {}", list(&link.hints));
-	println!("knowd:  {} {}", status.knowd.url, status.knowd.state);
+	println!("id:      {}", link.id);
+	println!("name:    {}", link.name);
+	println!("pid:     {}", status.pid);
+	println!("knowd:   {} {}", status.knowd.url, status.knowd.state);
+	println!("listen:  UDP {}", list(&link.bound));
+	println!("reach:   {}", link.exposure.summary());
+	for (what, meaning) in explain(&link.exposure, &link.relays) {
+		println!("         {what:<16} {meaning}");
+	}
+	if link.exposure.local_only() && !link.public_addrs.is_empty() {
+		println!(
+			"         note: this machine has public addresses ({}). The endpoint listens on them too, and gives them out to nobody; whether they can be reached from the internet is the firewall's to say. --bind keeps the endpoint to one address",
+			list(&link.public_addrs)
+		);
+	}
+	println!("hints:   {}", list(&link.hints));
 	let connected = link.peers.iter().filter(|peer| peer.connected).count();
-	println!("peers:  {} listed by knowd, {connected} connected", link.peers.len());
+	println!("peers:   {} listed by knowd, {connected} connected", link.peers.len());
 	for peer in &link.peers {
 		let connected = if peer.connected { "  connected" } else { "" };
-		println!("        {} ({}){connected}", peer.name, peer.id.fmt_short());
+		println!("         {} ({}){connected}", peer.name, peer.id.fmt_short());
 	}
 	Ok(())
+}
+
+/// Each way of being found or reached: whether it is on, and what that means for who can
+/// find or reach this instance. `at` is the relays it is connected to now.
+fn explain(exposure: &Exposure, at: &[String]) -> [(&'static str, String); 4] {
+	let relayed = |whose: String| {
+		let connected = if at.is_empty() {
+			"not connected to one yet".to_owned()
+		} else {
+			format!("at {}", at.join(", "))
+		};
+		format!(
+			"on, {whose} ({connected}): whoever has this instance's id and its relay's address can dial it from anywhere; only peers get further than asking to pair. The relay's operator sees which instances talk and how much, not what they say"
+		)
+	};
+	let relay = match &exposure.relay {
+		RelayUse::Off => {
+			"off: connects to no relay. This instance is reached only at its own addresses, and reaches peers only at theirs".to_owned()
+		}
+		RelayUse::Public => relayed("the public relays of number 0 (n0.computer)".to_owned()),
+		RelayUse::Custom { urls } => relayed(urls.join(", ")),
+	};
+	let lookup = match exposure.lookup {
+		false => "off: its id is published nowhere beyond the local network",
+		true => {
+			"on: the relay it is at is published under its id at dns.iroh.link (number 0). Whoever has the id can find this instance and see that it is up"
+		}
+	};
+	let port_mapping = match exposure.port_mapping {
+		false => "off: the router is not asked to open a port",
+		true => {
+			"on: the router is asked (UPnP, PCP, NAT-PMP) to forward a UDP port from the internet to this machine, and the public address it gives is among the hints"
+		}
+	};
+	let local_discovery = match exposure.local_discovery {
+		LocalDiscovery::On => {
+			"on: announces its id and local addresses to the network it is on (mDNS), so peers there find it without an address. Nothing a router passes on"
+		}
+		LocalDiscovery::Off => "off: announces nothing; peers need an address for it, and it needs one for them",
+		LocalDiscovery::Unavailable => "unavailable: it could not be started on this network (see the log); as if off",
+	};
+	[
+		("relay", relay),
+		("lookup by id", lookup.to_owned()),
+		("port mapping", port_mapping.to_owned()),
+		("local discovery", local_discovery.to_owned()),
+	]
 }

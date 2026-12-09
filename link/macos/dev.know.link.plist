@@ -3,6 +3,21 @@
 <!--
 	Runs `know-link run` for the logged-in user, from login until logout.
 
+	As it stands the endpoint keeps to the local network: no relay, no lookup by id, no port
+	mapping. It announces itself there by mDNS and is reached at its local addresses; macOS asks
+	once whether it may reach devices on the local network, and without that it reaches nothing.
+	`know-link status` says what is on. To turn something on, add to the dict below, for example:
+
+		<key>EnvironmentVariables</key>
+		<dict>
+			<key>KNOW_LINK_PUBLIC_RELAYS</key><string>true</string>
+			<key>KNOW_LINK_LOOKUP</key><string>true</string>
+		</dict>
+
+	The names: KNOW_LINK_PUBLIC_RELAYS or KNOW_LINK_RELAY (a relay URL), KNOW_LINK_LOOKUP,
+	KNOW_LINK_PORT_MAPPING, and KNOW_LINK_NO_LOCAL_DISCOVERY to announce nothing at all.
+	`know-link run -h` says what each does. After a change: bootout, then bootstrap again.
+
 	Install (from the repository root):
 
 		cargo install --path link --locked
