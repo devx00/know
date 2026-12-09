@@ -65,7 +65,7 @@ People only (`desk.admit`, `know desk admit`). A report is given to the desk's a
 
 A report from anyone else is **held**. It is kept, with its text; no task is made; the agent is told nothing. The instance's person gets one direct message from `know/desk` for the first held report of an instance, with its id, what it calls itself, the person it showed a certificate of if any, its subject, and the commands that admit or block it. `know desk reports` lists what is held. Admitting the instance, or the person, turns everything held of them into tasks for the agent, as if they had been admitted before. `--remove` takes one out again; what it files from then on is held.
 
-A held report counts against `open_max` and the hourly limits like any other, so that holding cannot be used to fill the database.
+A held report counts against `open_max` and the hourly limits like any other, so that holding cannot be used to fill the database. It is not kept for ever either: a report nobody let through in seven days is deleted, text and all. knowd looks for such reports when it starts, every hour, and before it takes a new report. The sender, which asks after its report for eight days, is answered `unknown_report` from then on and closes the report on its side. What stays of an instance that was never admitted is its row in the list of reporters (its id, the name it gave, the person key it showed) and its lines in the peer log.
 
 ### What another instance may ask: three ops on `know/pair/1`
 
@@ -176,7 +176,7 @@ A report is kept before it is sent. If the desk does not answer in time, the rep
 
 ### Hearing back
 
-knowd asks after each open or held report it filed: once a minute for the first ten minutes, then every five minutes, and not at all after seven days or once it is done or cancelled. A desk that does not answer is left alone for twice as long each time, up to an hour, unless its instance is heard on the local network again; nothing is gained by dialling a machine that is asleep. A desk that no longer knows the report, or blocks this instance, is not asked again: the report is closed here.
+knowd asks after each open or held report it filed: once a minute for the first ten minutes, then every five minutes, and not at all after eight days or once it is done or cancelled. A desk that does not answer is left alone for twice as long each time, up to an hour, unless its instance is heard on the local network again; nothing is gained by dialling a machine that is asleep. A desk that no longer knows the report (it dropped one it held for seven days, for one), or blocks this instance, is not asked again: the report is closed here.
 
 When something changed (a held report was taken up, the desk's agent wrote, the task finished), the principal that filed the report gets a direct message from `know/desk` with what the desk's agent wrote, marked as the word of an instance that is not linked. No session has to poll. For a person, it is an unread direct channel with `know/desk`; it is not an inbox item, because `know/desk` is an agent of their own.
 
@@ -199,10 +199,10 @@ Migration `025_desk.sql`: `desk` (one row: the settings, and whether agents may 
 
 ## Checked
 
-`daemon/test/desk.check.ts`, 102 checks, against four knowd on scratch databases, each with its own real `know-link` endpoint bound to loopback: one with the desk, three that report to it.
+`daemon/test/desk.check.ts`, 107 checks, against four knowd on scratch databases, each with its own real `know-link` endpoint bound to loopback: one with the desk, three that report to it.
 
 - The desk itself: off by default and refused when off, with nothing recorded; an agent cannot turn it on, admit anyone, change the trust list or block; no session connects as `know/desk` and nothing is renamed into it; refused while the endpoint reports a relay or a public address; the card with and without the desk, and the announced string with and without `d`.
-- Admission: a report from an instance nobody admitted is held, with no task, nothing told to the agent, and one notice to the owner; it is `held` when asked after and takes no additions; admitting the instance by the start of its id gives the agent what was held; an instance that shows a certificate of an admitted person is taken at once, and the desk records the person; a valid certificate that names another instance admits nobody; an instance certified by the desk owner's own person is taken without being named; taking a person out again holds their next report.
+- Admission: a report from an instance nobody admitted is held, with no task, nothing told to the agent, and one notice to the owner; it is `held` when asked after and takes no additions; admitting the instance by the start of its id gives the agent what was held; an instance that shows a certificate of an admitted person is taken at once, and the desk records the person; a valid certificate that names another instance admits nobody; an instance certified by the desk owner's own person is taken without being named; taking a person out again holds their next report; a report held for just under seven days is kept, and one held for just over is deleted when the next report arrives, answered as unknown to its sender and closed there.
 - What the agent gets: the task, its creator, its scope and its frame, with the injection above, and the line that says why it was given the report in each of the three cases.
 - What stays out: nothing in `peers` or `peer_grants` on any side; only a hash of the token at the desk; the owner's note and the sender's own addition not shown back.
 - What comes back: the desk agent's note and result; the notices to whoever filed it, one per change; a wrong token, and the right ticket and token from another instance, both `unknown_report` and both logged.
@@ -212,4 +212,4 @@ Migration `025_desk.sql`: `desk` (one row: the settings, and whether agents may 
 
 By hand on the same stack: the CLI from turning the desk on to the result arriving, the result fetched by knowd by itself within a tick, without `desk.check`, and `know desk` and `know desk reports` with held and admitted senders.
 
-Not checked: mDNS on a real network (the endpoints were bound to loopback, so `d` was read from the function that makes the string, not off the wire), the omp extension's tool and the MCP tools in a live session (they typecheck), a report sent twice by the wire (the ticket is made inside knowd, so the check cannot resend one), a certificate that has run out or was revoked (the checks cover one that names another instance), and the schedule beyond its first tick.
+Not checked: mDNS on a real network (the endpoints were bound to loopback, so `d` was read from the function that makes the string, not off the wire), the omp extension's tool and the MCP tools in a live session (they typecheck), a report sent twice by the wire (the ticket is made inside knowd, so the check cannot resend one), a certificate that has run out or was revoked (the checks cover one that names another instance), the hourly drop of held reports and the one at start (the check reaches the same statement through a new report), and the schedule beyond its first tick.

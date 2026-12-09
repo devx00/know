@@ -266,7 +266,20 @@ check("what was held of D before stays held", (await owner.request({ op: "desk.s
 check("until its instance is admitted", (await owner.request({ op: "desk.admit", instance: d.id })).held === 0);
 const withoutCat = await owner.request({ op: "desk.admit", person: cat.key.slice(0, 16), remove: true });
 check("a person is taken out again, by the start of their key", withoutCat.admitted.persons.length === 0, withoutCat.admitted);
-check("and their instance's next report is held", (await file(outsider, "after cat was taken out")).status === "held");
+const lapsing = await file(outsider, "after cat was taken out");
+check("and their instance's next report is held", lapsing.status === "held");
+
+// ── What is held is not kept for ever ───────────────────────────────────────────────────────
+const heldBefore = (await owner.request({ op: "desk.settings" })).held;
+await sql(psqlA, `update desk_reports set created_at = now() - interval '6 days 23 hours' where ticket = '${lapsing.ticket}'`);
+const younger = await file(outsider, "filed six days later");
+check("a report held for less than a week is kept", younger.status === "held" && (await owner.request({ op: "desk.settings" })).held === heldBefore + 1);
+await sql(psqlA, `update desk_reports set created_at = now() - interval '7 days 1 minute' where ticket = '${lapsing.ticket}'`);
+await file(outsider, "filed a week later");
+check("one held for a week is dropped, text and all, when the next report arrives", (await sql(psqlA, `select count(*) from desk_reports where ticket = '${lapsing.ticket}'`)) === "0");
+check("and no longer counts as held", (await owner.request({ op: "desk.settings" })).held === heldBefore + 1);
+await refusal("its sender, asking after it, hears that the desk has no such report", () => outsider.request({ op: "desk.check", ticket: lapsing.ticket }), /no report of your instance/);
+check("and the report is closed where it was filed", (await sql(psqlC, `select status from desk_sent where ticket = '${lapsing.ticket}'`)) === "cancelled");
 dee.close();
 
 // ── Off again ────────────────────────────────────────────────────────────────────────────────

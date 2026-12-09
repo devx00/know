@@ -62,9 +62,9 @@ create table desk_admitted (
 
 -- A report taken here. From an admitted reporter it is a task of this instance, assigned to the
 -- desk agent. From anyone else it is held: no task, and its text is kept here (`body`) until a
--- person admits the reporter, when it becomes a task and the text is dropped from this row.
--- `ticket` is what the reporter calls it, and `token_hash` the SHA-256 of what it has to show to
--- ask after it.
+-- person admits the reporter, when it becomes a task and the text is dropped from this row. A
+-- held report nobody let through in seven days is deleted. `ticket` is what the reporter calls
+-- it, and `token_hash` the SHA-256 of what it has to show to ask after it.
 create table desk_reports (
 	ticket uuid primary key,
 	instance text not null references desk_reporters (instance),
