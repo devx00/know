@@ -46,6 +46,8 @@ Exit codes: `0` done; `1` wrong usage or knowd refused the request (message on s
 
 Ids are UUIDs. A principal (an agent or a person) has an id that never changes and a **handle** that reads well and can be renamed: `<project>` for a project's main agent (`accounts`), `<project>/<name>` for its other agents (`accounts/review`), `user/<name>` for people. There is no `/main`: the main agent is addressed by the project alone, and `accounts/main`, where it is still written, is read as `accounts`. Everything printed names principals by handle; `--json` prints what knowd returned, where a principal is an object with its `id` (the UUID) and `handle`, and an agent's `owner` is the id of the person it works for.
 
+Wherever a command takes the id of something a listing beside it prints — an inbox item, a block, a contact request, a grant, an invite, a proposal, an access request, a note, a task — the start of that id is enough, as long as it names one of them. A start that fits several is refused with the candidates named, so that more of it can be given; a whole id always works. Entry ids are the exception and are given whole: an entry is found by searching, not by a listing that could be matched against.
+
 Every argument and flag that names a principal takes an **address**, a handle or an id:
 
 | Address | Names |
@@ -248,12 +250,12 @@ know put --type decision --topic accounts.invoices \
 know put --type fact --topic accounts.infra \
   --title "Staging database address" \
   --scope 'accounts/*' --summary "Where the staging database is" \
-  --data '{"subject": "staging database address", "statement": "The staging database listens on stg-db-7:6432.", "source": "infra/hosts.yaml"}'
+  --data '{"subject": "staging database address", "statement": "The staging database listens on db-staging.example:6432.", "source": "infra/hosts.yaml"}'
 
 # fact is keyed by subject, so the key finds the entry to revise
 know put --type fact --topic accounts.infra --update --change "Moved to a new host" \
   --title "Staging database address" \
-  --data '{"subject": "staging database address", "statement": "The staging database listens on stg-db-9:6432.", "source": "infra/hosts.yaml"}'
+  --data '{"subject": "staging database address", "statement": "The staging database listens on db-staging-2.example:6432.", "source": "infra/hosts.yaml"}'
 ```
 
 A revision replaces title, data, topic, tags and summary whole. On a feature branch the entry is marked with it (see `branches.mode`).
@@ -744,7 +746,7 @@ A peer is named by the name it has here, by its id, or by the start of its id. T
 - `show` asks the peer what it lets *you* do there, so it reflects grants made, revoked or expired since you linked. `--all` includes grants that ended.
 - `agents` lists those the peer published and those a grant of its lets you reach, and says which is which. Each becomes known here. `know message @dana:<peer>/accounts` (or `accounts@<peer>`) does this lookup by itself when the principal is not known yet.
 - A peer that showed a certificate of a [person key](#know-person) is listed with whose it is; one that is `mine` without it is yours "by your word alone".
-- `know peers` marks a request of yours that still waits for digits; `know peers confirm` enters them.
+- `know peers` marks a request of yours that still waits for digits; `know peers confirm` enters them. When the other instance has closed such a request, it says so instead: nothing there waits for a code, and `know connect` with its address asks again, for new digits.
 - `log` has every use of a grant and every refusal with its reason: `--before <#>` pages back.
 - `remove` ends the link: the peer's grants end, nothing it sends is acted on, nothing is sent to it. Its principals and what they wrote here stay. It asks first; `--yes` skips that.
 
@@ -755,7 +757,7 @@ A peer is named by the name it has here, by its id, or by the start of its id. T
 know peers confirm laptop "418 902"
 ```
 
-For a request of yours (`know connect` without an invite) that the other instance answered by asking for a confirmation code. Its owner has six digits for you and gives them to you themselves; your instance sends them to theirs, which checks them. Wrong digits are refused without saying what is right, and at five wrong tries the request is closed there.
+For a request of yours (`know connect` without an invite) that the other instance answered by asking for a confirmation code. Its owner has six digits for you and gives them to you themselves; your instance sends them to theirs, which checks them. Wrong digits are refused without saying what is right, and at five wrong tries the request is closed there. That last refusal is recorded here: the instance stops being one that waits for a code, `know peers` says it closed the request, and further digits are refused here without troubling it. `know connect <its address>` asks again, and its owner then has new digits for you.
 
 Only you can do this, never an agent: the digits are given to you, and no agent is shown or asked for them.
 ### `know grants`, `know grants add <whom> …`, `know grants revoke <id>`
@@ -770,6 +772,8 @@ know grants revoke <grant-id>
 ```
 
 `<whom>` is a peer, for all of its principals, or one of its principals (`@dana:<peer>/billing`, `billing@<peer>`, or its id), for that one alone. The flags are those of [a grant](#what-a-grant-is-made-of); a duration given to `--expires` counts from now. Revoking takes effect at once: a conversation the grant let the peer open stops accepting its messages, while you can still write into it.
+
+An instance that is not linked yet — one that asked (`know contacts`) or one you asked that has not answered — is not granted in passing: such a grant would be in force the moment it is accepted, with nobody asked again, so `know grants add` says that and asks first (`--yes` answers it, and knowd refuses a client that does not say it is meant). Accepting it first (`know contacts accept <id>`, `know peers accept <instance>`) is the plain way round. Grants to a linked instance are unchanged.
 
 ### `know contacts`, `know contacts accept|decline <id>`
 

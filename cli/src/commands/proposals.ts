@@ -5,13 +5,13 @@
  * principals propose elsewhere (`know put --instance`), seen from the other side.
  */
 import type { EntryDetail, Proposal } from "@know/protocol";
-import { type Command, type Input, UsageError } from "../args.ts";
-import { Unreachable } from "../client.ts";
+import type { Command, Input } from "../args.ts";
+import { type Client, Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
 import { bold, count, dim, indent, listing, when, yaml } from "../format.ts";
-import { limitFlag } from "./shared.ts";
+import { idByPrefix, limitFlag, type Listed, pickById } from "./shared.ts";
 
-const ID = { name: "id", description: "The proposal's id (`know proposals`)." } as const;
+const ID = { name: "id", description: "The proposal's id, or the start of it (`know proposals`)." } as const;
 
 function proposalBlock(proposal: Proposal): string {
 	const { put } = proposal;
@@ -83,14 +83,25 @@ async function list(ctx: Context, input: Input): Promise<void> {
 	});
 }
 
-/** The proposal with this id, made here or made elsewhere by this instance. */
-async function find(ctx: Context, id: string): Promise<Proposal> {
+/** What a reference names among the proposals: the words for one that names none or several. */
+const WHICH: Listed<Proposal> = {
+	kind: "proposal",
+	lists: "`know proposals --all` and `know proposals --sent --all`",
+	label: proposal => `${proposal.direction} · ${proposal.status} · ${proposal.put.title}`,
+};
+
+/** The latest proposals made here and those this instance made elsewhere. */
+async function listed(knowd: Client): Promise<Proposal[]> {
+	const directions = await Promise.all(
+		(["received", "sent"] as const).map(direction => knowd.request({ op: "proposal.list", direction, status: "all", limit: 200 })),
+	);
+	return directions.flat();
+}
+
+/** The proposal a reference names, made here or made elsewhere by this instance: a whole id, or the start of one. */
+async function find(ctx: Context, ref: string): Promise<Proposal> {
 	const knowd = await ctx.knowd();
-	for (const direction of ["received", "sent"] as const) {
-		const found = (await knowd.request({ op: "proposal.list", direction, status: "all", limit: 200 })).find(proposal => proposal.id === id);
-		if (found !== undefined) return found;
-	}
-	throw new UsageError(`There is no proposal ${id} among the latest received or sent. \`know proposals --all\` and \`know proposals --sent --all\` list them.`);
+	return pickById(ref, await listed(knowd), WHICH);
 }
 
 async function show(ctx: Context, input: Input): Promise<void> {
@@ -137,7 +148,7 @@ async function show(ctx: Context, input: Input): Promise<void> {
 
 async function accept(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const proposal = await knowd.request({ op: "proposal.resolve", id: input.arg("id"), accept: true, reason: input.text("reason") });
+	const proposal = await knowd.request({ op: "proposal.resolve", id: await idByPrefix(input.arg("id"), WHICH, () => listed(knowd)), accept: true, reason: input.text("reason") });
 	ctx.show(
 		proposal,
 		() =>
@@ -147,7 +158,7 @@ async function accept(ctx: Context, input: Input): Promise<void> {
 
 async function reject(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const proposal = await knowd.request({ op: "proposal.resolve", id: input.arg("id"), accept: false, reason: input.need("reason") });
+	const proposal = await knowd.request({ op: "proposal.resolve", id: await idByPrefix(input.arg("id"), WHICH, () => listed(knowd)), accept: false, reason: input.need("reason") });
 	ctx.show(proposal, () => `Rejected: nothing was recorded. ${proposal.proposer.handle} was told, with the reason.\n${proposalBlock(proposal)}`);
 }
 

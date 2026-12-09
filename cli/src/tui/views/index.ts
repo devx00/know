@@ -1,6 +1,6 @@
 /**
- * The pages of the TUI, in the order of their tabs: the same six as the web UI's sidebar. A new
- * page (the inbox of the messaging plan) is one more line here.
+ * The pages of the TUI, in the order of their tabs: the web UI's seven, with the inbox second. A
+ * new page is one more line here.
  */
 import type { ViewDef } from "../app.ts";
 import { ActivityView } from "./activity.ts";

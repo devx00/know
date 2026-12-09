@@ -2,7 +2,7 @@
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
 import { count, dim, listing, noteBlock } from "../format.ts";
-import { choice, given, limitFlag, ownerFlags, ownerOf, PRINCIPAL_FORMS, scopeFlag } from "./shared.ts";
+import { choice, given, idByPrefix, limitFlag, ownerFlags, ownerOf, PRINCIPAL_FORMS, scopeFlag } from "./shared.ts";
 
 const OUTCOMES = ["promoted", "merged", "discarded"] as const;
 
@@ -57,7 +57,12 @@ async function resolve(ctx: Context, input: Input): Promise<void> {
 		throw new UsageError(`A ${outcome} note names what it became: --entry <id> for each entry it was ${outcome === "merged" ? "merged into" : "promoted to"}.`);
 	}
 	const knowd = await ctx.knowd();
-	const resolved = await knowd.request({ op: "note.resolve", id: input.arg("id"), outcome, entries, reason: input.need("reason") });
+	const id = await idByPrefix(
+		input.arg("id"),
+		{ kind: "note", lists: "`know notes --all`", label: note => `${note.status} · ${note.text.split("\n")[0] ?? ""}` },
+		() => knowd.request({ op: "note.list", status: "all", limit: 200 }),
+	);
+	const resolved = await knowd.request({ op: "note.resolve", id, outcome, entries, reason: input.need("reason") });
 	ctx.show(resolved, () => `Resolved.\n${noteBlock(resolved)}`);
 }
 
@@ -96,7 +101,7 @@ export const NOTES: readonly Command[] = [
 		summary: "Resolve a pending note by hand: say what became of it. Curation does this for you.",
 		details:
 			"The note is retired with the outcome and reason kept. `promoted`: you recorded proper entries from it (`know put`). `merged`: you added what it says to existing entries (`know put --update`). Both name those entries with --entry. `discarded`: it does not pass the test, repeats what is known, or is wrong. A resolution cannot be changed.",
-		args: [{ name: "id", description: "The note's id (`know notes`)." }],
+		args: [{ name: "id", description: "The note's id, or the start of it (`know notes`)." }],
 		flags: [
 			{ name: "outcome", kind: "string", choices: OUTCOMES, required: true, description: "What became of it." },
 			{ name: "entry", kind: "string", value: "id", many: true, description: "An entry it was promoted to or merged into; not for `discarded`." },

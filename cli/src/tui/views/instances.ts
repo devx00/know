@@ -145,10 +145,12 @@ function linkedSection(app: App): Section {
 			},
 		});
 
-	const grantForm = (peer: PeerInfo, old: Grant | null): void =>
+	const grantForm = (peer: PeerInfo, old: Grant | null): void => {
+		// Not linked yet: the grant is recorded now and is in force the moment the instance is accepted.
+		const ahead = peer.status !== "accepted";
 		app.form({
 			title: old === null ? `Add a grant for ${peer.name}` : `Change a grant of ${peer.name}`,
-			intro: `What ${peer.name} may do here. One grant has to cover all of a request: grants do not add up within one.${old === null ? "" : " The new grant is set before the old one is revoked."}`,
+			intro: `What ${peer.name} may do here. One grant has to cover all of a request: grants do not add up within one.${old === null ? "" : " The new grant is set before the old one is revoked."}${ahead ? ` ${peer.name} is not linked yet, so this allows nothing until it is accepted, and all of it the moment it is.` : ""}`,
 			fields: [
 				{
 					kind: "pick",
@@ -160,15 +162,38 @@ function linkedSection(app: App): Section {
 				...policyFields(app, old),
 				{ kind: "choice", id: "lasts", label: "Lasts", options: LASTS, hint: "From now. It can be revoked at any time." },
 			],
-			submit: old === null ? "Grant" : "Replace the grant",
+			submit: ahead ? "Grant on those terms" : old === null ? "Grant" : "Replace the grant",
 			check: policyProblem,
 			run: async values => {
 				const principal = values.text("principal");
-				await app.request({ op: "peer.grant", peer: peer.id, ...(principal === "" ? {} : { principal }), ...policyFrom(values) });
+				await app.request({ op: "peer.grant", peer: peer.id, when_accepted: ahead, ...(principal === "" ? {} : { principal }), ...policyFrom(values) });
 				if (old !== null) await app.request({ op: "peer.revoke", grant: old.id });
-				return changed(old === null ? `${peer.name} has a new grant.` : `The grant of ${peer.name} is replaced.`);
+				const said = old === null ? `${peer.name} has a new grant.` : `The grant of ${peer.name} is replaced.`;
+				return changed(ahead ? `${said} It is in force the moment ${peer.name} is accepted.` : said);
 			},
 		});
+	};
+
+	/** A grant for an instance that is not linked yet is asked about first: nothing else says what it means. */
+	const grantAsked = (peer: PeerInfo, old: Grant | null): void => {
+		if (peer.status === "accepted") {
+			grantForm(peer, old);
+			return;
+		}
+		const why =
+			peer.status === "pending"
+				? "it asked to be linked and nobody here has answered yet"
+				: "its owner has not answered this instance's request to be linked yet";
+		app.confirm(
+			`${peer.name} is not linked yet`,
+			`${peer.name}: ${why}. A grant recorded now is in force the moment that instance is accepted, with nobody asked again. Accepting it first is the plain way round.`,
+			"Set up the grant",
+			async () => {
+				grantForm(peer, old);
+				return undefined;
+			},
+		);
+	};
 
 	/** Lets the person say which of a peer's live grants is meant, when there are several. */
 	const chooseGrant = (peer: PeerInfo, title: string, then: (grant: Grant) => void): void => {
@@ -263,7 +288,9 @@ function linkedSection(app: App): Section {
 						? "asked to be linked"
 						: peer.wants_code
 							? "asked; it wants your digits (K)"
-							: "asked, awaiting its owner"
+							: peer.code_closed
+								? "asked; it closed that request"
+								: "asked, awaiting its owner"
 					: peer.connected === true
 						? "connected"
 						: peer.connected === false
@@ -301,6 +328,13 @@ function linkedSection(app: App): Section {
 			doc.field("Calls itself", peer.given_name);
 			doc.field("Id", peer.id, st.dim);
 			doc.field("Link", `${peer.status}${peer.accepted_at === null ? "" : ` since ${when(peer.accepted_at)}`} · ${peer.connected === true ? "connected now" : peer.connected === false ? "not connected now" : "connection not known"}`);
+			if (peer.code_closed) {
+				doc.field(
+					"Digits",
+					`${peer.name} asked for digits and closed the request: too many wrong ones were entered, or it holds it no longer. Nothing there waits for a code — connect to it again (c) for a new request, and its owner gives you new digits.`,
+					st.bad,
+				);
+			}
 			doc.field("Heard from", peer.last_seen === null ? "never" : `${when(peer.last_seen)} (${elapsed(peer.last_seen)} ago)`);
 			if (peer.undelivered > 0) doc.field("Waiting", `${count(peer.undelivered, "message")} of this instance still to be delivered to it`, st.warn);
 			doc.heading("What it may do here");
@@ -377,7 +411,11 @@ function linkedSection(app: App): Section {
 							submit: "Send them",
 							check: values => (values.text("code").trim().length < 4 ? "Enter the digits you were given." : null),
 							run: async values => {
-								const now = await app.request({ op: "peer.confirm", peer: peer.id, code: values.text("code").trim() });
+								// A refused try may have been the last one, after which it waits for no code: the card is read anew.
+								const now = await app.request({ op: "peer.confirm", peer: peer.id, code: values.text("code").trim() }).catch((err: unknown) => {
+									changed("", true);
+									throw err;
+								});
 								changed("", true);
 								return now.linked ? `${now.peer.name} is linked.` : `The digits were right; ${now.peer.name} is linked once its owner accepts the request.`;
 							},
@@ -385,8 +423,8 @@ function linkedSection(app: App): Section {
 				});
 			}
 			actions.push(
-				{ key: "N", label: "add grant", help: "Grant the instance, or one of its principals, something it may do here.", run: () => grantForm(peer, null) },
-				{ key: "e", label: "change grant", help: "Replace one of its grants: the new one is set before the old one is revoked.", run: () => chooseGrant(peer, "Which grant to change", grant => grantForm(peer, grant)) },
+				{ key: "N", label: "add grant", help: "Grant the instance, or one of its principals, something it may do here.", run: () => grantAsked(peer, null) },
+				{ key: "e", label: "change grant", help: "Replace one of its grants: the new one is set before the old one is revoked.", run: () => chooseGrant(peer, "Which grant to change", grant => grantAsked(peer, grant)) },
 				{
 					key: "v",
 					label: "revoke grant",

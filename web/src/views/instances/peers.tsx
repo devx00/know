@@ -358,7 +358,13 @@ function PeerCard({ peer }: { peer: PeerInfo }) {
 					))}
 				{peer.status === "pending" && <span className="status">asked to be linked; not accepted yet</span>}
 				{peer.status === "requested" && (
-					<span className="status">{peer.wants_code ? "asked; it wants the digits its owner gave you" : "asked; waiting for its owner to accept"}</span>
+					<span className={peer.code_closed ? "status denied" : "status"}>
+						{peer.wants_code
+							? "asked; it wants the digits its owner gave you"
+							: peer.code_closed
+								? "asked; it closed that request"
+								: "asked; waiting for its owner to accept"}
+					</span>
 				)}
 				{peer.status === "accepted" && (
 					<span className="status granted">
@@ -440,10 +446,28 @@ function PeerCard({ peer }: { peer: PeerInfo }) {
 			<Problem error={setTier.error} />
 			<Problem error={remove.error} />
 			{peer.status === "requested" && peer.wants_code && <ConfirmCode peer={peer} />}
+			{peer.status === "requested" && !peer.wants_code && peer.code_closed && <CodeClosed peer={peer} />}
 			<PeerGrants peer={peer} />
 			{peer.status === "accepted" && <PeerGranted peer={peer} />}
 			{peer.status === "accepted" && <PeerAgents peer={peer} />}
 		</article>
+	);
+}
+
+/**
+ * It asked for digits and closed the request: five wrong ones were entered, or it holds the
+ * request no longer. There is nothing to enter any more; the way on is to ask to be linked again.
+ */
+function CodeClosed({ peer }: { peer: PeerInfo }) {
+	return (
+		<div className="instances-form">
+			<h4 className="instances-direction">It closed the request</h4>
+			<p className="hint">
+				{peer.name} asked for digits and closed the request — too many wrong ones were entered, or it holds it no longer.
+				Nothing there waits for a code now, and nothing of yours is in effect there. Ask to be linked again above, with its{" "}
+				<code>know://</code> address or a pairing code, and its owner gives the person here new digits.
+			</p>
+		</div>
 	);
 }
 
@@ -461,6 +485,8 @@ function ConfirmCode({ peer }: { peer: PeerInfo }) {
 	const confirm = useMutation({
 		mutationFn: () => connection.request({ op: "peer.confirm", peer: peer.id, code }),
 		onSuccess: () => changed(true),
+		// A refused try may have been the last one, after which it waits for no code: the card is read anew.
+		onError: () => changed(),
 	});
 	const answer = confirm.data;
 	return (
@@ -679,9 +705,11 @@ function GrantEditor({ peer, grant, onDone }: { peer: PeerInfo; grant: Grant | n
 	const own = grant?.principal ?? null;
 	const theirs: readonly Principal[] = own !== null && !known.some(other => other.id === own.id) ? [own, ...known] : known;
 	const problem = policyProblem(draft);
+	// Not linked yet: the grant is recorded now and in force the moment the instance is accepted.
+	const ahead = peer.status !== "accepted";
 	const save = useMutation({
 		mutationFn: async () => {
-			const req: GrantRequest = { op: "peer.grant", peer: peer.id, ...policyRequest(draft) };
+			const req: GrantRequest = { op: "peer.grant", peer: peer.id, when_accepted: ahead, ...policyRequest(draft) };
 			if (principal !== "") req.principal = principal;
 			const saved = await connection.request(req);
 			// The new grant stands before the old one ends, so access never lapses in between.
@@ -717,11 +745,32 @@ function GrantEditor({ peer, grant, onDone }: { peer: PeerInfo; grant: Grant | n
 					makes contact.
 				</p>
 			)}
+			{ahead && (
+				<p className="hint">
+					{peer.name} is not linked yet:{" "}
+					{peer.status === "pending"
+						? "it asked to be linked and nobody here has answered."
+						: "its owner has not answered this instance's request to be linked."}{" "}
+					This grant is recorded now and is in force the moment that instance is accepted, with nobody asked again.
+				</p>
+			)}
 			<PolicyFields draft={draft} onChange={setDraft} starts="from now" />
 			<div className="actions">
-				<button type="submit" disabled={problem !== null || save.isPending}>
-					{grant ? "Save changed grant" : "Add this grant"}
-				</button>
+				{ahead ? (
+					<Confirmed
+						label={grant ? "Save changed grant" : "Add this grant"}
+						consequence={`It allows nothing while ${peer.name} is not linked, and all of it the moment that instance is accepted.`}
+						confirm="Grant it on those terms"
+						pending={save.isPending}
+						onConfirm={() => {
+							if (problem === null) save.mutate();
+						}}
+					/>
+				) : (
+					<button type="submit" disabled={problem !== null || save.isPending}>
+						{grant ? "Save changed grant" : "Add this grant"}
+					</button>
+				)}
 				<button type="button" className="quiet" disabled={save.isPending} onClick={onDone}>
 					Cancel
 				</button>

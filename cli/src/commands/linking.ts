@@ -12,7 +12,7 @@ import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
 import { bold, count, dim, indent, listing, when } from "../format.ts";
-import { choice, given, instanceOf, limitFlag, PRINCIPAL_FORMS, type RequestOf, SELECTORS } from "./shared.ts";
+import { choice, given, idByPrefix, instanceOf, limitFlag, PRINCIPAL_FORMS, type RequestOf, SELECTORS } from "./shared.ts";
 
 const TIERS = ["mine", "peer"] as const;
 const WRITE_MODES = ["proposed", "direct"] as const;
@@ -199,6 +199,33 @@ function findPeer(peers: readonly PeerInfo[], ref: string): PeerInfo {
 	throw new UsageError(started.length > 1 ? `\`${ref}\` is the start of several instance ids: give more of it, or the name. ${known}` : `No linked instance is called \`${ref}\` or has an id that starts with it. ${known}`);
 }
 
+/** The whole id of a request `know contacts` lists, from a whole one or the start of one. */
+function requestId(knowd: Client, ref: string): Promise<string> {
+	return idByPrefix(
+		ref,
+		{ kind: "request", lists: "`know contacts --all`", label: request => `${request.from?.handle ?? request.peer.name} · ${request.status}` },
+		() => knowd.request({ op: "contact.list", status: "all" }),
+	);
+}
+
+/** The whole id of a grant `know grants` lists, from a whole one or the start of one. */
+function grantId(knowd: Client, ref: string): Promise<string> {
+	return idByPrefix(
+		ref,
+		{ kind: "grant", lists: "`know grants --all`", label: grant => `${grant.live ? "in force" : "ended"}, given by ${grant.created_by.handle}` },
+		async () => (await knowd.request({ op: "peer.list" })).flatMap(peer => peer.grants),
+	);
+}
+
+/** The whole id of an invite `know invites` lists, from a whole one or the start of one. */
+function inviteId(knowd: Client, ref: string): Promise<string> {
+	return idByPrefix(
+		ref,
+		{ kind: "invite", lists: "`know invites --all`", label: invite => `${invite.usable ? redeemable(invite) : "no longer redeemable"}${invite.note === null ? "" : ` · ${invite.note}`}` },
+		() => knowd.request({ op: "invite.list" }),
+	);
+}
+
 function grantBlock(grant: Grant, peerName: string): string {
 	const whom = grant.principal === null ? `every principal of ${peerName}` : `${grant.principal.handle} alone`;
 	const state = grant.live
@@ -218,7 +245,7 @@ function grantBlock(grant: Grant, peerName: string): string {
 
 function linkState(peer: PeerInfo): string {
 	if (peer.status === "pending") return `${bold("asked to be linked")}: \`know peers accept ${peer.name}\` links it, \`know peers remove ${peer.name}\` turns it away`;
-	if (peer.status === "requested") return "you asked it; its owner has not accepted yet";
+	if (peer.status === "requested") return peer.code_closed ? `you asked it; ${bold("it closed that request")}` : "you asked it; its owner has not accepted yet";
 	// Null until the endpoints have talked since knowd started: nothing to say then.
 	const now = peer.connected === true ? " · connected now" : peer.connected === false ? " · not connected right now" : "";
 	return `linked since ${peer.accepted_at === null ? "?" : when(peer.accepted_at)}${now}`;
@@ -232,6 +259,10 @@ function peerBlock(peer: PeerInfo): string {
 	if (peer.wants_code) {
 		lines.push(
 			`  ${bold("it is waiting for the digits its owner gave you")}: nothing is granted to you there until you enter them — \`know peers confirm ${peer.name} <digits>\``,
+		);
+	} else if (peer.code_closed) {
+		lines.push(
+			`  ${bold("it asked for digits and closed the request")}: too many wrong ones were entered, or it holds it no longer. Nothing there waits for a code now — ask to be linked again (\`know connect <its address>\`), and its owner gives the person here new digits`,
 		);
 	}
 	if (peer.status === "accepted" || peer.tier === "mine") {
@@ -572,7 +603,7 @@ async function invitesList(ctx: Context, input: Input): Promise<void> {
 
 async function invitesRevoke(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const revoked = await knowd.request({ op: "invite.revoke", id: input.arg("id") });
+	const revoked = await knowd.request({ op: "invite.revoke", id: await inviteId(knowd, input.arg("id")) });
 	ctx.show(
 		revoked,
 		() =>
@@ -684,14 +715,34 @@ async function grantsAdd(ctx: Context, input: Input): Promise<void> {
 	}
 	const knowd = await ctx.knowd();
 	const { peer, principal } = await grantee(knowd, input.arg("whom"));
-	const grant = await knowd.request({ op: "peer.grant", peer, principal, ...policy });
-	const name = (await knowd.request({ op: "peer.list" })).find(candidate => candidate.id === grant.peer)?.name ?? peer;
-	ctx.show(grant, () => `Granted. \`know grants revoke ${grant.id}\` ends it.\n${grantBlock(grant, name)}`);
+	const peers = await knowd.request({ op: "peer.list" });
+	// A grant to an instance that is not linked yet is in force the moment it is accepted, with nobody asked again.
+	const ref = peer.toLowerCase();
+	const waiting = peers.find(candidate => candidate.status !== "accepted" && (candidate.id === ref || candidate.name === ref || candidate.id.startsWith(ref)));
+	if (waiting !== undefined) {
+		const why =
+			waiting.status === "pending"
+				? `it asked to be linked and nobody here has answered yet (\`know contacts\` shows the request; \`know contacts accept <id>\` answers it)`
+				: "its owner has not answered this instance's request to be linked yet";
+		await ctx.confirm(
+			`${waiting.name} is not linked yet: ${why}. This grant is recorded now and is in force the moment that instance is accepted, without anyone being asked again. Grant it on those terms?`,
+		);
+	}
+	const grant = await knowd.request({ op: "peer.grant", peer, principal, when_accepted: waiting !== undefined, ...policy });
+	const name = peers.find(candidate => candidate.id === grant.peer)?.name ?? waiting?.name ?? peer;
+	ctx.show(grant, () =>
+		[
+			waiting === undefined
+				? `Granted. \`know grants revoke ${grant.id}\` ends it.`
+				: `Granted, and in force the moment ${name} is accepted; until then it allows nothing. \`know grants revoke ${grant.id}\` ends it.`,
+			grantBlock(grant, name),
+		].join("\n"),
+	);
 }
 
 async function grantsRevoke(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const grant = await knowd.request({ op: "peer.revoke", grant: input.arg("id") });
+	const grant = await knowd.request({ op: "peer.revoke", grant: await grantId(knowd, input.arg("id")) });
 	const name = (await knowd.request({ op: "peer.list" })).find(candidate => candidate.id === grant.peer)?.name ?? shortId(grant.peer);
 	ctx.show(grant, () => `Revoked: what only this grant allowed is refused from now on.\n${grantBlock(grant, name)}`);
 }
@@ -704,7 +755,7 @@ async function contactsList(ctx: Context, input: Input): Promise<void> {
 
 async function contactsAccept(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const request = await knowd.request({ op: "contact.resolve", id: input.arg("id"), accept: true, ...lifetime(input.text("expires")) });
+	const request = await knowd.request({ op: "contact.resolve", id: await requestId(knowd, input.arg("id")), accept: true, ...lifetime(input.text("expires")) });
 	ctx.show(request, () => {
 		const held =
 			request.confirmation !== null && !request.confirmed
@@ -720,7 +771,7 @@ async function contactsAccept(ctx: Context, input: Input): Promise<void> {
 
 async function contactsDecline(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const request = await knowd.request({ op: "contact.resolve", id: input.arg("id"), accept: false });
+	const request = await knowd.request({ op: "contact.resolve", id: await requestId(knowd, input.arg("id")), accept: false });
 	ctx.show(request, () => `Declined: nothing was granted.\n${contactBlock(request)}`);
 }
 
@@ -891,7 +942,7 @@ export const LINKING: readonly Command[] = [
 	{
 		path: ["invites", "revoke"],
 		summary: "Stop an invite being redeemed. What it already granted stays until that grant is revoked (`know grants revoke`).",
-		args: [{ name: "id", description: "The invite's id (`know invites`)." }],
+		args: [{ name: "id", description: "The invite's id, or the start of it (`know invites`)." }],
 		run: invitesRevoke,
 	},
 	{
@@ -927,7 +978,7 @@ export const LINKING: readonly Command[] = [
 	{
 		path: ["grants", "add"],
 		summary: "Grant a linked instance, or one agent or person of it, something here.",
-		details: `E.g. \`know grants add acme --agent accounts --expires 8h\`: everyone on acme may talk to accounts for eight hours. \`know grants add billing@acme --read 'accounts/*'\`: that one agent may read the accounts entries until revoked.\n\n${GRANT_NOTE}`,
+		details: `E.g. \`know grants add acme --agent accounts --expires 8h\`: everyone on acme may talk to accounts for eight hours. \`know grants add billing@acme --read 'accounts/*'\`: that one agent may read the accounts entries until revoked.\n\nAn instance that is not linked yet (it asked, or it has not answered this instance's request) is granted only after you say so: such a grant is in force the moment it is accepted, with nobody asked again. Accepting it first (\`know contacts accept <id>\`) is the plain way round.\n\n${GRANT_NOTE}`,
 		args: [
 			{
 				name: "whom",
@@ -940,7 +991,7 @@ export const LINKING: readonly Command[] = [
 	{
 		path: ["grants", "revoke"],
 		summary: "End a grant now. Conversations it opened stop accepting the other instance's messages.",
-		args: [{ name: "id", description: "The grant's id (`know grants`)." }],
+		args: [{ name: "id", description: "The grant's id, or the start of it (`know grants`)." }],
 		run: grantsRevoke,
 	},
 
@@ -957,11 +1008,16 @@ export const LINKING: readonly Command[] = [
 		summary: "Accept a request: the instance is linked if it was not, and whoever asked may start conversations with the agent asked for.",
 		details:
 			"That is all it grants: contact with that one principal, for the one that asked. `know grants add` grants more.\n\nA request that asks for a confirmation code is accepted and then waits: nothing reaches that instance until the person who asked enters the digits shown with the request.",
-		args: [{ name: "id", description: "The request's id (`know contacts`)." }],
+		args: [{ name: "id", description: "The request's id, or the start of it (`know contacts`)." }],
 		flags: [{ name: "expires", kind: "string", value: "time", description: "How long the contact lasts from now (30m, 8h, 7d), or the date or time it ends. Until revoked when not given." }],
 		run: contactsAccept,
 	},
-	{ path: ["contacts", "decline"], summary: "Decline a request: nothing is granted.", args: [{ name: "id", description: "The request's id (`know contacts`)." }], run: contactsDecline },
+	{
+		path: ["contacts", "decline"],
+		summary: "Decline a request: nothing is granted.",
+		args: [{ name: "id", description: "The request's id, or the start of it (`know contacts`)." }],
+		run: contactsDecline,
+	},
 
 	{
 		path: ["discovery"],

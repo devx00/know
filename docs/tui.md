@@ -209,4 +209,3 @@ and the mouse, and a few widgets.
 
 A new page is one more entry in `views/index.ts` (a `ViewDef`, with a badge if something waits in
 it); a new Config section is one more `Section` in `views/config.ts` or in the file of its group.
-That is where the plan's next phases go.

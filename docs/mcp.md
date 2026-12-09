@@ -55,18 +55,22 @@ A tool's name is the protocol operation with the dot replaced by an underscore: 
 | Area | Tools |
 | --- | --- |
 | Types | `type_define`, `type_list`, `type_get` |
-| Entries | `entry_put`, `entry_bulk`, `entry_query`, `entry_get`, `entry_history`, `entry_links`, `entry_graph`, `entry_topics`, `entry_tags`, `entry_shared`, `entry_retire`, `entry_upvote`, `entry_assess`, `entry_scope`, `entry_relate`, `search_status` |
+| Entries | `entry_put`, `entry_bulk`, `entry_query`, `entry_search`, `entry_get`, `entry_history`, `entry_links`, `entry_graph`, `entry_topics`, `entry_tags`, `entry_shared`, `entry_retire`, `entry_upvote`, `entry_assess`, `entry_scope`, `entry_relate`, `entry_import`, `search_status` |
+| Proposals | `proposal_list`, `proposal_resolve` |
+| Notes | `note_add`, `note_list`, `note_get`, `note_resolve`, `note_matching`, `note_status`, `note_curator` |
 | Branches | `branch_list`, `branch_merge`, `branch_abandon` |
 | Channels | `channel_create`, `channel_direct`, `channel_list`, `channel_join`, `channel_leave`, `channel_post`, `channel_history`, `channel_search`, `channel_ack`, `channel_scope` |
-| Directory | `principal_list`, `principal_rename` |
+| Directory | `principal_list`, `principal_rename`, `address_resolve`, `person_list` |
 | Groups and scopes | `group_list`, `group_put`, `group_delete`, `scope_list`, `scope_set`, `scope_grant`, `scope_revoke` |
 | Access | `access_request`, `access_list`, `access_resolve` |
 | Tasks | `task_create`, `task_list`, `task_get`, `task_claim`, `task_release`, `task_assign`, `task_note`, `task_complete`, `task_cancel`, `task_scope` |
+| Linked instances | `instance_get`, `peer_list`, `peer_accept`, `peer_set`, `peer_remove`, `peer_grant`, `peer_revoke`, `peer_log`, `peer_directory`, `peer_granted`, `peer_url`, `peer_connect`, `invite_create`, `invite_list`, `invite_revoke`, `contact_list`, `contact_resolve` |
+| Discovery, hubs and pairing | `discovery_list`, `discovery_set`, `discovery_settings`, `discovery_configure`, `discovery_found`, `discovery_look`, `hub_set`, `hub_introduce`, `pairing_settings`, `pairing_configure` |
 | Activity | `activity_list` |
 
-That is 54 tools. `group_put`, `group_delete`, `scope_set`, `scope_grant` and `scope_revoke` are for people only; an agent that calls them is refused.
+That is 95 tools; `tools/list` is the current list. Many of them are for people only — the group and scope ops that change anything, and everything that decides about linked instances, discovery and pairing — and an agent that calls one is refused.
 
-Left out, because they only make sense on a connection that stays open: `hello`, `session.update`, `watch`, `sub.create`, `sub.list`, `sub.delete` and `ack`. So there are no subscriptions over MCP.
+Left out, because they only make sense on a connection that stays open, or because they are a person's own on their machine: `hello`, `session.update`, `watch`, `sub.create`, `sub.list`, `sub.delete`, `ack` and `note.watch`; the person-key ops other than `person.list`; the inbox, blocks, notifications and hand-off (`inbox.*`, `block.*`, `notify.watch`, `handoff.*`); and `peer.confirm`, whose digits are never shown to an agent. So there are no subscriptions over MCP.
 
 Errors a caller can fix (bad arguments, a refused scope, an unknown id) come back as a tool result with `isError: true` and a message that says what to do. Arguments that do not match the schema are reported field by field.
 

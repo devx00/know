@@ -1341,8 +1341,19 @@ export const Request = z.discriminatedUnion("op", [
 	/**
 	 * Grants a peer, or with `principal` one remote principal of it, what the policy fields say.
 	 * Grants add up: a request is allowed when one live grant covers it. People only.
+	 *
+	 * An instance that is not linked yet (`status` is `pending` or `requested`) is refused unless
+	 * `when_accepted` says to record it anyway: such a grant is in force the moment the instance
+	 * is accepted (`contact.resolve`, `peer.accept`), without anyone being asked again.
 	 */
-	z.object({ op: z.literal("peer.grant"), peer: PeerRef, principal: PrincipalRef.optional(), ...policy }),
+	z.object({
+		op: z.literal("peer.grant"),
+		peer: PeerRef,
+		principal: PrincipalRef.optional(),
+		/** Only for a peer that is not linked yet; it says the grant is meant to take effect as soon as it is. */
+		when_accepted: z.boolean().default(false),
+		...policy,
+	}),
 	/** Ends a grant now. People only. */
 	z.object({ op: z.literal("peer.revoke"), grant: z.uuid() }),
 	/**
@@ -2255,6 +2266,12 @@ export interface PeerInfo {
 	 * them (`peer.confirm`). Until they are sent, nothing is granted here, whatever its owner accepted.
 	 */
 	wants_code: boolean;
+	/**
+	 * That instance asked for digits and closed the request: too many wrong ones were entered, or
+	 * it holds the request no longer. `wants_code` is then false and nothing there waits for a
+	 * code; being linked takes asking again (`peer.connect`), which makes a request with new digits.
+	 */
+	code_closed: boolean;
 	/** Live and ended alike, newest first. */
 	grants: Grant[];
 	/** Messages of this instance that still wait to be delivered to it. */
@@ -3039,7 +3056,8 @@ export const PeerRequest = z.discriminatedUnion("op", [
 	 * On `know/pair/1`: the digits the receiver's owner gave the sender's owner by another channel,
 	 * entered by the sender's person (`peer.confirm` there). Only for a request to be linked that
 	 * waits on the receiver and asks for a code. Wrong digits are refused with `wrong_code` and
-	 * counted: five close the request. The digits are never sent the other way.
+	 * counted; the fifth closes the request, which is refused with `code_closed`, as is every
+	 * later try. The digits are never sent the other way.
 	 */
 	z.object({ op: z.literal("peer.confirm"), code: z.string().min(4).max(20) }),
 	/** `know/link/1` from here on. The sender accepted the receiver's earlier `peer.pair`: they are linked. */
@@ -3321,6 +3339,8 @@ export type PeerCode =
 	| "unknown_task"
 	| "refused"
 	| "wrong_code"
+	/** The request that asked for a code is closed (too many wrong digits, or it is held no longer): nothing there waits for one. */
+	| "code_closed"
 	| "blocked"
 	| "bad_request"
 	| "unsupported"

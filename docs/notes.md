@@ -1,6 +1,6 @@
 # Notes, suggestions and curation
 
-Status: design agreed, not built yet. This page is the contract for the work.
+Built and in use. The design is stated first, then "As built" says what knowd, the protocol and the clients actually do. Notes are `know note`, `know notes` and `know curate`; see [cli.md](cli.md#notes-and-curation).
 
 ## The problem
 
@@ -55,7 +55,7 @@ inference:
   # for a harness on this machine:
   command: omp             # how to start it
   # for a service:
-  url: http://inference.example/v1
+  url: https://inference.example/v1
   model: some-model
   key_env: KNOW_INFERENCE_KEY   # name of the environment variable holding the key, never the key
 ```

@@ -1,0 +1,83 @@
+# Contributing
+
+Issues and pull requests are welcome, and unsupported. This is one person's project: there is no team, no triage rotation, no release schedule and no promise that anything will be looked at in any particular time. Nothing here is a security contact — see [docs/security.md](docs/security.md) for what that means in practice.
+
+If you are changing more than a line, say what you are after in an issue first, so that neither of us spends a day on a direction the other would not take.
+
+## Running it from source
+
+```sh
+git clone <this repository> Know
+cd Know
+colima start                       # or any Docker engine with compose
+docker compose up -d --build       # db (Postgres + pgvector), ollama, knowd on 127.0.0.1:7575
+bun install                        # workspaces: protocol, config, daemon, extension, cli, web
+bun run build:cli                  # dist/know
+```
+
+Use **bun 1.4 or newer**. `bun.lock` here is `lockfileVersion: 2`, which bun 1.4.0 introduced; an older bun rewrites it to version 1 on every `bun install`, dropping entries and moving versions, which leaves the checkout dirty and the build unpinned. If you cannot upgrade, build in a container (`oven/bun:1`, bun 1.4.5 when this was written) or `git checkout bun.lock` after installing and know that your build is not what the lockfile pins.
+
+Rust is needed only for `know-link` (`link/`), the transport endpoint that links instances: edition 2024, rust-version 1.91.
+
+Rebuilding after a change:
+
+| Changed | Run |
+| --- | --- |
+| `daemon/`, `protocol/`, `web/` | `docker compose up -d --build knowd` |
+| `cli/`, `config/` | `bun run build:cli` |
+| `extension/` | nothing; it is loaded from source — restart the omp session |
+| `link/` | `cargo install --path link --locked`, then restart the endpoint |
+
+Logs: `docker compose logs -f knowd`.
+
+### The daemon outside the container
+
+knowd needs `DATABASE_URL`. `PORT` (7575), `EMBED_URL` (`http://127.0.0.1:11434`), `EMBED_MODEL` (`nomic-embed-text`), `WEB_DIR` (`web/dist`) and `KNOW_DB_POOL` are optional. `compose.yaml` publishes neither the Postgres nor the Ollama port, so make a database reachable yourself — a compose override adding a `ports:` mapping to `db` is the usual way. Then:
+
+```sh
+docker compose stop knowd
+bun run build:web
+DATABASE_URL=postgres://know:know@127.0.0.1:5432/know bun daemon/src/main.ts
+```
+
+Set `KNOW_DB_POOL` (3 is plenty) when a second daemon shares one Postgres; without it each one takes bun's default of 10 connections. Without a reachable `EMBED_URL` the daemon runs and only search by meaning is unavailable.
+
+Web UI with hot reload, against a knowd already on 7575 (Vite proxies `/ws` to it):
+
+```sh
+bun run --cwd web dev
+```
+
+## The checks
+
+There is no broad automated test suite, and the pull request that adds one is welcome. What exists:
+
+```sh
+bunx tsc --noEmit            # protocol, config, daemon, extension, cli
+bunx tsc --noEmit -p web     # the web UI
+bun test cli/test            # CLI argument parsing and the setup wizard (27 tests)
+cargo test --manifest-path link/Cargo.toml   # the link endpoint (59 tests, 4 of them ignored)
+```
+
+`bun run typecheck` runs the first two. The CLI tests run the setup wizard against a fake machine (`cli/test/fake-host.ts`) in a temporary directory: they touch neither your `~/.know` nor a live daemon.
+
+The daemon, the web UI and the extension have no tests. They are checked by typechecking and by running the stack: bring knowd up, use the CLI or the web UI against it, and watch the logs. `know setup --check` reports the state of a machine without changing it.
+
+New tests are worth writing where a mistake would be silent and a test would be deterministic — argument parsing, the wizard's plan, the link endpoint's state handling. Tests that assert wiring, echo source text, or need a live stack are not.
+
+## Style
+
+- **Tabs**, in TypeScript and in Rust. `link/rustfmt.toml` sets `hard_tabs` and `max_width = 140`; the TypeScript follows the same width.
+- **TypeScript is strict**, with `noUncheckedIndexedAccess` and `verbatimModuleSyntax`. Imports of local files carry the `.ts` extension.
+- **The protocol is the contract.** `protocol/index.ts` defines every request, result and push; the daemon, the CLI, the web UI and the extension all read it. Change it there first, then follow the typechecker. [docs/architecture.md](docs/architecture.md) describes what a new operation touches.
+- **Migrations are append-only.** `daemon/migrations/NNN_name.sql`, applied once each in name order at startup. Never edit one that has shipped.
+- **Comments say why, not what.** The ones in this codebase explain the decision a reader would otherwise have to reconstruct — what a lock serialises, what a default protects against. Doc comments on exported things state what the thing does and what it costs.
+- **Prose, in documentation and in user-facing strings, is plain and concrete.** Say what a thing does, what it does not do, and what it costs. No marketing, no superlatives, no emoji, no invented numbers, no claims the code does not support. Error messages say what went wrong and what to do about it.
+- **British spelling** in prose, as the existing documents use it.
+
+## Pull requests
+
+- One change per pull request, with the reason in the description.
+- Run the checks above before opening it, and say which ones you ran.
+- If you changed behaviour someone could be relying on, change the documentation in the same pull request. [docs/index.md](docs/index.md) says which page covers what.
+- Keep commit subjects in the style already in the log: lowercase scope and an imperative sentence (`fix(cli): ignore BUN_OPTIONS the compiled binary leaks into its arguments`).

@@ -3,11 +3,11 @@ import type { ScopeInfo } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
 import { bold, dim, listing, requestBlock, when } from "../format.ts";
-import { PRINCIPAL_FORMS, SELECTORS } from "./shared.ts";
+import { idByPrefix, PRINCIPAL_FORMS, SELECTORS } from "./shared.ts";
 
 const SELECTOR = { name: "selector", description: "The scope: `<project>/*` (every agent of a project), `<project>` (its main agent), `<project>/<name>` or `@<group>`." } as const;
 const PRINCIPAL = { name: "principal", description: `The principal: ${PRINCIPAL_FORMS}.` } as const;
-const REQUEST = { name: "id", description: "The request's id (`know access list`)." } as const;
+const REQUEST = { name: "id", description: "The request's id, or the start of it (`know access list`)." } as const;
 
 function scopeBlock(scope: ScopeInfo): string {
 	const lines = [`${bold(scope.selector)}  ${scope.open ? "open: anyone who names it may read what is there" : "restricted"}`];
@@ -97,7 +97,12 @@ async function accessList(ctx: Context, input: Input): Promise<void> {
 function resolve(grant: boolean): (ctx: Context, input: Input) => Promise<void> {
 	return async (ctx, input) => {
 		const knowd = await ctx.knowd();
-		const request = await knowd.request({ op: "access.resolve", id: input.arg("id"), grant });
+		const id = await idByPrefix(
+			input.arg("id"),
+			{ kind: "access request", lists: "`know access list --all`", label: item => `${item.requester.handle} · ${item.scope ?? `the entry ${item.entry?.id ?? "asked for"}`} · ${item.status}` },
+			() => knowd.request({ op: "access.list", status: "all" }),
+		);
+		const request = await knowd.request({ op: "access.resolve", id, grant });
 		ctx.show(request, () => `${request.status}: ${request.requester.handle} was told by direct message.\n${requestBlock(request)}`);
 	};
 }

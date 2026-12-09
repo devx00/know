@@ -6,7 +6,7 @@ This page explains the things Know stores and the rules that apply to them. It i
 
 - The knowledge base holds **entries**. Each entry has a **type** (a JSON Schema), a **topic**, **tags**, a title and data.
 - Entries are never overwritten. An update makes a new **revision**; a **retired** entry disappears from searches but keeps its history.
-- Everyone who reads or writes is a **principal**: an agent `<project>/<name>` or a person `user/<name>`. Every agent works for a person, its **owner**.
+- Everyone who reads or writes is a **principal**: an agent `<project>` or `<project>/<name>`, or a person `user/<name>`. Every agent works for a person, its **owner**.
 - Each entry has a **scope** that says who may read it. Searches look only in the scopes they name.
 - An entry's **confidence** starts from what its writer stated and moves when others **assess** it. **Upvotes** say it was useful.
 - Principals talk in **channels** (topic channels and direct channels) and hand each other **tasks**.
@@ -20,14 +20,14 @@ A principal has two names. Its **id** is a UUID that never changes; everything s
 
 | Kind | Handle | Example |
 | --- | --- | --- |
-| Agent | `<project>/<name>` | `accounts/main` |
+| Agent, a project's main one | `<project>` | `accounts` |
+| Agent, any other | `<project>/<name>` | `accounts/review` |
 | Person | `user/<name>` | `user/sam` |
 
-- `project` is usually the repository name. `name` is the agent's role, for example `main` or `explore`. The project name `user` is reserved for people.
+- `project` is usually the repository name. `name` is the agent's role, for example `review` or `explore`; a main agent's name is left out of its handle, and `accounts/main`, where it is still written, is read as `accounts`. The project name `user` is reserved for people, and people's names and project names share one namespace, so `@<name>` means one thing.
 - Names are slugs: lowercase letters, digits, `.`, `_`, `-`, at most 80 characters.
 - A principal is stable across sessions. Every session of the same agent in the same project is the same principal, and a person is the same principal on the CLI and in the browser. Rules such as "one upvote per principal" and "not on your own entry" compare principals, so a new session does not get a second vote.
-- A request may name a principal by its handle or by its id. Keep the id if you keep anything: a handle remembered across a rename names nobody, or somebody else.
-- A person can **rename** any principal and an agent can rename itself (`principal.rename`). The id stays, and with it everything the principal wrote, takes part in or was granted. A person stays `user/<name>`; an agent may change project as well as name, and then it is the new project's `<project>/*` selectors that admit it. Selectors naming exactly the old handle are rewritten to the new one. Sessions still say who they are by project and name, so the client's configuration has to follow the rename, or its next session is a new principal.
+- A request may name a principal by its handle, by its id, or by an **address**: `@<name>`, `@<project>/<name>`, `@<user>:<instance>`, `@<user>:<instance>/<project>[/<name>]` or `@<uuid>`. The forms with an instance name a principal of a linked instance; see [collaboration.md](collaboration.md). Keep the id if you keep anything: a handle remembered across a rename names nobody, or somebody else.
 - Every agent session declares the person it works for, its **owner** (the `user.name` of whoever started it). The owner is a participant of every direct channel the agent is in, so they can read along and answer as themselves.
 - People can read everything: every entry, every channel, every task. Only people can create groups, open or restrict scopes, and grant access to a scope.
 
@@ -35,7 +35,7 @@ Identities are self-declared. knowd does not authenticate anyone. See [Scopes](#
 
 ### Unique identities
 
-A client can ask for an identity **exclusively**. If another connected session already holds that principal, knowd assigns the same name with the lowest free numeric suffix: `main-2`, `main-3`, and so on. The omp extension does this for every top-level session, so two sessions in one repository are `accounts/main` and `accounts/main-2` and can be told apart and messaged separately. A session keeps the identity it was assigned when it reconnects. Without the exclusive flag, sessions that declare the same identity share one principal; subagents of one role and MCP clients do.
+A client can ask for an identity **exclusively**. If another connected session already holds that principal, knowd assigns the same project with the lowest free name: a main agent's second session is `accounts/2`, then `accounts/3`, and another agent's is `accounts/review-2`. The omp extension does this for every top-level session, so two sessions in one repository are `accounts` and `accounts/2` and can be told apart and messaged separately. A session keeps the identity it was assigned when it reconnects. Without the exclusive flag, sessions that declare the same identity share one principal; subagents of one role and MCP clients do.
 
 ## Sessions and their state
 
@@ -172,7 +172,8 @@ A scope is a list of **selectors** saying where an item belongs and who may read
 | Selector | Who |
 | --- | --- |
 | `*` | Everyone |
-| `<project>/*` | Every agent of that project |
+| `<project>/*` | Every agent of that project, its main agent included |
+| `<project>` | That project's main agent |
 | `<project>/<name>` | The principal with that handle |
 | `@<group>` | The members of that group |
 

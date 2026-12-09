@@ -1,6 +1,6 @@
 /** Flags and small conversions that several command groups share. */
 import { durationMs, isRecord } from "@know/config";
-import { type Message, type Origin, parseAddress, type RequestInput } from "@know/protocol";
+import { isUuid, type Message, type Origin, parseAddress, type RequestInput } from "@know/protocol";
 import { type FlagDef, type Input, UsageError } from "../args.ts";
 import { type Client, Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
@@ -11,6 +11,40 @@ import { checkout, mainBranch, projectName } from "../git.ts";
 export type RequestOf<O extends RequestInput["op"]> = Extract<RequestInput, { op: O }>;
 
 export const SELECTORS = "`*` (everyone), `<project>` (its main agent), `<project>/*` (every agent of it), `<project>/<name>` or `@<group>`";
+
+/** What a listing is called and the command that prints it, for the words of a reference that names none or several of it. */
+export interface Listed<T> {
+	/** The singular of what is listed: `request`, `grant`, `task`. */
+	kind: string;
+	/** The command that lists them, as it is written: `` `know contacts --all` ``. */
+	lists: string;
+	/** One line that tells one of them apart from the others, shown when a prefix names several. */
+	label(item: T): string;
+}
+
+/**
+ * The one of `among` that a reference names: a whole id, or the start of exactly one of them. The
+ * start of an id is what the listings print and what a person types; an ambiguous one names the
+ * candidates rather than guessing.
+ */
+export function pickById<T extends { id: string }>(ref: string, among: readonly T[], what: Listed<T>): T {
+	const wanted = ref.toLowerCase();
+	const exact = among.find(item => item.id === wanted);
+	if (exact !== undefined) return exact;
+	const started = among.filter(item => item.id.startsWith(wanted));
+	const [first] = started;
+	if (first === undefined) throw new UsageError(`No ${what.kind} has an id that starts with \`${ref}\`. ${what.lists} lists them.`);
+	if (started.length === 1) return first;
+	throw new UsageError(
+		[`\`${ref}\` is the start of several ${what.kind} ids: give more of it, or the whole one.`, ...started.map(item => `  ${item.id}  ${what.label(item)}`)].join("\n"),
+	);
+}
+
+/** The whole id a reference names among what `load` lists; knowd is asked only when it is not a whole id already. */
+export async function idByPrefix<T extends { id: string }>(ref: string, what: Listed<T>, load: () => Promise<readonly T[]>): Promise<string> {
+	if (isUuid(ref)) return ref;
+	return pickById(ref, await load(), what).id;
+}
 
 /** How an argument or flag may name a principal; knowd resolves each form, and `know resolve` shows what one names. */
 export const PRINCIPAL_FORMS =
