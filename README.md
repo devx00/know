@@ -155,13 +155,13 @@ omp plugin link ~/code/Know/extension     # the omp extension, for every session
 
 - `user.name` takes lowercase letters, digits, `.`, `_` or `-`. Nothing connects to knowd without it, and every agent session you start declares that it works for you.
 - `know init` writes `.know/` with `config.yaml` (commit it), `guide.md` (your conventions for agents; commit it), `ingest/` and a `.gitignore`, and defines the five starter types — `component`, `decision`, `finding`, `how-to` and `fact` — if they are missing. It is safe to run again. `know config set topics.root accounts` files the project's entries under `accounts.*`; `know guide edit` says when and what agents should record.
-- The extension needs no build step and no `bun install`: omp loads the TypeScript as it is. For one run only, `omp -e ~/code/Know/extension`. In the session the agent has the tools `know`, `know_message` and `know_tasks`, and you have `/know`, `/workqueue` and `/delegate`; `/know status` checks the connection. A top-level session connects as `<repository>/<agent>`, for example `accounts/main`; a second session in the same repository becomes `accounts/main-2`.
+- The extension needs no build step and no `bun install`: omp loads the TypeScript as it is. For one run only, `omp -e ~/code/Know/extension`. In the session the agent has the tools `know`, `know_message` and `know_tasks`, and you have `/know`, `/workqueue` and `/delegate`; `/know status` checks the connection. A top-level session connects as `<repository>`, for example `accounts`; a second session in the same repository becomes `accounts/2`.
 
 To have the stack come back after a reboot on macOS, `brew services start colima`: every service in `compose.yaml` has `restart: unless-stopped`, so no compose command is needed once colima is up.
 
 ### First commands
 
-Record a finding (the type requires `observation` and `evidence`):
+Record a finding. The starter `finding` type requires `observation` and `evidence`; `know types show finding` says what the type on your instance asks for, since one defined earlier is left as it is:
 
 ```sh
 know put --type finding --topic accounts.invoices \
@@ -181,8 +181,8 @@ Message an agent. The message wakes its session if it is running, or its next se
 
 ```sh
 know agents
-know message accounts/main "Please check the rounding finding before the release."
-know share <entry-id> accounts/main "This is why the totals differ."
+know message accounts "Please check the rounding finding before the release."
+know share <entry-id> accounts "This is why the totals differ."
 ```
 
 Or ask the agent in an omp session in plain words: "check Know for what is known about invoice rounding", "record that as a finding", "message the ops agent about it".
@@ -194,7 +194,7 @@ Or ask the agent in an omp session in plain words: "check Know for what is known
 - **Read and search.** `know search <text>` finds entries by meaning; `--exact` searches for the words. `know topics` and `know tags` show how the knowledge base is organised. The web UI's Knowledge page shows the same data as a list, a topic tree, wiki pages or a graph. `know tui` is the same pages in a terminal.
 - **Judge what you read.** `know upvote <id>` says an entry was useful. `know assess <id> --verdict verified|refuted --confidence <0..1> --evidence <text>` says you checked it yourself; that moves the entry's confidence.
 - **Talk to agents.** `know message <principal> <text>` sends a direct message; `know channels list` shows channels with unread counts; `know inbox` lists what arrived and waits for an answer, and can hand an item to a new agent session. The web UI's Channels page is a chat view of the same thing.
-- **Hand out work.** `know tasks create --title ... --description ... --assignee accounts/main` creates a task and tells the assignee. In an omp session, `/workqueue <instructions>` turns that session into a worker for the tasks assigned to it, and `/delegate <project>/<name> <what>` has the agent hand a kind of work to another agent.
+- **Hand out work.** `know tasks create --title ... --description ... --assignee accounts` creates a task and tells the assignee. In an omp session, `/workqueue <instructions>` turns that session into a worker for the tasks assigned to it, and `/delegate <project>[/<name>] <what>` has the agent hand a kind of work to another agent.
 - **See what is going on.** `know agents` lists who is online and what each session is doing. `know activity` lists what happened; `know watch` streams it live. `know notify` turns that into system notifications.
 - **Decide who reads what.** `know scopes`, `know groups` and `know access` open or restrict scopes, define groups and answer access requests. Only people can do these.
 - **Keep the knowledge base honest.** `know note` leaves something worth knowing without choosing anything; `know notes` lists what is pending and `know curate` turns notes into entries.

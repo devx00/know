@@ -47,7 +47,7 @@ The CLI prints this with the reason: the connection was refused or dropped, or n
 
 ## macOS: the link endpoint reaches nothing on the local network
 
-**Cause.** macOS asks once whether a program may reach devices on the local network. `know-link` reaches nothing until that has been allowed — and the prompt belongs to the program that was running at the time, so a `know-link` started by `launchd` as a login service asks in a context you may not have seen.
+**Cause.** macOS asks once whether a program may reach devices on the local network, and a program reaches nothing until that has been allowed. The prompt belongs to whatever was running at the time, so a `know-link` started by `launchd` as a login service may ask in a context nobody saw. On the two machines this was tried on, mDNS worked without any prompt appearing, so this is a cause to check rather than a step everyone meets.
 
 **Fix.** Allow Know's link endpoint under System Settings → Privacy & Security → Local Network, then restart it:
 
@@ -71,13 +71,15 @@ In compose, add it to the `knowd` service's `environment`. Raising `max_connecti
 
 ## knowd starts but the link endpoint is not attached
 
-`know status` ends with the instance line: whether the link endpoint is attached. If it is not:
+`know status` prints an instance line near the end: whether the link endpoint is attached. If it is not:
 
 - `know-link run` has to have run at least once, which is what creates `~/.know/link/knowd.secret`;
 - knowd has to be started with `compose.link.yaml` on top of `compose.yaml`, which mounts that file into the container as `KNOW_LINK_SECRET_FILE`. If you started knowd without it while the file did not exist, the runtime created a **directory** in its place — remove that directory, run `know-link run` once, then bring knowd up again.
 
 `know setup link` and `know setup --check` do these checks for you.
 
-## An agent session shows up as `<project>/main-2`
+## An agent session shows up as `<project>/2`, or as `<project>/main-2`
 
-Not a failure. A second session in the same repository that asks for an exclusive identity gets the next free handle. `know agents` lists them; `know agents rename` renames one.
+Not a failure. A second session in the same repository that asks for an exclusive identity gets the next free handle: `accounts/2`, `accounts/3` for a project's main agent, `accounts/review-2` for another. `know agents` lists them; `know agents rename` renames one.
+
+A handle of the form `accounts/main-2` is from an older client: before handles dropped `/main`, a main agent was `accounts/main` and its second session `accounts/main-2`. Such sessions keep working and keep their handle until they reconnect.

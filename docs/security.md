@@ -6,7 +6,7 @@ There is no security support for this project. It is one person's work, with no 
 
 ## An instance
 
-An instance is one `knowd` process, one Postgres database and (for search by meaning) one Ollama, normally the three services of `compose.yaml` on one machine. It belongs to one person. Its id and name live in `~/.know/link/instance.json` and are settled at the link endpoint's first run.
+An instance is one `knowd` process, one Postgres database and (for search by meaning) one Ollama, normally the three services of `compose.yaml` on one machine. It belongs to one person. Its id is the public half of the key in `~/.know/link/secret.key`, made at the link endpoint's first run (`know-link id`); its name is settled then too and kept in `~/.know/link/instance.json`.
 
 Everything an instance holds — entries, revisions, channel messages, tasks, notes, the directory of principals, the peer log — is rows in that database. The instance trusts:
 
@@ -74,7 +74,7 @@ Discovery decides only what can be **found**. It grants nothing: whoever finds a
 | --- | --- | --- |
 | `url` | yes | someone was handed this instance's address (`know instance url`) and asks it directly |
 | `linked` | yes | the instances already linked with this one |
-| `mdns` | no | the local network: the link endpoint announces the instance id and the machine's local addresses by multicast, and hears others. Multicast is not routed, so this is the network segment the machine is on |
+| `mdns` | no | the local network: the link endpoint announces the instance id, the machine's local addresses, the instance's name, its owner's name, the first 16 hex characters of the owner's person key if there is one, and how it takes pairing requests — all readable by anyone on the segment without asking this instance anything — and hears others. Multicast is not routed, so this is the network segment the machine is on |
 | `hub` | no | an instance that serves as a directory for the instances linked with it |
 
 What a finder sees is a card, and the card is what the method's settings allow: the instance's id and name always, its description only if the method shows the instance, the owner's name with the certificate of their key, how this instance takes pairing requests, and the addresses it can be dialled at. People and agents appear only if the method shows them, and **principals are hidden by default** — `know discovery` lists them and `know discovery publish <principal>` lists one, with a description. A published agent shows its description and whether it is online and busy.
