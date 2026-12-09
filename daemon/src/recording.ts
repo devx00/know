@@ -276,7 +276,7 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 			await tx`
 				insert into entries (id, type_name, key, scope, related_scopes, created_by)
 				select v.id, ${type.name}::text, v.key, ${sql.array(rec.scope, "TEXT")}::text[],
-					${sql.array(rec.relatedScopes, "TEXT")}::text[], ${me}::text
+					${sql.array(rec.relatedScopes, "TEXT")}::text[], ${me}::uuid
 				from jsonb_to_recordset(${JSON.stringify(created)}::text::jsonb) as v (id uuid, key jsonb)`;
 		}
 		const written = decided.filter(d => d.outcome !== "unchanged");
@@ -298,7 +298,7 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 				insert into entry_revisions (entry_id, revision, type_name, type_version, topic, tags, title, data, summary,
 					change, revised_by, session_id, embed, notify, branch_project, branch_name, branch_commit, stated)
 				select v.id, v.revision, ${type.name}::text, ${type.version}::int, v.topic, v.tags, v.title, v.data, v.summary,
-					case when v.revision > 1 then ${rec.change}::text end, ${me}::text, ${caller.session}::text,
+					case when v.revision > 1 then ${rec.change}::text end, ${me}::uuid, ${caller.session}::text,
 					${type.embed}::boolean, ${type.notify}::boolean,
 					${origin?.project ?? null}::text, ${origin?.branch ?? null}::text, ${origin?.commit ?? null}::text,
 					${stated}::float8

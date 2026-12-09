@@ -7,6 +7,7 @@ import type {
 	Op,
 	Origin,
 	Principal,
+	PrincipalInfo,
 	RequestInput,
 	ResponseFrame,
 	Results,
@@ -65,7 +66,7 @@ export function readers(scope: readonly string[]): string {
 
 /** The selector forms of a scope, for tool parameter descriptions. */
 export const SCOPE_SELECTORS =
-	"`*` (everyone), `<project>/*` (every agent of a project, e.g. `accounts/*`), `<project>/<name>` (one agent, by the principal id know_agents shows, e.g. `accounts/main`), `@<group>` (a named group; know_access op=groups lists them)";
+	"`*` (everyone), `<project>/*` (every agent of a project, e.g. `accounts/*`), `<project>/<name>` (one agent, by the handle know_agents shows, e.g. `accounts/main`), `@<group>` (a named group; know_access op=groups lists them)";
 
 interface Pending {
 	resolve(result: unknown): void;
@@ -164,7 +165,7 @@ function namedIn(message: string, candidates: readonly string[]): string[] {
 }
 
 /**
- * One segment of a principal id (`Slug` in @know/protocol). The daemon's 004 migration applies
+ * One segment of a principal's handle (`Slug` in @know/protocol). The daemon's 004 migration applies
  * the same rule to pre-identity rows, so an agent keeps its principal across the upgrade.
  */
 function slug(value: string): string {
@@ -174,6 +175,17 @@ function slug(value: string): string {
 		.replace(/^[^a-z0-9]+/, "")
 		.slice(0, 80);
 	return cleaned || "unknown";
+}
+
+/**
+ * The principal a session was given: its `id`, which is who the session is whatever that principal
+ * is called, and the handle the session `declared` to be given it. `hello` names the id for as
+ * long as the session declares that handle, so that a rename takes nothing from it; a session
+ * that declares another handle (its environment or configuration changed) asks to be someone else.
+ */
+export interface Self {
+	id: string;
+	declared: string;
 }
 
 export class Client {
@@ -206,6 +218,23 @@ export class Client {
 	 * the session's state records the assignment and hands it back through `setIdentity` on resume.
 	 */
 	onAssigned: ((assignment: Assignment, ctx: ExtensionContext) => void) | null = null;
+	/**
+	 * Who this session is, whatever handle that principal has now: kept from `hello`, or handed back
+	 * through `setIdentity` on resume. Null until either, and once the session or its identity changed.
+	 */
+	#self: Self | null = null;
+	/**
+	 * Called when `hello` gave the session a principal that its state does not have yet. Whoever
+	 * keeps that state records it and hands it back through `setIdentity`.
+	 */
+	onIdentified: ((self: Self, ctx: ExtensionContext) => void) | null = null;
+	/**
+	 * Called when this session's principal turns out to have another handle than the session knew
+	 * (`was`). Nothing about the session changes: it is still found by its id.
+	 */
+	onRenamed: ((principal: Principal, was: string, ctx: ExtensionContext) => void) | null = null;
+	/** Handles by principal id, as knowd last gave them: what an `owner` id is shown as. */
+	readonly #handles = new Map<string, string>();
 	/** The title knowd has for the current connection; null when it has to be told again. */
 	#sentTitle: string | null = null;
 	/** What this session's work queue takes, as the directory is to show it; null without a queue. */
@@ -254,6 +283,7 @@ export class Client {
 		this.#refusedSearch.clear();
 		this.#session = { id, cwd: ctx.cwd, agentName: ctx.agent.name, main: ctx.agent.kind === "main", derived: null };
 		this.#lastHello = null;
+		this.#self = null;
 		this.#reset("the session changed");
 	}
 
@@ -323,21 +353,27 @@ export class Client {
 	/**
 	 * Sets what the session's own state says about its identity: `chosen` makes it act as that
 	 * identity instead of its derived one, and `assigned` is what knowd gave it earlier, asked for
-	 * again so that the session keeps it. With neither it asks for its derived identity. `hello`
-	 * binds a connection to one principal, so a change drops the connection, and a session that
-	 * stays connected reconnects at once. The daemon re-points the session at the new principal:
-	 * its subscriptions and topic channel memberships stay, its direct channels become that principal's.
+	 * again so that the session keeps it. With neither it asks for its derived identity. `self` is
+	 * the principal that state was given: `hello` names it, so that the session stays that principal
+	 * when it was renamed since. `hello` binds a connection to one principal, so a change
+	 * drops the connection, and a session that stays connected reconnects at once. The daemon
+	 * re-points the session at the new principal: its subscriptions and topic channel memberships
+	 * stay, its direct channels become that principal's.
 	 */
-	setIdentity(chosen: AgentIdentity | null, assigned: Assignment | null = null): void {
+	setIdentity(chosen: AgentIdentity | null, assigned: Assignment | null = null, self: Self | null = null): void {
 		const current = this.#assigned;
 		const unchanged =
 			sameIdentity(this.#chosen, chosen) &&
 			sameIdentity(current?.identity ?? null, assigned?.identity ?? null) &&
 			sameIdentity(current?.wanted ?? null, assigned?.wanted ?? null);
-		if (unchanged) return;
+		if (unchanged) {
+			this.#self ??= self;
+			return;
+		}
 		this.#chosen = chosen;
 		this.#assigned = assigned;
 		this.#forgetPrincipal();
+		this.#self = self;
 		this.#lastHello = null;
 		this.#reset("the session's identity changed");
 		if (this.#persistent && !this.#shutDown && this.#session) void this.#connect().catch(() => {});
@@ -465,10 +501,15 @@ export class Client {
 		const title = this.#title(session);
 		const workqueue = this.#workqueue;
 		const state = this.#state;
+		const self = this.#self;
+		// The handle is how a principal is found the first time; from then on the session is the one
+		// it was given, which may have been renamed since.
+		const kept = self !== null && self.declared === `${asked.identity.project}/${asked.identity.name}` ? self.id : undefined;
 		const hello = await this.#send({
 			op: "hello",
 			session: session.id,
 			identity: asked.identity,
+			principal: kept,
 			exclusive: asked.exclusive,
 			cwd: session.cwd,
 			owner,
@@ -482,9 +523,13 @@ export class Client {
 		const { principal } = hello;
 		// A reconnect can be answered with another identity than the session had, as below.
 		if (this.#principal !== null && this.#principal.id !== principal.id) this.#forgetPrincipal();
-		if (asked.exclusive && principal.project !== null) {
+		this.#handles.set(principal.id, principal.handle);
+		// knowd finds or creates the person by the name `hello` gives: that is their handle right now.
+		if (principal.owner !== null) this.#handles.set(principal.owner, `user/${owner}`);
+		// Asked exclusively, knowd answers with another name when a connected session holds this one.
+		// The principal the session named is its own under whatever handle: that is a rename, not an assignment.
+		if (asked.exclusive && principal.project !== null && principal.id !== kept) {
 			const given: AgentIdentity = { kind: "agent", project: principal.project, name: principal.name };
-			// Asked exclusively, knowd answers with another name when a connected session holds this one.
 			if (!sameIdentity(asked.identity, given)) {
 				const assignment: Assignment = { identity: given, wanted: asked.wanted?.identity ?? asked.identity };
 				this.#assigned = assignment;
@@ -492,7 +537,32 @@ export class Client {
 				if (ctx) this.#guard(() => this.onAssigned?.(assignment, ctx));
 			}
 		}
+		// What the session declares from here on, an assignment just made included.
+		const next = (await this.#declare(session)).identity;
+		const now: Self = { id: principal.id, declared: `${next.project}/${next.name}` };
+		if (self?.id !== now.id || self.declared !== now.declared) {
+			this.#self = now;
+			const ctx = this.#ctx;
+			// Subagents of one role share a principal and are not resumed: nothing of theirs is kept.
+			if (ctx && session.main) this.#guard(() => this.onIdentified?.(now, ctx));
+		}
+		const known = this.#principal;
+		if (known !== null && known.handle !== principal.handle) this.#renamed(principal, known.handle);
 		return hello;
+	}
+
+	/**
+	 * This session's principal has another handle than the session knew (`was`). It stays the same
+	 * principal and goes on declaring what it did: `hello` finds it by its id.
+	 */
+	#renamed(renamed: Principal, was: string): void {
+		const { id, handle, kind, project, name, owner, home } = renamed;
+		const principal: Principal = { id, handle, kind, project, name, owner, home };
+		this.#handles.set(id, handle);
+		if (this.#principal?.id === id) this.#principal = principal;
+		if (this.#lastHello?.principal.id === id) this.#lastHello = { ...this.#lastHello, principal };
+		const ctx = this.#ctx;
+		if (ctx) this.#guard(() => this.onRenamed?.(principal, was, ctx));
 	}
 
 	/** Connects now and keeps reconnecting, so pushes arrive without a tool call first. */
@@ -533,6 +603,66 @@ export class Client {
 		const principal = this.#principal;
 		if (principal === null) throw new Error(`knowd at ${this.url} did not say who this session is`);
 		return principal;
+	}
+
+	/**
+	 * The directory, or the principals in it whose handle or work matches `text`. What it says of
+	 * handles is remembered for {@link handle}, and a new handle of this session's own principal is
+	 * noticed: someone else may have renamed it.
+	 */
+	async directory(text?: string): Promise<PrincipalInfo[]> {
+		const listed = await this.request({ op: "principal.list", text });
+		for (const principal of listed) this.#handles.set(principal.id, principal.handle);
+		const me = this.#principal;
+		const now = me === null ? undefined : listed.find(candidate => candidate.id === me.id);
+		if (me !== null && now !== undefined && now.handle !== me.handle) this.#renamed(now, me.handle);
+		return listed;
+	}
+
+	/**
+	 * The handle of the principal with this id, which is how a principal is shown; null for an id
+	 * knowd does not know or cannot be asked about. The directory is asked only for an id not seen
+	 * before, so a principal renamed since may be shown under its earlier handle until it is listed again.
+	 */
+	async handle(id: string): Promise<string | null> {
+		const known = this.#handles.get(id);
+		if (known !== undefined) return known;
+		try {
+			await this.directory();
+		} catch {
+			return null;
+		}
+		return this.#handles.get(id) ?? null;
+	}
+
+	/** {@link handle} without asking: null for an id whose handle this session has not seen. */
+	knownHandle(id: string): string | null {
+		return this.#handles.get(id) ?? null;
+	}
+
+	/** The principal that `ref` names, by handle or by id; throws when the directory has none. */
+	async find(ref: string): Promise<PrincipalInfo> {
+		// A handle always has a `/` and an id never does; only handles are matched by `text`.
+		const byHandle = ref.includes("/");
+		const listed = await this.directory(byHandle ? ref : undefined);
+		const found = listed.find(candidate => (byHandle ? candidate.handle : candidate.id) === ref);
+		if (found === undefined) {
+			throw new Error(
+				`unknown principal ${ref}: ${byHandle ? "nobody has that handle (one that was renamed is found by its new handle or its id)" : "no principal has that id"}; /know agents lists who exists`,
+			);
+		}
+		return found;
+	}
+
+	/**
+	 * Gives this session's principal another handle. It stays the same principal, with everything it
+	 * wrote, takes part in and was assigned, and this session stays it: `hello` names it by id.
+	 */
+	async rename(handle: string): Promise<Principal> {
+		const me = await this.identify();
+		const renamed = await this.#send({ op: "principal.rename", principal: me.id, handle });
+		this.#renamed(renamed, me.handle);
+		return renamed;
 	}
 
 	/**

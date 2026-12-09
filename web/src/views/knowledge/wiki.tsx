@@ -246,7 +246,7 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 			<p className="knowledge-page-meta">
 				<a href={typeHref(entry.type, entry.version)}>{entry.type}</a>
 				<span>
-					revised by <span className="who">{entry.revised_by.id}</span> <Time at={entry.revised_at} />
+					revised by <span className="who">{entry.revised_by.handle}</span> <Time at={entry.revised_at} />
 				</span>
 				{entry.retired && <span className="knowledge-retired">retired</span>}
 				{entry.tags.map(tag => (
@@ -288,7 +288,7 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 			<footer className="knowledge-page-foot">
 				<p className="knowledge-revision">
 					Revision {entry.revision}
-					{!current && ` of ${entry.latest_revision}`}, made by <span className="who">{entry.revised_by.id}</span> on{" "}
+					{!current && ` of ${entry.latest_revision}`}, made by <span className="who">{entry.revised_by.handle}</span> on{" "}
 					{fullTime(entry.revised_at)}
 					{change !== null ? <>: {change}</> : entry.revision === 1 ? ". First recorded." : "."}{" "}
 					<button

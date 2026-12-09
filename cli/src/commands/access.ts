@@ -3,16 +3,16 @@ import type { ScopeInfo } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
 import { bold, dim, listing, requestBlock, when } from "../format.ts";
-import { SELECTORS } from "./shared.ts";
+import { PRINCIPAL_FORMS, SELECTORS } from "./shared.ts";
 
 const SELECTOR = { name: "selector", description: "The scope: `<project>/*`, `<project>/<name>` or `@<group>`." } as const;
-const PRINCIPAL = { name: "principal", description: "A principal id, e.g. accounts/main or user/sam (`know agents` lists them)." } as const;
+const PRINCIPAL = { name: "principal", description: `The principal: ${PRINCIPAL_FORMS}.` } as const;
 const REQUEST = { name: "id", description: "The request's id (`know access list`)." } as const;
 
 function scopeBlock(scope: ScopeInfo): string {
 	const lines = [`${bold(scope.selector)}  ${scope.open ? "open: anyone who names it may read what is there" : "restricted"}`];
 	if (scope.description !== null) lines.push(`  ${scope.description}`);
-	if (scope.grants.length > 0) lines.push(`  granted to: ${scope.grants.join(", ")}`);
+	if (scope.grants.length > 0) lines.push(`  granted to: ${scope.grants.map(principal => principal.handle).join(", ")}`);
 	return lines.join("\n");
 }
 
@@ -98,7 +98,7 @@ function resolve(grant: boolean): (ctx: Context, input: Input) => Promise<void> 
 	return async (ctx, input) => {
 		const knowd = await ctx.knowd();
 		const request = await knowd.request({ op: "access.resolve", id: input.arg("id"), grant });
-		ctx.show(request, () => `${request.status}: ${request.requester.id} was told by direct message.\n${requestBlock(request)}`);
+		ctx.show(request, () => `${request.status}: ${request.requester.handle} was told by direct message.\n${requestBlock(request)}`);
 	};
 }
 

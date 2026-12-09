@@ -1,11 +1,13 @@
 import type { PrincipalInfo, SessionInfo } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
-import { useChannelChanged, usePrincipals } from "../data.ts";
+import { useState } from "react";
+import { useChannelChanged, useHandles, usePrincipalRenamed, usePrincipals } from "../data.ts";
 import { FilterBar, NO_WHO, readWho, type Who, whoParams } from "../filters.tsx";
 import { count, elapsed, fullTime } from "../format.ts";
+import { nameProblem, storeName } from "../identity.ts";
 import { useConnectionState, useKnowd } from "../knowd.tsx";
 import { channelHref, directHref, go, placeHref, taskHref, usePlace } from "../route.ts";
-import { Avatar, Problem, principalRole, QueryNote, Time, useNow } from "../ui.tsx";
+import { Avatar, Problem, principalRole, QueryNote, Time, useNow, worksFor } from "../ui.tsx";
 
 /** What a principal can be listed by: whether it is connected, or what one of its sessions is doing. */
 const STATUSES = ["all", "online", "working", "waiting", "idle", "offline"] as const;
@@ -35,19 +37,33 @@ function hasStatus(principal: PrincipalInfo, status: Status): boolean {
 	}
 }
 
-/** Whether a principal passes the text, user and project filters: each by any of its values. */
-function matches(principal: PrincipalInfo, who: Who): boolean {
+type Handles = Readonly<Record<string, string>>;
+
+/** Whether a principal passes the text, user and project filters: each by any of its values. `handles`: the directory's, by id. */
+function matches(principal: PrincipalInfo, who: Who, handles: Handles): boolean {
 	const text = who.q.trim().toLowerCase();
-	if (who.owner.length > 0 && !who.owner.some(owner => principal.id === `user/${owner}` || principal.owner === `user/${owner}`)) return false;
+	if (who.owner.length > 0 && !who.owner.some(person => worksFor(principal, person, handles))) return false;
 	if (who.project.length > 0 && (principal.project === null || !who.project.includes(principal.project))) return false;
 	if (text === "") return true;
 	const said = [
+		principal.handle,
+		// So that an id copied from a card, a log or a database finds its principal.
 		principal.id,
-		principal.owner,
+		principal.owner === null ? null : handles[principal.owner],
 		principal.last_title,
 		...principal.sessions.flatMap(session => [session.title, session.cwd, session.workqueue, session.state.detail]),
 	];
 	return said.some(value => value?.toLowerCase().includes(text));
+}
+
+/** Why `handle` cannot be the new handle of `principal`, or null when knowd may take it. */
+function handleProblem(handle: string, principal: PrincipalInfo): string | null {
+	const parts = handle.split("/");
+	const [first = "", name = ""] = parts;
+	if (parts.length !== 2) return principal.kind === "user" ? "A person's handle is user/<name>." : "An agent's handle is <project>/<name>.";
+	if (principal.kind === "user" && first !== "user") return "A person's handle stays user/<name>.";
+	if (principal.kind === "agent" && first === "user") return "`user/` is for people: name the project the agent works in.";
+	return nameProblem(first) ?? nameProblem(name);
 }
 
 /** The directory: `#/agents?q=&owner=&project=&status=`. Everything is narrowed in the page, so it stays live under any filter. */
@@ -57,13 +73,14 @@ export function Agents() {
 	const status = STATUSES.find(known => known === params.get("status")) ?? "all";
 	const principals = usePrincipals("");
 	const me = useConnectionState().principal?.id;
+	const handles = useHandles();
 	const now = useNow(CLOCK_MS);
 	const all = principals.data ?? [];
-	const narrowed = all.filter(principal => matches(principal, who));
+	const narrowed = all.filter(principal => matches(principal, who, handles));
 	const list = narrowed
 		.filter(principal => hasStatus(principal, status))
-		// Connected principals first; within each half by id, so a change of state does not reshuffle the page.
-		.sort((a, b) => Number(b.online) - Number(a.online) || a.id.localeCompare(b.id));
+		// Connected principals first; within each half by handle, so a change of state does not reshuffle the page.
+		.sort((a, b) => Number(b.online) - Number(a.online) || a.handle.localeCompare(b.handle));
 	const sessions = all.flatMap(principal => principal.sessions);
 	const href = (next: Who, shown: Status) =>
 		placeHref("agents", [], {
@@ -73,7 +90,7 @@ export function Agents() {
 	return (
 		<section className="stream agents">
 			<div className="toolbar">
-				<FilterBar value={who} onChange={next => go(href(next, status), { replace: true })} fields={FIELDS} searchLabel="Search ids, titles and states">
+				<FilterBar value={who} onChange={next => go(href(next, status), { replace: true })} fields={FIELDS} searchLabel="Search handles, titles and states">
 					<nav className="segmented" aria-label="Status">
 						{STATUSES.map(known => (
 							<a key={known} href={href(who, known)} aria-current={known === status ? "true" : undefined}>
@@ -94,7 +111,7 @@ export function Agents() {
 			<ul className="agents-grid">
 				{list.map(principal => (
 					<li key={principal.id}>
-						<PrincipalCard principal={principal} own={principal.id === me} now={now} />
+						<PrincipalCard principal={principal} own={principal.id === me} role={principalRole(principal, handles)} now={now} />
 					</li>
 				))}
 			</ul>
@@ -102,8 +119,12 @@ export function Agents() {
 	);
 }
 
-/** `own`: the card of the person using the page, who cannot message themselves. `now`: the clock the durations are told by. */
-function PrincipalCard({ principal, own, now }: { principal: PrincipalInfo; own: boolean; now: number }) {
+/**
+ * `own`: the card of the person using the page, who cannot message themselves. `role`: what the
+ * principal is and whom it works for. `now`: the clock the durations are told by.
+ */
+function PrincipalCard({ principal, own, role, now }: { principal: PrincipalInfo; own: boolean; role: string; now: number }) {
+	const [renaming, setRenaming] = useState(false);
 	const { connection } = useKnowd();
 	const changed = useChannelChanged();
 	const open = useMutation({
@@ -118,9 +139,9 @@ function PrincipalCard({ principal, own, now }: { principal: PrincipalInfo; own:
 			<header className="agents-head">
 				<Avatar principal={principal} />
 				<span className="agents-name">
-					<span className="who mono">{principal.id}</span>
+					<span className="who mono">{principal.handle}</span>
 					<span className="agents-role">
-						{principalRole(principal)}
+						{role}
 						{own && " (you)"}
 					</span>
 				</span>
@@ -143,16 +164,100 @@ function PrincipalCard({ principal, own, now }: { principal: PrincipalInfo; own:
 			)}
 			<div className="actions">
 				{!own && (
-					<button type="button" disabled={open.isPending} onClick={() => open.mutate()} title={`Open the direct channel between you and ${principal.id}, creating it if there is none`}>
+					<button type="button" disabled={open.isPending} onClick={() => open.mutate()} title={`Open the direct channel between you and ${principal.handle}, creating it if there is none`}>
 						Message
 					</button>
 				)}
-				<a href={directHref(principal.id)}>Direct channels</a>
-				{principal.kind === "agent" && <a href={placeHref("tasks", [], { agent: principal.id })}>Tasks</a>}
-				<a href={placeHref("activity", [], { agent: principal.id })}>Activity</a>
+				<a href={directHref(principal.handle)}>Direct channels</a>
+				{principal.kind === "agent" && <a href={placeHref("tasks", [], { agent: principal.handle })}>Tasks</a>}
+				<a href={placeHref("activity", [], { agent: principal.handle })}>Activity</a>
+				<button type="button" className="quiet" aria-expanded={renaming} onClick={() => setRenaming(shown => !shown)}>
+					Rename
+				</button>
 			</div>
 			<Problem error={open.error} />
+			{/* Keyed by the handle, so the form starts from the new one after a rename by anyone. */}
+			{renaming && <RenameForm key={principal.handle} principal={principal} own={own} onDone={() => setRenaming(false)} />}
+			<PrincipalId id={principal.id} />
 		</article>
+	);
+}
+
+/** The id everything stored refers to: not what anyone calls the principal, but what stays when the handle changes. */
+function PrincipalId({ id }: { id: string }) {
+	const [copied, setCopied] = useState(false);
+	return (
+		<p className="agents-id" title="This principal's id. It never changes; the handle above can be renamed.">
+			<span>id</span>
+			<code className="mono">{id}</code>
+			{/* Absent outside a secure context (plain http on a LAN address); the id can still be selected. */}
+			{navigator.clipboard !== undefined && (
+				<button
+					type="button"
+					className="quiet"
+					onClick={() => {
+						void navigator.clipboard.writeText(id).then(() => setCopied(true));
+					}}
+				>
+					{copied ? "Copied" : "Copy"}
+				</button>
+			)}
+		</p>
+	);
+}
+
+/** Gives a principal another handle. `own`: it is the person using the page, whose stored name follows. */
+function RenameForm({ principal, own, onDone }: { principal: PrincipalInfo; own: boolean; onDone(): void }) {
+	const { connection } = useKnowd();
+	const renamed = usePrincipalRenamed();
+	const [handle, setHandle] = useState(principal.handle);
+	const next = handle.trim();
+	const problem = handleProblem(next, principal);
+	const rename = useMutation({
+		mutationFn: () => connection.request({ op: "principal.rename", principal: principal.id, handle: next }),
+		onSuccess: answer => {
+			renamed();
+			// The page says who it is by name: left at the old one, it would connect as a new person.
+			if (own) storeName(answer.name);
+			onDone();
+		},
+	});
+	return (
+		<form
+			className="agents-rename"
+			onSubmit={event => {
+				event.preventDefault();
+				if (problem === null && next !== principal.handle) rename.mutate();
+			}}
+		>
+			<label>
+				New handle
+				<input
+					className="mono"
+					value={handle}
+					onChange={event => setHandle(event.target.value.toLowerCase())}
+					spellCheck={false}
+					autoCapitalize="off"
+					autoComplete="off"
+					autoFocus
+				/>
+			</label>
+			<p className="hint">
+				{principal.kind === "user"
+					? "Everything they wrote and take part in stays theirs. Their other clients say who they are by name, so `user.name` in their configuration has to follow, or they connect as a new person."
+					: "Everything it wrote, takes part in and was granted stays its own; in another project, that project's scopes admit it. Its sessions say who they are by project and name, so its configuration has to follow, or it connects as a new agent."}
+			</p>
+			<div className="actions">
+				<button type="submit" disabled={problem !== null || next === principal.handle || rename.isPending}>
+					Rename
+				</button>
+				<button type="button" className="quiet" onClick={onDone}>
+					Cancel
+				</button>
+				{problem !== null && next !== "" && <span className="problem">{problem}</span>}
+			</div>
+			<Problem error={rename.error} />
+		</form>
 	);
 }
 

@@ -34,11 +34,13 @@ interface RequestColumns {
 	requested_at: Date;
 	resolved_at: Date | null;
 	requester_id: string;
+	requester_handle: string;
 	requester_kind: Principal["kind"];
 	requester_project: string | null;
 	requester_name: string;
 	requester_owner: string | null;
 	resolver_id: string | null;
+	resolver_handle: string | null;
 	resolver_kind: Principal["kind"] | null;
 	resolver_project: string | null;
 	resolver_name: string | null;
@@ -60,22 +62,26 @@ function toRequest(r: RequestRow): AccessRequest {
 		scope: r.target === "scope" ? r.selector : null,
 		requester: {
 			id: r.requester_id,
+			handle: r.requester_handle,
 			kind: r.requester_kind,
 			project: r.requester_project,
 			name: r.requester_name,
 			owner: r.requester_owner,
+			home: null,
 		},
 		reason: r.reason,
 		status: r.status,
 		created_at: r.requested_at.toISOString(),
 		resolved_by:
-			r.resolver_id !== null && r.resolver_kind !== null && r.resolver_name !== null
+			r.resolver_id !== null && r.resolver_handle !== null && r.resolver_kind !== null && r.resolver_name !== null
 				? {
 						id: r.resolver_id,
+						handle: r.resolver_handle,
 						kind: r.resolver_kind,
 						project: r.resolver_project,
 						name: r.resolver_name,
 						owner: r.resolver_owner,
+						home: null,
 					}
 				: null,
 		resolved_at: r.resolved_at?.toISOString() ?? null,
@@ -85,7 +91,7 @@ function toRequest(r: RequestRow): AccessRequest {
 interface RequestSelect {
 	/** Only this request. */
 	id?: string;
-	/** Only requests this principal id made or may answer as the entry's creator. */
+	/** Only requests the principal with this id made or may answer as the entry's creator. */
 	party?: string;
 	pendingOnly: boolean;
 }
@@ -97,17 +103,17 @@ async function selectRequests(sql: SQL, q: RequestSelect): Promise<AccessRequest
 	const rows: RequestRow[] = await sql`
 		select r.id as request_id, r.reason, r.status, r.created_at as requested_at, r.resolved_at,
 			case when r.entry_id is null then 'scope' else 'entry' end as target, r.scope as selector,
-			q.id as requester_id, q.kind as requester_kind, q.project as requester_project, q.name as requester_name,
-			q.owner as requester_owner,
-			v.id as resolver_id, v.kind as resolver_kind, v.project as resolver_project, v.name as resolver_name,
-			v.owner as resolver_owner,
+			q.id as requester_id, q.handle as requester_handle, q.kind as requester_kind,
+			q.project as requester_project, q.name as requester_name, q.owner as requester_owner,
+			v.id as resolver_id, v.handle as resolver_handle, v.kind as resolver_kind,
+			v.project as resolver_project, v.name as resolver_name, v.owner as resolver_owner,
 			en.id, e.seq, e.revision, e.type_name, e.type_version, e.topic, e.tags, en.created_at, e.revised_at,
 			e.session_id, e.retired, en.scope, en.related_scopes, e.branch_project, e.branch_name, e.branch_commit,
 			e.summary,
-			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
-			p.owner as principal_owner,
-			rp.id as reviser_id, rp.kind as reviser_kind, rp.project as reviser_project, rp.name as reviser_name,
-			rp.owner as reviser_owner,
+			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
+			rp.id as reviser_id, rp.handle as reviser_handle, rp.kind as reviser_kind,
+			rp.project as reviser_project, rp.name as reviser_name, rp.owner as reviser_owner,
 			s.upvotes, s.verified, s.refuted, s.stated, s.confidence
 		from access_requests r
 		join principals q on q.id = r.requester
@@ -120,7 +126,7 @@ async function selectRequests(sql: SQL, q: RequestSelect): Promise<AccessRequest
 			join principals rp on rp.id = e.revised_by
 		) on en.id = r.entry_id
 		where (${id}::uuid is null or r.id = ${id})
-			and (${party}::text is null or r.requester = ${party} or en.created_by = ${party})
+			and (${party}::uuid is null or r.requester = ${party}::uuid or en.created_by = ${party}::uuid)
 			and (not ${q.pendingOnly}::boolean or r.status = 'pending')
 		order by r.created_at desc, r.id`;
 	return rows.map(toRequest);
@@ -142,20 +148,20 @@ interface IdRow {
  * direct message. The message carries only what the requester may know: never title or data.
  */
 async function requestEntry(sql: SQL, caller: Caller, id: string, reason: string): Promise<Requested> {
-	const me = caller.principal.id;
-	const { created_by: author, readable } = await entryAccess(sql, id, caller.principal);
+	const me = caller.principal;
+	const { created_by: creator, author, readable } = await entryAccess(sql, id, caller.principal);
 	if (readable) {
 		throw new KnowError(`entry ${id} is already in your scope; get it by id to read it`);
 	}
 	const inserted: IdRow[] = await sql`
-		insert into access_requests (entry_id, requester, reason) values (${id}, ${me}, ${reason})
+		insert into access_requests (entry_id, requester, reason) values (${id}, ${me.id}::uuid, ${reason})
 		on conflict (entry_id, requester) where status = 'pending' do nothing
 		returning id`;
 	const [created] = inserted;
 	if (!created) {
 		const pending: IdRow[] = await sql`
 			select id from access_requests
-			where entry_id = ${id} and requester = ${me} and status = 'pending'`;
+			where entry_id = ${id} and requester = ${me.id}::uuid and status = 'pending'`;
 		const waiting = pending[0]?.id;
 		throw new KnowError(
 			waiting === undefined
@@ -171,8 +177,8 @@ async function requestEntry(sql: SQL, caller: Caller, id: string, reason: string
 		const notice = await sendDirect(
 			sql,
 			caller,
-			author,
-			`${me} asks to read your entry ${entry.id} (type ${entry.type}, topic ${entry.topic}${summary}), which is outside its scope.\nReason: ${reason}\nGrant or deny access request ${request.id} to answer.`,
+			creator,
+			`${me.handle} asks to read your entry ${entry.id} (type ${entry.type}, topic ${entry.topic}${summary}), which is outside its scope.\nReason: ${reason}\nGrant or deny access request ${request.id} to answer.`,
 			{ request: request.id },
 		);
 		return { request, notice };
@@ -197,14 +203,14 @@ async function requestScope(sql: SQL, caller: Caller, scope: string, reason: str
 		);
 	}
 	const inserted: IdRow[] = await sql`
-		insert into access_requests (scope, requester, reason) values (${scope}, ${me}, ${reason})
+		insert into access_requests (scope, requester, reason) values (${scope}, ${me}::uuid, ${reason})
 		on conflict (scope, requester) where status = 'pending' do nothing
 		returning id`;
 	const [created] = inserted;
 	if (!created) {
 		const pending: IdRow[] = await sql`
 			select id from access_requests
-			where scope = ${scope} and requester = ${me} and status = 'pending'`;
+			where scope = ${scope} and requester = ${me}::uuid and status = 'pending'`;
 		const waiting = pending[0]?.id;
 		throw new KnowError(
 			waiting === undefined
@@ -244,20 +250,20 @@ export async function listAccess(sql: SQL, caller: Caller, req: Req<"access.list
  * granting records a grant of it, and only a person may answer.
  */
 export async function resolveAccess(sql: SQL, caller: Caller, req: Req<"access.resolve">): Promise<Announced> {
-	const me = caller.principal.id;
+	const me = caller.principal;
 	const asked = await requestById(sql, req.id);
 	const { entry, scope } = asked;
 	const requester = asked.requester.id;
-	if (caller.principal.kind !== "user") {
+	if (me.kind !== "user") {
 		if (entry === null) {
 			throw new KnowError(
 				`access request ${req.id} is for scope ${scope}; only a person can admit someone to a scope, so leave it to them`,
 			);
 		}
-		const author = entry.created_by.id;
-		if (author !== me) {
+		const author = entry.created_by;
+		if (author.id !== me.id) {
 			throw new KnowError(
-				`access request ${req.id} is for an entry recorded by ${author}; only ${author} or a person can answer it`,
+				`access request ${req.id} is for an entry recorded by ${author.handle}; only ${author.handle} or a person can answer it`,
 			);
 		}
 	}
@@ -271,18 +277,21 @@ export async function resolveAccess(sql: SQL, caller: Caller, req: Req<"access.r
 	const status: AccessRequest["status"] = req.grant ? "granted" : "denied";
 	const resolved: boolean = await sql.begin(async tx => {
 		const updated: IdRow[] = await tx`
-			update access_requests set status = ${status}, resolved_by = ${me}, resolved_at = now()
+			update access_requests set status = ${status}, resolved_by = ${me.id}::uuid, resolved_at = now()
 			where id = ${req.id} and status = 'pending'
 			returning id`;
 		if (updated.length === 0) return false;
 		if (!req.grant) return true;
 		if (entry !== null) {
-			// A public scope stays public; naming the requester keeps the grant when a group changes.
+			// A public scope stays public; naming the requester, by the handle it has now, keeps the
+			// grant when a group changes.
 			await tx`
-				update entries set scope = scope || ${requester}::text
-				where id = ${entry.id} and not ('*' = any (scope)) and not (${requester}::text = any (scope))`;
+				update entries en set scope = en.scope || p.handle
+				from principals p
+				where en.id = ${entry.id} and p.id = ${requester}::uuid
+					and not ('*' = any (en.scope)) and not (p.handle = any (en.scope))`;
 		} else if (scope !== null) {
-			await admit(tx, scope, requester, me);
+			await admit(tx, scope, requester, me.id);
 		}
 		return true;
 	});
@@ -292,12 +301,12 @@ export async function resolveAccess(sql: SQL, caller: Caller, req: Req<"access.r
 	let outcome: string;
 	if (entry !== null) {
 		outcome = req.grant
-			? `${me} granted access request ${request.id}: you are now in the scope of entry ${entry.id} and can read it.`
-			: `${me} denied access request ${request.id}: entry ${entry.id} stays outside your scope.`;
+			? `${me.handle} granted access request ${request.id}: you are now in the scope of entry ${entry.id} and can read it.`
+			: `${me.handle} denied access request ${request.id}: entry ${entry.id} stays outside your scope.`;
 	} else {
 		outcome = req.grant
-			? `${me} granted access request ${request.id}: scope ${scope} now admits you and is among your default search scopes, so run your query again to see what is there.`
-			: `${me} denied access request ${request.id}: scope ${scope} stays restricted for you.`;
+			? `${me.handle} granted access request ${request.id}: scope ${scope} now admits you and is among your default search scopes, so run your query again to see what is there.`
+			: `${me.handle} denied access request ${request.id}: scope ${scope} stays restricted for you.`;
 	}
 	const notice = await sendDirect(sql, caller, requester, outcome, { request: request.id });
 	return { request, notice };

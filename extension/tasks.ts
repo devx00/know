@@ -20,7 +20,7 @@ function isDefaultScope(scope: readonly string[], me: Principal | null): boolean
 
 function formatState(task: Task, me: Principal | null): string {
 	if (task.assignee === null) return task.status;
-	const who = task.assignee.id === me?.id ? "you" : task.assignee.id;
+	const who = task.assignee.id === me?.id ? "you" : task.assignee.handle;
 	if (task.status === "claimed") return `claimed by ${who}`;
 	return `${task.status}, was with ${who}`;
 }
@@ -32,10 +32,9 @@ export function formatTaskLine(task: Task, me: Principal | null): string {
 }
 
 function formatEvent(event: TaskEvent): string {
-	const head = `${event.at} ${event.by.id} ${event.kind}`;
-	if (event.body === null) return head;
-	if (event.kind === "assigned") return `${head} to ${event.body}`;
-	return `${head}:\n${indent(event.body)}`;
+	const head = `${event.at} ${event.by.handle} ${event.kind}`;
+	if (event.kind === "assigned") return event.assignee === null ? head : `${head} to ${event.assignee.handle}`;
+	return event.body === null ? head : `${head}:\n${indent(event.body)}`;
 }
 
 export function formatTaskDetail(task: TaskDetail, me: Principal | null): string {
@@ -43,7 +42,7 @@ export function formatTaskDetail(task: TaskDetail, me: Principal | null): string
 		`Task ${task.id}: ${task.title}`,
 		`  status: ${formatState(task, me)}`,
 		`  scope: ${readers(task.scope)}`,
-		`  created by ${task.created_by.id} at ${task.created_at}, updated ${task.updated_at}`,
+		`  created by ${task.created_by.handle} at ${task.created_at}, updated ${task.updated_at}`,
 		"Description:",
 		indent(task.description),
 		"History, oldest first:",
@@ -75,9 +74,9 @@ export async function describeTask(client: Client, me: string | undefined, id: s
 		return `This message is about ${named}, which is open: nobody is working on it. ${show}. To take it, call know_task_update with id "${id}" and op "claim"; op "note" (with body) adds a comment or question.`;
 	}
 	if (me !== undefined && task.assignee?.id === me) {
-		return `This message is about ${named}, which is assigned to you. ${show}; read it before starting. With know_task_update and id "${id}": op "note" (with body) reports progress or asks a question, op "complete" (with body: what was done and where) finishes it, and op "release" gives it back if you cannot do it. ${task.created_by.id} is told of each.`;
+		return `This message is about ${named}, which is assigned to you. ${show}; read it before starting. With know_task_update and id "${id}": op "note" (with body) reports progress or asks a question, op "complete" (with body: what was done and where) finishes it, and op "release" gives it back if you cannot do it. ${task.created_by.handle} is told of each.`;
 	}
-	const holder = task.assignee?.id ?? "another agent";
+	const holder = task.assignee?.handle ?? "another agent";
 	const creator =
 		task.created_by.id === me ? ` You created it: op "release" returns it to open, op "assign" (with assignee) gives it to someone else, op "cancel" (with body: the reason) abandons it.` : "";
 	return `This message is about ${named}, which ${holder} is working on. ${show}. To answer or comment on the task itself, call know_task_update with id "${id}", op "note" and body.${creator}`;
@@ -120,7 +119,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 	// Schemas are hoisted into consts: written inline in the tool definition they infer `unknown` params.
 	// `.optional()` goes last, since a later `.describe()` drops the optional marker from the type.
 	const taskId = z.string().describe("Task id (a UUID), as shown by know_task_list.");
-	const principalId = "principal id as know_agents shows it, `<project>/<name>`, e.g. `accounts/main`";
+	const principalRef = "principal as know_agents shows it, by handle (`<project>/<name>`, e.g. `accounts/main`) or by id (a UUID, which still names it after a rename)";
 
 	const listParams = z.object({
 		status: z
@@ -128,11 +127,11 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 			.describe("Default `active`: open and claimed.")
 			.optional(),
 		mine: z.boolean().describe("Only tasks assigned to this agent.").optional(),
-		assignee: z.string().describe(`Only tasks assigned to this ${principalId}.`).optional(),
-		created_by: z.string().describe(`Only tasks created by this ${principalId}; your own id finds what you handed out.`).optional(),
+		assignee: z.string().describe(`Only tasks assigned to this ${principalRef}.`).optional(),
+		created_by: z.string().describe(`Only tasks created by this ${principalRef}; your own handle finds what you handed out.`).optional(),
 		owner: z
 			.string()
-			.describe("Only tasks created by or assigned to this person or an agent that works for them: the person's name, e.g. `sam` for `user/sam`.")
+			.describe("Only tasks created by or assigned to this person or an agent that works for them: the person's name (`sam`), handle (`user/sam`) or id.")
 			.optional(),
 		project: z.string().describe("Only tasks created by or assigned to an agent of this project, e.g. `accounts`.").optional(),
 		scope: z.string().describe("Only tasks whose scope names this selector, e.g. `accounts/*`.").optional(),
@@ -205,7 +204,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 			.optional(),
 		assignee: z
 			.string()
-			.describe(`Assign it straight away to this ${principalId}; it must be in scope. Omit to leave the task open.`)
+			.describe(`Assign it straight away to this ${principalRef}; it must be in scope. Omit to leave the task open.`)
 			.optional(),
 	});
 	register({
@@ -224,7 +223,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 					? "It is open for any of them to claim"
 					: task.assignee.id === client.principal?.id
 						? "It is assigned to you"
-						: `It is assigned to ${task.assignee.id}, who has been told by direct message`;
+						: `It is assigned to ${task.assignee.handle}, who has been told by direct message`;
 			return {
 				...text(`Created task ${task.id}, visible to ${readers(task.scope)}. ${state}.`),
 				details: { task },
@@ -241,7 +240,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 				"For `note`: the progress report or question. For `complete`: the result, i.e. what was done and where to find it. For `cancel`: the reason.",
 			)
 			.optional(),
-		assignee: z.string().describe(`For \`assign\`: the new assignee's ${principalId}; it must be in the task's scope.`).optional(),
+		assignee: z.string().describe(`For \`assign\`: the new assignee, a ${principalRef}; it must be in the task's scope.`).optional(),
 		scope: z
 			.array(z.string())
 			.describe(
@@ -265,8 +264,10 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 			// Who a change is announced to is known only once the request is answered: `client.principal` is set by then.
 			const others = (...parties: (Principal | null)[]): string => {
 				const me = client.principal?.id;
-				const ids = [...new Set(parties.flatMap(p => (p === null || p.id === me ? [] : [p.id])))];
-				return ids.length === 0 ? "" : ` ${ids.join(" and ")} ${ids.length === 1 ? "was" : "were"} told by direct message.`;
+				const told = new Map<string, string>();
+				for (const party of parties) if (party !== null && party.id !== me) told.set(party.id, party.handle);
+				const handles = [...told.values()];
+				return handles.length === 0 ? "" : ` ${handles.join(" and ")} ${handles.length === 1 ? "was" : "were"} told by direct message.`;
 			};
 			switch (params.op) {
 				case "claim":
@@ -294,10 +295,10 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 					break;
 				case "assign":
 					if (params.assignee === undefined) {
-						throw new Error("assign needs `assignee`: a principal id in the task's scope; know_agents lists them");
+						throw new Error("assign needs `assignee`: the handle or id of a principal in the task's scope; know_agents lists them");
 					}
 					task = await client.request({ op: "task.assign", id, assignee: params.assignee });
-					outcome = `Task ${id} is assigned to ${task.assignee?.id ?? params.assignee}.${others(task.assignee)}`;
+					outcome = `Task ${id} is assigned to ${task.assignee?.handle ?? params.assignee}.${others(task.assignee)}`;
 					break;
 				case "scope":
 					if (params.scope === undefined) throw new Error("scope needs `scope`: the complete new list of selectors, e.g. [`accounts/*`]");

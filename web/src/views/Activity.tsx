@@ -1,11 +1,11 @@
 import type { ChannelSummary, Message, Principal } from "@know/protocol";
 import { useEffect, useMemo, useRef } from "react";
-import { type ActivityFilter, useActivity, useChannels } from "../data.ts";
+import { type ActivityFilter, useActivity, useChannels, useHandles } from "../data.ts";
 import { FilterBar, MultiSelect, readList, readWho, type Who, whoParams, whoRequest } from "../filters.tsx";
 import { useLiveActivity } from "../knowd.tsx";
 import { type ActivityItem, activityKey } from "../live.ts";
 import { channelHref, entryHref, go, placeHref, taskHref, usePlace } from "../route.ts";
-import { Avatar, Problem, QueryNote, Time } from "../ui.tsx";
+import { Avatar, Problem, QueryNote, refersTo, Time, worksFor } from "../ui.tsx";
 import { SharedTitle } from "./channels/share.tsx";
 
 const KINDS = ["entry", "message", "task"] as const;
@@ -23,28 +23,35 @@ function among(wanted: string | string[] | undefined, has: (value: string) => bo
 	return wanted === undefined || (Array.isArray(wanted) ? wanted : [wanted]).some(has);
 }
 
-/** Whether a principal passes the conditions on who did something: each condition by any of its values. */
-function passes(principal: Principal, { by, owner, project }: ActivityFilter): boolean {
+type Handles = Readonly<Record<string, string>>;
+
+/**
+ * Whether a principal passes the conditions on who did something: each condition by any of its
+ * values. `handles`: the directory's handles by id, which say whose agent it is.
+ */
+function passes(principal: Principal, { by, owner, project }: ActivityFilter, handles: Handles): boolean {
 	return (
-		among(by, id => principal.id === id) &&
-		among(owner, name => principal.id === `user/${name}` || principal.owner === `user/${name}`) &&
+		among(by, ref => refersTo(ref, principal)) &&
+		among(owner, person => worksFor(principal, person, handles)) &&
 		among(project, name => principal.project === name)
 	);
 }
 
 /** Whether a pushed item belongs in the stream under `filter`; null when only the daemon can tell. */
-function belongs(item: ActivityItem, filter: ActivityFilter): boolean | null {
+function belongs(item: ActivityItem, filter: ActivityFilter, handles: Handles): boolean | null {
 	if (filter.kinds && !filter.kinds.includes(item.kind)) return false;
+	// Whose agent somebody is cannot be told before the directory is here.
+	if (filter.owner !== undefined && Object.keys(handles).length === 0) return null;
 	if (item.kind === "task") {
 		const { created_by, assignee } = item.task;
 		const involved = assignee === null ? [created_by] : [created_by, assignee];
-		if (!involved.some(principal => passes(principal, filter))) {
+		if (!involved.some(principal => passes(principal, filter, handles))) {
 			const { by, owner, project } = filter;
 			const alone: ActivityFilter[] = [{ by }, { owner }, { project }];
 			// A condition neither of them meets rules the task out. Each condition met by a different one of them does not settle it.
-			return alone.some(condition => !involved.some(principal => passes(principal, condition))) ? false : null;
+			return alone.some(condition => !involved.some(principal => passes(principal, condition, handles))) ? false : null;
 		}
-	} else if (!passes(item.kind === "entry" ? item.entry.revised_by : item.message.created_by, filter)) {
+	} else if (!passes(item.kind === "entry" ? item.entry.revised_by : item.message.created_by, filter, handles)) {
 		return false;
 	}
 	// Which scopes name the selector and what a text query finds are the daemon's to say.
@@ -78,16 +85,17 @@ export function Activity() {
 	const history = useActivity(filter);
 	const live = useLiveActivity();
 	const channels = useChannels();
+	const handles = useHandles();
 	const loaded = useMemo(() => history.data?.pages.flatMap(page => page.items) ?? [], [history.data]);
 	const filterKey = JSON.stringify(filter);
 	const items = useMemo(
 		() =>
 			merge(
-				live.filter(item => belongs(item, filter) === true),
+				live.filter(item => belongs(item, filter, handles) === true),
 				loaded,
 			),
 		// `filter` is rebuilt on every render; its text says when it changed.
-		[live, loaded, filterKey],
+		[live, loaded, filterKey, handles],
 	);
 	const byName = useMemo(
 		() => new Map(channels.data?.map((channel): [string, ChannelSummary] => [channel.name, channel])),
@@ -102,7 +110,7 @@ export function Activity() {
 		judged.current = live[0];
 		const known = last ? live.indexOf(last) : -1;
 		const arrived = known === -1 ? live : live.slice(0, known);
-		if (asking.current !== null || !arrived.some(item => belongs(item, filter) === null)) return;
+		if (asking.current !== null || !arrived.some(item => belongs(item, filter, handles) === null)) return;
 		asking.current = window.setTimeout(() => {
 			asking.current = null;
 			void history.refetch();
@@ -166,7 +174,7 @@ function MessagePlace({ message, channel }: { message: Message; channel: Channel
 				.filter(principal => principal.id !== message.created_by.id)
 				.map(principal => (
 					<span key={principal.id} className="who">
-						{principal.id}
+						{principal.handle}
 					</span>
 				))}
 		</>
@@ -183,7 +191,7 @@ function ActivityRow({ item, channels }: { item: ActivityItem; channels: Readonl
 					<Avatar principal={entry.revised_by} />
 					<span className="activity-body">
 						<span className="row-meta">
-							<span className="who">{entry.revised_by.id}</span>
+							<span className="who">{entry.revised_by.handle}</span>
 							{entry.retired ? (
 								<span className="retired">retired an entry</span>
 							) : (
@@ -205,7 +213,7 @@ function ActivityRow({ item, channels }: { item: ActivityItem; channels: Readonl
 					<Avatar principal={message.created_by} />
 					<span className="activity-body">
 						<span className="row-meta">
-							<span className="who">{message.created_by.id}</span>
+							<span className="who">{message.created_by.handle}</span>
 							<MessagePlace message={message} channel={channels.get(message.channel)} />
 							{message.request !== null && <span>about an access request</span>}
 							{message.task !== null && <span>about a task</span>}
@@ -229,13 +237,13 @@ function ActivityRow({ item, channels }: { item: ActivityItem; channels: Readonl
 							<span className="pill">task {task.status}</span>
 							{task.assignee ? (
 								<span>
-									assigned to <span className="who">{task.assignee.id}</span>
+									assigned to <span className="who">{task.assignee.handle}</span>
 								</span>
 							) : (
 								<span>unassigned</span>
 							)}
 							<span>
-								created by <span className="who">{task.created_by.id}</span>
+								created by <span className="who">{task.created_by.handle}</span>
 							</span>
 						</span>
 						<span className="row-title">{task.title}</span>

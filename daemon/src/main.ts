@@ -2,7 +2,7 @@ import {
 	type Identity,
 	type PrincipalInfo,
 	parseRequest,
-	principalId,
+	principalHandle,
 	type Request,
 	type ResponseFrame,
 	type Results,
@@ -46,12 +46,23 @@ type SessionRequest = Exclude<Request, { op: "hello" }>;
 async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Results[Request["op"]]> {
 	if (req.op === "hello") {
 		if (ws.data.session) throw new store.KnowError("connection is already identified");
-		const identity = req.exclusive ? freeIdentity(req.identity, req.session) : req.identity;
-		const claimed = principalId(identity);
+		// A session that names the principal it was given before is that principal under whatever
+		// handle it has now; the exclusive rule then starts from that handle, not the declared one.
+		const held = await store.heldPrincipal(sql, req);
+		const declared: Identity =
+			held === null
+				? req.identity
+				: held.kind === "agent" && held.project !== null
+					? { kind: "agent", project: held.project, name: held.name }
+					: { kind: "user", name: held.name };
+		const identity = req.exclusive ? freeIdentity(declared, req.session) : declared;
+		const claimed = principalHandle(identity);
 		// Held until the session is registered: two sessions identifying at once must not both get it.
 		claiming.add(claimed);
 		try {
-			const caller = await store.identify(sql, { ...req, identity });
+			// Moved to another handle by the exclusive rule, the session is whoever has that handle.
+			const kept = held !== null && claimed === held.handle ? held.id : null;
+			const caller = await store.identify(sql, { ...req, identity }, kept);
 			const subscriptions = await store.listSubscriptions(sql, caller);
 			const memberships = await channels.listMemberships(sql, caller);
 			const now = new Date().toISOString();
@@ -92,19 +103,24 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 	return execute(session, req);
 }
 
-/** Principal ids being given to a session whose `hello` has not finished. */
+/** Handles being given to a session whose `hello` has not finished. */
 const claiming = new Set<string>();
 
 /**
  * `identity` itself if no other connected session holds it, else the same agent name with the
- * lowest free numeric suffix. People are never renamed: a person is one principal on every device.
+ * lowest free numeric suffix. People are never given another name: a person is one principal on every device.
  */
 function freeIdentity(identity: Identity, session: string): Identity {
 	if (identity.kind !== "agent") return identity;
-	const online = hub.online();
+	const held = new Set<string>();
+	for (const sessions of hub.online().values()) {
+		for (const other of sessions) {
+			if (other.caller.session !== session) held.add(other.caller.principal.handle);
+		}
+	}
 	const taken = (candidate: Identity): boolean => {
-		const id = principalId(candidate);
-		return claiming.has(id) || (online.get(id) ?? []).some(held => held.caller.session !== session);
+		const handle = principalHandle(candidate);
+		return claiming.has(handle) || held.has(handle);
 	};
 	if (!taken(identity)) return identity;
 	// A session asking again for the `main-2` it was given earlier moves to `main-3`, not `main-2-2`.
@@ -121,7 +137,7 @@ function freeIdentity(identity: Identity, session: string): Identity {
  * with the hub: it receives no pushes, and whatever it follows is simply not delivered.
  */
 async function executeDetached(hello: Extract<Request, { op: "hello" }>, req: SessionRequest): Promise<unknown> {
-	const caller = await store.identify(sql, hello);
+	const caller = await store.identify(sql, hello, null);
 	const now = new Date().toISOString();
 	const detached: Session = {
 		caller,
@@ -325,6 +341,12 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			const online = hub.online();
 			const principals = await scopes.listPrincipals(sql, { text: req.text });
 			return principals.map(principal => directoryRow(principal, online.get(principal.id) ?? []));
+		}
+		case "principal.rename": {
+			const renamed = await scopes.renamePrincipal(sql, caller, req);
+			hub.rename(renamed);
+			await announcePresence(renamed.id);
+			return renamed;
 		}
 
 		case "group.list":

@@ -2,14 +2,14 @@
 import type { EntryDetail, EntryResult, Message, RequestInput } from "@know/protocol";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { SHARED_LIMIT, useChannelChanged, useChannels, useEntry, useEntryShared, usePrincipals } from "../../data.ts";
+import { SHARED_LIMIT, useChannelChanged, useChannels, useEntry, useEntryShared, useHandles, usePrincipals } from "../../data.ts";
 import { count } from "../../format.ts";
 import { useConnectionState, useKnowd } from "../../knowd.tsx";
 import { channelHref, entryHref } from "../../route.ts";
 import { Problem, QueryNote, Score, Time } from "../../ui.tsx";
 import { CLOSENESS } from "../knowledge/place.ts";
 import { entryLabel } from "../knowledge/queries.ts";
-import { Avatar, ConversationAvatar, conversationMatches, conversationTitle, principalLabel, principalRole, unknownTitle } from "./people.tsx";
+import { Avatar, ConversationAvatar, conversationMatches, conversationTitle, principalLabel, Role, unknownTitle } from "./people.tsx";
 import "./share.css";
 
 type QueryRequest = Extract<RequestInput, { op: "entry.query" }>;
@@ -122,8 +122,9 @@ function SendForm({ entry, onSent }: { entry: string; onSent(where: Sent): void 
 	const [to, setTo] = useState<Destination | null>(null);
 	const [comment, setComment] = useState("");
 	const directory = usePrincipals(text);
+	const handles = useHandles();
 	const words = text.toLowerCase().split(/\s+/).filter(word => word !== "");
-	const conversations = (channels.data ?? []).filter(summary => !summary.restricted && conversationMatches(summary, words));
+	const conversations = (channels.data ?? []).filter(summary => !summary.restricted && conversationMatches(summary, words, handles));
 	const principals = (directory.data ?? []).filter(principal => principal.id !== me);
 	const send = useMutation({
 		mutationFn: async (destination: Destination): Promise<Sent> => {
@@ -195,7 +196,9 @@ function SendForm({ entry, onSent }: { entry: string; onSent(where: Sent): void 
 									>
 										<Avatar principal={principal} small />
 										<span className="share-pick-name">{principalLabel(principal)}</span>
-										<span className="hint">{principalRole(principal, me)}</span>
+										<span className="hint">
+											<Role principal={principal} me={me} />
+										</span>
 									</button>
 								</li>
 							))}

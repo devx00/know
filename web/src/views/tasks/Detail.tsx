@@ -176,7 +176,7 @@ function TaskBody({ task, act, links, directory, now }: PanelProps & { task: Tas
 							<span>{deed(event)}</span>
 							<Time at={event.at} />
 						</div>
-						{event.body !== null && event.kind !== "assigned" && <p className="tasks-prose">{event.body}</p>}
+						{event.body !== null && <p className="tasks-prose">{event.body}</p>}
 					</li>
 				))}
 			</ol>
@@ -184,7 +184,7 @@ function TaskBody({ task, act, links, directory, now }: PanelProps & { task: Tas
 	);
 }
 
-/** What `event.by` did. The new assignee's id, which `assigned` carries as its body, is part of it. */
+/** What `event.by` did; for `assigned`, to whom. */
 function deed(event: TaskEvent): string {
 	switch (event.kind) {
 		case "created":
@@ -194,7 +194,7 @@ function deed(event: TaskEvent): string {
 		case "released":
 			return "released it";
 		case "assigned":
-			return event.body === null ? "assigned it" : `assigned it to ${event.body}`;
+			return event.assignee === null ? "assigned it" : `assigned it to ${event.assignee.handle}`;
 		case "note":
 			return "added a note";
 		case "completed":

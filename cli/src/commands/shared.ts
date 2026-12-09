@@ -12,6 +12,9 @@ export type RequestOf<O extends RequestInput["op"]> = Extract<RequestInput, { op
 
 export const SELECTORS = "`*` (everyone), `<project>/*`, `<project>/<name>` or `@<group>`";
 
+/** How an argument or flag may name a principal; knowd resolves either form. */
+export const PRINCIPAL_FORMS = "a handle, e.g. accounts/main or user/sam, or an id (a UUID; `know agents --ids` lists both)";
+
 export function scopeFlag(description: string): FlagDef {
 	return { name: "scope", kind: "string", value: "selector", many: true, description: `${description} A selector is ${SELECTORS}.` };
 }
@@ -50,14 +53,19 @@ export const PROJECT_FLAG: FlagDef = {
 /** `--owner` and `--project`: only the `things` that `did` names a person (or an agent of theirs), or an agent of a project. */
 export function ownerFlags(things: string, did: string): FlagDef[] {
 	return [
-		{ name: "owner", kind: "string", value: "person", description: `Only ${things} ${did} this person or an agent that works for them; a name, e.g. sam.` },
+		{
+			name: "owner",
+			kind: "string",
+			value: "person",
+			description: `Only ${things} ${did} this person or an agent that works for them; a name, e.g. sam, a handle (user/sam) or an id (a UUID).`,
+		},
 		{ name: "project", kind: "string", value: "project", description: `Only ${things} ${did} an agent of this project.` },
 	];
 }
 
-/** What `ownerFlags` were given, as requests take it: a person by name, however it was written. */
+/** What `ownerFlags` were given, as requests take it. */
 export function ownerOf(input: Input): { owner: string | undefined; project: string | undefined } {
-	return { owner: input.text("owner")?.replace(/^user\//, ""), project: input.text("project") };
+	return { owner: input.text("owner"), project: input.text("project") };
 }
 
 /** The list, or undefined when it is empty: an optional request field is then left out. */

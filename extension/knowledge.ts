@@ -99,7 +99,7 @@ function formatScore(score: EntryScore): string {
 function formatRevised(entry: EntryHead): string {
 	if (entry.revision === 1 && !entry.retired) return "";
 	const what = entry.retired ? `retired in revision ${entry.revision}` : `revision ${entry.revision}`;
-	return `; ${what} by ${entry.revised_by.id} at ${entry.revised_at}`;
+	return `; ${what} by ${entry.revised_by.handle} at ${entry.revised_at}`;
 }
 
 /** Where else to look, and whether the content comes from a branch that is not merged: said of stubs too. */
@@ -124,7 +124,7 @@ export function formatEntry(entry: EntryResult): string {
 	const retired = entry.retired ? "[retired] " : "";
 	const head = [
 		`  id=${entry.id} type=${entry.type}@${entry.version} topic=${entry.topic}${tags}`,
-		`  by ${entry.created_by.id} at ${entry.created_at}${formatRevised(entry)}${scope}`,
+		`  by ${entry.created_by.handle} at ${entry.created_at}${formatRevised(entry)}${scope}`,
 		`  ${formatScore(entry)}${similarity}`,
 		...formatPointers(entry),
 	];
@@ -132,7 +132,7 @@ export function formatEntry(entry: EntryResult): string {
 		return [
 			`${retired}[restricted] ${entry.summary ?? "(its creator gave no summary)"}`,
 			...head,
-			`  Outside your scope: the title and data are withheld. To ask for access, call know_access with op "request", entry "${entry.id}" and a reason; ${entry.created_by.id} or a person decides.`,
+			`  Outside your scope: the title and data are withheld. To ask for access, call know_access with op "request", entry "${entry.id}" and a reason; ${entry.created_by.handle} or a person decides.`,
 		].join("\n");
 	}
 	return [`${retired}${entry.title}`, ...head, `  ${JSON.stringify(entry.data)}`].join("\n");
@@ -150,8 +150,8 @@ export function formatRequestAsk(request: AccessRequest): string {
 	const what =
 		entry === null
 			? `asks to search the restricted ${requestTarget(request)}`
-			: `asks to read entry ${entry.id} (${entry.type}, topic ${entry.topic}, by ${entry.created_by.id})`;
-	return [`request=${request.id} at ${request.created_at}: ${request.requester.id} ${what}`, `  reason: ${request.reason}`].join("\n");
+			: `asks to read entry ${entry.id} (${entry.type}, topic ${entry.topic}, by ${entry.created_by.handle})`;
+	return [`request=${request.id} at ${request.created_at}: ${request.requester.handle} ${what}`, `  reason: ${request.reason}`].join("\n");
 }
 
 /** A pending access request, with what this agent (`me`, its principal id) can do about it. */
@@ -166,7 +166,7 @@ function formatRequest(request: AccessRequest, me: string | undefined): string {
 	} else {
 		next =
 			request.requester.id === me
-				? `yours: waiting for ${entry.created_by.id} or a person; the answer arrives as a direct message`
+				? `yours: waiting for ${entry.created_by.handle} or a person; the answer arrives as a direct message`
 				: `yours to answer: know_access op=grant or op=deny with request "${request.id}" (know_get id "${entry.id}" shows the entry)`;
 	}
 	return `${formatRequestAsk(request)}\n  ${next}`;
@@ -174,7 +174,7 @@ function formatRequest(request: AccessRequest, me: string | undefined): string {
 
 /** What answering an access request did, for whoever answered it. */
 export function formatResolution(request: AccessRequest): string {
-	const who = request.requester.id;
+	const who = request.requester.handle;
 	const target = requestTarget(request);
 	let outcome: string;
 	if (request.status !== "granted") outcome = `Denied: ${target} stays outside the reach of ${who}`;
@@ -187,7 +187,7 @@ function formatScopeInfo(scope: ScopeInfo): string {
 	const lines = [
 		`${scope.selector}: ${scope.open ? "open (anyone may add it to a query and read what is there)" : "restricted"}${scope.description === null ? "" : `. ${scope.description}`}`,
 	];
-	if (scope.grants.length > 0) lines.push(`  access granted to: ${scope.grants.join(", ")}`);
+	if (scope.grants.length > 0) lines.push(`  access granted to: ${scope.grants.map(principal => principal.handle).join(", ")}`);
 	return lines.join("\n");
 }
 
@@ -197,7 +197,7 @@ function formatGroup(group: Group): string {
 }
 
 function formatAssessment(assessment: Assessment): string {
-	return `${assessment.verdict} (confidence ${assessment.confidence.toFixed(2)}) by ${assessment.by.id} at ${assessment.at}\n  ${assessment.evidence}`;
+	return `${assessment.verdict} (confidence ${assessment.confidence.toFixed(2)}) by ${assessment.by.handle} at ${assessment.at}\n  ${assessment.evidence}`;
 }
 
 function formatLink(link: EntryLink): string {
@@ -229,7 +229,7 @@ export function formatEntryDetail(entry: EntryDetail | EntryStub): string {
 
 function formatRevision(revision: EntryRevision): string {
 	const what = revision.retired ? " (retired)" : "";
-	const lines = [`revision ${revision.revision}${what} by ${revision.revised_by.id} at ${revision.revised_at}`];
+	const lines = [`revision ${revision.revision}${what} by ${revision.revised_by.handle} at ${revision.revised_at}`];
 	if (revision.title !== null) lines.push(`  title: ${revision.title}`);
 	if (revision.change !== null) lines.push(`  change: ${revision.change}`);
 	lines.push(`  ${formatChecks(revision)}`);
@@ -254,7 +254,7 @@ export function formatShared(total: number, messages: readonly Message[]): strin
 	const lines = messages.map(message => {
 		const comment = message.body.replace(/\s+/g, " ").trim();
 		const shown = comment.length > 160 ? `${comment.slice(0, 159)}…` : comment;
-		return `  #${message.channel} seq=${message.seq} ${message.created_at} ${message.created_by.id}${shown === "" ? " (no comment)" : `: ${shown}`}`;
+		return `  #${message.channel} seq=${message.seq} ${message.created_at} ${message.created_by.handle}${shown === "" ? " (no comment)" : `: ${shown}`}`;
 	});
 	return [`${head}; the latest you can read, newest first (know_messages with the channel shows what was said around each):`, ...lines].join("\n");
 }
@@ -449,11 +449,11 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.optional(),
 		by: z
 			.string()
-			.describe("Only entries first recorded, or last revised, by this principal: an id as know_agents shows it, e.g. `accounts/main` or `user/sam`.")
+			.describe("Only entries first recorded, or last revised, by this principal: its handle as know_agents shows it, e.g. `accounts/main` or `user/sam`, or its id (a UUID).")
 			.optional(),
 		owner: z
 			.string()
-			.describe("Only entries first recorded, or last revised, by this person or an agent that works for them: the person's name, e.g. `sam` for `user/sam`.")
+			.describe("Only entries first recorded, or last revised, by this person or an agent that works for them: the person's name (`sam`), handle (`user/sam`) or id.")
 			.optional(),
 		project: z.string().describe("Only entries first recorded, or last revised, by an agent of this project, e.g. `accounts`.").optional(),
 		order: z
@@ -1072,7 +1072,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				const told =
 					request.entry === null
 						? `Requested access to scope ${request.scope ?? selector} (request=${request.id}). Only a person can decide; the answer will arrive in this session as a direct message. Do not wait for it: run your query again without that scope now.`
-						: `Requested access to entry ${request.entry.id} (request=${request.id}). ${request.entry.created_by.id} was told by direct message; the answer will arrive in this session as a direct message. Carry on with other work meanwhile.`;
+						: `Requested access to entry ${request.entry.id} (request=${request.id}). ${request.entry.created_by.handle} was told by direct message; the answer will arrive in this session as a direct message. Carry on with other work meanwhile.`;
 				return { ...text(told), details: { requests: [request] } };
 			}
 			if (params.op === "relate") {

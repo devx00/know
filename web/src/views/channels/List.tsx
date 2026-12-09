@@ -1,12 +1,13 @@
 /** The left pane: every conversation, most recently active first, with what was last said in it. */
 import type { ChannelSummary, Message, Principal } from "@know/protocol";
 import { useMemo } from "react";
+import { useHandles, usePrincipals } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { useLiveActivity } from "../../knowd.tsx";
 import { go } from "../../route.ts";
 import { isPublic } from "../../scope.tsx";
-import { QueryNote } from "../../ui.tsx";
-import { ConversationAvatar, conversationMatches, conversationTitle, counterparts, personName, principalLabel, principalRole } from "./people.tsx";
+import { QueryNote, refersTo } from "../../ui.tsx";
+import { ConversationAvatar, conversationMatches, conversationTitle, counterparts, principalLabel, Role } from "./people.tsx";
 import { type ChannelsPlace, channelsHref, conversationHref, KINDS, type Kind } from "./place.ts";
 import { SharedTitle } from "./share.tsx";
 import { listTime } from "./time.ts";
@@ -60,7 +61,10 @@ export function ChannelList({
 	onFilter(text: string): void;
 }) {
 	const live = useLiveActivity();
+	const handles = useHandles();
 	const { involving, kind } = place;
+	// Who the link names, once the directory is here; until then they go by what the link says.
+	const involved = usePrincipals("").data?.find(principal => involving !== null && refersTo(involving, principal));
 	const all = channels.data;
 	const rows = useMemo(
 		() =>
@@ -74,9 +78,9 @@ export function ChannelList({
 	const words = filter.toLowerCase().split(/\s+/).filter(word => word !== "");
 	const shown = rows.filter(({ summary }) => {
 		if (involving !== null) {
-			if (summary.kind !== "direct" || !summary.participants.some(principal => principal.id === involving)) return false;
+			if (summary.kind !== "direct" || !summary.participants.some(principal => refersTo(involving, principal))) return false;
 		} else if (kind !== "all" && summary.kind !== kind) return false;
-		return conversationMatches(summary, words);
+		return conversationMatches(summary, words, handles);
 	});
 	const empty =
 		shown.length > 0
@@ -125,8 +129,8 @@ export function ChannelList({
 				</div>
 				{involving !== null && (
 					<p className="hint channels-involving">
-						Direct conversations with <span className="who">{personName(involving)}</span>.{" "}
-						{involving !== me && (
+						Direct conversations with <span className="who">{involved ? principalLabel(involved) : involving}</span>.{" "}
+						{involved?.id !== me && (
 							<>
 								<a href={channelsHref({ ...place, creating: "direct", search: false, q: "", here: false })}>Start one</a>
 								{" · "}
@@ -212,7 +216,7 @@ function ConversationRow({ row, me, selected, to }: { row: Row; me: string | nul
 						others.map(principal => (
 							<span key={principal.id} className={`channels-role channels-role-${principal.kind}`}>
 								{others.length > 1 && `${principalLabel(principal)}: `}
-								{principalRole(principal, me)}
+								<Role principal={principal} me={me} />
 							</span>
 						))
 					) : (

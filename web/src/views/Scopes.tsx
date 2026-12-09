@@ -1,4 +1,4 @@
-import type { Group, PrincipalInfo, ScopeInfo } from "@know/protocol";
+import type { Group, Principal, PrincipalInfo, ScopeInfo } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useGroups, usePrincipals, useScopes, useScopesChanged } from "../data.ts";
@@ -164,9 +164,9 @@ function ScopeCard({ scope, agents }: { scope: ScopeInfo; agents: readonly Princ
 			{scope.grants.length > 0 && (
 				<ul className="grants">
 					{scope.grants.map(principal => (
-						<li key={principal}>
-							<span className="who mono">{principal}</span>
-							<button type="button" className="quiet" disabled={revoke.isPending} onClick={() => revoke.mutate(principal)}>
+						<li key={principal.id}>
+							<span className="who mono">{principal.handle}</span>
+							<button type="button" className="quiet" disabled={revoke.isPending} onClick={() => revoke.mutate(principal.id)}>
 								Revoke
 							</button>
 						</li>
@@ -191,11 +191,12 @@ function GrantControl({
 }: {
 	selector: string;
 	problem: string | null;
-	granted: readonly string[];
+	granted: readonly Principal[];
 	agents: readonly PrincipalInfo[];
 }) {
 	const { connection } = useKnowd();
 	const changed = useScopesChanged();
+	/** The id of the agent chosen; empty for none. */
 	const [principal, setPrincipal] = useState("");
 	const grant = useMutation({
 		mutationFn: () => connection.request({ op: "scope.grant", selector, principal }),
@@ -204,14 +205,16 @@ function GrantControl({
 			setPrincipal("");
 		},
 	});
-	const candidates = agents.filter(agent => !granted.includes(agent.id));
+	const candidates = agents.filter(agent => !granted.some(holder => holder.id === agent.id));
 	return (
 		<>
 			<div className="actions">
 				<select value={principal} onChange={event => setPrincipal(event.target.value)} aria-label="Principal to grant access">
 					<option value="">Choose an agent</option>
 					{candidates.map(agent => (
-						<option key={agent.id}>{agent.id}</option>
+						<option key={agent.id} value={agent.id}>
+							{agent.handle}
+						</option>
 					))}
 				</select>
 				<button type="button" disabled={problem !== null || principal === "" || grant.isPending} onClick={() => grant.mutate()}>

@@ -7,11 +7,12 @@ import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
 import { channelBlock, listing, messageLine, principalBlock } from "../format.ts";
-import { given, limitFlag, SELECTORS, scopeFlag, sharedEntries } from "./shared.ts";
+import { given, limitFlag, PRINCIPAL_FORMS, SELECTORS, scopeFlag, sharedEntries } from "./shared.ts";
 
 const KINDS = ["direct", "topic"] as const;
 
-const PRINCIPALS = "one or several principal ids separated by commas, e.g. accounts/main or accounts/main,ops/main (`know agents` lists them)";
+const PRINCIPALS =
+	"one or several principals separated by commas, each by handle or id (a UUID), e.g. accounts/main or accounts/main,ops/main (`know agents --ids` lists both)";
 const CHANNEL_OR_PRINCIPALS = {
 	name: "channel",
 	description: `A channel's name, or for the direct channel with them: ${PRINCIPALS}.`,
@@ -28,13 +29,42 @@ const ENTRY = {
 
 async function agents(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const principals = await knowd.request({ op: "principal.list", text: input.optionalArg("filter") });
-	ctx.show(principals, () => listing(principals.map(principalBlock), "Nobody matches.", "\n"));
+	const text = input.optionalArg("filter");
+	const principals = await knowd.request({ op: "principal.list", text });
+	const handles = new Map(principals.map(principal => [principal.id, principal.handle]));
+	// An agent names its owner by id, and a filter may have left the owner out of what was listed.
+	if (!ctx.json && text !== undefined && principals.some(principal => principal.owner !== null && !handles.has(principal.owner))) {
+		for (const principal of await knowd.request({ op: "principal.list" })) handles.set(principal.id, principal.handle);
+	}
+	const ids = input.on("ids");
+	ctx.show(principals, () =>
+		listing(
+			principals.map(principal => principalBlock(principal, principal.owner === null ? null : (handles.get(principal.owner) ?? principal.owner), ids)),
+			"Nobody matches.",
+			"\n",
+		),
+	);
 }
 
-/** A principal id has a `/`; a channel name cannot. */
+async function agentsRename(ctx: Context, input: Input): Promise<void> {
+	const named = input.arg("principal");
+	const knowd = await ctx.knowd();
+	const principal = await knowd.request({ op: "principal.rename", principal: named, handle: input.arg("handle") });
+	ctx.show(principal, () => {
+		const follow =
+			principal.id === knowd.hello.principal.id
+				? `That is you: set \`user.name\` to match (\`know config set --global user.name ${principal.name}\`), or your next command acts as a new person with the old handle.`
+				: "Its sessions still declare the handle they are configured with: change the project or agent name they connect as, or the next one becomes a new principal with the old handle.";
+		return `${named} is now ${principal.handle} (id ${principal.id}). What it wrote, takes part in and was granted stays with it.\n${follow}`;
+	});
+}
+
+// Not `isUuid` of the protocol: the CLI takes only types from it. knowd has the last word on what the value names.
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** A handle has a `/`, which a channel name cannot; an id is a UUID. Several are separated by commas. */
 function namesPrincipals(reference: string): boolean {
-	return reference.includes("/");
+	return reference.split(",").some(part => part.includes("/") || UUID.test(part.trim()));
 }
 
 /** The direct channel between the caller and the principals `to` names, made if there is none yet. */
@@ -107,18 +137,18 @@ function bodyOf(input: Input, entry: string | undefined): string {
 /** Posts as the caller in the channel `reference` stands for: a topic channel by name, or the direct channel with the principals it lists. */
 async function post(ctx: Context, reference: string, body: string, entry: string | undefined): Promise<void> {
 	const knowd = await ctx.knowd();
-	const me = knowd.hello.principal.id;
+	const me = knowd.hello.principal;
 	const sharing = entry === undefined ? "" : `, sharing entry ${entry}`;
 	if (!namesPrincipals(reference)) {
 		const posted = await knowd.request({ op: "channel.post", channel: reference, body, entry });
-		ctx.show(posted, () => `Posted in ${reference} as ${me} (#${posted.seq})${sharing}`);
+		ctx.show(posted, () => `Posted in ${reference} as ${me.handle} (#${posted.seq})${sharing}`);
 		return;
 	}
 	const channel = await directWith(knowd, reference);
 	const posted = await knowd.request({ op: "channel.post", channel: channel.name, body, entry });
 	ctx.show({ channel, ...posted }, () => {
-		const others = channel.participants.map(participant => participant.id).filter(id => id !== me);
-		return `Sent as ${me} to ${others.join(", ")} (#${posted.seq} in ${channel.name})${sharing}`;
+		const others = channel.participants.filter(participant => participant.id !== me.id).map(participant => participant.handle);
+		return `Sent as ${me.handle} to ${others.join(", ")} (#${posted.seq} in ${channel.name})${sharing}`;
 	});
 }
 
@@ -144,7 +174,9 @@ async function channelsRescope(ctx: Context, input: Input): Promise<void> {
 async function message(ctx: Context, input: Input): Promise<void> {
 	const to = input.arg("to");
 	if (!namesPrincipals(to)) {
-		throw new UsageError(`\`${to}\` is not a principal id (<project>/<name>, e.g. accounts/main). To post in a channel by name: know channels post ${to} <text>`);
+		throw new UsageError(
+			`\`${to}\` does not name a principal: give a handle (<project>/<name>, e.g. accounts/main) or an id (a UUID). To post in a channel by name: know channels post ${to} <text>`,
+		);
 	}
 	const entry = input.text("entry");
 	await post(ctx, to, bodyOf(input, entry), entry);
@@ -155,9 +187,21 @@ export const MESSAGES: readonly Command[] = [
 		path: ["agents"],
 		summary: "List the agents and people knowd has seen: who is online, and for each connected session what it is doing and for how long.",
 		details:
-			"A session is `working` (a turn is running), `waiting` (it cannot go on until something happens: an answer, a reply, a task) or `idle`, with what it is working on or waiting for when its client says. Also shown: whom an agent works for, and which sessions run a work queue.",
-		args: [{ name: "filter", description: "Only those whose id contains this.", optional: true }],
+			"A session is `working` (a turn is running), `waiting` (it cannot go on until something happens: an answer, a reply, a task) or `idle`, with what it is working on or waiting for when its client says. Also shown: whom an agent works for, and which sessions run a work queue.\n\nA principal is listed by its handle, which can be renamed (`know agents rename`). Its id is a UUID that never changes; --ids shows it, and every command that takes a principal takes either.",
+		args: [{ name: "filter", description: "Only those whose handle, or what one of their sessions was working on, contains this.", optional: true }],
+		flags: [{ name: "ids", kind: "boolean", description: "Show each principal's id (a UUID) under its handle." }],
 		run: agents,
+	},
+	{
+		path: ["agents", "rename"],
+		summary: "Give a principal another handle; its id, and with it everything it wrote, takes part in or was granted, stays.",
+		details:
+			"You may rename anyone. A person stays `user/<name>`; both parts of an agent's `<project>/<name>` may change, and with another project it is that project's `<project>/*` selectors that admit it from then on. Scopes, groups and grants that name exactly the old handle are rewritten to the new one. Refused when another principal has the handle.\n\nSessions still say who they are by project and name, so one that declares the old handle afterwards becomes a new principal: the configuration of whatever connects as it (for you, `user.name`) has to follow the rename.",
+		args: [
+			{ name: "principal", description: `Who to rename: ${PRINCIPAL_FORMS}.` },
+			{ name: "handle", description: "The new handle: `<project>/<name>` for an agent, `user/<name>` for a person." },
+		],
+		run: agentsRename,
 	},
 	{
 		path: ["message"],

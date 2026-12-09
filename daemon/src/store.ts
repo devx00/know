@@ -15,7 +15,7 @@ import {
 	type Filter,
 	type LinkedEntry,
 	type Principal,
-	principalId,
+	principalHandle,
 	type Request,
 	type Results,
 	type SearchStatus,
@@ -67,11 +67,12 @@ function validatorFor(type: TypeDef): ValidateFunction {
 
 /**
  * The `principals` columns as every read path selects them:
- * `p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
- * p.owner as principal_owner`.
+ * `p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind, p.project as principal_project,
+ * p.name as principal_name, p.owner as principal_owner`.
  */
 export interface PrincipalColumns {
 	principal_id: string;
+	principal_handle: string;
 	principal_kind: Principal["kind"];
 	principal_project: string | null;
 	principal_name: string;
@@ -81,20 +82,40 @@ export interface PrincipalColumns {
 export function toPrincipal(r: PrincipalColumns): Principal {
 	return {
 		id: r.principal_id,
+		handle: r.principal_handle,
 		kind: r.principal_kind,
 		project: r.principal_project,
 		name: r.principal_name,
 		owner: r.principal_owner,
+		home: null,
 	};
 }
 
 /**
- * Records who is behind a connection. The principal is created on first sight; the session is
- * created or, when it was seen before, re-pointed at the principal it now declares. An agent
- * session also says whom it works for: that person becomes the agent's owner, replacing whoever
- * an earlier session named.
+ * The principal a session says it was given before (`principal` of `hello`), if it may have it
+ * again: it exists, is of the kind the session declares, and for an agent works for the person
+ * the session names or for nobody yet. Null otherwise, and the declared identity decides.
  */
-export async function identify(sql: SQL, req: Req<"hello">): Promise<Caller> {
+export async function heldPrincipal(sql: SQL, req: Req<"hello">): Promise<Principal | null> {
+	if (req.principal === undefined) return null;
+	const worksFor = req.identity.kind === "agent" && req.owner !== undefined ? `user/${req.owner}` : null;
+	const rows: PrincipalColumns[] = await sql`
+		select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
+		from principals p left join principals o on o.id = p.owner
+		where p.id = ${req.principal}::uuid and p.kind = ${req.identity.kind}
+			and (p.owner is null or o.handle = ${worksFor}::text)`;
+	const [row] = rows;
+	return row ? toPrincipal(row) : null;
+}
+
+/**
+ * Records who is behind a connection: the principal with the id `held` (see {@link heldPrincipal}),
+ * else the one with the declared identity, created on first sight. The session is created or,
+ * when it was seen before, re-pointed at that principal. An agent session also says whom it works
+ * for: that person becomes the agent's owner, replacing whoever an earlier session named.
+ */
+export async function identify(sql: SQL, req: Req<"hello">, held: string | null): Promise<Caller> {
 	const { identity } = req;
 	const worksFor = identity.kind === "agent" ? req.owner : undefined;
 	if (identity.kind === "agent" && worksFor === undefined) {
@@ -102,31 +123,45 @@ export async function identify(sql: SQL, req: Req<"hello">): Promise<Caller> {
 			"an agent session has to name the person it works for: the client must send `owner` with hello, the name of whoever runs this agent. Clients take it from `user.name` in the global Know config (`know config set --global user.name <name>`) or from the KNOW_USER environment variable; set one of them and connect again",
 		);
 	}
-	const owner = worksFor === undefined ? null : principalId({ kind: "user", name: worksFor });
-	const principal: Principal = {
-		id: principalId(identity),
-		kind: identity.kind,
-		project: identity.kind === "agent" ? identity.project : null,
-		name: identity.name,
-		owner,
-	};
-	await sql.begin(async tx => {
+	const project = identity.kind === "agent" ? identity.project : null;
+	const row: PrincipalColumns = await sql.begin(async tx => {
+		let owner: string | null = null;
 		if (worksFor !== undefined) {
 			// The person need not have connected: their agent's word makes them a principal, so that
-			// they can take part in its direct channels from the start.
-			await tx`
-				insert into principals (id, kind, project, name) values (${owner}, 'user', null, ${worksFor})
-				on conflict (id) do nothing`;
+			// they can take part in its direct channels from the start. The update changes nothing;
+			// it is there so that an existing person's id is returned too.
+			const people: { id: string }[] = await tx`
+				insert into principals (kind, project, name) values ('user', null, ${worksFor})
+				on conflict (handle) do update set name = excluded.name
+				returning id`;
+			owner = people[0]?.id ?? null;
+			if (owner === null) throw new Error(`person ${worksFor} was not read back`);
 		}
+		// By id for a session that kept its principal. Otherwise by handle, which is what a session
+		// declares; the id is the principal's from its first session on and comes back with the row.
+		const principals: PrincipalColumns[] =
+			held !== null
+				? await tx`
+					update principals set last_seen = now(), owner = ${owner}::uuid
+					where id = ${held}::uuid
+					returning id as principal_id, handle as principal_handle, kind as principal_kind,
+						project as principal_project, name as principal_name, owner as principal_owner`
+				: await tx`
+					insert into principals (kind, project, name, owner)
+					values (${identity.kind}, ${project}, ${identity.name}, ${owner}::uuid)
+					on conflict (handle) do update set last_seen = now(), owner = excluded.owner
+					returning id as principal_id, handle as principal_handle, kind as principal_kind,
+						project as principal_project, name as principal_name, owner as principal_owner`;
+		const [declared] = principals;
+		if (!declared) throw new Error(`principal ${held ?? principalHandle(identity)} was not read back`);
 		await tx`
-			insert into principals (id, kind, project, name, owner)
-			values (${principal.id}, ${principal.kind}, ${principal.project}, ${principal.name}, ${owner})
-			on conflict (id) do update set last_seen = now(), owner = excluded.owner`;
-		await tx`
-			insert into sessions (id, principal_id, cwd) values (${req.session}, ${principal.id}, ${req.cwd ?? null})
+			insert into sessions (id, principal_id, cwd)
+			values (${req.session}, ${declared.principal_id}, ${req.cwd ?? null})
 			on conflict (id) do update
 				set principal_id = excluded.principal_id, cwd = excluded.cwd, last_seen = now()`;
+		return declared;
 	});
+	const principal = toPrincipal(row);
 	return { session: req.session, principal };
 }
 
@@ -274,7 +309,7 @@ async function readableRevisions(sql: SQL, reader: Principal, seqs: number[]): P
 	const found = await selectEntries(sql, { seqs, reader, order: "newest", limit: seqs.length });
 	const entries = found.filter((entry): entry is Entry => !entry.restricted);
 	if (entries.length !== seqs.length) {
-		throw new Error(`${seqs.length - entries.length} of the revisions at seq ${seqs.join(", ")} are not readable by ${reader.id}`);
+		throw new Error(`${seqs.length - entries.length} of the revisions at seq ${seqs.join(", ")} are not readable by ${reader.handle}`);
 	}
 	return entries.reverse();
 }
@@ -467,6 +502,7 @@ export interface EntryHeadRow extends PrincipalColumns {
 	tags: string[];
 	created_at: Date;
 	reviser_id: string;
+	reviser_handle: string;
 	reviser_kind: Principal["kind"];
 	reviser_project: string | null;
 	reviser_name: string;
@@ -501,10 +537,12 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 		created_at: r.created_at.toISOString(),
 		revised_by: {
 			id: r.reviser_id,
+			handle: r.reviser_handle,
 			kind: r.reviser_kind,
 			project: r.reviser_project,
 			name: r.reviser_name,
 			owner: r.reviser_owner,
+			home: null,
 		},
 		revised_at: r.revised_at.toISOString(),
 		session: r.session_id,
@@ -793,9 +831,10 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 			and (${before}::text is null or e.revised_at < ${before}::text::timestamptz)
 			and (${instant}::text is null or (e.revised_at >= ${instant}::text::timestamptz
 				and e.revised_at < ${instant}::text::timestamptz + interval '1 millisecond'))
-			and (${revisers}::text[] is null or e.revised_by = any(${revisers}::text[]))
-			and (${writers}::text[] is null or e.revised_by = any(${writers}::text[]) or exists (
-				select 1 from entries en where en.id = e.entry_id and en.created_by = any(${writers}::text[])))
+			and (${revisers}::text[] is null or e.revised_by = any(${revisers}::text[]::uuid[]))
+			and (${writers}::text[] is null or e.revised_by = any(${writers}::text[]::uuid[]) or exists (
+				select 1 from entries en
+				where en.id = e.entry_id and en.created_by = any(${writers}::text[]::uuid[])))
 			and (${inScopes}::text[] is null or exists (
 				select 1 from entries en where en.id = e.entry_id and en.scope && ${inScopes}::text[]))
 			-- The score is looked up only when it is asked about: it costs two aggregates a revision.
@@ -853,8 +892,9 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 		select m.entry_id as id, m.seq, m.revision, m.type_name, m.type_version, m.topic, m.tags,
 			m.created_at, m.revised_at, m.session_id, m.retired, m.scope, m.related_scopes,
 			m.branch_project, m.branch_name, m.branch_commit, m.summary,
-			m.principal_id, m.principal_kind, m.principal_project, m.principal_name, m.principal_owner,
-			m.reviser_id, m.reviser_kind, m.reviser_project, m.reviser_name, m.reviser_owner,
+			m.principal_id, m.principal_handle, m.principal_kind, m.principal_project, m.principal_name,
+			m.principal_owner,
+			m.reviser_id, m.reviser_handle, m.reviser_kind, m.reviser_project, m.reviser_name, m.reviser_owner,
 			m.upvotes, m.verified, m.refuted, m.stated, m.confidence,
 			m.readable,
 			case when m.readable then m.title end as title,
@@ -862,10 +902,10 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			case when ${vector}::text is not null then 1 - (m.embedding <=> ${vector}::text::vector) end as similarity
 		from (
 			select e.*, en.scope, en.related_scopes, en.created_at,
-				p.id as principal_id, p.kind as principal_kind, p.project as principal_project,
-				p.name as principal_name, p.owner as principal_owner,
-				rp.id as reviser_id, rp.kind as reviser_kind, rp.project as reviser_project,
-				rp.name as reviser_name, rp.owner as reviser_owner,
+				p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+				p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
+				rp.id as reviser_id, rp.handle as reviser_handle, rp.kind as reviser_kind,
+				rp.project as reviser_project, rp.name as reviser_name, rp.owner as reviser_owner,
 				s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
 				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
 				-- weight, as for text rank, would let one upvote outrank a far better match. Weight
@@ -1047,8 +1087,9 @@ export async function getEntry(sql: SQL, caller: Caller, id: string, revision?: 
 	if (entry.restricted) return entry;
 	const [assessments, links, latest]: [AssessmentRow[], EntryLink[], number] = await Promise.all([
 		sql`
-			select p.id as principal_id, p.kind as principal_kind, p.project as principal_project,
-				p.name as principal_name, p.owner as principal_owner, a.verdict, a.confidence, a.evidence, a.at
+			select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+				p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
+				a.verdict, a.confidence, a.evidence, a.at
 			from entry_assessments a join principals p on p.id = a.principal_id
 			where a.entry_id = ${id} and a.revision = ${entry.revision}
 			order by a.at desc`,
@@ -1100,8 +1141,8 @@ export async function entryHistory(sql: SQL, caller: Caller, id: string): Promis
 		select r.revision, r.revised_at, r.retired,
 			case when v.readable then r.change end as change,
 			case when v.readable then r.title end as title,
-			p.id as principal_id, p.kind as principal_kind, p.project as principal_project, p.name as principal_name,
-			p.owner as principal_owner,
+			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
 			s.upvotes, s.verified, s.refuted, s.stated, s.confidence
 		from entries en
 		cross join lateral (select know_can_read(en.scope, en.created_by, ${caller.principal.id}) as readable) v
@@ -1157,7 +1198,7 @@ export async function retireRevisions(
 			session_id)
 		select r.entry_id, r.revision + 1, r.type_name, r.type_version, r.topic, r.tags, r.title, r.data, r.summary,
 			r.embedding, r.embed, r.notify, r.branch_project, r.branch_name, r.branch_commit, r.stated,
-			true, ${reason}::text, ${caller.principal.id}::text, ${caller.session}::text
+			true, ${reason}::text, ${caller.principal.id}::uuid, ${caller.session}::text
 		from entry_revisions r
 		join jsonb_to_recordset(${v}::text::jsonb) as v (id uuid, revision int)
 			on r.entry_id = v.id and r.revision = v.revision
@@ -1271,15 +1312,19 @@ export function unknownEntry(id: string): KnowError {
 
 /** Row shape of the lookup in {@link entryAccess}. */
 interface AccessRow {
+	/** Id of the principal that first recorded the entry. */
 	created_by: string;
+	/** Its handle, for telling the reader whom to ask. */
+	author: string;
 	readable: boolean;
 }
 
 /** Who first recorded the entry and whether `reader` is in its scope; throws for an unknown entry. */
 export async function entryAccess(sql: SQL, id: string, reader: Principal): Promise<AccessRow> {
 	const rows: AccessRow[] = await sql`
-		select created_by, know_can_read(scope, created_by, ${reader.id}) as readable
-		from entries where id = ${id}`;
+		select en.created_by, p.handle as author, know_can_read(en.scope, en.created_by, ${reader.id}) as readable
+		from entries en join principals p on p.id = en.created_by
+		where en.id = ${id}`;
 	const row = rows[0];
 	if (!row) throw unknownEntry(id);
 	return row;
@@ -1294,14 +1339,14 @@ function outsideScope(id: string, action: string): KnowError {
 /** The entry as of its current revision, for a reader that was just found able to read it. */
 async function readableEntry(sql: SQL, reader: Principal, id: string): Promise<Entry> {
 	const [entry] = await selectEntries(sql, { ids: [id], includeRetired: true, reader, order: "newest", limit: 1 });
-	if (!entry || entry.restricted) throw new Error(`entry ${id} is not readable by ${reader.id}`);
+	if (!entry || entry.restricted) throw new Error(`entry ${id} is not readable by ${reader.handle}`);
 	return entry;
 }
 
 /** Replaces who may read the entry, all its revisions alike. Only the principal that first recorded it or a person may. */
 export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.scope">): Promise<Entry> {
-	const { created_by: author } = await entryAccess(sql, req.id, caller.principal);
-	if (caller.principal.kind !== "user" && author !== caller.principal.id) {
+	const { created_by: creator, author } = await entryAccess(sql, req.id, caller.principal);
+	if (caller.principal.kind !== "user" && creator !== caller.principal.id) {
 		throw new KnowError(
 			`entry ${req.id} was recorded by ${author}; only ${author} or a person can change its scope, so send ${author} a direct message to ask`,
 		);
@@ -1377,7 +1422,7 @@ export async function assessEntry(sql: SQL, caller: Caller, req: Req<"entry.asse
 	// Only if the revision that was looked at is still the current one: the verdict is about it.
 	const assessed: unknown[] = await sql`
 		insert into entry_assessments (entry_id, revision, principal_id, verdict, confidence, evidence)
-		select r.entry_id, r.revision, ${principal}::text, ${req.verdict}::text, ${req.confidence}::float8, ${req.evidence}::text
+		select r.entry_id, r.revision, ${principal}::uuid, ${req.verdict}::text, ${req.confidence}::float8, ${req.evidence}::text
 		from entry_revisions r
 		where r.entry_id = ${req.id} and r.revision = ${current.revision} and r.current
 		on conflict (entry_id, revision, principal_id) do update

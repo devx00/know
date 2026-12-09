@@ -22,7 +22,7 @@ import {
 } from "../format.ts";
 import { checkout } from "../git.ts";
 import { STARTER_TYPES } from "../starter.ts";
-import { asObject, choice, given, limitFlag, originHere, ownerFlags, ownerOf, project, type RequestOf, SELECTORS, scopeFlag } from "./shared.ts";
+import { asObject, choice, given, limitFlag, originHere, ownerFlags, ownerOf, PRINCIPAL_FORMS, project, type RequestOf, SELECTORS, scopeFlag } from "./shared.ts";
 
 const ORDERS = ["newest", "top"] as const;
 const VERDICTS = ["verified", "refuted"] as const;
@@ -178,7 +178,7 @@ async function history(ctx: Context, input: Input): Promise<void> {
 		revisions
 			.map(revision => {
 				const lines = [
-					`${bold(`revision ${revision.revision}`)} · ${when(revision.revised_at)} · by ${revision.revised_by.id} · ${score(revision)}${revision.retired ? " · RETIRED" : ""}`,
+					`${bold(`revision ${revision.revision}`)} · ${when(revision.revised_at)} · by ${revision.revised_by.handle} · ${score(revision)}${revision.retired ? " · RETIRED" : ""}`,
 					`  ${revision.title ?? "(restricted: the title is not readable by you)"}`,
 				];
 				if (revision.change !== null) lines.push(`  change: ${revision.change}`);
@@ -440,7 +440,7 @@ const FILTER_FLAGS: readonly FlagDef[] = [
 	{ name: "topic", kind: "string", value: "topic", description: "Only entries under this topic." },
 	{ ...TAG_FLAG, description: "Only entries with this tag." },
 	{ name: "where", kind: "json", value: "json", description: "Only entries whose data contains this JSON object." },
-	{ name: "by", kind: "string", value: "principal", description: "Only entries first recorded or last revised by this principal, e.g. accounts/main." },
+	{ name: "by", kind: "string", value: "principal", description: `Only entries first recorded or last revised by this principal: ${PRINCIPAL_FORMS}.` },
 	...ownerFlags("entries", "first recorded or last revised by"),
 	scopeFlag("Search these scopes instead of the default ones."),
 	{ name: "add-scope", kind: "string", value: "selector", many: true, description: "Search this scope in addition to the default ones." },

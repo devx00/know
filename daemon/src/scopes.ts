@@ -1,7 +1,7 @@
-import type { Group, Principal, PrincipalInfo, Request, ScopeInfo } from "@know/protocol";
+import { isUuid, type Group, type Principal, type PrincipalInfo, type Request, type ScopeInfo, Slug } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
-import { alternatives, KnowError } from "./store.ts";
+import { alternatives, KnowError, type PrincipalColumns, toPrincipal } from "./store.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
@@ -52,18 +52,18 @@ interface ReachRow {
 }
 
 /**
- * Where a principal may look. `admitting`: the selectors that admit it, `*` included; null for a
- * person, whom every selector admits. `restricted`: those of `named` it may not search, being
- * neither `*`, open, nor among the former.
+ * Where the principal with this id may look. `admitting`: the selectors that admit it, `*`
+ * included; null for a person, whom every selector admits. `restricted`: those of `named` it may
+ * not search, being neither `*`, open, nor among the former.
  */
 export async function scopeReach(sql: SQL, principal: string, named: string[]): Promise<ReachRow> {
-	// A selector on its own has no creator, hence the empty author: what is left of "can read" is
+	// A selector on its own has no creator, hence the null author: what is left of "can read" is
 	// exactly "is `*`, is open, or admits the principal".
 	const rows: ReachRow[] = await sql`
-		select know_reader_keys(${principal}) as admitting,
+		select know_reader_keys(${principal}::uuid) as admitting,
 			array(
 				select s.selector from unnest(${sql.array(named, "TEXT")}::text[]) as s (selector)
-				where not know_can_read(array[s.selector], '', ${principal})
+				where not know_can_read(array[s.selector], null::uuid, ${principal}::uuid)
 			) as restricted`;
 	const [row] = rows;
 	if (!row) throw new Error(`scope lookup for ${principal} returned no row`);
@@ -71,7 +71,7 @@ export async function scopeReach(sql: SQL, principal: string, named: string[]): 
 }
 
 /**
- * A principal's default search scopes: `*` and every selector that admits it (its own id, its
+ * A principal's default search scopes: `*` and every selector that admits it (its handle, its
  * project, the groups it is in, what it was granted). For a person just `["*"]`, which there
  * means everything: people search everything by default.
  */
@@ -126,12 +126,7 @@ export async function searchedScopes(sql: SQL, reader: Principal, search: ScopeS
 }
 
 /** Row shape of the select list in {@link listPrincipals}. */
-interface PrincipalRow {
-	id: string;
-	kind: PrincipalInfo["kind"];
-	project: string | null;
-	name: string;
-	owner: string | null;
+interface PrincipalRow extends PrincipalColumns {
 	last_seen: Date;
 	last_title: string | null;
 }
@@ -140,9 +135,9 @@ interface PrincipalRow {
 export type DirectoryRow = Omit<PrincipalInfo, "online" | "sessions">;
 
 interface PrincipalSelection {
-	/** Only principals whose id, or what any of their sessions was working on, contains this. */
+	/** Only principals whose handle, or what any of their sessions was working on, contains this. */
 	text?: string;
-	/** Only this principal. */
+	/** Only the principal with this id. */
 	id?: string;
 }
 
@@ -151,20 +146,89 @@ export async function listPrincipals(sql: SQL, q: PrincipalSelection): Promise<D
 	const text = q.text?.toLowerCase() ?? null;
 	const id = q.id ?? null;
 	const rows: PrincipalRow[] = await sql`
-		select p.id, p.kind, p.project, p.name, p.owner, p.last_seen,
+		select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.project as principal_project, p.name as principal_name, p.owner as principal_owner, p.last_seen,
 			(select s.title from sessions s
 				where s.principal_id = p.id and s.title is not null
 				order by s.last_seen desc limit 1) as last_title
 		from principals p
-		where (${id}::text is null or p.id = ${id})
+		where (${id}::uuid is null or p.id = ${id}::uuid)
 			and (${text}::text is null
-				or position(${text} in p.id) > 0
+				or position(${text} in p.handle) > 0
 				or exists (
 					select 1 from sessions s
 					where s.principal_id = p.id and position(${text} in lower(s.title)) > 0
 				))
-		order by p.last_seen desc, p.id`;
-	return rows.map(row => ({ ...row, last_seen: row.last_seen.toISOString() }));
+		order by p.last_seen desc, p.handle`;
+	return rows.map(row => ({
+		...toPrincipal(row),
+		last_seen: row.last_seen.toISOString(),
+		last_title: row.last_title,
+	}));
+}
+
+/** A handle always has a `/`; an id, being a UUID, never does. */
+function isHandle(ref: string): boolean {
+	return ref.includes("/");
+}
+
+/**
+ * The principals a request names, in the order it names them: each by id or by handle
+ * (`PrincipalRef` in the protocol). Throws for a name no principal answers to, so that every
+ * caller works with ids of principals that exist.
+ */
+export async function resolvePrincipals(sql: SQL, refs: string[]): Promise<Principal[]> {
+	if (refs.length === 0) return [];
+	// Postgres writes a UUID in lowercase, whatever case it was given in.
+	const wanted = refs.map(ref => (isHandle(ref) ? ref : ref.toLowerCase()));
+	const ids = sql.array(wanted.filter(ref => !isHandle(ref)), "TEXT");
+	const handles = sql.array(wanted.filter(isHandle), "TEXT");
+	const rows: PrincipalColumns[] = await sql`
+		select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
+		from principals p
+		where p.id = any(${ids}::text[]::uuid[]) or p.handle = any(${handles}::text[])`;
+	const known = new Map<string, Principal>();
+	for (const row of rows) {
+		const principal = toPrincipal(row);
+		known.set(principal.id, principal);
+		known.set(principal.handle, principal);
+	}
+	const missing = wanted.filter(ref => !known.has(ref));
+	if (missing.length > 0) {
+		throw new KnowError(
+			`unknown principal ${[...new Set(missing)].join(", ")}; list principals (principal.list, with \`text\` to narrow) to find the right handle or id. A principal exists once it has connected, and one that was renamed answers to its new handle and to its id, not to the old handle`,
+		);
+	}
+	return wanted.flatMap(ref => {
+		const principal = known.get(ref);
+		return principal ? [principal] : [];
+	});
+}
+
+/** The one principal a request names; see {@link resolvePrincipals}. */
+export async function resolvePrincipal(sql: SQL, ref: string): Promise<Principal> {
+	const [principal] = await resolvePrincipals(sql, [ref]);
+	if (!principal) throw new Error(`principal ${ref} was resolved to nothing`);
+	return principal;
+}
+
+/**
+ * The people a filter names, each by id, handle or bare name (`PersonRef` in the protocol).
+ * Throws for one that is unknown or is an agent: `field` is the request field, for the error.
+ */
+async function resolvePeople(sql: SQL, refs: string[], field: string): Promise<Principal[]> {
+	const people = await resolvePrincipals(
+		sql,
+		refs.map(ref => (isUuid(ref) || isHandle(ref) ? ref : `user/${ref}`)),
+	);
+	const agent = people.find(principal => principal.kind !== "user");
+	if (agent) {
+		throw new KnowError(
+			`${agent.handle} is an agent, and \`${field}\` names a person: give the name, handle (user/<name>) or id of the person, or filter by the agent itself instead`,
+		);
+	}
+	return people;
 }
 
 /**
@@ -172,9 +236,9 @@ export async function listPrincipals(sql: SQL, q: PrincipalSelection): Promise<D
  * of one are alternatives.
  */
 export interface Who {
-	/** These principals. */
+	/** These principals, each by id or handle. */
 	by?: string | string[];
-	/** These people, or agents that work for one of them now. */
+	/** These people, each by id, handle or name, or agents that work for one of them now. */
 	owner?: string | string[];
 	/** Agents of these projects. */
 	project?: string | string[];
@@ -188,23 +252,109 @@ interface IdRow {
 /**
  * The ids of the principals `who` describes; undefined when it names no condition, so that it
  * can be handed on as an optional filter. A condition nobody meets gives an empty list, which
- * matches nothing.
+ * matches nothing; a principal or person that does not exist is refused.
  */
 export async function principalsMatching(sql: SQL, who: Who): Promise<string[] | undefined> {
 	if (who.by === undefined && who.owner === undefined && who.project === undefined) return undefined;
-	const ids = alternatives(who.by);
-	const owners = alternatives(who.owner)?.map(owner => `user/${owner}`);
+	const named = alternatives(who.by);
+	const people = alternatives(who.owner);
 	const projects = alternatives(who.project);
+	const ids = named ? (await resolvePrincipals(sql, named)).map(principal => principal.id) : null;
+	const owners = people ? (await resolvePeople(sql, people, "owner")).map(person => person.id) : null;
 	const by = ids ? sql.array(ids, "TEXT") : null;
 	const owner = owners ? sql.array(owners, "TEXT") : null;
 	const project = projects ? sql.array(projects, "TEXT") : null;
 	// People have no project, so `project` leaves them out, whatever it is.
 	const rows: IdRow[] = await sql`
 		select p.id from principals p
-		where (${by}::text[] is null or p.id = any(${by}::text[]))
-			and (${owner}::text[] is null or p.id = any(${owner}::text[]) or p.owner = any(${owner}::text[]))
+		where (${by}::text[] is null or p.id = any(${by}::text[]::uuid[]))
+			and (${owner}::text[] is null or p.id = any(${owner}::text[]::uuid[])
+				or p.owner = any(${owner}::text[]::uuid[]))
 			and (${project}::text[] is null or p.project = any(${project}::text[]))`;
 	return rows.map(row => row.id);
+}
+
+/**
+ * Gives a principal another handle: its project and name change, its id does not, so everything
+ * that refers to it follows without being touched. What refers to it by handle is rewritten in
+ * the same transaction: selectors naming exactly the old handle, in the scopes of entries,
+ * channels and tasks, in `related_scopes`, in groups, and as the selector of scope settings,
+ * grants and access requests. So whoever could read what was scoped to the principal still can,
+ * and a principal that later takes the old handle inherits nothing.
+ *
+ * The settings and grants of the new handle's selector, if it had any from before a principal
+ * held it, are dropped in favour of the old one's: nothing that was restricted to the principal
+ * may become readable by being renamed.
+ */
+export async function renamePrincipal(sql: SQL, caller: Caller, req: Req<"principal.rename">): Promise<Principal> {
+	const target = await resolvePrincipal(sql, req.principal);
+	if (caller.principal.kind !== "user" && target.id !== caller.principal.id) {
+		throw new KnowError(
+			`only a person, or ${target.handle} itself, can rename ${target.handle}; you are ${caller.principal.handle}. Send a person a direct message to ask`,
+		);
+	}
+	const [first = "", name = ""] = req.handle.split("/");
+	if (!Slug.safeParse(first).success || !Slug.safeParse(name).success) {
+		throw new KnowError(
+			`${req.handle} cannot be a handle: each of its two parts is at most 80 characters of lowercase letters, digits, \`.\`, \`_\` or \`-\``,
+		);
+	}
+	if (target.kind === "user" && first !== "user") {
+		throw new KnowError(
+			`${target.handle} is a person, and a person's handle is user/<name>: rename to user/<new name>, not ${req.handle}`,
+		);
+	}
+	if (target.kind === "agent" && first === "user") {
+		throw new KnowError(
+			`${target.handle} is an agent, and \`user/\` is for people: rename to <project>/<name> with the project the agent works in`,
+		);
+	}
+	if (req.handle === target.handle) return target;
+	const project = target.kind === "agent" ? first : null;
+	const was = target.handle;
+	const now = req.handle;
+	return sql.begin(async tx => {
+		const rows: PrincipalColumns[] = await tx`
+			update principals p set project = ${project}, name = ${name}
+			where p.id = ${target.id}::uuid and not exists (select 1 from principals other where other.handle = ${now})
+			returning p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+				p.project as principal_project, p.name as principal_name, p.owner as principal_owner`;
+		const [row] = rows;
+		if (!row) {
+			throw new KnowError(
+				`${now} is the handle of another principal, so ${was} cannot take it; choose one that principal.list does not show`,
+			);
+		}
+		await tx`
+			update entries set scope = array_replace(array_remove(scope, ${now}::text), ${was}::text, ${now}::text)
+			where ${was}::text = any (scope)`;
+		await tx`
+			update entries
+			set related_scopes = array_replace(array_remove(related_scopes, ${now}::text), ${was}::text, ${now}::text)
+			where ${was}::text = any (related_scopes)`;
+		await tx`
+			update channels set scope = array_replace(array_remove(scope, ${now}::text), ${was}::text, ${now}::text)
+			where ${was}::text = any (scope)`;
+		await tx`
+			update tasks set scope = array_replace(array_remove(scope, ${now}::text), ${was}::text, ${now}::text)
+			where ${was}::text = any (scope)`;
+		await tx`
+			update groups set members = array_replace(array_remove(members, ${now}::text), ${was}::text, ${now}::text)
+			where ${was}::text = any (members)`;
+		await tx`delete from scope_settings where selector = ${now}`;
+		await tx`update scope_settings set selector = ${now} where selector = ${was}`;
+		await tx`delete from scope_grants where selector = ${now}`;
+		await tx`update scope_grants set selector = ${now} where selector = ${was}`;
+		// At most one pending request per scope and requester: where both selectors have one, the
+		// old selector's stands.
+		await tx`
+			delete from access_requests a
+			where a.scope = ${now} and a.status = 'pending' and exists (
+				select 1 from access_requests o
+				where o.scope = ${was} and o.status = 'pending' and o.requester = a.requester)`;
+		await tx`update access_requests set scope = ${now} where scope = ${was}`;
+		return toPrincipal(row);
+	});
 }
 
 /** Records what a session says it is working on; null clears it. */
@@ -268,11 +418,12 @@ export async function deleteGroup(sql: SQL, caller: Caller, name: string): Promi
  */
 export async function listScopes(sql: SQL): Promise<ScopeInfo[]> {
 	return sql`
-		select selector, coalesce(s.open, false) as open, s.description, coalesce(g.grants, '{}') as grants
+		select selector, coalesce(s.open, false) as open, s.description, coalesce(g.grants, '[]'::jsonb) as grants
 		from scope_settings s
 		full join (
-			select selector, array_agg(principal_id order by principal_id) as grants
-			from scope_grants group by selector
+			select t.selector, jsonb_agg(know_principal(p) order by p.handle) as grants
+			from scope_grants t join principals p on p.id = t.principal_id
+			group by t.selector
 		) g using (selector)
 		where s.open or s.description is not null or g.grants is not null
 		order by selector`;
@@ -284,9 +435,11 @@ async function scopeInfo(sql: SQL, selector: string): Promise<ScopeInfo> {
 		select ${selector}::text as selector,
 			coalesce((select s.open from scope_settings s where s.selector = ${selector}), false) as open,
 			(select s.description from scope_settings s where s.selector = ${selector}) as description,
-			array(
-				select g.principal_id from scope_grants g where g.selector = ${selector} order by g.principal_id
-			) as grants`;
+			coalesce((
+				select jsonb_agg(know_principal(p) order by p.handle)
+				from scope_grants g join principals p on p.id = g.principal_id
+				where g.selector = ${selector}
+			), '[]'::jsonb) as grants`;
 	const [row] = rows;
 	if (!row) throw new Error(`scope lookup for ${selector} returned no row`);
 	return row;
@@ -310,32 +463,22 @@ export async function setScope(sql: SQL, caller: Caller, req: Req<"scope.set">):
 	return scopeInfo(sql, req.selector);
 }
 
-/** Records that `by` admitted `principal` to `selector`; nothing changes when it already was. */
+/** Records that the principal `by` admitted the principal `principal` to `selector`, both by id; nothing changes when it already was. */
 export async function admit(sql: SQL, selector: string, principal: string, by: string): Promise<void> {
 	await sql`
-		insert into scope_grants (selector, principal_id, granted_by) values (${selector}, ${principal}, ${by})
+		insert into scope_grants (selector, principal_id, granted_by)
+		values (${selector}, ${principal}::uuid, ${by}::uuid)
 		on conflict (selector, principal_id) do nothing`;
-}
-
-/** Row shape of the principal lookup in {@link grantScope}. */
-interface KindRow {
-	kind: Principal["kind"];
 }
 
 export async function grantScope(sql: SQL, caller: Caller, req: Req<"scope.grant">): Promise<ScopeInfo> {
 	requirePerson(caller, "grant access to a scope", SCOPE_INSTEAD);
 	await requireGroups(sql, [req.selector]);
-	const rows: KindRow[] = await sql`select kind from principals where id = ${req.principal}`;
-	const [grantee] = rows;
-	if (!grantee) {
-		throw new KnowError(
-			`unknown principal ${req.principal}; list principals to find the right id (a principal exists once it has connected)`,
-		);
-	}
+	const grantee = await resolvePrincipal(sql, req.principal);
 	if (grantee.kind === "user") {
-		throw new KnowError(`${req.principal} is a person, and people can read every scope; no grant is needed`);
+		throw new KnowError(`${grantee.handle} is a person, and people can read every scope; no grant is needed`);
 	}
-	await admit(sql, req.selector, req.principal, caller.principal.id);
+	await admit(sql, req.selector, grantee.id, caller.principal.id);
 	return scopeInfo(sql, req.selector);
 }
 
@@ -345,6 +488,7 @@ export async function grantScope(sql: SQL, caller: Caller, req: Req<"scope.grant
  */
 export async function revokeScope(sql: SQL, caller: Caller, req: Req<"scope.revoke">): Promise<ScopeInfo> {
 	requirePerson(caller, "revoke access to a scope", SCOPE_INSTEAD);
-	await sql`delete from scope_grants where selector = ${req.selector} and principal_id = ${req.principal}`;
+	const grantee = await resolvePrincipal(sql, req.principal);
+	await sql`delete from scope_grants where selector = ${req.selector} and principal_id = ${grantee.id}::uuid`;
 	return scopeInfo(sql, req.selector);
 }

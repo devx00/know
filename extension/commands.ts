@@ -11,8 +11,17 @@ import { resolve } from "node:path";
 import type { AccessRequest, EntryResult, Filter, Principal, Subscription } from "@know/protocol";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { Ingest, RoutineStatus } from "../config/index.ts";
-import { formatChannel, formatMessage, formatPrincipal, indent } from "./channels.ts";
-import { type AgentIdentity, type Assignment, type Client, type DeclaredIdentity, type OwnOrigin, readers, type ScopeKind } from "./client.ts";
+import { describePrincipals, formatChannel, formatMessage, indent } from "./channels.ts";
+import {
+	type AgentIdentity,
+	type Assignment,
+	type Client,
+	type DeclaredIdentity,
+	type OwnOrigin,
+	readers,
+	type ScopeKind,
+	type Self,
+} from "./client.ts";
 import {
 	DEFAULT_MIN_SIMILARITY,
 	formatEntry,
@@ -39,17 +48,18 @@ const OPEN_TIMEOUT_MS = 10_000;
 
 // @know/protocol is imported for types only (omp loads these files with no dependencies), so the
 // rules checked before a command changes session state or instructs the agent are restated from it.
-/** `Slug`: one segment of a principal id. */
+/** `Slug`: one segment of a principal's handle. */
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/;
 const SLUG_MAX = 80;
-/** `PrincipalId`. */
-const PRINCIPAL_ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
-const PRINCIPAL_ID_MAX = 170;
+/** `PrincipalHandle`. */
+const PRINCIPAL_HANDLE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
+const PRINCIPAL_HANDLE_MAX = 170;
 /** `ScopeSelector`; a `Scope` holds 1 to `SCOPE_MAX` of them. */
 const SCOPE_SELECTOR = /^(\*|@[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*\/(\*|[a-z0-9][a-z0-9._-]*))$/;
 const SELECTOR_MAX = 170;
 const SCOPE_MAX = 20;
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** What an id looks like, a principal's among them: it is what tells one from a handle. */
+export const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** `customType` of the context-only notes that tell the agent who it acts as. */
 const IDENTITY_TYPE = "know.identity";
@@ -73,6 +83,16 @@ function describeOrigin({ origin, wanted, exclusive }: DeclaredIdentity): string
 	return origin === "derived" || exclusive ? OWN_ORIGIN[origin] : `${OWN_ORIGIN[origin]}, ${shared}`;
 }
 
+/**
+ * Who a session acts as and how it came by that. `handle` is what knowd calls its principal now,
+ * null while that is unknown: it differs from what the session declares once the principal was renamed.
+ */
+function describeIdentity(declared: DeclaredIdentity, handle: string | null): string {
+	const asked = idOf(declared.identity);
+	if (handle === null || handle === asked) return `${asked}, ${describeOrigin(declared)}`;
+	return `${handle}, renamed from ${asked} (${describeOrigin(declared)}); the session names its principal by id when it connects, so it stays this one whatever the handle becomes`;
+}
+
 const IDENTITY_EFFECT =
 	"What follows the identity: authorship of what this session records, its upvotes and assessments, the direct channels it takes part in and what it posts, and the tasks assigned to it. What stays with the session: its subscriptions and topic channel memberships.";
 
@@ -82,6 +102,11 @@ interface SessionState {
 	identity: AgentIdentity | null;
 	/** Given by knowd in place of the derived identity; asked for again so that the session keeps it. */
 	assigned: Assignment | null;
+	/**
+	 * The principal the session was given, and the handle it declared for that. `hello` names it, so
+	 * that the session stays this principal when it is renamed.
+	 */
+	principal: Self | null;
 	scope: string[] | null;
 }
 
@@ -203,11 +228,14 @@ function parseScope(value: string): string[] {
 	return selectors;
 }
 
-/** `value` as a principal id, or a usage error saying what one looks like. */
+/** `value` as what names a principal, its handle or its id, or a usage error saying what one looks like. */
 export function principalArg(value: string): string {
-	if (value === "") throw new UsageError("name a principal as <project>/<name>");
-	if (value.length > PRINCIPAL_ID_MAX || !PRINCIPAL_ID.test(value)) {
-		throw new UsageError(`"${value}" is not a principal id; expected <project>/<name>, e.g. accounts/main (/know agents lists them)`);
+	if (value === "") throw new UsageError("name a principal by its handle, <project>/<name>, or by its id");
+	if (UUID.test(value)) return value;
+	if (value.length > PRINCIPAL_HANDLE_MAX || !PRINCIPAL_HANDLE.test(value)) {
+		throw new UsageError(
+			`"${value}" names no principal; expected a handle, <project>/<name>, e.g. accounts/main, or an id (/know agents lists both)`,
+		);
 	}
 	return value;
 }
@@ -229,12 +257,12 @@ const SYNC_TIMEOUT_MS = 120_000;
 /** Most principals `channel.direct` takes in `with`. */
 const DIRECT_MAX = 10;
 
-/** One principal id, or several separated by commas: the others in a direct channel. */
+/** One principal, or several separated by commas, each by handle or id: the others in a direct channel. */
 function principalsArg(value: string): string[] {
-	const ids = [...new Set(value.split(",").filter(id => id !== ""))].map(principalArg);
-	if (ids.length === 0) throw new UsageError("name a principal as <project>/<name>, or several separated by commas");
-	if (ids.length > DIRECT_MAX) throw new UsageError(`a direct channel is opened with at most ${DIRECT_MAX} others`);
-	return ids;
+	const refs = [...new Set(value.split(",").filter(ref => ref !== ""))].map(principalArg);
+	if (refs.length === 0) throw new UsageError("name a principal as <project>/<name>, or several separated by commas");
+	if (refs.length > DIRECT_MAX) throw new UsageError(`a direct channel is opened with at most ${DIRECT_MAX} others`);
+	return refs;
 }
 
 /** What the agent is told when the person has it run an ingestion; `brief` is the instruction set as `Project.brief` gives it. */
@@ -281,7 +309,7 @@ function opener(url: string): [command: string, args: string[]] {
 /** Registers `/know` with one session's `pi` and keeps that session's identity and default scope across resumes. */
 export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 	const { client, toolsets } = deps;
-	let state: SessionState = { identity: null, assigned: null, scope: null };
+	let state: SessionState = { identity: null, assigned: null, principal: null, scope: null };
 	let known: Known = {};
 	const z = pi.zod;
 	const slug = z.string().max(SLUG_MAX).regex(SLUG);
@@ -294,24 +322,29 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		identity: storedIdentity.nullable(),
 		// Absent from entries written before knowd assigned identities.
 		assigned: z.object({ identity: storedIdentity, wanted: storedIdentity }).nullable().optional(),
+		// Absent from entries written before principals had ids.
+		principal: z
+			.object({ id: z.string().regex(UUID), declared: z.string().max(PRINCIPAL_HANDLE_MAX).regex(PRINCIPAL_HANDLE) })
+			.nullable()
+			.optional(),
 		scope: z.array(z.string().max(SELECTOR_MAX).regex(SCOPE_SELECTOR)).min(1).max(SCOPE_MAX).nullable(),
 	});
 
 	const restore = (_event: unknown, ctx: ExtensionContext): void => {
-		let restored: SessionState = { identity: null, assigned: null, scope: null };
+		let restored: SessionState = { identity: null, assigned: null, principal: null, scope: null };
 		for (const entry of ctx.sessionManager.getBranch()) {
 			if (entry.type !== "custom" || entry.customType !== STATE_ENTRY) continue;
 			const stored = storedState.safeParse(entry.data);
 			if (!stored.success) continue;
-			const { identity, assigned, scope } = stored.data;
-			restored = { identity, assigned: assigned ?? null, scope };
+			const { identity, assigned, principal, scope } = stored.data;
+			restored = { identity, assigned: assigned ?? null, principal: principal ?? null, scope };
 		}
 		state = restored;
 		known = {};
 		// `setIdentity` reconnects a session that stays connected: bound first, that is this session
 		// and not the one the client served before.
 		client.bind(ctx);
-		client.setIdentity(restored.identity, restored.assigned);
+		client.setIdentity(restored.identity, restored.assigned, restored.principal);
 		client.defaultScope = restored.scope;
 	};
 	pi.on("session_start", restore);
@@ -363,6 +396,31 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			"info",
 		);
 	};
+	client.onIdentified = self => {
+		const kept = state.principal;
+		if (kept?.id !== self.id || kept.declared !== self.declared) save({ ...state, principal: self });
+	};
+	/** Set while `/know rename` runs: its output says what the notice would. */
+	let renaming = false;
+	client.onRenamed = (principal, was, ctx) => {
+		const now = principal.handle;
+		// The agent only learns who it is from tool results; without this it would keep introducing
+		// itself under a handle that no longer finds it. Context only: it does not start a turn.
+		pi.sendMessage(
+			{
+				customType: IDENTITY_TYPE,
+				content: `[know] Your handle in Know changed: you are now ${now} (before: ${was}). You are the same principal as before: what you recorded and sent, your direct channels and the tasks assigned to you are still yours, and others now see them under ${now}. Other agents reach you as ${now}; when you introduce yourself to them, it is as ${now}.`,
+				display: false,
+				attribution: "agent",
+			},
+			{ deliverAs: "nextTurn" },
+		);
+		if (renaming) return;
+		ctx.ui.notify(
+			`know: this session's agent was renamed from ${was} to ${now}. It is the same principal, and this session stays it.`,
+			"info",
+		);
+	};
 
 	const save = (next: SessionState): void => {
 		state = next;
@@ -372,12 +430,13 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 	const show = (ctx: ExtensionCommandContext, invocation: string, body: string): void =>
 		showOutput(pi, ctx, `/know ${invocation}`, body);
 
-	/** A pending access request, with what the user can do about it. */
-	const describeRequest = (request: AccessRequest, me: string): string => {
+	/** A pending access request, with what the user can do about it; `me` is who this session acts as. */
+	const describeRequest = (request: AccessRequest, me: Principal): string => {
 		const { entry } = request;
 		let next: string;
-		if (request.requester.id === me) next = `asked by ${me}: waiting for ${entry === null ? "a person" : `${entry.created_by.id} or a person`}`;
-		else if (entry === null) next = "to answer: only a person can, e.g. in the web UI (/know open)";
+		if (request.requester.id === me.id) {
+			next = `asked by ${me.handle}: waiting for ${entry === null ? "a person" : `${entry.created_by.handle} or a person`}`;
+		} else if (entry === null) next = "to answer: only a person can, e.g. in the web UI (/know open)";
 		else next = `to answer: /know grant ${request.id} or /know deny ${request.id} (/know get ${entry.id} shows the entry)`;
 		return `${formatRequestAsk(request)}\n  ${next}`;
 	};
@@ -457,6 +516,9 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		];
 		let me: Principal;
 		try {
+			await client.identify();
+			// The directory says what this principal is called now, which someone else may have changed, and who its person is.
+			await client.directory();
 			me = await client.identify();
 		} catch (err) {
 			const last = client.lastHello;
@@ -467,7 +529,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				...(last === null
 					? []
 					: [
-							`  last connected as ${last.principal.id}, with ${last.subscriptions.length} subscriptions and ${last.channels.length} joined channels`,
+							`  last connected as ${last.principal.handle}, with ${last.subscriptions.length} subscriptions and ${last.channels.length} joined channels`,
 						]),
 				describeSearch(null),
 				...local,
@@ -486,7 +548,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		const answerable = requests.filter(request => request.requester.id !== me.id);
 		const unread = channelList.flatMap(channel => {
 			if (channel.kind !== "direct" || channel.unread === 0) return [];
-			const others = channel.participants.filter(participant => participant.id !== me.id).map(participant => participant.id);
+			const others = channel.participants.filter(participant => participant.id !== me.id).map(participant => participant.handle);
 			return [`${channel.unread} in #${channel.name} (with ${others.join(", ")})`];
 		});
 		const { state } = client;
@@ -496,8 +558,10 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		known.tasks = tasks.map(task => task.id);
 		// Read once connected: only knowd's answer says whether the derived identity was free.
 		const declared = await client.declared();
+		const person = me.owner === null ? null : client.knownHandle(me.owner);
 		return [
-			`Identity: ${me.id}, ${describeOrigin(declared)}${me.owner === null ? "" : `; it works for ${me.owner}`}`,
+			`Identity: ${describeIdentity(declared, me.handle)}${person === null ? "" : `; it works for ${person}`}`,
+			`  id ${me.id}: this is the principal whatever its handle becomes (/know rename changes the handle)`,
 			`State: ${state.status}${state.detail === undefined ? "" : `: ${state.detail}`}${state.task === undefined ? "" : ` (task ${state.task})`}; the directory shows it to other agents, and is told when it changes`,
 			wasConnected
 				? `Connection: connected to ${client.url}`
@@ -510,10 +574,10 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			`Unread direct messages: ${unread.length > 0 ? unread.join(", ") : "none"}`,
 			section(
 				"Access requests to answer",
-				answerable.map(request => describeRequest(request, me.id)),
+				answerable.map(request => describeRequest(request, me)),
 			),
 			section(
-				`Active tasks assigned to ${me.id}`,
+				`Active tasks assigned to ${me.handle}`,
 				tasks.map(task => formatTaskLine(task, me)),
 			),
 		].join("\n");
@@ -522,33 +586,43 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 	const switchIdentity = async (args: string): Promise<string> => {
 		const [value, extra] = shift(args);
 		if (extra !== "") throw new UsageError("give one identity");
-		// Connected first where possible: only knowd's answer says whether the derived identity was free.
-		await client.identify().catch(() => {});
+		// Connected first where possible: only knowd's answer says whether the derived identity was
+		// free, and what the session's principal is called now.
+		const me = await client.identify().catch(() => null);
 		const before = await client.declared();
-		const was = idOf(before.identity);
-		if (value === "") return `This session acts as ${was}, ${describeOrigin(before)}.\n${IDENTITY_EFFECT}`;
+		const asked = idOf(before.identity);
+		const was = me?.handle ?? asked;
+		const acts = describeIdentity(before, me?.handle ?? null);
+		if (value === "") return `This session acts as ${acts}.\n${IDENTITY_EFFECT}`;
 		if (value === "reset" && before.origin !== "chosen" && before.origin !== "assigned") {
-			return `Nothing to reset: this session acts as ${was}, ${describeOrigin(before)}.`;
+			const renamed =
+				was === asked
+					? ""
+					: `\nA reset returns a session to the identity it has by itself, and this is it: the rename changed what the principal is called, not which one this session is. /know rename ${asked} takes the old handle back if nobody has it; /know identity ${asked} makes this session another principal under that handle.`;
+			return `Nothing to reset: this session acts as ${acts}.${renamed}`;
 		}
 		const next = value === "reset" ? null : parseIdentity(value, before.identity.project);
 		// Naming the identity a session already has by derivation or assignment still changes
 		// something: it becomes an explicit choice, which other sessions may share.
-		if (next !== null && before.origin === "chosen" && idOf(next) === was) {
-			return `This session already acts as ${was}, ${describeOrigin(before)}.`;
+		if (next !== null && before.origin === "chosen" && idOf(next) === asked) {
+			return `This session already acts as ${acts}.`;
 		}
-		// A reset also drops what knowd assigned: the derived identity is asked for afresh.
+		// A reset also drops what knowd assigned: the derived identity is asked for afresh. Either
+		// way the session asks to be whoever the handle names, not the principal it was.
 		client.setIdentity(next);
-		save({ ...state, identity: next, assigned: null });
+		save({ ...state, identity: next, assigned: null, principal: null });
 		let connection: string;
+		let found: Principal | null = null;
 		try {
-			const me = await client.identify();
-			connection = `Reconnected to knowd as ${me.id}.`;
+			found = await client.identify();
+			connection = `Reconnected to knowd as ${found.handle}.`;
 		} catch (err) {
 			connection = `knowd could not be reached (${errorText(err)}); this session identifies itself when it next connects.`;
 		}
 		const after = await client.declared();
-		const now = idOf(after.identity);
-		if (now === was) return `This session still acts as ${was}, now ${describeOrigin(after)}.\n${connection}`;
+		const now = found?.handle ?? idOf(after.identity);
+		const same = me !== null && found !== null ? me.id === found.id : now === was;
+		if (same) return `This session still acts as ${was}, now ${describeOrigin(after)}.\n${connection}`;
 		// The agent only learns who it is from tool results; without this it would keep introducing
 		// itself under the old identity. Context only: it does not start a turn.
 		pi.sendMessage(
@@ -699,16 +773,14 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 
 	const message = async (args: string): Promise<undefined> => {
 		const [word, matter] = shift(args);
-		const to = principalArg(word);
-		if (matter === "") throw new UsageError(`say what to tell or ask ${to}`);
+		const named = principalArg(word);
+		if (matter === "") throw new UsageError(`say what to tell or ask ${named}`);
 		const me = await client.identify();
-		if (to === me.id) throw new UsageError(`${to} is this session's own identity`);
-		const matches = await client.request({ op: "principal.list", text: to });
-		const recipient = matches.find(principal => principal.id === to);
-		// Checked here rather than left to the agent's first know_dm: a turn spent on a mistyped id is wasted.
-		if (recipient === undefined) {
-			throw new Error(`unknown principal ${to}: nobody has connected under that id yet; /know agents lists who exists`);
-		}
+		// Checked here rather than left to the agent's first know_dm: a turn spent on a mistyped handle is wasted.
+		const recipient = await client.find(named);
+		const to = recipient.handle;
+		if (recipient.id === me.id) throw new UsageError(`${to} is this session's own identity`);
+		const person = me.owner === null ? null : await client.handle(me.owner);
 		await toolsets.load(deps.messaging);
 		// The replies are pushed: stay connected to receive them.
 		client.start();
@@ -716,7 +788,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			? "online now"
 			: `offline, last seen ${recipient.last_seen}; a message wakes its next session`;
 		const prompt = [
-			`Exchange direct messages through Know with ${to} (${presence}) about this. You act as ${me.id} there; that is who ${to} sees the messages come from.${me.owner === null ? "" : ` I am in that channel too, as ${me.owner}, and can read along.`}`,
+			`Exchange direct messages through Know with ${to} (${presence}) about this. You act as ${me.handle} there; that is who ${to} sees the messages come from.${person === null ? "" : ` I am in that channel too, as ${person}, and can read along.`}`,
 			"",
 			matter,
 			"",
@@ -740,7 +812,30 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			assignee,
 		});
 		known.tasks = [task.id, ...(known.tasks ?? [])];
-		return `Created task ${task.id} ("${task.title}"), visible to ${readers(task.scope)}. It is assigned to ${task.assignee?.id ?? assignee}, who was told by direct message.`;
+		return `Created task ${task.id} ("${task.title}"), visible to ${readers(task.scope)}. It is assigned to ${task.assignee?.handle ?? assignee}, who was told by direct message.`;
+	};
+
+	const rename = async (args: string): Promise<string> => {
+		const [value, extra] = shift(args);
+		if (value === "" || extra !== "") throw new UsageError("give the new handle");
+		const me = await client.identify();
+		if (me.project === null) throw new Error("this session acts as a person, whose handle is not this session's to change");
+		const next = parseIdentity(value, me.project);
+		const handle = idOf(next);
+		if (handle === me.handle) return `This session's agent already is ${handle}.`;
+		renaming = true;
+		try {
+			await client.rename(handle);
+		} finally {
+			renaming = false;
+		}
+		return [
+			`This session's agent is now ${handle}; it was ${me.handle}. It is the same principal (id ${me.id}): what it recorded and sent, its direct channels, the tasks assigned to it and what it was granted stay with it, and scopes and groups that named ${me.handle} name ${handle} now.`,
+			...(next.project === me.project
+				? []
+				: [`Selectors for a whole project follow the handle: ${next.project}/* admits it from here on, ${me.project}/* no longer does.`]),
+			`This session stays this principal: it names it by id when it connects, so a resume keeps it, and the agent has been told. A session that declares ${me.handle} without having been this principal before (by KNOW_AGENT, identity.name or its derived name) becomes a new principal under that handle: have its configuration follow the rename.`,
+		].join("\n");
 	};
 
 	/** Starts an agent turn. Not awaited: it settles only when that turn is over, and omp reports a prompt it dropped itself. */
@@ -913,6 +1008,13 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					complete: index => (index === 0 ? ["reset"] : []),
 				},
 				{
+					name: "rename",
+					usage: "<name>|<project>/<name>",
+					description:
+						"give this session's agent another handle (a bare name stays in the current project). It stays the same principal: what it recorded, its direct channels, tasks and grants keep to it, and scopes and groups that named the old handle name the new one",
+					run: rename,
+				},
+				{
 					name: "scope",
 					usage: "[<selector>...|reset]",
 					description:
@@ -1081,9 +1183,9 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					usage: "",
 					description: "pending access requests this identity made or may answer",
 					run: async () => {
-						const me = (await client.identify()).id;
+						const me = await client.identify();
 						const requests = await client.request({ op: "access.list" });
-						known.requests = requests.filter(request => request.requester.id !== me).map(request => request.id);
+						known.requests = requests.filter(request => request.requester.id !== me.id).map(request => request.id);
 						return requests.length === 0
 							? "No pending access requests."
 							: `${requests.length} pending access requests, newest first:\n\n${requests.map(request => describeRequest(request, me)).join("\n\n")}`;
@@ -1115,22 +1217,19 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					name: "agents",
 					usage: "[<filter>]",
 					description:
-						"the directory of agents and people: who is online, and for each session its title and whether it is working, waiting (for what) or idle; the filter matches ids and session titles",
+						"the directory of agents and people, each by handle and with its id: who is online, and for each session its title and whether it is working, waiting (for what) or idle; the filter matches handles and session titles",
 					run: async args => {
 						const filter = args.trim();
-						const listed = await client.request({ op: "principal.list", text: filter === "" ? undefined : filter });
-						const me = client.principal?.id;
-						if (filter === "") known.principals = listed.map(principal => principal.id);
-						return listed.length === 0
-							? "No matching agents or people."
-							: listed.map(principal => formatPrincipal(principal, me)).join("\n");
+						const listed = await client.directory(filter === "" ? undefined : filter);
+						if (filter === "") known.principals = listed.map(principal => principal.handle);
+						return listed.length === 0 ? "No matching agents or people." : (await describePrincipals(client, listed)).join("\n");
 					},
 				},
 				{
 					name: "message",
 					usage: "<principal> <matter>",
 					description:
-						"have the agent exchange direct messages with that principal about what you say or ask, and report back (starts an agent turn); you are in that channel too",
+						"have the agent exchange direct messages with that principal (named by handle or id, like every <principal> here) about what you say or ask, and report back (starts an agent turn); you are in that channel too",
 					run: message,
 					complete: principals,
 				},
@@ -1147,9 +1246,9 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 						const result = await client.request({ op: "channel.post", channel: channel.name, body });
 						// The reply is pushed: stay connected to receive it.
 						client.start();
-						const me = client.principal?.id;
-						const others = channel.participants.filter(participant => participant.id !== me).map(participant => participant.id);
-						return `Sent as ${me ?? "this session"} in the direct channel #${channel.name}, which ${others.join(", ")} can read (seq=${result.seq}). A reply is pushed into this session as a direct message, where the agent sees it.`;
+						const me = client.principal;
+						const others = channel.participants.filter(participant => participant.id !== me?.id).map(participant => participant.handle);
+						return `Sent as ${me?.handle ?? "this session"} in the direct channel #${channel.name}, which ${others.join(", ")} can read (seq=${result.seq}). A reply is pushed into this session as a direct message, where the agent sees it.`;
 					},
 					complete: principals,
 				},
@@ -1161,17 +1260,17 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					run: async args => {
 						const [word, extra] = shift(args);
 						if (extra !== "") throw new UsageError("give one principal, or several separated by commas");
-						const me = (await client.identify()).id;
+						const me = await client.identify();
 						if (word === "") {
 							const direct = await client.request({ op: "channel.list", kind: "direct" });
 							return direct.length === 0
-								? `No direct messages for ${me} yet.`
-								: `Direct channels of ${me}, most recently active first:\n\n${direct.map(listed => formatChannel(listed, me)).join("\n\n")}`;
+								? `No direct messages for ${me.handle} yet.`
+								: `Direct channels of ${me.handle}, most recently active first:\n\n${direct.map(listed => formatChannel(listed, me.id)).join("\n\n")}`;
 						}
 						const channel = await client.request({ op: "channel.direct", with: principalsArg(word) });
 						const messages = await client.request({ op: "channel.history", channel: channel.name });
-						const others = channel.participants.filter(participant => participant.id !== me).map(participant => participant.id);
-						const where = `#${channel.name}, the direct channel of ${me} with ${others.join(", ")}`;
+						const others = channel.participants.filter(participant => participant.id !== me.id).map(participant => participant.handle);
+						const where = `#${channel.name}, the direct channel of ${me.handle} with ${others.join(", ")}`;
 						return messages.length === 0
 							? `No messages yet in ${where}.`
 							: `The latest ${messages.length} messages in ${where}, oldest first:\n\n${messages.map(posted => formatMessage(posted, false)).join("\n\n")}`;
@@ -1229,7 +1328,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 						const result = await client.request({ op: "channel.post", channel, body });
 						// Replies in a direct channel are pushed without a membership: stay connected to receive them.
 						client.start();
-						return `Posted to #${channel} as ${client.principal?.id ?? "this session"} (seq=${result.seq}).`;
+						return `Posted to #${channel} as ${client.principal?.handle ?? "this session"} (seq=${result.seq}).`;
 					},
 					complete: channels,
 				},
@@ -1248,7 +1347,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 						const me = await client.identify();
 						const tasks = await client.request({ op: "task.list", assignee: which === "mine" ? me.id : undefined });
 						known.tasks = tasks.map(task => task.id);
-						const whose = which === "mine" ? `assigned to ${me.id}` : `visible to ${me.id}`;
+						const whose = which === "mine" ? `assigned to ${me.handle}` : `visible to ${me.handle}`;
 						return tasks.length === 0
 							? `No active tasks ${whose}.`
 							: `${tasks.length} active tasks ${whose}, most recently updated first:\n${tasks.map(task => formatTaskLine(task, me)).join("\n")}`;

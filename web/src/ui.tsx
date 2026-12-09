@@ -1,6 +1,7 @@
 /** Small pieces shared by the views. */
 import type { EntryScore, Origin, Principal } from "@know/protocol";
 import { useEffect, useState } from "react";
+import { useHandles } from "./data.ts";
 import { count, fullTime, shortCommit, shortTime } from "./format.ts";
 import { useConnectionState } from "./knowd.tsx";
 
@@ -28,10 +29,30 @@ export function BranchMark({ branch }: { branch: Origin }) {
 	);
 }
 
-/** What a principal is: a person, or an agent and the person it works for. */
-export function principalRole(principal: Principal): string {
+/** Whether a principal reference (an id, or a handle from a link) names `principal`. */
+export function refersTo(ref: string, principal: Principal): boolean {
+	return ref === principal.id || ref === principal.handle;
+}
+
+/**
+ * Whether `principal` is the person a filter names, or an agent of theirs. `person`: a name
+ * (`sam`), a handle (`user/sam`) or an id. `handles`: the directory's handles by id, which say who an owner is.
+ */
+export function worksFor(principal: Principal, person: string, handles: Readonly<Record<string, string>>): boolean {
+	const who = principal.kind === "user" ? principal.id : principal.owner;
+	if (who === null) return false;
+	const handle = principal.kind === "user" ? principal.handle : handles[who];
+	return who === person || handle === person || handle === `user/${person}`;
+}
+
+/**
+ * What a principal is: a person, or an agent and the person it works for. `handles`: the
+ * directory's handles by id (`useHandles`); the owner goes unnamed until it is among them.
+ */
+export function principalRole(principal: Principal, handles: Readonly<Record<string, string>>): string {
 	if (principal.kind === "user") return "person";
-	return principal.owner === null ? "agent" : `agent of ${principal.owner}`;
+	const owner = principal.owner === null ? undefined : handles[principal.owner];
+	return owner === undefined ? "agent" : `agent of ${owner}`;
 }
 
 /**
@@ -39,7 +60,7 @@ export function principalRole(principal: Principal): string {
  * `main`, so their names would all read the same.
  */
 export function principalInitials(principal: Principal, letters: 1 | 2 = 1): string {
-	const source = principal.kind === "user" ? principal.name : (principal.id.split("/")[0] ?? principal.name);
+	const source = principal.kind === "user" ? principal.name : (principal.project ?? principal.name);
 	const [first = "?", second] = source.split(/[._-]+/).filter(part => part !== "");
 	if (letters === 1) return first.slice(0, 1).toUpperCase();
 	return (second === undefined ? first.slice(0, 2) : first.slice(0, 1) + second.slice(0, 1)).toUpperCase();
@@ -47,8 +68,13 @@ export function principalInitials(principal: Principal, letters: 1 | 2 = 1): str
 
 /** A principal's round initial badge; people and agents differ in colour. */
 export function Avatar({ principal }: { principal: Principal }) {
+	const handles = useHandles();
 	return (
-		<span className={principal.kind === "user" ? "avatar user" : "avatar agent"} title={`${principal.id}, ${principalRole(principal)}`} aria-hidden="true">
+		<span
+			className={principal.kind === "user" ? "avatar user" : "avatar agent"}
+			title={`${principal.handle}, ${principalRole(principal, handles)}`}
+			aria-hidden="true"
+		>
 			{principalInitials(principal)}
 		</span>
 	);

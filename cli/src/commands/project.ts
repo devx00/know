@@ -29,7 +29,7 @@ import {
 	resolveKey,
 	unsetValue,
 } from "@know/config";
-import type { AccessRequest, SearchStatus } from "@know/protocol";
+import type { AccessRequest, Principal, SearchStatus } from "@know/protocol";
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import { Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
@@ -342,12 +342,12 @@ async function routinesMark(ctx: Context, input: Input): Promise<void> {
 type DaemonStatus =
 	| {
 			connected: true;
-			principal: string;
+			principal: Principal;
 			search_scopes: string[];
 			search: SearchStatus;
 			access_requests: AccessRequest[];
 			/** The channels with messages you have not read. */
-			unread: { channel: string; kind: "topic" | "direct"; participants: string[]; unread: number }[];
+			unread: { channel: string; kind: "topic" | "direct"; participants: Principal[]; unread: number }[];
 	  }
 	/** `error` says why and what to do about it: knowd is not running, or nobody is set to ask as. */
 	| { connected: false; error: string };
@@ -362,7 +362,7 @@ async function status(ctx: Context): Promise<void> {
 		const channels = await knowd.request({ op: "channel.list" });
 		daemon = {
 			connected: true,
-			principal: knowd.hello.principal.id,
+			principal: knowd.hello.principal,
 			search_scopes: knowd.hello.scopes,
 			search: await knowd.request({ op: "search.status" }),
 			access_requests: await knowd.request({ op: "access.list", status: "pending" }),
@@ -371,7 +371,7 @@ async function status(ctx: Context): Promise<void> {
 				.map(channel => ({
 					channel: channel.name,
 					kind: channel.kind,
-					participants: channel.participants.map(participant => participant.id),
+					participants: channel.participants,
 					unread: channel.unread,
 				})),
 		};
@@ -434,7 +434,10 @@ async function status(ctx: Context): Promise<void> {
 			else {
 				lines.push(
 					"Unread messages (`know channels show <channel>` reads them):",
-					...daemon.unread.map(channel => `  ${channel.unread} in ${channel.channel}${channel.kind === "direct" ? ` (${channel.participants.join(", ")})` : ""}`),
+					...daemon.unread.map(
+						channel =>
+							`  ${channel.unread} in ${channel.channel}${channel.kind === "direct" ? ` (${channel.participants.map(participant => participant.handle).join(", ")})` : ""}`,
+					),
 				);
 			}
 		}

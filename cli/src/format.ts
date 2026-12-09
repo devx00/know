@@ -118,7 +118,7 @@ export function entryBlock(entry: EntryResult): string {
 	const lines = [
 		bold(entry.restricted ? `[restricted] ${entry.summary ?? "(no public summary)"}` : entry.title),
 		`  ${entry.id}  ${entry.type} · ${entry.topic}${entry.tags.length > 0 ? ` · #${entry.tags.join(" #")}` : ""}`,
-		`  ${entryMarks(entry)} · scope ${entry.scope.join(", ")} · revision ${entry.revision} by ${entry.revised_by.id}, ${when(entry.revised_at)}`,
+		`  ${entryMarks(entry)} · scope ${entry.scope.join(", ")} · revision ${entry.revision} by ${entry.revised_by.handle}, ${when(entry.revised_at)}`,
 	];
 	if (entry.branch !== null) {
 		lines.push(`  on branch ${entry.branch.branch} of ${entry.branch.project}, not merged: it may describe code the main line does not have`);
@@ -132,7 +132,7 @@ export function entryDetail(entry: EntryDetail): string {
 	const parts = [entryBlock(entry)];
 	if (entry.revision !== entry.latest_revision) parts.push(`This is revision ${entry.revision}; the current one is ${entry.latest_revision}.`);
 	parts.push(
-		`  type ${entry.type} v${entry.version} · created by ${entry.created_by.id}, ${when(entry.created_at)}${entry.summary === null ? "" : `\n  public summary: ${entry.summary}`}`,
+		`  type ${entry.type} v${entry.version} · created by ${entry.created_by.handle}, ${when(entry.created_at)}${entry.summary === null ? "" : `\n  public summary: ${entry.summary}`}`,
 	);
 	parts.push(`Data:\n${indent(yaml(entry.data), "  ")}`);
 	if (entry.links.length > 0) {
@@ -144,7 +144,7 @@ export function entryDetail(entry: EntryDetail): string {
 			: `Assessments of this revision:\n${entry.assessments
 					.map(
 						assessment =>
-							`  ${assessment.verdict} (${assessment.confidence.toFixed(2)}) by ${assessment.by.id}, ${when(assessment.at)}\n${indent(assessment.evidence)}`,
+							`  ${assessment.verdict} (${assessment.confidence.toFixed(2)}) by ${assessment.by.handle}, ${when(assessment.at)}\n${indent(assessment.evidence)}`,
 					)
 					.join("\n")}`,
 	);
@@ -164,7 +164,7 @@ export function messageLine(message: Message, shared: ReadonlyMap<string, string
 	const about = message.task !== null ? ` (task ${message.task})` : message.request !== null ? ` (access request ${message.request})` : "";
 	// knowd reserves the `direct-` prefix for the names of direct channels.
 	const where = message.channel.startsWith("direct-") ? `directly, in ${message.channel}` : `in ${message.channel}`;
-	const lines = [`${dim(`${when(message.created_at)} #${message.seq}`)} ${bold(message.created_by.id)} ${where}${about}`];
+	const lines = [`${dim(`${when(message.created_at)} #${message.seq}`)} ${bold(message.created_by.handle)} ${where}${about}`];
 	if (message.body !== "") lines.push(indent(message.body, "  "));
 	if (message.entry !== null) lines.push(`  ${shared.get(message.entry) ?? `${dim("entry")} ${message.entry}`}`);
 	return lines.join("\n");
@@ -178,7 +178,7 @@ export function sharedBlock(shared: { total: number; messages: readonly Message[
 	const lines = [`Shared in channels (${count(shared.total, "message")}):`];
 	for (const message of shared.messages) {
 		const where = message.channel.startsWith("direct-") ? `directly, in ${message.channel}` : `in ${message.channel}`;
-		lines.push(`  ${dim(`${when(message.created_at)} #${message.seq}`)} ${bold(message.created_by.id)} ${where}`);
+		lines.push(`  ${dim(`${when(message.created_at)} #${message.seq}`)} ${bold(message.created_by.handle)} ${where}`);
 		if (message.body !== "") lines.push(indent(message.body));
 	}
 	const rest = shared.total - shared.messages.length;
@@ -203,13 +203,13 @@ export function channelBlock(channel: ChannelSummary): string {
 	if (channel.unread > 0) facts.push(bold(`${channel.unread} unread`));
 	if (channel.restricted) facts.push("restricted: not readable by you");
 	const lines = [
-		`${bold(direct ? channel.participants.map(participant => participant.id).join(", ") : channel.name)}  ${facts.join(" · ")}`,
+		`${bold(direct ? channel.participants.map(participant => participant.handle).join(", ") : channel.name)}  ${facts.join(" · ")}`,
 		`  ${direct ? dim(channel.name) : channel.description}`,
 	];
 	const last = channel.last_message;
 	if (last !== null) {
 		const preview = last.body === "" && last.entry !== null ? "(shared an entry)" : oneLine(last.body, 100);
-		lines.push(`  ${dim(`${when(last.created_at)} ${last.created_by.id}:`)} ${preview}`);
+		lines.push(`  ${dim(`${when(last.created_at)} ${last.created_by.handle}:`)} ${preview}`);
 	}
 	return lines.join("\n");
 }
@@ -232,9 +232,14 @@ export function stateText(state: SessionInfo["state"], timed: boolean): string {
 	return `${head}${state.detail === null ? "" : `: ${state.detail}`}${state.task === null ? "" : ` (task ${state.task})`}`;
 }
 
-export function principalBlock(principal: PrincipalInfo): string {
-	const owner = principal.owner === null ? "" : ` · works for ${principal.owner}`;
-	const lines = [`${bold(principal.id)}  ${principal.online ? "online" : `offline, last seen ${when(principal.last_seen)}`}${owner}`];
+/**
+ * A principal in the directory. `owner` is the handle of the person an agent works for, which the
+ * caller resolves from the principal's `owner` id; `ids` adds the principal's own id.
+ */
+export function principalBlock(principal: PrincipalInfo, owner: string | null, ids: boolean): string {
+	const worksFor = owner === null ? "" : ` · works for ${owner}`;
+	const lines = [`${bold(principal.handle)}  ${principal.online ? "online" : `offline, last seen ${when(principal.last_seen)}`}${worksFor}`];
+	if (ids) lines.push(`  ${dim(`id ${principal.id}`)}`);
 	for (const session of principal.sessions) {
 		lines.push(`  ${stateText(session.state, true)}`);
 		const facts = [session.title ?? "(untitled session)"];
@@ -292,8 +297,8 @@ export function hintLines(hints: readonly VocabularyHint[], fix: string): string
 }
 
 export function taskLine(task: Task): string {
-	const who = task.assignee === null ? "unassigned" : `assigned to ${task.assignee.id}`;
-	return `${bold(task.title)}\n  ${task.id}  ${task.status} · ${who} · scope ${task.scope.join(", ")} · by ${task.created_by.id} · updated ${when(task.updated_at)}`;
+	const who = task.assignee === null ? "unassigned" : `assigned to ${task.assignee.handle}`;
+	return `${bold(task.title)}\n  ${task.id}  ${task.status} · ${who} · scope ${task.scope.join(", ")} · by ${task.created_by.handle} · updated ${when(task.updated_at)}`;
 }
 
 /** One committed thing, as `know activity` lists it and `know watch` prints it when it happens. `shared`: see `messageLine`. */
@@ -310,9 +315,9 @@ export function activityBlock(item: Activity | Exclude<ActivityPush, { kind: "pr
 
 export function taskDetail(task: TaskDetail): string {
 	const events = task.events.map(event => {
-		const head = `  ${dim(when(event.at))} ${event.kind} by ${event.by.id}`;
-		if (event.body === null) return head;
-		return event.kind === "assigned" ? `${head}: ${event.body}` : `${head}\n${indent(event.body)}`;
+		const head = `  ${dim(when(event.at))} ${event.kind} by ${event.by.handle}`;
+		if (event.assignee !== null) return `${head}: ${event.assignee.handle}`;
+		return event.body === null ? head : `${head}\n${indent(event.body)}`;
 	});
 	return [taskLine(task), indent(task.description, "  "), `History:\n${events.join("\n")}`].join("\n\n");
 }
@@ -323,9 +328,9 @@ export function requestBlock(request: AccessRequest): string {
 			? `to read entry ${request.entry.id} (${request.entry.type} · ${request.entry.topic}${request.entry.summary === null ? "" : `: ${request.entry.summary}`})`
 			: `access to the scope ${request.scope}`;
 	const answered =
-		request.resolved_by !== null && request.resolved_at !== null ? ` by ${request.resolved_by.id}, ${when(request.resolved_at)}` : "";
+		request.resolved_by !== null && request.resolved_at !== null ? ` by ${request.resolved_by.handle}, ${when(request.resolved_at)}` : "";
 	return [
-		`${bold(request.requester.id)} asks ${wants}`,
+		`${bold(request.requester.handle)} asks ${wants}`,
 		`  ${request.id}  ${request.status}${answered} · asked ${when(request.created_at)}`,
 		indent(request.reason, "  "),
 	].join("\n");

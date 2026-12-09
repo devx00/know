@@ -14,7 +14,7 @@ export interface Who {
 	scope: string[];
 	/** People's names (without `user/`): them and the agents that work for them. */
 	owner: string[];
-	/** Principal ids. */
+	/** Principals by handle, which is what a link is read and written with; an id from elsewhere works as well. */
 	agent: string[];
 	project: string[];
 	/** Search text. */
@@ -56,7 +56,7 @@ export function whoParams(who: Who): Params {
 	return { scope: who.scope.join(","), owner: who.owner.join(","), agent: who.agent.join(","), project: who.project.join(","), q: who.q.trim() };
 }
 
-/** The request fields the protocol shares: `by` from `agent`, `owner`, `project`; unset ones left out. */
+/** The request fields the protocol shares: `by` from `agent`, `owner`, `project`; unset ones left out. knowd resolves the handles and names. */
 export function whoRequest(who: Who): { by?: string[]; owner?: string[]; project?: string[] } {
 	const req: { by?: string[]; owner?: string[]; project?: string[] } = {};
 	if (who.agent.length > 0) req.by = who.agent;
@@ -304,11 +304,7 @@ function useChoices(): Record<ListField, Choice[]> {
 	const groups = useGroups().data ?? [];
 	const scopes = useScopes().data ?? [];
 	const projects = [...new Set(principals.flatMap(principal => (principal.project === null ? [] : [principal.project])))].sort();
-	const people = new Set<string>();
-	for (const principal of principals) {
-		const person = principal.kind === "user" ? principal.id : principal.owner;
-		if (person !== null) people.add(person.replace(/^user\//, ""));
-	}
+	const people = principals.filter(principal => principal.kind === "user").sort((a, b) => a.name.localeCompare(b.name));
 	const scope: Choice[] = [
 		{ value: "*", hint: "everyone" },
 		...projects.map((project): Choice => ({ value: `${project}/*`, hint: "a project's agents" })),
@@ -321,12 +317,12 @@ function useChoices(): Record<ListField, Choice[]> {
 	}
 	return {
 		scope,
-		owner: [...people].sort().map((person): Choice => ({
-			value: person,
-			hint: count(principals.filter(principal => principal.owner === `user/${person}`).length, "agent"),
+		owner: people.map((person): Choice => ({
+			value: person.name,
+			hint: count(principals.filter(principal => principal.owner === person.id).length, "agent"),
 		})),
 		agent: principals
-			.map((principal): Choice => ({ value: principal.id, group: principal.project ?? "People" }))
+			.map((principal): Choice => ({ value: principal.handle, group: principal.project ?? "People" }))
 			// Projects in order, people after them.
 			.sort((a, b) => Number(a.group === "People") - Number(b.group === "People") || a.value.localeCompare(b.value)),
 		project: projects.map((project): Choice => ({ value: project, hint: count(principals.filter(principal => principal.project === project).length, "agent") })),

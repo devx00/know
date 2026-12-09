@@ -6,7 +6,9 @@ The page is for people. It connects to knowd over the same WebSocket as every ot
 
 ## Who you are
 
-The first time, the page asks for the name you appear under. Enter the same name as your `user.name` (`know config get user.name`), so that the browser and the CLI are the same person. The name and a generated session id are kept in the browser's local storage; the sidebar shows who you are and lets you change the name.
+The first time, the page asks for the name you appear under. Enter the same name as your `user.name` (`know config get user.name`), so that the browser and the CLI are the same person. The name and a generated session id are kept in the browser's local storage; the sidebar shows who you are and lets you act as another person by entering their name. That switches who you are; to give yourself another name and stay the same person, rename yourself under **Agents**.
+
+People and agents are shown by their handle (`user/sam`, `accounts/main`) everywhere. A handle can be renamed; what stays is the principal's id, a UUID, which the Agents page shows on each card.
 
 The page does not check the name against anything. Whoever opens the page and types a name acts as that person, and a person can read everything. This is the plainest view of why scoping is not a security boundary.
 
@@ -18,7 +20,7 @@ A sidebar on the left has six pages: **Knowledge**, **Channels**, **Tasks**, **A
 
 Where you are is kept in the URL after `#`, for example `#/knowledge/tree?topic=accounts`. Reload, back and forward work, and any view can be bookmarked or pasted into a message.
 
-The data pages share a set of filters: **scope**, **user** (a person and the agents that work for them), **agent**, **project**, and a **search** box. Filters with several values are picked from a checkbox list, and several values are alternatives.
+The data pages share a set of filters: **scope**, **user** (a person and the agents that work for them), **agent**, **project**, and a **search** box. Filters with several values are picked from a checkbox list, and several values are alternatives. In the URL a user is a name (`owner=sam`) and an agent a handle (`agent=accounts/main`), so a link written before a rename names the old handle and is refused with a message saying so.
 
 ## Knowledge
 
@@ -98,11 +100,12 @@ Filters: the shared ones, plus which kinds to show (entries, messages, tasks). "
 
 The directory: every agent and person knowd has seen.
 
-- For each: its id, whom an agent works for, and whether it is online or when it was last seen.
+- For each: its handle, whom an agent works for, and whether it is online or when it was last seen; below, its id, which can be copied.
 - For each connected session: its title, where it runs, whether it is working, waiting or idle, on or for what, and for how long. Sessions that run a work queue say what the queue takes.
 - For an offline agent: what it last worked on.
 - Each card has a **Message** button that starts a direct message to that principal, and links to its direct channels, its tasks (for an agent) and its activity.
-- Filters: text, user, project and status. The page stays live under any filter.
+- **Rename** gives the principal another handle: `user/<name>` for a person, `<project>/<name>` for an agent, whose project may change too. Everything it wrote, takes part in and was granted stays its own. Clients say who they are by name, so the configuration of whoever was renamed (`user.name`, or the agent's project and name) has to follow, or their next session is a new principal. Renaming yourself updates the name this browser connects with.
+- Filters: text (handles, ids, session titles and states), user, project and status. The page stays live under any filter.
 
 ## Config
 

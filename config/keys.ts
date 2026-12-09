@@ -182,7 +182,7 @@ const choice = (values: readonly string[]): ValueSpec => ({ kind: "enum", values
 
 export const DEFAULT_DAEMON_URL = "ws://127.0.0.1:7575/ws";
 
-/** One segment of a principal id from free text, by the rule the omp extension applies to repository and agent names. */
+/** One segment of a principal's handle from free text, by the rule the omp extension applies to repository and agent names. */
 export function slugify(value: string): string {
 	const cleaned = value
 		.toLowerCase()

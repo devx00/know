@@ -107,6 +107,8 @@ h3 {
 .app > main {
 	display: grid;
 	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+	/* Explicit: WebKit otherwise sizes a size-contained grid item by the window, 220px past its track. */
+	width: 100%;
 	min-width: 0;
 	min-height: 0;
 	container: view / inline-size;
@@ -1283,6 +1285,26 @@ legend {
 .agents-facts > :first-child:not(.kind, .agents-untitled) {
 	color: var(--text);
 	font-size: 13px;
+}
+
+.agents-id {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 8px;
+	margin: 0;
+	color: var(--muted);
+	font-size: 11px;
+}
+
+.agents-id code {
+	overflow-wrap: anywhere;
+	user-select: all;
+}
+
+.agents-rename {
+	display: grid;
+	gap: 8px;
 }
 
 /* Activity */

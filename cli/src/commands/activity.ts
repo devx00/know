@@ -5,7 +5,7 @@ import { type Command, type Input, UsageError } from "../args.ts";
 import { Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
 import { activityBlock, bold, count, dim, listing, stateText, when } from "../format.ts";
-import { given, limitFlag, ownerFlags, ownerOf, type RequestOf, SELECTORS, sharedEntries } from "./shared.ts";
+import { given, limitFlag, ownerFlags, ownerOf, PRINCIPAL_FORMS, type RequestOf, SELECTORS, sharedEntries } from "./shared.ts";
 
 const KINDS = ["entry", "message", "task"] as const;
 /** What `activity.list` returns when no limit is given. */
@@ -95,11 +95,11 @@ async function watch(ctx: Context, input: Input): Promise<void> {
 		// A session's title or queue changed, not what anyone is doing.
 		if (now === was) return;
 		const change = now === null ? "disconnected" : was === null ? `connected: ${now}` : `is ${now}`;
-		const line = `${dim(when(new Date().toISOString()))} ${bold(principal.id)} ${change}`;
+		const line = `${dim(when(new Date().toISOString()))} ${bold(principal.handle)} ${change}`;
 		printed = printed.then(() => ctx.print(line));
 	});
 	await knowd.request({ op: "watch" });
-	ctx.note(`Watching knowd at ${knowd.url} as ${knowd.hello.principal.id}. Ctrl-C stops.`);
+	ctx.note(`Watching knowd at ${knowd.url} as ${knowd.hello.principal.handle}. Ctrl-C stops.`);
 	const interrupted = Promise.withResolvers<null>();
 	process.once("SIGINT", () => interrupted.resolve(null));
 	process.once("SIGTERM", () => interrupted.resolve(null));
@@ -115,7 +115,12 @@ export const ACTIVITY: readonly Command[] = [
 			"The same things `know watch` shows as they happen, each only as far as you may read it. A message that shares a knowledge entry has the entry under it: title, type and id, or that it is restricted. A full page ends with the --before value that continues it.",
 		flags: [
 			{ name: "kind", kind: "string", choices: KINDS, many: true, description: "Only this kind; all three when not given." },
-			{ name: "by", kind: "string", value: "principal", description: "Only what this principal did: revised the entry, posted the message, created or is assigned the task." },
+			{
+				name: "by",
+				kind: "string",
+				value: "principal",
+				description: `Only what this principal did: revised the entry, posted the message, created or is assigned the task. Takes ${PRINCIPAL_FORMS}.`,
+			},
 			...ownerFlags("what was done", "by"),
 			{ name: "scope", kind: "string", value: "selector", description: `Only entries, tasks and topic channels whose scope names this selector (so no direct channels): ${SELECTORS}.` },
 			{ name: "text", kind: "string", value: "words", description: "Only what contains these words (web-search syntax)." },

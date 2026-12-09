@@ -64,7 +64,7 @@ function RequestCard({ request, current }: { request: AccessRequest; current: bo
 	return (
 		<article className={current ? "card current" : "card"} ref={card}>
 			<div className="byline">
-				<span className="who">{request.requester.id}</span>
+				<span className="who">{request.requester.handle}</span>
 				<span>{entry !== null ? "asked to read" : "asked for access to a scope"}</span>
 				<Time at={request.created_at} />
 				<span className={`status ${request.status}`}>{request.status}</span>
@@ -87,7 +87,7 @@ function RequestCard({ request, current }: { request: AccessRequest; current: bo
 					{request.resolved_by && (
 						<>
 							{" "}
-							by <span className="who">{request.resolved_by.id}</span>
+							by <span className="who">{request.resolved_by.handle}</span>
 						</>
 					)}
 					{request.resolved_at !== null && (
@@ -118,7 +118,7 @@ function RequestedEntry({ entry }: { entry: EntryStub }) {
 					</span>
 				))}
 				<span>
-					by <span className="who">{entry.created_by.id}</span>
+					by <span className="who">{entry.created_by.handle}</span>
 				</span>
 				<ScopeChips scope={entry.scope} />
 			</span>

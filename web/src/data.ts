@@ -227,7 +227,7 @@ export function useMessageSearch(text: string, channel: string | null) {
 }
 
 /**
- * The directory, or the principals whose id or session title matches `text`. Kept current by
+ * The directory, or the principals whose handle or session title matches `text`. Kept current by
  * `presence` pushes: who is connected and what their sessions are doing changes without asking again.
  */
 export function usePrincipals(text: string) {
@@ -241,6 +241,33 @@ export function usePrincipals(text: string) {
 		enabled: useOnline(),
 		placeholderData: keepPreviousData,
 	});
+}
+
+const NO_HANDLES: Readonly<Record<string, string>> = {};
+
+function handlesById(list: PrincipalInfo[]): Record<string, string> {
+	return Object.fromEntries(list.map(principal => [principal.id, principal.handle]));
+}
+
+/**
+ * The handle of every principal in the directory, by id: what a bare id (an agent's `owner`) is
+ * shown as. Changes only when a handle does, not with every presence push.
+ */
+export function useHandles(): Readonly<Record<string, string>> {
+	const { connection } = useKnowd();
+	const directory = useQuery({
+		queryKey: keys.principals(""),
+		queryFn: () => connection.request({ op: "principal.list" }),
+		enabled: useOnline(),
+		select: handlesById,
+	});
+	return directory.data ?? NO_HANDLES;
+}
+
+/** Reports the user's own `principal.rename`: every cached answer may show the old handle. */
+export function usePrincipalRenamed(): () => void {
+	const queryClient = useQueryClient();
+	return useCallback(() => void queryClient.invalidateQueries(), [queryClient]);
 }
 
 export function useGroups() {
@@ -535,15 +562,21 @@ function messagePosted(queryClient: QueryClient, message: Message, me: string | 
 	void queryClient.invalidateQueries({ queryKey: keys.channels });
 }
 
-/** A principal connected or disconnected, or one of its sessions changed what the directory shows. */
+/** A principal connected or disconnected, was renamed, or one of its sessions changed what the directory shows. */
 function presenceChanged(queryClient: QueryClient, principal: PrincipalInfo): void {
+	const known = queryClient.getQueryData<PrincipalInfo[]>(keys.principals(""))?.find(listed => listed.id === principal.id);
 	queryClient.setQueriesData<PrincipalInfo[]>({ queryKey: keys.directory }, list =>
-		list?.map(known => (known.id === principal.id ? principal : known)),
+		list?.map(listed => (listed.id === principal.id ? principal : listed)),
 	);
 	queryClient.setQueryData<PrincipalInfo[]>(keys.principals(""), list =>
-		list && !list.some(known => known.id === principal.id) ? [...list, principal] : list,
+		list && !list.some(listed => listed.id === principal.id) ? [...list, principal] : list,
 	);
-	// Whether it now belongs in a filtered directory, by its id or a session's title, is the daemon's call.
+	if (known && known.handle !== principal.handle) {
+		// A rename: whatever is cached anywhere about the principal still carries the old handle.
+		void queryClient.invalidateQueries();
+		return;
+	}
+	// Whether it now belongs in a filtered directory, by its handle or a session's title, is the daemon's call.
 	void queryClient.invalidateQueries({ queryKey: keys.directory, predicate: query => query.queryKey[1] !== "" });
 }
 

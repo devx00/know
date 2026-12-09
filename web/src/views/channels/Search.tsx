@@ -5,7 +5,7 @@ import { useMessageSearch } from "../../data.ts";
 import { count, fullTime, shortTime } from "../../format.ts";
 import { accessHref, entryHref, go, taskHref } from "../../route.ts";
 import { QueryNote } from "../../ui.tsx";
-import { ConversationAvatar, conversationTitle, principalLabel, principalRole, unknownTitle } from "./people.tsx";
+import { ConversationAvatar, conversationTitle, principalLabel, Role, unknownTitle } from "./people.tsx";
 import { SharedTitle } from "./share.tsx";
 import { type ChannelsPlace, channelsHref, conversationHref } from "./place.ts";
 
@@ -97,7 +97,11 @@ function Results({ place, channels, me }: { place: ChannelsPlace; channels: read
 							</div>
 							<p className="channels-result-text">
 								<span className="channels-row-sender">{by.id === me ? "You" : principalLabel(by)}</span>{" "}
-								{by.id !== me && <span className={`channels-role channels-role-${by.kind}`}>{principalRole(by, me)}</span>}
+								{by.id !== me && (
+									<span className={`channels-role channels-role-${by.kind}`}>
+										<Role principal={by} me={me} />
+									</span>
+								)}
 							</p>
 							<p className="channels-result-text channels-result-body">
 								{message.body === "" && message.entry !== null ? <SharedTitle id={message.entry} /> : message.body}

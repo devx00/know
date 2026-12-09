@@ -43,7 +43,7 @@ export class Presence {
 	/** The task the agent last read or changed in the current run, while it holds it. */
 	#task: CurrentTask | null = null;
 	#queue = false;
-	/** Ids of the agents this session delegates work to. */
+	/** The agents this session delegates work to, each by id or, in a session recorded before principals had ids, by handle. */
 	#delegations: readonly string[] = [];
 	/** What the settled session waits for from other agents, as last looked up. */
 	#awaited: Awaited | null = null;
@@ -155,7 +155,11 @@ export class Presence {
 		const delegations = this.#delegations;
 		if (delegations.length === 0 || me === undefined || !client.connected) return null;
 		const created = await client.request({ op: "task.list", created_by: me, status: "active" });
-		const out = created.flatMap(task => (task.assignee !== null && delegations.includes(task.assignee.id) ? [{ id: task.id, to: task.assignee.id }] : []));
+		const out = created.flatMap(task => {
+			const holder = task.assignee;
+			const delegated = holder !== null && (delegations.includes(holder.id) || delegations.includes(holder.handle));
+			return delegated ? [{ id: task.id, to: holder.handle }] : [];
+		});
 		const [first] = out;
 		if (first === undefined) return null;
 		const holders = [...new Set(out.map(task => task.to))].join(" and ");
@@ -178,7 +182,9 @@ export class Presence {
 		const task = this.#task?.id;
 		const [asked] = this.#asked.values();
 		if (asked !== undefined) {
-			return { status: "waiting", detail: `for ${this.#client.principal?.owner ?? "the person it works for"} ${asked}`, task };
+			const owner = this.#client.principal?.owner ?? null;
+			const person = owner === null ? null : this.#client.knownHandle(owner);
+			return { status: "waiting", detail: `for ${person ?? "the person it works for"} ${asked}`, task };
 		}
 		if (this.#running) return { status: "working", detail: this.#work(), task };
 		if (this.#background) return { status: "waiting", detail: "for background work it started to finish" };

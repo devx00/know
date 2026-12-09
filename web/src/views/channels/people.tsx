@@ -1,25 +1,28 @@
 /** How the principals of a conversation are named and told apart: people from agents, and whose each agent is. */
 import type { ChannelSummary, Principal } from "@know/protocol";
+import { useHandles } from "../../data.ts";
 import { agentHref } from "../../route.ts";
 import { principalInitials } from "../../ui.tsx";
 
 const USER_PREFIX = "user/";
 
-/** A person's name from their principal id. */
-export function personName(id: string): string {
-	return id.startsWith(USER_PREFIX) ? id.slice(USER_PREFIX.length) : id;
-}
-
-/** A person by name, an agent by `<project>/<name>`. */
+/** A person by name, an agent by its handle `<project>/<name>`. */
 export function principalLabel(principal: Principal): string {
-	return principal.kind === "user" ? principal.name : principal.id;
+	return principal.kind === "user" ? principal.name : principal.handle;
 }
 
-/** `me`: the principal id of the person using the page. */
-export function principalRole(principal: Principal, me: string | null): string {
+/**
+ * What a principal is to the person using the page, whose principal id is `me`: a person, or whose
+ * agent. The owner is an id, named from the directory; an agent is only "agent" until that is here.
+ */
+export function Role({ principal, me }: { principal: Principal; me: string | null }) {
+	const handles = useHandles();
 	if (principal.kind === "user") return principal.id === me ? "you" : "person";
 	if (principal.owner === null) return "agent";
-	return principal.owner === me ? "your agent" : `agent of ${personName(principal.owner)}`;
+	if (principal.owner === me) return "your agent";
+	const owner = handles[principal.owner];
+	if (owner === undefined) return "agent";
+	return `agent of ${owner.startsWith(USER_PREFIX) ? owner.slice(USER_PREFIX.length) : owner}`;
 }
 
 /** Who a direct channel is with: its participants without the user, or all of them when the user is not among them. */
@@ -35,9 +38,16 @@ export function conversationTitle(summary: ChannelSummary, me: string | null): s
 	return others.length > 0 ? others.map(principalLabel).join(", ") : "Direct conversation";
 }
 
-/** Whether a conversation's name, description and participants hold every one of the lowercase `words`. */
-export function conversationMatches(summary: ChannelSummary, words: readonly string[]): boolean {
-	const text = [summary.name, summary.description, ...summary.participants.flatMap(principal => [principal.id, principal.owner ?? ""])]
+/**
+ * Whether a conversation's name, description and participants hold every one of the lowercase
+ * `words`. `handles`: the directory's handles by id, which name the people the participants work for.
+ */
+export function conversationMatches(summary: ChannelSummary, words: readonly string[], handles: Readonly<Record<string, string>>): boolean {
+	const text = [
+		summary.name,
+		summary.description,
+		...summary.participants.flatMap(principal => [principal.handle, (principal.owner !== null && handles[principal.owner]) || ""]),
+	]
 		.join("\n")
 		.toLowerCase();
 	return words.every(word => text.includes(word));
@@ -82,13 +92,15 @@ export function Who({ principal, me }: { principal: Principal; me: string | null
 	return (
 		<span className="channels-who">
 			{principal.kind === "agent" ? (
-				<a className="channels-who-name" href={agentHref(principal.id)} title="Show in the agent directory">
+				<a className="channels-who-name" href={agentHref(principal.handle)} title="Show in the agent directory">
 					{label}
 				</a>
 			) : (
 				<span className="channels-who-name">{label}</span>
 			)}
-			<span className={`channels-role channels-role-${principal.kind}`}>{principalRole(principal, me)}</span>
+			<span className={`channels-role channels-role-${principal.kind}`}>
+				<Role principal={principal} me={me} />
+			</span>
 		</span>
 	);
 }

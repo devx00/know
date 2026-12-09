@@ -152,7 +152,7 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 							))}
 				</dd>
 				<dt>First recorded by</dt>
-				<dd>{entry.created_by.id}</dd>
+				<dd>{entry.created_by.handle}</dd>
 				<dt>First recorded</dt>
 				<dd>{fullTime(entry.created_at)}</dd>
 				<dt>Revision</dt>
@@ -166,7 +166,7 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 					)}
 				</dd>
 				<dt>Revision by</dt>
-				<dd>{entry.revised_by.id}</dd>
+				<dd>{entry.revised_by.handle}</dd>
 				<dt>Revision made</dt>
 				<dd>{fullTime(entry.revised_at)}</dd>
 				<dt>Scope</dt>
@@ -414,7 +414,7 @@ export function Assessments({ entry }: { entry: EntryDetail }) {
 								<span className={assessment.verdict}>{assessment.verdict}</span>
 								<span>confidence {assessment.confidence.toFixed(2)}</span>
 								<span className="who">
-									{assessment.by.id}
+									{assessment.by.handle}
 									{assessment === mine && " (you)"}
 								</span>
 								<Time at={assessment.at} />
@@ -463,7 +463,7 @@ export function RevisionHistory({ entry }: { entry: EntryDetail }) {
 							)}
 							{revision.revision === entry.latest_revision && <span>current</span>}
 							{revision.retired && <span className="knowledge-retired">retired</span>}
-							<span className="who">{revision.revised_by.id}</span>
+							<span className="who">{revision.revised_by.handle}</span>
 							<Time at={revision.revised_at} />
 							<Confidence score={revision} />
 						</div>

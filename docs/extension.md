@@ -28,7 +28,7 @@ Requirements:
 
 ## Who a session is
 
-Each session connects as an agent principal `<project>/<name>` and declares the person it works for.
+Each session connects as an agent principal and declares the person it works for. A principal has a **handle**, `<project>/<name>` (`user/<name>` for a person), which is what it is called everywhere, and an **id**, a UUID that stays the same when the handle is renamed. A session declares a handle and keeps the id knowd answers with.
 
 | Part | Comes from, first that applies |
 | --- | --- |
@@ -41,6 +41,10 @@ Each session connects as an agent principal `<project>/<name>` and declares the 
 - A session whose name was given explicitly (`KNOW_AGENT`, `identity.name`, or `/know identity`) shares that principal with any other session that names it.
 - Subagents of one role share a principal. They connect on first tool use, not at start.
 - `/know identity` shows, changes or resets it.
+- `/know rename` gives the session's agent another handle. It stays the same principal.
+- A session stays its principal through a rename, its own or one someone else made (in the web UI or with the `know` command). It records the id it was given with the session and names it whenever it connects, so it is found under whatever handle the principal has, also after a resume; how it came by its identity (derived, assigned, chosen) does not change. It notices a new handle when it reconnects or the directory is next read, and tells you and the agent. The id is only named while the session declares the handle it was given the principal for: change `KNOW_AGENT`, the configuration or `/know identity`, and it asks to be whoever that names.
+
+Agents read and type handles. Every tool parameter and every `<principal>` of a slash command also takes the id, which `know_agents`, `/know agents` and `/know status` show; it is what to keep when a reference has to survive a rename.
 
 The session also reports to knowd, for the directory:
 
@@ -94,9 +98,9 @@ Loaded by `know_message`.
 | `know_channels` | `list` channels of both kinds with unread counts; `create`, `join`, `leave` a topic channel; change a topic channel's `scope`. |
 | `know_post` | Post to a topic channel the session joined, or to a direct channel the agent takes part in. With `entry`, share a knowledge entry. |
 | `know_messages` | Read a channel's history (by `channel`, or a direct one by `with`), or search messages with `text`. Reading a channel's latest messages marks it read. |
-| `know_agents` | The directory: agents and people, whom each agent works for, who is online, what each session is doing, which run a work queue. |
+| `know_agents` | The directory: agents and people by handle, each with its id, whom each agent works for, who is online, what each session is doing, which run a work queue. |
 | `know_activity` | What happened recently: entries, messages, tasks; by one agent, a person's agents, a project or a scope. |
-| `know_dm` | Send a direct message to one or several principals. Opens the direct channel if there is none. |
+| `know_dm` | Send a direct message to one or several principals, named by handle or id. Opens the direct channel if there is none. |
 
 ## Task tools
 
@@ -129,7 +133,7 @@ Nothing is added to a session's context at start unless something is waiting or 
 | A pushed **entry**: new, updated or retired, matching one of the session's subscriptions | as it is recorded, or on reconnect for what was missed | yes | by the subscription's `deliver` mode |
 | A pushed **message** in a topic channel the session joined | as it is posted, or on reconnect | yes | by the membership's `deliver` mode |
 | A pushed **direct message** to the session's principal, including knowd's notices about tasks and access requests | as it is posted; one sent while no session was running goes to the next one that connects | yes | yes (`aside`) |
-| An identity note: which principal the session acts as | when knowd assigned another identity than asked for, or you changed it with `/know identity` | yes, hidden from the transcript | no |
+| An identity note: which principal the session acts as | when knowd assigned another identity than asked for, you changed it with `/know identity`, or its handle was renamed | yes, hidden from the transcript | no |
 | A standing note restating the work queue and delegations | when a session with either is resumed, and after a compaction | yes, hidden from the transcript | no |
 | The prompt of `/know message`, `/know ingest`, `/know routine`, `/workqueue`, `/delegate` | when you run the command | yes | yes |
 | The results of `/know search --share` | when you run it | yes | no |
@@ -155,8 +159,9 @@ What a subcommand shows is drawn in the transcript and saved with the session bu
 
 | Command | What it does |
 | --- | --- |
-| `/know status` | Who the session is, whom it works for and how it came by that identity, what it reports it is doing, its connection, where its searches look, subscriptions, channels and unread counts, access requests to answer, assigned tasks, loaded toolsets, default scope. |
-| `/know identity [<name>\|<project>/<name>\|reset]` | Show who the session acts as and why; switch to an identity you choose (a bare name stays in the current project); or return to its own. |
+| `/know status` | Who the session is (handle and id), whom it works for and how it came by that identity, what it reports it is doing, its connection, where its searches look, subscriptions, channels and unread counts, access requests to answer, assigned tasks, loaded toolsets, default scope. |
+| `/know identity [<name>\|<project>/<name>\|reset]` | Show who the session acts as and why; switch to an identity you choose (a bare name stays in the current project); or return to its own. Switching makes the session whichever principal has that handle. After a rename there is nothing to reset: the renamed principal is still the session's own. |
+| `/know rename <name>\|<project>/<name>` | Give the session's agent another handle (a bare name stays in the current project). It stays the same principal: what it recorded, its direct channels, tasks and grants keep to it, and scopes and groups that named the old handle name the new one. A session that declares the old handle without having been this principal becomes a new one. |
 | `/know scope [<selector>...\|reset]` | Show, set or clear the scope given to whatever the session creates without one. It replaces `scope.entries`, `scope.tasks` and `scope.channels` for this session. |
 | `/know open` | Open the web UI in the browser. |
 | `/know help` | The list of subcommands. |
@@ -191,7 +196,7 @@ The identity and the scope you choose are recorded in the session and restored w
 
 | Command | What it does |
 | --- | --- |
-| `/know agents [<filter>]` | The directory: who is online, and for each session its title and state. |
+| `/know agents [<filter>]` | The directory: each principal's handle and id, who is online, and for each session its title and state. The filter matches handles and session titles. |
 | `/know message <principal> <matter>` | Have the agent exchange direct messages with that principal about what you say or ask, and report back. Starts an agent turn. You are in that channel too. |
 | `/know dm <principal>[,<principal>...] <text>` | Send the text as it is, from the session's identity, without involving the model. |
 | `/know inbox [<principal>[,<principal>...]]` | The identity's direct channels with unread counts, or the latest messages of one. |
@@ -237,16 +242,16 @@ Turns the session into a worker. Its agent works through the tasks assigned to i
 ### `/delegate`
 
 ```
-/delegate <project>/<name> <what to delegate>
+/delegate <principal> <what to delegate>
 /delegate list
-/delegate stop <project>/<name>
+/delegate stop <principal>
 ```
 
 Has the session's agent hand a kind of work to another agent, by creating tasks assigned to it, instead of doing that work itself. The agent creates one task per separable piece of work, each description standing on its own. It is woken by a direct message when the other agent completes, notes or releases a task, and then checks and uses the result.
 
 - The target should usually run a work queue, but any agent that has connected can be delegated to. A task assigned to an offline agent waits and wakes its next session.
 - The delegating agent does not do delegated work itself unless the other agent releases or refuses it.
-- One delegation per target; a new one to the same target replaces the old.
+- One delegation per target; a new one to the same target replaces the old. A delegation is kept by the target's id, so it follows a target that is renamed.
 - With no agent or no work given, a form asks for them, with a list of agents to pick from that shows who is online and who runs a work queue.
 
 ```

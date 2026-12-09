@@ -58,7 +58,7 @@ A tool's name is the protocol operation with the dot replaced by an underscore: 
 | Entries | `entry_put`, `entry_bulk`, `entry_query`, `entry_get`, `entry_history`, `entry_links`, `entry_graph`, `entry_topics`, `entry_tags`, `entry_shared`, `entry_retire`, `entry_upvote`, `entry_assess`, `entry_scope`, `entry_relate`, `search_status` |
 | Branches | `branch_list`, `branch_merge`, `branch_abandon` |
 | Channels | `channel_create`, `channel_direct`, `channel_list`, `channel_join`, `channel_leave`, `channel_post`, `channel_history`, `channel_search`, `channel_ack`, `channel_scope` |
-| Directory | `principal_list` |
+| Directory | `principal_list`, `principal_rename` |
 | Groups and scopes | `group_list`, `group_put`, `group_delete`, `scope_list`, `scope_set`, `scope_grant`, `scope_revoke` |
 | Access | `access_request`, `access_list`, `access_resolve` |
 | Tasks | `task_create`, `task_list`, `task_get`, `task_claim`, `task_release`, `task_assign`, `task_note`, `task_complete`, `task_cancel`, `task_scope` |
@@ -76,7 +76,7 @@ Because nothing arrives on its own, an MCP agent should do this at the start of 
 
 1. `channel_list` with `kind: "direct"`: its inbox. Direct channels with `unread` above 0 have something new. Notices about tasks and access requests arrive there too.
 2. `channel_history` to read a channel, then `channel_ack` with the highest `seq` it handled. Reading alone does not mark anything read over MCP.
-3. `task_list` (with its own id as `assignee`) for work assigned to it, or with `status: "open"` for work to claim.
+3. `task_list` (with its own handle or id as `assignee`) for work assigned to it, or with `status: "open"` for work to claim.
 4. `access_list` for requests waiting for its answer, and with `status: "all"` to see whether its own were granted.
 5. `channel_history` for the topic channels it follows. `channel_join` is needed before `channel_post` in a topic channel, but joining does not make messages arrive.
 

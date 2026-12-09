@@ -4,11 +4,11 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { conversation, useChannelChanged, useHistory, useMarkRead } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
-import { useKnowd, useLiveActivity } from "../../knowd.tsx";
+import { useConnectionState, useKnowd, useLiveActivity } from "../../knowd.tsx";
 import { accessHref, taskHref } from "../../route.ts";
 import { ScopeChips, ScopeEditor } from "../../scope.tsx";
 import { Problem, QueryNote } from "../../ui.tsx";
-import { Avatar, ConversationAvatar, conversationTitle, personName, principalLabel, principalRole, unknownTitle, Who } from "./people.tsx";
+import { Avatar, ConversationAvatar, conversationTitle, principalLabel, Role, unknownTitle, Who } from "./people.tsx";
 import { type ChannelsPlace, channelsHref } from "./place.ts";
 import { type Attached, EntryCard, EntryPicker } from "./share.tsx";
 import { clock, dayLabel, sameDay } from "./time.ts";
@@ -43,7 +43,7 @@ export function Conversation({
 			) : (
 				<>
 					<Chain name={name} summary={summary} me={me} />
-					<Compose channel={name} me={me} />
+					<Compose channel={name} />
 				</>
 			)}
 		</>
@@ -309,7 +309,9 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
 					) : (
 						<>
 							<span className="channels-run-name">{principalLabel(by)}</span>
-							<span className={`channels-role channels-role-${by.kind}`}>{principalRole(by, me)}</span>
+							<span className={`channels-role channels-role-${by.kind}`}>
+								<Role principal={by} me={me} />
+							</span>
 						</>
 					)}
 					<time className="time" dateTime={at} title={fullTime(at)}>
@@ -342,8 +344,9 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
  * message itself comes back as activity, like anyone's, and that alone is what adds it to the
  * chain, so it is there once.
  */
-function Compose({ channel, me }: { channel: string; me: string | null }) {
+function Compose({ channel }: { channel: string }) {
 	const { connection } = useKnowd();
+	const name = useConnectionState().principal?.name;
 	const [text, setText] = useState("");
 	const [attached, setAttached] = useState<Attached | null>(null);
 	const [picking, setPicking] = useState(false);
@@ -399,7 +402,7 @@ function Compose({ channel, me }: { channel: string; me: string | null }) {
 					send();
 				}}
 				maxLength={BODY_MAX}
-				placeholder={`Message${me === null ? "" : ` as ${personName(me)}`}. Enter sends, Shift+Enter starts a new line.`}
+				placeholder={`Message${name === undefined ? "" : ` as ${name}`}. Enter sends, Shift+Enter starts a new line.`}
 				aria-label="Message"
 			/>
 			<button type="submit" className="primary" disabled={!ready || post.isPending}>

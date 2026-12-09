@@ -1,6 +1,7 @@
 /** How the Tasks view shows who a task is with: people and agents, and what an assignee's sessions say. */
 import type { Principal, PrincipalInfo } from "@know/protocol";
 import { useEffect, useState } from "react";
+import { useHandles } from "../../data.ts";
 import { fullTime, shortTime } from "../../format.ts";
 import { principalInitials } from "../../ui.tsx";
 
@@ -37,21 +38,19 @@ export function Ago({ at, now }: { at: string; now: number }) {
 	);
 }
 
-/** "person", or whose agent it is. */
-function role(principal: Principal): string {
-	if (principal.kind === "user") return "person";
-	return principal.owner === null ? "agent" : `agent of ${principal.owner.replace(/^user\//, "")}`;
-}
-
 /** A principal, told apart as a person or as an agent with the person it works for. */
 export function Person({ principal }: { principal: Principal }) {
+	const handles = useHandles();
+	// The owner is an id; the directory says who that is.
+	const owner = principal.owner === null ? undefined : handles[principal.owner];
+	const role = principal.kind === "user" ? "person" : owner === undefined ? "agent" : `agent of ${owner.replace(/^user\//, "")}`;
 	return (
-		<span className="tasks-person" title={`${principal.id}: ${role(principal)}`}>
+		<span className="tasks-person" title={`${principal.handle}: ${role}`}>
 			<span className={`avatar ${principal.kind === "user" ? "user" : "agent"}`} aria-hidden="true">
 				{principalInitials(principal)}
 			</span>
-			<span className="who">{principal.kind === "user" ? principal.name : principal.id}</span>
-			<span className="tasks-role">{role(principal)}</span>
+			<span className="who">{principal.kind === "user" ? principal.name : principal.handle}</span>
+			<span className="tasks-role">{role}</span>
 		</span>
 	);
 }
@@ -96,7 +95,7 @@ export function Presence({ info, task, now }: { info: PrincipalInfo | undefined;
 	);
 }
 
-/** The directory as choices, with `value` kept selectable before the directory has loaded or if it is not in it. */
+/** The directory as choices, by handle. */
 export function PrincipalSelect({
 	value,
 	onChange,
@@ -113,13 +112,14 @@ export function PrincipalSelect({
 	/** For a select without a visible label. */
 	label?: string;
 }) {
-	const ids = known.map(principal => principal.id);
-	if (value !== "" && !ids.includes(value)) ids.unshift(value);
+	const choices = [...known].sort((a, b) => a.handle.localeCompare(b.handle));
 	return (
 		<select value={value} onChange={event => onChange(event.target.value)} aria-label={label}>
 			<option value="">{none}</option>
-			{ids.map(id => (
-				<option key={id}>{id}</option>
+			{choices.map(principal => (
+				<option key={principal.id} value={principal.id}>
+					{principal.handle}
+				</option>
 			))}
 		</select>
 	);

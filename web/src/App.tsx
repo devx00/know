@@ -1,6 +1,6 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useAccessRequests, useChannels } from "./data.ts";
-import { nameProblem, SLUG_MAX, sessionId, storedName, storeName } from "./identity.ts";
+import { nameProblem, SLUG_MAX, sessionId, storedName, storeName, subscribeName } from "./identity.ts";
 import { useConnectionState, useKnowd } from "./knowd.tsx";
 import { go, placeHref, usePlace, type View } from "./route.ts";
 import { Activity } from "./views/Activity.tsx";
@@ -45,7 +45,8 @@ const VIEWS: { view: View; label: string; icon: ReactNode }[] = [
 
 export function App() {
 	const { connection } = useKnowd();
-	const [name, setName] = useState(storedName);
+	// Also changed from the Agents view, when the person using the page renames themselves.
+	const name = useSyncExternalStore(subscribeName, storedName);
 	const place = usePlace();
 	useEffect(() => {
 		if (name !== null) connection.identify(sessionId(), name);
@@ -58,11 +59,6 @@ export function App() {
 			go(placeHref(place.view, place.path, Object.fromEntries(place.params)), { replace: true });
 		}
 	}, [place]);
-
-	const rename = (next: string) => {
-		storeName(next);
-		setName(next);
-	};
 	if (name === null) {
 		return (
 			<main className="welcome">
@@ -71,13 +67,13 @@ export function App() {
 					Choose the name you appear under. It identifies you to the agents sharing this knowledge base: your messages,
 					upvotes and assessments are recorded under it.
 				</p>
-				<NameForm initial="" submit="Continue" onSubmit={rename} />
+				<NameForm initial="" submit="Continue" onSubmit={storeName} />
 			</main>
 		);
 	}
 	return (
 		<div className="app">
-			<Sidebar name={name} view={place.view} onRename={rename} />
+			<Sidebar name={name} view={place.view} />
 			<main>
 				<CurrentView view={place.view} />
 			</main>
@@ -102,7 +98,7 @@ function CurrentView({ view }: { view: View }) {
 	}
 }
 
-function Sidebar({ name, view, onRename }: { name: string; view: View; onRename(name: string): void }) {
+function Sidebar({ name, view }: { name: string; view: View }) {
 	const { status, principal, error } = useConnectionState();
 	const [renaming, setRenaming] = useState(false);
 	const unread = useChannels().data?.filter(channel => channel.unread > 0).length ?? 0;
@@ -111,7 +107,7 @@ function Sidebar({ name, view, onRename }: { name: string; view: View; onRename(
 		channels: { count: unread, title: `${unread} with unread messages` },
 		config: { count: pending, title: `${pending} access requests waiting for an answer` },
 	};
-	const id = principal?.id ?? `user/${name}`;
+	const handle = principal?.handle ?? `user/${name}`;
 	const link = status === "online" ? "Live" : status === "connecting" ? "Connecting" : `Offline, retrying: ${error ?? "knowd is unreachable"}`;
 	return (
 		<aside className="sidebar">
@@ -141,20 +137,26 @@ function Sidebar({ name, view, onRename }: { name: string; view: View; onRename(
 					<span>{link}</span>
 				</span>
 				<div className="identity">
-					<button type="button" className="quiet" onClick={() => setRenaming(open => !open)} aria-expanded={renaming} title={`You are ${id}. Change your name`}>
+					<button
+						type="button"
+						className="quiet"
+						onClick={() => setRenaming(open => !open)}
+						aria-expanded={renaming}
+						title={`You are ${handle}. Act as another person; to rename yourself, use Rename on your card under Agents`}
+					>
 						<span className="avatar user" aria-hidden="true">
 							{name.slice(0, 1).toUpperCase()}
 						</span>
-						<span className="identity-name">{id}</span>
+						<span className="identity-name">{handle}</span>
 					</button>
 					{renaming && (
 						<div className="popover">
 							<NameForm
 								initial={name}
-								submit="Change name"
+								submit="Act as this person"
 								onSubmit={next => {
 									setRenaming(false);
-									if (next !== name) onRename(next);
+									if (next !== name) storeName(next);
 								}}
 								onCancel={() => setRenaming(false)}
 							/>

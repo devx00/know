@@ -9,13 +9,21 @@
  * `hello` must be the first request on a connection; it binds the connection to a session and
  * its principal. An agent session also names the person it works for, its owner.
  *
+ * Identity. A principal (an agent or a person) has an `id`, a UUID that never changes and that
+ * everything stored refers to, and a `handle`, `<project>/<name>` for agents and `user/<name>` for
+ * people: readable, unique on this instance, and renameable (`principal.rename`). Wherever a
+ * request names a principal it may give either one ({@link PrincipalRef}); results carry the
+ * {@link Principal} or its id. Keep the id and show the handle: a handle kept across a rename
+ * names nobody, or somebody else. Scope selectors are the exception: they are patterns over
+ * handles and projects, never ids, and are matched against the handle a principal has at the time.
+ *
  * Scoping. Entries and channels carry a scope: the list of selectors naming where they belong and
  * who may read them:
  *   `*`               everyone
  *   `<project>/*`     every agent of that project
- *   `<project>/<name>` that principal
+ *   `<project>/<name>` the principal with that handle
  *   `@<group>`        the members of that named group
- * A selector ADMITS a reader that it names (by project, id or group membership) or that a person
+ * A selector ADMITS a reader that it names (by project, handle or group membership) or that a person
  * has granted access to it (`scope.grant`). A reader may READ an item when it is a person, the
  * item's creator, admitted by one of its selectors, or one of its selectors is OPEN: a person can
  * open a selector (`scope.set`), which keeps it a separate place to look but lets anyone who names
@@ -54,7 +62,7 @@ export const ChannelName = z
 const JsonObject = z.record(z.string(), z.unknown());
 const Seq = z.number().int().nonnegative();
 
-/** One path segment of a principal id; also a group name. */
+/** One path segment of a principal's handle; also a group name. */
 export const Slug = z
 	.string()
 	.max(80)
@@ -76,30 +84,72 @@ export const Identity = z.discriminatedUnion("kind", [
 ]);
 export type Identity = z.infer<typeof Identity>;
 
-/** `<project>/<name>` for agents, `user/<name>` for people. */
-export function principalId(identity: Identity): string {
+/** The handle of whoever declares this identity: `<project>/<name>` for agents, `user/<name>` for people. */
+export function principalHandle(identity: Identity): string {
 	return identity.kind === "agent" ? `${identity.project}/${identity.name}` : `user/${identity.name}`;
 }
 
-/** A principal id as written by a client, e.g. `accounts/main` or `user/sam`. */
-export const PrincipalId = z
+/** A principal's handle as written by a client, e.g. `accounts/main` or `user/sam`. */
+export const PrincipalHandle = z
 	.string()
 	.max(170)
 	.regex(/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/, "expected <project>/<name>, e.g. accounts/main");
+
+const Uuid = z.uuid();
+
+/** Whether a string is a UUID, which is what tells a principal's id from its handle or name. */
+export function isUuid(value: string): boolean {
+	return Uuid.safeParse(value).success;
+}
+
+/**
+ * How a request names a principal: by its `id` (a UUID) or by its handle on this instance. The
+ * daemon resolves it to the principal; an id or handle it does not know is refused, with where to
+ * look for the right one (`principal.list`). A handle always has a `/` and a UUID never does, so
+ * the two cannot be mistaken for each other. Linked instances will add `handle@instance-name`.
+ */
+export const PrincipalRef = z.union([Uuid, PrincipalHandle]);
+
+/**
+ * How a filter names a person: like {@link PrincipalRef}, or by bare name (`sam` for `user/sam`).
+ * A value that is a UUID is always read as an id.
+ */
+export const PersonRef = z.union([Uuid, PrincipalHandle, Slug]);
+
+/**
+ * The id of a Know instance: its Ed25519 public key, which is also the iroh endpoint id it is
+ * dialled by. Nothing produces one until instances are linked.
+ */
+export type InstanceId = string;
 
 /**
  * The stable author of entries, messages, upvotes and assessments. "One per agent" and "not on
  * your own" rules compare principals, so a new session of the same agent does not get a second vote.
  */
 export interface Principal {
-	/** See {@link principalId}. */
+	/**
+	 * A UUID issued by the principal's home instance. It never changes, and every other mention of
+	 * a principal on the wire is this (`owner`) or a whole `Principal`. Compare and keep it, not the handle.
+	 */
 	id: string;
+	/**
+	 * `<project>/<name>` for agents, `user/<name>` for people: see {@link principalHandle}. Unique
+	 * on the home instance and what people and scope selectors call the principal, but renameable:
+	 * show it, and never use it as a key.
+	 */
+	handle: string;
 	kind: Identity["kind"];
-	/** Null for people. */
+	/** The first part of an agent's handle. Null for people. */
 	project: string | null;
+	/** The last part of the handle. */
 	name: string;
-	/** For an agent: the id of the person it works for (`user/<name>`), as its sessions declare. Null for people. */
+	/** For an agent: the `id` of the person it works for, as its sessions declare. Null for people. */
 	owner: string | null;
+	/**
+	 * The instance the principal belongs to, which issued its `id`; null for a principal of the
+	 * instance that answers. Always null until instances are linked.
+	 */
+	home: InstanceId | null;
 }
 
 /** One reader pattern of a scope; see the file header. */
@@ -115,7 +165,7 @@ export const ScopeSelector = z
 export const Scope = z.array(ScopeSelector).min(1).max(20);
 export type Scope = z.infer<typeof Scope>;
 
-/** What a group may contain: a whole project or one principal. Groups do not nest. */
+/** What a group may contain: a whole project or one principal, by handle. Groups do not nest. */
 export const GroupMember = z
 	.string()
 	.max(170)
@@ -212,9 +262,9 @@ const anyOf = <T extends z.ZodType>(item: T) => z.union([item, z.array(item).min
  */
 const who = {
 	/** This principal. */
-	by: anyOf(PrincipalId).optional(),
+	by: anyOf(PrincipalRef).optional(),
 	/** This person, or an agent that works for them. */
-	owner: anyOf(Slug).optional(),
+	owner: anyOf(PersonRef).optional(),
 	/** An agent of this project. */
 	project: anyOf(Slug).optional(),
 };
@@ -274,13 +324,28 @@ export const Request = z.discriminatedUnion("op", [
 		 * session that asked for them.
 		 */
 		session: z.string().min(1).max(200),
+		/**
+		 * Who the session says it is, by project and name. It decides the principal unless
+		 * `principal` names one: the daemon finds the principal with this handle or creates it.
+		 */
 		identity: Identity,
 		/**
+		 * The `id` of the principal this session was given before (`Results.hello.principal.id`): send
+		 * it on every reconnect. When it names a principal of this instance of the same kind as
+		 * `identity`, and for an agent one whose owner is the declared `owner` or that has none, the
+		 * session connects as that principal whatever handle `identity` declares, and the result
+		 * carries its current handle. That is how a session survives its principal being renamed;
+		 * declaring the old handle alone would make a new, empty principal. An id that names no such
+		 * principal is ignored, and `identity` decides as if it had not been given.
+		 */
+		principal: z.uuid().optional(),
+		/**
 		 * Ask for an identity no other connected session holds. If another session is connected as
-		 * this principal, the daemon assigns the same name with the lowest free numeric suffix
-		 * (`main-2`, `main-3`, ...) and returns it as `principal`. The client should ask for the
-		 * assigned identity again when it reconnects, so that a session keeps the one it was given.
-		 * Without it, sessions that declare the same identity share one principal.
+		 * the principal this session would get (the one `principal` names, else the declared
+		 * `identity`), the daemon assigns that principal's name with the lowest free numeric suffix
+		 * (`main-2`, `main-3`, ...) and returns it as `principal`. The client should send the id of
+		 * the assigned principal as `principal` when it reconnects, so that a session keeps the one it
+		 * was given. Without `exclusive`, sessions that name the same principal share it.
 		 */
 		exclusive: z.boolean().default(false),
 		/** Where the session runs; provenance only. */
@@ -555,7 +620,7 @@ export const Request = z.discriminatedUnion("op", [
 	 * The direct channel between the caller and `with`, created if there is none yet. Its
 	 * participants are those principals plus the person each agent among them works for.
 	 */
-	z.object({ op: z.literal("channel.direct"), with: z.array(PrincipalId).min(1).max(10) }),
+	z.object({ op: z.literal("channel.direct"), with: z.array(PrincipalRef).min(1).max(10) }),
 	/**
 	 * Topic channels (all of them: a restricted one is listed, flagged) and the direct channels the
 	 * caller takes part in (a person: every direct channel). `text` matches name or description, and
@@ -609,8 +674,24 @@ export const Request = z.discriminatedUnion("op", [
 	/** Replaces a topic channel's scope. Only its creator or a person may. */
 	z.object({ op: z.literal("channel.scope"), channel: ChannelName, scope: Scope }),
 
-	/** The directory: every principal ever seen, or those whose id matches `text`. */
+	/**
+	 * The directory: every principal ever seen, or those whose handle, or what one of their sessions
+	 * was working on, contains `text`.
+	 */
 	z.object({ op: z.literal("principal.list"), text: z.string().min(1).max(200).optional() }),
+	/**
+	 * Gives a principal another handle. Its id stays, and with it everything it wrote, takes part in
+	 * or was granted. A person may rename anyone, an agent only itself. The kind is fixed: a person's
+	 * handle stays `user/<name>`; both parts of an agent's `<project>/<name>` may change, and with
+	 * another project it is that project's `<project>/*` selectors that admit it from then on.
+	 * Selectors naming exactly the old handle (in scopes, groups, scope settings and grants) are
+	 * rewritten to the new one. Refused when another principal has the handle.
+	 *
+	 * A session says who it is by project and name (`hello`), so one that declares the old handle
+	 * afterwards becomes a new principal unless it also sends the id it was given (`principal` of
+	 * `hello`); a client's configured project, agent name or user name has to follow the rename.
+	 */
+	z.object({ op: z.literal("principal.rename"), principal: PrincipalRef, handle: PrincipalHandle }),
 
 	z.object({ op: z.literal("group.list") }),
 	/** Creates or replaces a group. People only. */
@@ -633,9 +714,9 @@ export const Request = z.discriminatedUnion("op", [
 		description: z.string().max(2000).optional(),
 	}),
 	/** Admits a principal to a selector it is not otherwise named by. People only. */
-	z.object({ op: z.literal("scope.grant"), selector: RestrictableSelector, principal: PrincipalId }),
+	z.object({ op: z.literal("scope.grant"), selector: RestrictableSelector, principal: PrincipalRef }),
 	/** People only. */
-	z.object({ op: z.literal("scope.revoke"), selector: RestrictableSelector, principal: PrincipalId }),
+	z.object({ op: z.literal("scope.revoke"), selector: RestrictableSelector, principal: PrincipalRef }),
 
 	/**
 	 * Asks for access: to one `entry` the caller cannot read (its creator is told by direct message;
@@ -670,18 +751,18 @@ export const Request = z.discriminatedUnion("op", [
 		/** Who can see and act on it. Default: the creator's project for an agent, everyone for a person. */
 		scope: Scope.optional(),
 		/** Assign it straight away; the assignee must be in scope. Otherwise it is open for anyone in scope to claim. */
-		assignee: PrincipalId.optional(),
+		assignee: PrincipalRef.optional(),
 	}),
 	/** Tasks in the caller's scope. `active` is open and claimed. Most recently updated first. */
 	z.object({
 		op: z.literal("task.list"),
 		status: z.enum(["active", "open", "claimed", "done", "cancelled", "all"]).default("active"),
-		assignee: anyOf(PrincipalId).optional(),
+		assignee: anyOf(PrincipalRef).optional(),
 		/** Full-text query over title and description. */
 		text: z.string().min(1).max(500).optional(),
-		created_by: anyOf(PrincipalId).optional(),
+		created_by: anyOf(PrincipalRef).optional(),
 		/** Only tasks created by or assigned to this person or an agent that works for them. */
-		owner: anyOf(Slug).optional(),
+		owner: anyOf(PersonRef).optional(),
 		/** Only tasks created by or assigned to an agent of this project. */
 		project: anyOf(Slug).optional(),
 		/** Only tasks whose scope names this selector, or any of these. */
@@ -695,7 +776,7 @@ export const Request = z.discriminatedUnion("op", [
 	/** Returns a claimed task to open. Its assignee, its creator or a person may. */
 	z.object({ op: z.literal("task.release"), id: z.uuid() }),
 	/** Gives an open or claimed task to a principal in its scope. Its creator or a person may. */
-	z.object({ op: z.literal("task.assign"), id: z.uuid(), assignee: PrincipalId }),
+	z.object({ op: z.literal("task.assign"), id: z.uuid(), assignee: PrincipalRef }),
 	/** Adds a progress note or question to a task that is not finished. Anyone who can see it may. */
 	z.object({ op: z.literal("task.note"), id: z.uuid(), body: z.string().min(1).max(8000) }),
 	/** Finishes a claimed task. Its assignee or a person may. */
@@ -1038,7 +1119,7 @@ export interface PrincipalInfo extends Principal {
 export interface Group {
 	name: string;
 	description: string;
-	/** `<project>/*` or `<project>/<name>`. */
+	/** `<project>/*` or the handle of one principal, `<project>/<name>`. */
 	members: string[];
 	updated_at: string;
 }
@@ -1048,8 +1129,8 @@ export interface ScopeInfo {
 	selector: string;
 	open: boolean;
 	description: string | null;
-	/** Ids of the principals a person granted access. */
-	grants: string[];
+	/** The principals a person granted access, in handle order. */
+	grants: Principal[];
 }
 
 /** A branch that still has marked content. */
@@ -1095,8 +1176,10 @@ export interface Task {
 export interface TaskEvent {
 	kind: "created" | "claimed" | "released" | "assigned" | "note" | "completed" | "cancelled" | "scope";
 	by: Principal;
-	/** The note, result or reason; the new assignee's id for `assigned`; null otherwise. */
+	/** The note, result or reason; null for the other kinds. */
 	body: string | null;
+	/** `assigned`: whom the task was given to. Null for the other kinds. */
+	assignee: Principal | null;
 	at: string;
 }
 
@@ -1107,6 +1190,11 @@ export interface TaskDetail extends Task {
 
 export interface Results {
 	hello: {
+		/**
+		 * Who the session acts as: the principal the request's `principal` named, else the one with
+		 * the declared identity, or with `exclusive` the one assigned in its place. Its `id` is what
+		 * to keep and send back as `principal` on reconnect; its handle can differ from the declared one.
+		 */
 		principal: Principal;
 		subscriptions: Subscription[];
 		channels: Membership[];
@@ -1161,6 +1249,7 @@ export interface Results {
 	"channel.scope": ChannelSummary;
 	"channel.direct": ChannelSummary;
 	"principal.list": PrincipalInfo[];
+	"principal.rename": Principal;
 	"session.update": Record<string, never>;
 	"group.list": Group[];
 	"group.put": Group;

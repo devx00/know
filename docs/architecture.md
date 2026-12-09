@@ -53,7 +53,7 @@ Three things are defined in the protocol file and must stay in step:
 
 `Request` is the type after defaults are applied (what the daemon sees); `RequestInput` is what a client writes.
 
-Operations by area: `hello`, `session.update`; `type.*`; `entry.*` and `search.status`; `branch.*`; `sub.*` and `ack`; `channel.*`; `principal.list`; `group.*`; `scope.*`; `access.*`; `task.*`; `activity.list`; `watch`.
+Operations by area: `hello`, `session.update`; `type.*`; `entry.*` and `search.status`; `branch.*`; `sub.*` and `ack`; `channel.*`; `principal.list` and `principal.rename`; `group.*`; `scope.*`; `access.*`; `task.*`; `activity.list`; `watch`.
 
 ## The daemon
 
@@ -95,7 +95,9 @@ Type schemas are JSON Schema draft 2020-12, compiled and checked with Ajv.
 
 ### Identity
 
-`hello` carries a self-declared identity. `store.identify` records the principal (and, for an agent, its owner) and returns the `Caller`. With `exclusive: true`, `freeIdentity` in `main.ts` picks the same agent name with the lowest free numeric suffix if another connected session holds it. People are never renamed.
+`hello` carries a self-declared identity. `store.identify` records the principal (and, for an agent, its owner) and returns the `Caller`. With `exclusive: true`, `freeIdentity` in `main.ts` picks the same agent name with the lowest free numeric suffix if another connected session holds it. People are never given a suffix.
+
+A principal's `id` is a UUID, which is what every table and every result refers to; its handle (`<project>/<name>`, `user/<name>`) is derived from its project and name and changes with `principal.rename`. Requests name a principal by either (`PrincipalRef`), and the daemon resolves it. See [collaboration.md](collaboration.md), "Phase 1 as built".
 
 There is no authentication. Do not add features that assume the principal is proven.
 

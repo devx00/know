@@ -17,7 +17,7 @@ function requireProject(caller: Caller, project: string, action: string): void {
 	const { principal } = caller;
 	if (principal.kind === "user" || principal.project === project) return;
 	throw new KnowError(
-		`only an agent of ${project} or a person can ${action} of ${project}, and you are ${principal.id}; send an agent of ${project} a direct message to ask (list principals to find one)`,
+		`only an agent of ${project} or a person can ${action} of ${project}, and you are ${principal.handle}; send an agent of ${project} a direct message to ask (list principals to find one)`,
 	);
 }
 

@@ -26,7 +26,7 @@ function EntryRow({ entry, selected, to }: { entry: EntryResult; selected: boole
 			<span className="row-meta">
 				<span className="mono">{entry.topic}</span>
 				<span>{entry.type}</span>
-				{entry.revision > 1 && <span title={`Last revised by ${entry.revised_by.id}`}>revision {entry.revision}</span>}
+				{entry.revision > 1 && <span title={`Last revised by ${entry.revised_by.handle}`}>revision {entry.revision}</span>}
 				{entry.retired && <span className="knowledge-retired">retired</span>}
 				{entry.tags.map(tag => (
 					<span key={tag} className="tag">
@@ -36,7 +36,7 @@ function EntryRow({ entry, selected, to }: { entry: EntryResult; selected: boole
 				{entry.branch !== null && <BranchMark branch={entry.branch} />}
 			</span>
 			<span className="row-meta">
-				<span className="who">{entry.created_by.id}</span>
+				<span className="who">{entry.created_by.handle}</span>
 				{!isPublic(entry.scope) && <ScopeChips scope={entry.scope} />}
 				<Score score={entry} terse />
 			</span>

@@ -21,8 +21,17 @@ export function storedName(): string | null {
 	return name !== null && nameProblem(name) === null ? name : null;
 }
 
+const nameListeners = new Set<() => void>();
+
+/** Called whenever the name changes: the page connects as the person it names. */
+export function subscribeName(listener: () => void): () => void {
+	nameListeners.add(listener);
+	return () => nameListeners.delete(listener);
+}
+
 export function storeName(name: string): void {
 	localStorage.setItem(NAME_KEY, name);
+	for (const listener of nameListeners) listener();
 }
 
 /** This browser profile's session id, created on first use. */

@@ -89,12 +89,12 @@ export function channelHref(name: string): string {
 	return placeHref("channels", [name]);
 }
 
-/** The link to the direct channels a principal takes part in. */
+/** The link to the direct channels a principal takes part in; `principal` is its handle, which is what a link is read by. */
 export function directHref(principal: string): string {
 	return placeHref("channels", [], { with: principal });
 }
 
-/** The link to a principal in the directory. */
+/** The link to a principal in the directory, by its handle. */
 export function agentHref(principal: string): string {
 	return placeHref("agents", [], { q: principal });
 }

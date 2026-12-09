@@ -1,4 +1,12 @@
-import type { ActivityPush, Entry, Message, ServerPush, SessionInfo, SessionState } from "@know/protocol";
+import type {
+	ActivityPush,
+	Entry,
+	Message,
+	Principal,
+	ServerPush,
+	SessionInfo,
+	SessionState,
+} from "@know/protocol";
 import type { Caller } from "./caller.ts";
 
 const BATCH = 100;
@@ -96,6 +104,16 @@ export class Hub {
 	remove(session: Session): void {
 		session.closed = true;
 		this.#sessions.delete(session);
+	}
+
+	/**
+	 * A principal was renamed: its connected sessions act under the new handle from now on. Each
+	 * session's principal is changed in place, since its feeds hold the same object.
+	 */
+	rename(principal: Principal): void {
+		for (const session of this.#sessions) {
+			if (session.caller.principal.id === principal.id) Object.assign(session.caller.principal, principal);
+		}
 	}
 
 	/** The connected sessions of each principal that has any, by principal id. */

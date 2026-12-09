@@ -6,8 +6,8 @@ import { count } from "../../format.ts";
 import { useKnowd } from "../../knowd.tsx";
 import { go } from "../../route.ts";
 import { ScopeField, scopeProblem, splitLines } from "../../scope.tsx";
-import { Problem, QueryNote } from "../../ui.tsx";
-import { Avatar, personName, principalLabel, principalRole } from "./people.tsx";
+import { Problem, QueryNote, refersTo } from "../../ui.tsx";
+import { Avatar, principalLabel, Role } from "./people.tsx";
 import { type ChannelsPlace, channelsHref, conversationHref, type NewKind } from "./place.ts";
 
 // `ChannelName` and the limits of `channel.create` and `channel.direct` from @know/protocol,
@@ -59,8 +59,13 @@ function NewDirect({ place, me }: { place: ChannelsPlace; me: string | null }) {
 	const { connection } = useKnowd();
 	const changed = useChannelChanged();
 	const [text, setText] = useState("");
-	const [chosen, setChosen] = useState<string[]>(place.involving !== null && place.involving !== me ? [place.involving] : []);
+	/** The ids ticked; null until the first tick, while it is whoever the link names. */
+	const [ticked, setTicked] = useState<string[] | null>(null);
 	const directory = usePrincipals(text);
+	const everyone = usePrincipals("").data ?? [];
+	const { involving } = place;
+	const linked = involving === null ? undefined : everyone.find(principal => refersTo(involving, principal));
+	const chosen = ticked ?? (linked && linked.id !== me ? [linked.id] : []);
 	const listed = (directory.data ?? []).filter(principal => principal.id !== me);
 	const open = useMutation({
 		mutationFn: () => connection.request({ op: "channel.direct", with: chosen }),
@@ -70,7 +75,7 @@ function NewDirect({ place, me }: { place: ChannelsPlace; me: string | null }) {
 		},
 	});
 	const full = chosen.length >= WITH_MAX;
-	const toggle = (id: string) => setChosen(current => (current.includes(id) ? current.filter(other => other !== id) : [...current, id]));
+	const toggle = (id: string) => setTicked(chosen.includes(id) ? chosen.filter(other => other !== id) : [...chosen, id]);
 	return (
 		<form
 			className="channels-new-form"
@@ -87,11 +92,14 @@ function NewDirect({ place, me }: { place: ChannelsPlace; me: string | null }) {
 				{chosen.length === 0 ? (
 					<span className="hint">Nobody chosen yet.</span>
 				) : (
-					chosen.map(id => (
-						<button key={id} type="button" className="channels-chip" onClick={() => toggle(id)} title="Remove">
-							{personName(id)} <span aria-hidden="true">×</span>
-						</button>
-					))
+					chosen.map(id => {
+						const principal = everyone.find(known => known.id === id);
+						return (
+							<button key={id} type="button" className="channels-chip" onClick={() => toggle(id)} title="Remove">
+								{principal ? principalLabel(principal) : id} <span aria-hidden="true">×</span>
+							</button>
+						);
+					})
 				)}
 			</div>
 			<label>
@@ -100,7 +108,7 @@ function NewDirect({ place, me }: { place: ChannelsPlace; me: string | null }) {
 					type="search"
 					value={text}
 					onChange={event => setText(event.target.value)}
-					placeholder="Part of an id, e.g. accounts or sam"
+					placeholder="Part of a handle, e.g. accounts or sam"
 					maxLength={200}
 					autoFocus
 				/>
@@ -121,7 +129,9 @@ function NewDirect({ place, me }: { place: ChannelsPlace; me: string | null }) {
 								>
 									<Avatar principal={principal} small />
 									<span className="channels-pick-name">{principalLabel(principal)}</span>
-									<span className={`channels-role channels-role-${principal.kind}`}>{principalRole(principal, me)}</span>
+									<span className={`channels-role channels-role-${principal.kind}`}>
+										<Role principal={principal} me={me} />
+									</span>
 									<span className={principal.online ? "pill online" : "pill offline"}>{principal.online ? "online" : "offline"}</span>
 									<span className="channels-pick-mark">{picked ? "Chosen" : "Add"}</span>
 								</button>

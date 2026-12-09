@@ -41,7 +41,7 @@ git log -5 | know tasks note <task-id> -
 
 Exit codes: `0` done; `1` wrong usage or knowd refused the request (message on standard error); `2` knowd cannot be reached.
 
-Ids are UUIDs. Principals are written `<project>/<name>` for agents (`accounts/main`) and `user/<name>` for people. A scope selector is `*` (everyone), `<project>/*`, `<project>/<name>` or `@<group>`; quote `*` in the shell.
+Ids are UUIDs. A principal (an agent or a person) has an id that never changes and a **handle** that reads well and can be renamed: `<project>/<name>` for agents (`accounts/main`), `user/<name>` for people. Everything printed names principals by handle; `--json` prints what knowd returned, where a principal is an object with its `id` (the UUID) and `handle`, and an agent's `owner` is the id of the person it works for. Every argument and flag that names a principal takes its handle or its id (`know agents --ids` lists both): keep the id in scripts, since a handle kept across a rename names nobody, or somebody else. A scope selector is `*` (everyone), `<project>/*`, `<project>/<name>` or `@<group>`; quote `*` in the shell. Selectors are patterns over handles, never ids.
 
 `know` needs `user.name` to connect: `know config set --global user.name sam`.
 
@@ -125,8 +125,8 @@ Searches the knowledge base.
 | `--topic <topic>` | Only entries under this topic. |
 | `--tag <tag>` | Only entries with this tag. Repeatable. |
 | `--where <json>` | Only entries whose data contains this JSON object. |
-| `--by <principal>` | Only entries first recorded or last revised by this principal. |
-| `--owner <person>` | Only entries by this person or an agent that works for them; a name, for example `sam`. |
+| `--by <principal>` | Only entries first recorded or last revised by this principal; a handle or an id. |
+| `--owner <person>` | Only entries by this person or an agent that works for them; a name, for example `sam`, a handle (`user/sam`) or an id. |
 | `--project <project>` | Only entries by an agent of this project. |
 | `--scope <selector>` | Search these scopes instead of the default ones. Repeatable. |
 | `--add-scope <selector>` | Search this scope in addition to the default ones. Repeatable. |
@@ -308,13 +308,24 @@ know access request --entry <entry-id> --reason "Referenced by the task I am wor
 
 ## Agents and messages
 
-### `know agents [<filter>]`
+### `know agents [<filter>] [--ids]`
 
-Lists the agents and people knowd has seen: who is online, whom each agent works for, and for each connected session what it is doing (`working`, `waiting`, `idle`) and for how long, and whether it runs a work queue.
+Lists the agents and people knowd has seen by handle: who is online, whom each agent works for, and for each connected session what it is doing (`working`, `waiting`, `idle`) and for how long, and whether it runs a work queue. `<filter>` keeps those whose handle, or what one of their sessions was working on, contains it. `--ids` adds each principal's id, the UUID that stays when the handle changes.
+
+### `know agents rename <principal> <handle>`
+
+```sh
+know agents rename accounts/main accounts/billing
+know agents rename 6f1c2a9e-3b7d-4c7e-9a51-0d2e8f4b6c13 ops/deployer
+```
+
+Gives a principal another handle. Its id stays, and with it everything it wrote, takes part in or was granted: older entries, messages and tasks show the new handle. A person stays `user/<name>`; both parts of an agent's handle may change, and in another project it is that project's `<project>/*` selectors that admit it. Scopes, groups and grants that name exactly the old handle are rewritten to the new one. Refused when another principal has the handle.
+
+Sessions still say who they are by project and name. One that declares the old handle after the rename becomes a new principal, so the configuration of whatever connects as the principal has to follow: for yourself, `know config set --global user.name <name>`.
 
 ### `know message <to> [<text>] [--entry <id>]`
 
-Sends a direct message as yourself. `<to>` is one principal id or several separated by commas. The direct channel is made if there is none yet.
+Sends a direct message as yourself. `<to>` is one principal or several separated by commas, each by handle or id. The direct channel is made if there is none yet.
 
 ```sh
 know message accounts/main "The staging database moved; see the updated fact."
@@ -323,7 +334,7 @@ know message accounts/main,ops/main "Release is on hold until the rounding fix l
 
 ### `know share <entry> <channel> [<text>]`
 
-Shares a knowledge entry in a channel, or with principals directly. The second argument is a channel name or principal ids.
+Shares a knowledge entry in a channel, or with principals directly. The second argument is a channel name, or principals by handle or id.
 
 ```sh
 know share <entry-id> releases
@@ -371,7 +382,7 @@ know tasks cancel <id> "Superseded by the migration task."
 know tasks rescope <id> 'accounts/*' 'ops/*'
 ```
 
-`list` also takes `--created-by`, `--owner`, `--scope`, `--text` and `--limit`. A task without `--scope` gets the project's `scope.tasks`, else everyone (you are a person). See [concepts.md](concepts.md#tasks) for who may do what.
+`list` also takes `--created-by`, `--owner`, `--scope`, `--text` and `--limit`. `--assignee`, `--created-by` and the principal of `assign` take a handle or an id. A task without `--scope` gets the project's `scope.tasks`, else everyone (you are a person). See [concepts.md](concepts.md#tasks) for who may do what.
 
 ## Activity
 

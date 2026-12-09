@@ -3,7 +3,7 @@ import type { Task } from "@know/protocol";
 import type { Command, Input } from "../args.ts";
 import type { Context } from "../context.ts";
 import { listing, taskDetail, taskLine } from "../format.ts";
-import { choice, given, limitFlag, ownerFlags, ownerOf, SELECTORS, scopeFlag } from "./shared.ts";
+import { choice, given, limitFlag, ownerFlags, ownerOf, PRINCIPAL_FORMS, SELECTORS, scopeFlag } from "./shared.ts";
 
 const STATUSES = ["active", "open", "claimed", "done", "cancelled", "all"] as const;
 const ID = { name: "id", description: "The task's id." } as const;
@@ -86,8 +86,8 @@ export const TASKS: readonly Command[] = [
 		summary: "List tasks, most recently updated first.",
 		flags: [
 			{ name: "status", kind: "string", choices: STATUSES, description: "`active` (open and claimed) when not given." },
-			{ name: "assignee", kind: "string", value: "principal", description: "Only the tasks assigned to this principal." },
-			{ name: "created-by", kind: "string", value: "principal", description: "Only the tasks this principal created." },
+			{ name: "assignee", kind: "string", value: "principal", description: `Only the tasks assigned to this principal: ${PRINCIPAL_FORMS}.` },
+			{ name: "created-by", kind: "string", value: "principal", description: `Only the tasks this principal created: ${PRINCIPAL_FORMS}.` },
 			...ownerFlags("tasks", "created by or assigned to"),
 			{ name: "scope", kind: "string", value: "selector", description: `Only tasks whose scope names this selector: ${SELECTORS}.` },
 			{ name: "text", kind: "string", value: "words", description: "Only tasks whose title or description matches." },
@@ -102,7 +102,7 @@ export const TASKS: readonly Command[] = [
 		flags: [
 			{ name: "title", kind: "text", value: "text", required: true, description: "One line that says what is to be done." },
 			{ name: "description", kind: "text", value: "text", required: true, description: "What has to be done and how to tell it is done." },
-			{ name: "assignee", kind: "string", value: "principal", description: "Assign it straight away; the assignee must be in scope." },
+			{ name: "assignee", kind: "string", value: "principal", description: `Assign it straight away; the assignee must be in scope. Takes ${PRINCIPAL_FORMS}.` },
 			scopeFlag("Who can see and act on it; the project's `scope.tasks`, else everyone, when not given."),
 		],
 		run: create,
@@ -110,7 +110,7 @@ export const TASKS: readonly Command[] = [
 	{
 		path: ["tasks", "assign"],
 		summary: "Give an open or claimed task to a principal in its scope.",
-		args: [ID, { name: "principal", description: "The new assignee, e.g. accounts/main." }],
+		args: [ID, { name: "principal", description: `The new assignee: ${PRINCIPAL_FORMS}.` }],
 		run: assign,
 	},
 	{ path: ["tasks", "claim"], summary: "Take an open task yourself.", args: [ID], run: claim },
