@@ -11,7 +11,7 @@ import { nudgeEmbedding } from "./embed.ts";
 import { type DataLink, describeKey } from "./refs.ts";
 import { KnowError } from "./store.ts";
 
-export type Outcome = Results["entry.put"]["outcome"];
+export type Outcome = "created" | "updated" | "unchanged";
 
 /** What a revision consists of, besides who made it and why. */
 export interface Content {
@@ -33,6 +33,8 @@ export interface Draft extends Content {
 	/** The values of the type's key fields; null for a type without key. */
 	key: unknown[] | null;
 	links: DataLink[];
+	/** The id the entry gets if this draft creates one, when it is not a fresh one: an import keeps the original's, an accepted proposal the one it was promised. */
+	createAs?: string;
 }
 
 export interface Recording {
@@ -53,6 +55,8 @@ export interface Recording {
 	confidence: number | null;
 	/** Completes "if this should replace its content, ...": how the caller asks for an update instead of a creation. */
 	toUpdate: string;
+	/** The writer need not be able to read what it revises: someone who can accepted the write for it. */
+	trusted?: boolean;
 	drafts: Draft[];
 }
 
@@ -145,7 +149,7 @@ async function checkReferences(sql: SQL, drafts: Draft[]): Promise<void> {
 function decide(rec: Recording, draft: Draft, named: ExistingRow | undefined, keyed: ExistingRow | undefined): Decision {
 	const { type } = rec;
 	const key = type.key === null || draft.key === null ? "" : describeKey(type.key, draft.key);
-	const create: Decision = { draft, id: crypto.randomUUID(), revision: 1, outcome: "created", seq: null, rekey: false };
+	const create: Decision = { draft, id: draft.createAs ?? crypto.randomUUID(), revision: 1, outcome: "created", seq: null, rekey: false };
 	let target: ExistingRow;
 	if (!rec.update) {
 		if (keyed === undefined) return create;
@@ -181,7 +185,7 @@ function decide(rec: Recording, draft: Draft, named: ExistingRow | undefined, ke
 			`${draft.where}there is no ${type.name} entry for ${key}, so there is nothing to update; record it without \`update\` to create it`,
 		);
 	}
-	if (!target.readable) {
+	if (!target.readable && rec.trusted !== true) {
 		throw new KnowError(
 			`${draft.where}entry ${target.id} is outside your scope, so you cannot update it; request access to it and wait for the answer`,
 		);

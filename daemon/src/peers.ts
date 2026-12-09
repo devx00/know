@@ -15,6 +15,7 @@ import {
 	isUuid,
 	type LinkPeer,
 	type PeerCode,
+	type PeerGranted,
 	type PeerInfo,
 	type PeerLogEntry,
 	type PeerPrincipal,
@@ -114,6 +115,11 @@ export interface PeerRow extends Whereabouts {
 export async function peerById(sql: SQL, id: string): Promise<PeerRow | undefined> {
 	const rows: PeerRow[] = await sql`select * from peers where id = ${id}`;
 	return rows[0];
+}
+
+/** The linked instances, of one tier or (null) of any, by name. */
+export async function linkedPeers(sql: SQL, tier: Tier | null): Promise<PeerRow[]> {
+	return sql`select * from peers where status = 'accepted' and (${tier}::text is null or tier = ${tier}) order by name`;
 }
 
 /** The peer a request names by id, name or the start of its id; throws when there is none or more than one. */
@@ -228,7 +234,10 @@ export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
 	else if (known && known.status !== "removed" && known.status !== seen.status) status = "accepted";
 	const tier: Tier = seen.tier === "mine" || known?.tier === "mine" ? "mine" : "peer";
 	const given = seen.givenName ?? known?.given_name ?? seen.id.slice(0, 12);
-	const name = known?.name ?? (await freeName(tx, given, seen.id));
+	// A name made from the id only stood in until the instance said what it calls itself; a name a
+	// person chose (peer.set) is not that and stays.
+	const placeholder = known !== undefined && known.name === slugged(known.id.slice(0, 12)) && seen.givenName !== undefined;
+	const name = known === undefined || placeholder ? await freeName(tx, given, seen.id) : known.name;
 	const hints = seen.where && seen.where.hints.length > 0 ? tx.array(seen.where.hints, "TEXT") : null;
 	const relays = seen.where && seen.where.relays.length > 0 ? tx.array(seen.where.relays, "TEXT") : null;
 	const rows: PeerRow[] = await tx`
@@ -236,13 +245,15 @@ export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
 		values (${seen.id}, ${name}, ${given}, ${tier}, ${status}, coalesce(${hints}::text[], '{}'),
 			coalesce(${relays}::text[], '{}'), case when ${status} = 'accepted' then now() end, now())
 		on conflict (id) do update
-			set given_name = excluded.given_name, tier = excluded.tier, status = excluded.status,
+			set name = excluded.name, given_name = excluded.given_name, tier = excluded.tier, status = excluded.status,
 				hints = coalesce(${hints}::text[], peers.hints), relays = coalesce(${relays}::text[], peers.relays),
 				accepted_at = case when excluded.status = 'accepted' then coalesce(peers.accepted_at, now()) end,
 				last_seen = now()
 		returning *`;
 	const [row] = rows;
 	if (!row) throw new Error(`peer ${seen.id} was not read back`);
+	// The name is part of every handle of the peer's principals.
+	if (known !== undefined && known.name !== row.name) await tx`update principals set home_name = ${row.name} where home = ${row.id}`;
 	return row;
 }
 
@@ -519,11 +530,19 @@ export interface Need {
 	contact?: boolean;
 	/** Reaching these local principals, by id. */
 	reach?: string[];
+	/** Searching and reading entries at all; which ones is `know_can_read_entry`'s to say. */
+	read?: boolean;
+	/** Recording an entry whose scope is these selectors: the grant has to name every one. */
+	writeAll?: string[];
+	/** Revising an entry whose scope is these selectors: the grant has to name one. */
+	writeAny?: string[];
+	/** Assigning tasks. */
+	tasks?: boolean;
 }
 
-/** Whether a peer's request is allowed, and by which grant. */
+/** Whether a peer's request is allowed, and by which grant. `mode`: how a write it allows is applied. */
 export type Verdict =
-	| { allowed: true; grant: string | null }
+	| { allowed: true; grant: string | null; mode: Policy["write_mode"] }
 	| { allowed: false; code: "not_accepted" | "not_granted" | "expired"; expired: Date | null };
 
 /** Row shape of the lookup in {@link judge}. */
@@ -531,6 +550,7 @@ interface CoveringRow {
 	id: string;
 	live: boolean;
 	expires_at: Date | null;
+	write_mode: Policy["write_mode"];
 }
 
 /**
@@ -539,19 +559,27 @@ interface CoveringRow {
  */
 export async function judge(sql: SQL, peer: PeerRow, actor: string, need: Need): Promise<Verdict> {
 	if (peer.status !== "accepted") return { allowed: false, code: "not_accepted", expired: null };
-	if (peer.tier === "mine") return { allowed: true, grant: null };
+	if (peer.tier === "mine") return { allowed: true, grant: null, mode: "direct" };
 	const reach = sql.array(need.reach ?? [], "TEXT");
-	// A live grant before an expired one; of expired ones the latest, which is what the refusal names.
+	const writeAll = need.writeAll === undefined ? null : sql.array(need.writeAll, "TEXT");
+	const writeAny = need.writeAny === undefined ? null : sql.array(need.writeAny, "TEXT");
+	// A live grant before an expired one, and of live ones one that writes directly; of expired
+	// ones the latest, which is what the refusal names.
 	const rows: CoveringRow[] = await sql`
-		select g.id, (g.expires_at is null or g.expires_at > now()) as live, g.expires_at
+		select g.id, (g.expires_at is null or g.expires_at > now()) as live, g.expires_at, g.write_mode
 		from peer_grants g
 		where g.peer = ${peer.id} and (g.principal_id is null or g.principal_id = ${actor}::uuid) and g.revoked_at is null
 			and (not ${need.contact ?? false}::boolean or g.contact)
 			and (g.reach_all or g.reach @> ${reach}::text[]::uuid[])
-		order by live desc, g.expires_at desc nulls first
+			and (not ${need.read ?? false}::boolean or g.read_all or g.write_all
+				or cardinality(g.read_scopes) > 0 or cardinality(g.write_scopes) > 0)
+			and (${writeAll}::text[] is null or g.write_all or g.write_scopes @> ${writeAll}::text[])
+			and (${writeAny}::text[] is null or g.write_all or g.write_scopes && ${writeAny}::text[])
+			and (not ${need.tasks ?? false}::boolean or g.tasks)
+		order by live desc, (g.write_mode = 'direct') desc, g.expires_at desc nulls first
 		limit 1`;
 	const [covering] = rows;
-	if (covering?.live) return { allowed: true, grant: covering.id };
+	if (covering?.live) return { allowed: true, grant: covering.id, mode: covering.write_mode };
 	return covering ? { allowed: false, code: "expired", expired: covering.expires_at } : { allowed: false, code: "not_granted", expired: null };
 }
 
@@ -648,9 +676,10 @@ export async function listPeers(sql: SQL): Promise<PeerInfo[]> {
 
 /**
  * Accepts an instance that asked, or authorises one by its id before it ever asked. Returns the
- * peer and whether it had been waiting for this, in which case it should be told.
+ * peer and whether it had been waiting for this, in which case it should be told, and `asked`:
+ * the remote principals, by id, whose request to be linked this answers.
  */
-export async function acceptPeer(sql: SQL, caller: Caller, req: Req<"peer.accept">): Promise<{ peer: PeerRow; waited: boolean }> {
+export async function acceptPeer(sql: SQL, caller: Caller, req: Req<"peer.accept">): Promise<{ peer: PeerRow; waited: boolean; asked: string[] }> {
 	requirePerson(caller, "accept another instance");
 	const ahead = InstanceId.safeParse(req.peer.toLowerCase());
 	return sql.begin(async tx => {
@@ -669,10 +698,11 @@ export async function acceptPeer(sql: SQL, caller: Caller, req: Req<"peer.accept
 		if (req.tier === "peer" && peer.tier === "mine") peer = await retier(tx, peer, "peer");
 		if (req.name !== undefined && req.name !== peer.name) peer = await renamePeer(tx, peer, req.name);
 		// Its request to be accepted is hereby answered; requests to contact someone stay for their own answer.
-		await tx`
+		const answered: { from_principal: string | null }[] = await tx`
 			update contact_requests set status = 'accepted', resolved_by = ${caller.principal.id}::uuid, resolved_at = now()
-			where peer = ${id} and status = 'pending' and to_principal is null`;
-		return { peer, waited };
+			where peer = ${id} and status = 'pending' and to_principal is null
+			returning from_principal`;
+		return { peer, waited, asked: answered.flatMap(row => (row.from_principal === null ? [] : [row.from_principal])) };
 	});
 }
 
@@ -972,6 +1002,29 @@ export async function recordContactRequest(
 		do update set note = coalesce(excluded.note, contact_requests.note)`;
 }
 
+/** What a local principal asked of a peer and waits to be answered: to be linked (`target` null), or to contact its principal `target`. */
+interface Ask {
+	peer: string;
+	principal: string;
+	target: string | null;
+}
+
+/** Notes that a local principal waits for a peer's answer; asking again is the same question. */
+export async function recordAsk(sql: SQL, ask: Ask): Promise<void> {
+	await sql`
+		insert into peer_asks (peer, principal_id, target) values (${ask.peer}, ${ask.principal}::uuid, ${ask.target}::uuid)
+		on conflict do nothing`;
+}
+
+/** Whether the question was open; it no longer is. */
+export async function takeAsk(sql: SQL, ask: Ask): Promise<boolean> {
+	const taken: unknown[] = await sql`
+		delete from peer_asks
+		where peer = ${ask.peer} and principal_id = ${ask.principal}::uuid and target is not distinct from ${ask.target}::uuid
+		returning peer`;
+	return taken.length > 0;
+}
+
 /** Row shape of the select list in {@link selectContacts}. */
 interface ContactRow {
 	id: string;
@@ -1124,6 +1177,8 @@ export async function setDiscovery(sql: SQL, caller: Caller, req: Req<"discovery
 export interface VisibleRow extends PrincipalColumns {
 	description: string | null;
 	last_seen: Date;
+	/** A live grant (or the tier `mine`) lets the asker reach it; false: it is only listed. */
+	reachable: boolean;
 }
 
 /**
@@ -1135,27 +1190,86 @@ export async function visibleTo(sql: SQL, peer: PeerRow, actor: string | null, q
 	const text = q.text?.toLowerCase() ?? null;
 	const only = q.only ? sql.array(q.only, "TEXT") : null;
 	return sql`
-		select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
-			p.home as principal_home,
-			p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
-			c.description, p.last_seen
-		from principals p
-			left join principal_cards c on c.principal_id = p.id
-			cross join instance i
-		where p.home is null
-			and (${only}::text[] is null or p.id = any(${only}::text[]::uuid[]))
-			and (${text}::text is null or position(${text} in p.handle) > 0 or position(${text} in lower(c.description)) > 0)
-			and (
-				coalesce(c.listed, i.listed_default)
-				or ${peer.tier === "mine"}::boolean
-				or exists (
+		select v.* from (
+			select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+				p.home as principal_home,
+				p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
+				c.description, p.last_seen, coalesce(c.listed, i.listed_default) as listed,
+				(${peer.tier === "mine"}::boolean or exists (
 					select 1 from peer_grants g
 					where g.peer = ${peer.id} and (g.principal_id is null or g.principal_id = ${actor}::uuid)
 						and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
 						and (g.reach_all or p.id = any (g.reach))
-				)
-			)
-		order by p.handle`;
+				)) as reachable
+			from principals p
+				left join principal_cards c on c.principal_id = p.id
+				cross join instance i
+			where p.home is null
+				and (${only}::text[] is null or p.id = any(${only}::text[]::uuid[]))
+				and (${text}::text is null or position(${text} in p.handle) > 0 or position(${text} in lower(c.description)) > 0)
+		) v
+		where v.listed or v.reachable
+		order by v.principal_handle`;
+}
+
+/** Row shape of the lookup in {@link grantedTo}. */
+interface LiveGrantRow extends PolicyColumns {
+	expires_at: Date | null;
+}
+
+/**
+ * What this instance lets a peer's principal do right now, all live grants that cover it taken
+ * together; null when that is nothing. `actor` null: what the instance as a whole is granted.
+ */
+export async function grantedTo(sql: SQL, peer: PeerRow, actor: string | null): Promise<PeerGranted | null> {
+	if (peer.status !== "accepted") return null;
+	if (peer.tier === "mine") {
+		return {
+			tier: "mine",
+			contact: true,
+			agents: "all",
+			contactable: "all",
+			assignable: "all",
+			read: "all",
+			write: "all",
+			write_direct: "all",
+			write_mode: "direct",
+			tasks: true,
+			expires: null,
+		};
+	}
+	const grants: LiveGrantRow[] = await sql`
+		select g.contact, g.reach_all, g.reach, g.read_all, g.read_scopes, g.write_all, g.write_scopes, g.write_mode,
+			g.tasks, g.expires_at
+		from peer_grants g
+		where g.peer = ${peer.id} and (g.principal_id is null or g.principal_id = ${actor}::uuid)
+			and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())`;
+	if (grants.length === 0) return null;
+	// One grant has to cover a whole request (see `judge`), so what needs two things at once is
+	// summed only over the grants that give both.
+	const reached = (among: LiveGrantRow[]): "all" | string[] =>
+		among.some(g => g.reach_all) ? "all" : [...new Set(among.flatMap(g => g.reach))];
+	const written = (among: LiveGrantRow[]): "all" | string[] =>
+		among.some(g => g.write_all) ? "all" : [...new Set(among.flatMap(g => g.write_scopes))];
+	const contactable = reached(grants.filter(g => g.contact));
+	const assignable = reached(grants.filter(g => g.tasks));
+	const write = written(grants);
+	const direct = written(grants.filter(g => g.write_mode === "direct"));
+	const ends = grants.flatMap(g => (g.expires_at === null ? [] : [g.expires_at.getTime()]));
+	return {
+		tier: "peer",
+		contact: contactable.length > 0,
+		agents: reached(grants),
+		contactable,
+		assignable,
+		// Writing a scope includes reading it.
+		read: grants.some(g => g.read_all) || write === "all" ? "all" : [...new Set([...grants.flatMap(g => g.read_scopes), ...write])],
+		write,
+		write_direct: direct,
+		write_mode: write.length > 0 && (direct === "all" || (write !== "all" && write.every(scope => direct.includes(scope)))) ? "direct" : "proposed",
+		tasks: assignable.length > 0,
+		expires: ends.length === 0 ? null : new Date(Math.min(...ends)).toISOString(),
+	};
 }
 
 /** Principals read back by id, for results that return what was just made known. */

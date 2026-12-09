@@ -357,17 +357,16 @@ async function hintsFor(sql: SQL, drafts: Draft[], recorded: Recorded[]): Promis
 	}
 }
 
-/**
- * Records a new entry or, with `update`, a new revision of the entry named by `id` or found by the
- * key in `data`. Never both by accident: without `update` an existing key is refused, and with it
- * a missing entry is. `notify` is whether the type wants its revisions pushed; `hints` name
- * existing topics and tags that a newly introduced one resembles.
- */
-export async function putEntry(
-	sql: SQL,
-	caller: Caller,
-	req: Req<"entry.put">,
-): Promise<{ entry: Entry; outcome: Outcome; notify: boolean; hints: VocabularyHint[] }> {
+/** How a write differs when it is not simply the writer's own: see `federation.ts`. */
+export interface PutAs {
+	/** The id of the entry, if this creates one. */
+	createAs?: string;
+	/** A local principal accepted the write for the writer: its access stands in for the writer's, and it reads the result back. */
+	acceptedBy?: Principal;
+}
+
+/** The type and checked content of an `entry.put`; throws what makes it unrecordable whatever the database holds. */
+export async function putDraft(sql: SQL, req: Req<"entry.put">, as: PutAs = {}): Promise<{ type: TypeDef; draft: Draft }> {
 	if (req.type === NOTE_TYPE) throw notesHaveTheirOwnOps("recorded or revised");
 	if (!req.update && (req.id !== undefined || req.change !== undefined)) {
 		throw new KnowError(
@@ -391,13 +390,34 @@ export async function putEntry(
 	if (req.update && req.id === undefined && type.key === null) {
 		throw new KnowError(`${type.name} has no key that could find the entry to update; name it with \`id\``);
 	}
-	const draft = toDraft(type, 0, "", req.id ?? null, {
-		title: req.title,
-		data: req.data,
-		topic: req.topic,
-		tags: req.tags,
-		summary: req.summary ?? null,
-	});
+	return {
+		type,
+		draft: {
+			...toDraft(type, 0, "", req.id ?? null, {
+				title: req.title,
+				data: req.data,
+				topic: req.topic,
+				tags: req.tags,
+				summary: req.summary ?? null,
+			}),
+			createAs: as.createAs,
+		},
+	};
+}
+
+/**
+ * Records a new entry or, with `update`, a new revision of the entry named by `id` or found by the
+ * key in `data`. Never both by accident: without `update` an existing key is refused, and with it
+ * a missing entry is. `notify` is whether the type wants its revisions pushed; `hints` name
+ * existing topics and tags that a newly introduced one resembles.
+ */
+export async function putEntry(
+	sql: SQL,
+	caller: Caller,
+	req: Req<"entry.put">,
+	as: PutAs = {},
+): Promise<{ entry: Entry; outcome: Outcome; notify: boolean; hints: VocabularyHint[] }> {
+	const { type, draft } = await putDraft(sql, req, as);
 	// A single update never creates, so it needs neither.
 	const scope = req.update ? [] : await normalizeScope(sql, req.scope ?? ["*"]);
 	const relatedScopes = req.update ? [] : await normalizeRelated(sql, req.related_scopes ?? []);
@@ -411,10 +431,11 @@ export async function putEntry(
 		origin: req.origin ?? null,
 		confidence: req.confidence ?? null,
 		toUpdate: "repeat this with `update: true` and a `change` note",
+		trusted: as.acceptedBy !== undefined,
 		drafts: [draft],
 	});
 	if (!written) throw new Error("recording one draft returned no result");
-	const [entry] = await readableRevisions(sql, caller.principal, [written.seq]);
+	const [entry] = await readableRevisions(sql, as.acceptedBy ?? caller.principal, [written.seq]);
 	if (!entry) throw new Error(`revision at seq ${written.seq} was not read back`);
 	return {
 		entry,
@@ -537,6 +558,10 @@ export interface EntryHeadRow extends PrincipalColumns {
 	refuted: number;
 	stated: number;
 	confidence: number;
+	/** The entry's `entry_origins` row; all null unless it is an import. */
+	imported_instance: string | null;
+	imported_revision: number | null;
+	imported_at: Date | null;
 }
 
 export function toEntryHead(r: EntryHeadRow): EntryHead {
@@ -574,6 +599,11 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 		refuted: r.refuted,
 		stated: r.stated,
 		confidence: r.confidence,
+		home: null,
+		imported:
+			r.imported_instance !== null && r.imported_revision !== null && r.imported_at !== null
+				? { instance: r.imported_instance, revision: r.imported_revision, at: r.imported_at.toISOString() }
+				: null,
 	};
 }
 
@@ -679,6 +709,12 @@ export interface EntryFilter extends Omit<Filter, "type"> {
 	reader: Principal;
 	/** Drop what the reader cannot read instead of returning stubs. */
 	readableOnly?: boolean;
+	/**
+	 * Link filters walk only through entries the reader can read. For a reader for whom unreadable
+	 * entries must not exist at all (a principal of another instance): otherwise a filter on the
+	 * far end of a link would tell it what is there.
+	 */
+	readableWalks?: boolean;
 }
 
 export interface EntrySelect extends EntryFilter {
@@ -777,6 +813,7 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 	const everyRevision = mode.everyRevision;
 	const currentOnly = !everyRevision && q.seqs === undefined && q.revision === undefined;
 	const readableOnly = q.readableOnly ?? false;
+	const readableWalks = q.readableWalks ?? false;
 	const branchProject = q.onBranch?.project ?? null;
 	const branchName = q.onBranch?.name ?? null;
 	const writers = q.writers ? sql.array(q.writers, "TEXT") : null;
@@ -816,11 +853,13 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 					and (${toId}::uuid is not null or not r.retired)
 					and (${toType}::text is null or r.type_name = ${toType})
 					and (${toWhere}::text is null or r.data @> ${toWhere}::text::jsonb)
+					and (not ${readableWalks}::boolean or know_can_read_entry_id(r.entry_id, ${q.reader.id}))
 				union
 				select l.entry_id, w.hop - 1
 				from to_walk w
 				join entry_links l on l.target_id = w.id and l.current and l.field = (${toVia}::text[])[w.hop]
 				where w.hop > 0
+					and (not ${readableWalks}::boolean or know_can_read_entry_id(l.entry_id, ${q.reader.id}))
 			),
 			from_walk (id, hop) as (
 				select r.entry_id, 0
@@ -830,11 +869,13 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 					and (${fromId}::uuid is not null or not r.retired)
 					and (${fromType}::text is null or r.type_name = ${fromType})
 					and (${fromWhere}::text is null or r.data @> ${fromWhere}::text::jsonb)
+					and (not ${readableWalks}::boolean or know_can_read_entry_id(r.entry_id, ${q.reader.id}))
 				union
 				select l.target_id, w.hop + 1
 				from from_walk w
 				join entry_links l on l.entry_id = w.id and l.current and l.field = (${fromVia}::text[])[w.hop + 1]
 				where w.hop < ${fromHops}::int
+					and (not ${readableWalks}::boolean or know_can_read_entry_id(l.target_id, ${q.reader.id}))
 			)`,
 		where: sql`
 			(${ids}::text[] is null or e.entry_id = any(${ids}::text[]::uuid[]))
@@ -928,6 +969,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			m.principal_owner,
 			m.reviser_id, m.reviser_handle, m.reviser_kind, m.reviser_project, m.reviser_name, m.reviser_owner,
 			m.upvotes, m.verified, m.refuted, m.stated, m.confidence,
+			m.imported_instance, m.imported_revision, m.imported_at,
 			m.readable,
 			case when m.readable then m.title end as title,
 			case when m.readable then m.data end as data,
@@ -941,6 +983,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 				rp.home as reviser_home,
 				rp.project as reviser_project, rp.name as reviser_name, rp.owner as reviser_owner,
 				s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
+				o.instance as imported_instance, o.revision as imported_revision, o.imported_at,
 				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
 				-- weight, as for text rank, would let one upvote outrank a far better match. Weight
 				-- only separates near ties here.
@@ -971,6 +1014,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			join entry_scores s on s.entry_id = e.entry_id and s.revision = e.revision
 			join principals p on p.id = en.created_by
 			join principals rp on rp.id = e.revised_by
+			left join entry_origins o on o.entry_id = e.entry_id
 			order by case when ${byLog}::boolean then e.seq end asc,
 				case when ${byTime}::boolean then e.revised_at end desc, score desc nulls last, e.seq desc
 			limit ${q.limit}

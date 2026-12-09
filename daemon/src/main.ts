@@ -15,8 +15,10 @@ import { listActivity } from "./activity.ts";
 import * as branches from "./branches.ts";
 import type { Caller } from "./caller.ts";
 import * as channels from "./channels.ts";
+import type { Peering } from "./crossing.ts";
 import { connect, migrate } from "./db.ts";
 import { startEmbedding } from "./embed.ts";
+import * as federation from "./federation.ts";
 import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, subscriptionKey } from "./feeds.ts";
 import { Hub, type Session, sessionState } from "./hub.ts";
 import { Link } from "./link.ts";
@@ -27,6 +29,7 @@ import * as peers from "./peers.ts";
 import * as scopes from "./scopes.ts";
 import * as store from "./store.ts";
 import * as tasks from "./tasks.ts";
+import * as tasklink from "./tasklink.ts";
 import { serveWeb } from "./web.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -37,7 +40,7 @@ const sql = connect(databaseUrl);
 await migrate(sql);
 const hub = new Hub();
 const link = new Link();
-const crossing: peering.Peering = { sql, link, hub };
+const crossing: Peering = { sql, link, hub };
 startEmbedding(sql);
 
 interface Conn {
@@ -235,6 +238,18 @@ function announceNotes(): void {
 	hub.notes(principal => notes.noteStatus(sql, principal));
 }
 
+/** `entry.query` on this instance: also this instance's part of a federated search. */
+async function queryEntries(caller: Caller, req: Extract<Request, { op: "entry.query" }>): Promise<Results["entry.query"]> {
+	const ranked = req.semantic !== undefined || req.text !== undefined;
+	return store.selectEntries(sql, {
+		...(await entryFilter(caller, req)),
+		semantic: req.semantic,
+		minSimilarity: req.min_similarity,
+		order: req.order ?? (ranked ? "relevance" : "newest"),
+		limit: req.limit,
+	});
+}
+
 async function execute(session: Session, req: SessionRequest): Promise<Results[SessionRequest["op"]]> {
 	const caller = session.caller;
 	switch (req.op) {
@@ -248,6 +263,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		// A revision is an event like a new entry: it is published unless nothing changed or the
 		// type is quiet (`notify: false`), which the store reports.
 		case "entry.put": {
+			if (req.instance !== undefined) return federation.putEntry(crossing, caller, req.instance, req);
 			const { entry, outcome, notify, hints } = await store.putEntry(sql, caller, req);
 			if (notify && outcome !== "unchanged") hub.publish({ kind: "entry", entry });
 			return { id: entry.id, seq: entry.seq, revision: entry.revision, outcome, hints };
@@ -257,25 +273,22 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			for (const entry of published) hub.publish({ kind: "entry", entry });
 			return result;
 		}
-		case "entry.query": {
-			const ranked = req.semantic !== undefined || req.text !== undefined;
-			return store.selectEntries(sql, {
-				...(await entryFilter(caller, req)),
-				semantic: req.semantic,
-				minSimilarity: req.min_similarity,
-				order: req.order ?? (ranked ? "relevance" : "newest"),
-				limit: req.limit,
-			});
-		}
+		case "entry.query":
+			return queryEntries(caller, req);
+		case "entry.search":
+			return federation.search(crossing, caller, req, query => queryEntries(caller, query));
 		case "entry.topics":
+			if (req.instance !== undefined) return federation.topicCounts(crossing, caller, req.instance, req);
 			return store.topicCounts(sql, await entryFilter(caller, req));
 		case "entry.tags":
+			if (req.instance !== undefined) return federation.tagCounts(crossing, caller, req.instance, req);
 			return store.tagCounts(sql, await entryFilter(caller, req));
 		case "search.status":
 			return store.searchStatus(sql, caller.principal);
 		case "entry.graph":
 			return store.entryGraph(sql, { ...(await entryFilter(caller, req)), limit: req.limit });
 		case "entry.get":
+			if (req.instance !== undefined) return federation.getEntry(crossing, caller, req.instance, req);
 			return store.getEntry(sql, caller, req.id, req.revision);
 		case "entry.history":
 			return store.entryHistory(sql, caller, req.id);
@@ -285,13 +298,22 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return { id: entry.id, seq: entry.seq, revision: entry.revision };
 		}
 		case "entry.links":
+			if (req.instance !== undefined) return federation.entryLinks(crossing, caller, req.instance, req);
 			return store.entryLinks(sql, caller, req);
 		case "entry.shared":
 			return channels.sharedMessages(sql, caller, req);
 		case "entry.upvote":
+			if (req.instance !== undefined) return federation.upvoteEntry(crossing, caller, req.instance, req);
 			return store.upvoteEntry(sql, caller, req);
 		case "entry.assess":
+			if (req.instance !== undefined) return federation.assessEntry(crossing, caller, req.instance, req);
 			return store.assessEntry(sql, caller, req);
+		case "entry.import":
+			return federation.importEntry(crossing, caller, req);
+		case "proposal.list":
+			return federation.listProposals(sql, caller, req);
+		case "proposal.resolve":
+			return federation.resolveProposal(crossing, caller, req);
 		case "entry.scope": {
 			const entry = await store.setEntryScope(sql, caller, req);
 			// Who may read a note decides whose pending notes it counts among.
@@ -308,6 +330,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		}
 		case "note.list":
 			return notes.listNotes(sql, caller, req);
+		case "note.get":
+			return notes.getNote(sql, caller, req.id);
 		case "note.resolve": {
 			const note = await notes.resolveNote(sql, caller, req);
 			announceNotes();
@@ -416,6 +440,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return peers.peerLog(sql, caller, req);
 		case "peer.directory":
 			return peering.remoteDirectory(crossing, caller, req);
+		case "peer.granted":
+			return peering.remoteGranted(crossing, caller, req);
 		case "peer.url":
 			return peers.addressUrl(sql, req);
 		case "peer.connect":
@@ -480,7 +506,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		}
 
 		case "task.create":
-			return settleTask(await tasks.createTask(sql, caller, req));
+			return settleTask(await tasklink.createTask(crossing, caller, req));
 		case "task.list":
 			return tasks.listTasks(sql, caller, req);
 		case "task.get":
@@ -488,15 +514,15 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "task.claim":
 			return settleTask(await tasks.claimTask(sql, caller, req.id));
 		case "task.release":
-			return settleTask(await tasks.releaseTask(sql, caller, req.id));
+			return settleTask(await tasklink.relay(crossing, caller, await tasks.releaseTask(sql, caller, req.id)));
 		case "task.assign":
-			return settleTask(await tasks.assignTask(sql, caller, req));
+			return settleTask(await tasklink.assignTask(crossing, caller, req));
 		case "task.note":
-			return settleTask(await tasks.noteTask(sql, caller, req));
+			return settleTask(await tasklink.relay(crossing, caller, await tasks.noteTask(sql, caller, req)));
 		case "task.complete":
-			return settleTask(await tasks.completeTask(sql, caller, req));
+			return settleTask(await tasklink.relay(crossing, caller, await tasks.completeTask(sql, caller, req)));
 		case "task.cancel":
-			return settleTask(await tasks.cancelTask(sql, caller, req));
+			return settleTask(await tasklink.relay(crossing, caller, await tasks.cancelTask(sql, caller, req)));
 		case "task.scope":
 			return settleTask(await tasks.setTaskScope(sql, caller, req));
 
