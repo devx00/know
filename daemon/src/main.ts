@@ -463,6 +463,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return peers.addressUrl(sql, req);
 		case "peer.connect":
 			return peering.connect(crossing, caller, req);
+		case "peer.confirm":
+			return peering.confirmPeer(crossing, caller, req);
 		case "invite.create":
 			return peers.createInvite(sql, caller, req);
 		case "invite.list":

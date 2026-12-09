@@ -606,13 +606,6 @@ export interface LanCard {
 	pairing: "i" | "a" | "c" | "o";
 }
 
-/**
- * The confirmation code two instances show when they pair: six digits that depend on both ids
- * and nothing else, so each side computes the same without asking. The first 32 bits of
- * SHA-256 over the text `know-pairing-v1`, then the smaller id, then the greater, both as
- * lowercase hex, taken modulo 1,000,000. The digits are shown in two groups (`123 456`).
- */
-export const PAIRING_CONFIRM = "know-pairing-v1";
 
 /**
  * What a grant lets a linked instance do here; see {@link Policy} for the meaning of each field.
@@ -1337,8 +1330,6 @@ export const Request = z.discriminatedUnion("op", [
 		tier: Tier.optional(),
 		/** The name this instance calls it by, and the `@name` of its principals' handles. */
 		name: Slug.optional(),
-		/** With `PairingSettings.confirm`: the six digits the other side reads out (`ContactRequest.confirmation`). */
-		confirmation: z.string().min(6).max(13).optional(),
 	}),
 	/** Changes a peer's tier or the name this instance calls it by. People only. */
 	z.object({ op: z.literal("peer.set"), peer: PeerRef, tier: Tier.optional(), name: Slug.optional() }),
@@ -1403,6 +1394,15 @@ export const Request = z.discriminatedUnion("op", [
 		note: z.string().max(500).optional(),
 	}),
 	/**
+	 * The digits the other instance's owner gave this one's owner by another channel, for a request
+	 * to be linked that it holds (`peer.connect` answered `confirm: true`). The person who was given
+	 * them enters them: people only, and the digits are never shown or sent to an agent. Wrong
+	 * digits are refused without saying what is right; five wrong tries close the request there, and
+	 * asking again (`peer.connect`) starts a new one. The link is in effect once the other instance's
+	 * owner has accepted it and the digits have arrived, in either order.
+	 */
+	z.object({ op: z.literal("peer.confirm"), peer: PeerRef, code: z.string().min(4).max(20) }),
+	/**
 	 * Issues an invite and returns the URL that carries it; the token is in the URL and nowhere
 	 * else, so the URL cannot be shown again. Whoever redeems it becomes a peer of tier `tier` with
 	 * a grant of the policy fields (none: a peer granted nothing). With `principal`, the URL names
@@ -1449,8 +1449,6 @@ export const Request = z.discriminatedUnion("op", [
 		accept: z.boolean(),
 		expires: policy.expires,
 		expires_in: policy.expires_in,
-		/** With `PairingSettings.confirm`: the six digits the other side reads out (`ContactRequest.confirmation`). */
-		confirmation: z.string().min(6).max(13).optional(),
 	}),
 	/** What other instances may discover: the default for this instance's principals, and each principal's own setting. */
 	z.object({ op: z.literal("discovery.list") }),
@@ -2252,6 +2250,11 @@ export interface PeerInfo {
 	last_seen: string | null;
 	/** Whether the link endpoint has a connection to it right now; null when that is not known. */
 	connected: boolean | null;
+	/**
+	 * `status: "requested"`: that instance asks this one's person for the digits its own person gave
+	 * them (`peer.confirm`). Until they are sent, nothing is granted here, whatever its owner accepted.
+	 */
+	wants_code: boolean;
 	/** Live and ended alike, newest first. */
 	grants: Grant[];
 	/** Messages of this instance that still wait to be delivered to it. */
@@ -2355,7 +2358,7 @@ export interface Block {
 
 /** Something a notifier may let the person do about a {@link Notification}: one request, with what the person has to supply. */
 export interface NotifyAction {
-	id: "respond" | "dismiss" | "block" | "hand" | "accept" | "decline" | "open";
+	id: "respond" | "dismiss" | "block" | "hand" | "accept" | "decline" | "open" | "confirm";
 	label: string;
 	/** The request to send, as the person: its `op` and the parameters that are already decided. */
 	op: string;
@@ -2373,7 +2376,7 @@ export interface NotifyAction {
  */
 export interface Notification {
 	id: string;
-	kind: "message" | "request" | "proposal";
+	kind: "message" | "request" | "proposal" | "code";
 	for: Principal;
 	from: Principal | null;
 	title: string;
@@ -2452,8 +2455,16 @@ export interface ContactRequest {
 	peer: { id: InstanceId; name: string; status: PeerInfo["status"] };
 	/** The remote principal that asked; null when an instance asked to be accepted without naming one. */
 	from: Principal | null;
-	/** The six digits both sides can compute, to read out and compare before accepting; see {@link PAIRING_CONFIRM}. */
+	/**
+	 * The digits to give the person who asked, by another channel, so that their instance can send
+	 * them back (`peer.confirm` there). Null when no code is asked for. They exist only on this
+	 * instance and are never sent to the asking one, in no result, refusal or push.
+	 */
 	confirmation: string | null;
+	/** The asking side has sent the right digits. With `status: "accepted"` the link is in effect. */
+	confirmed: boolean;
+	/** Wrong digits sent so far; at five the request is declined and the digits are gone. */
+	wrong_tries: number;
 	/** The local principal it wants to reach; null for a request only to be accepted. */
 	to: Principal | null;
 	note: string | null;
@@ -2631,7 +2642,9 @@ export interface Results {
 	 * other instance lets the caller do now, e.g. what the invite gave; null when nothing, or when
 	 * the link still waits to be accepted.
 	 */
-	"peer.connect": { peer: PeerInfo; principal: Principal | null; accepted: boolean; granted: Granted | null; confirmation: string | null };
+	"peer.connect": { peer: PeerInfo; principal: Principal | null; accepted: boolean; granted: Granted | null; confirm: boolean };
+	/** Whether the link is in effect now; `granted` is what the other instance grants once it is. */
+	"peer.confirm": { peer: PeerInfo; linked: boolean; granted: Granted | null };
 	"invite.create": { invite: InviteInfo; url: string };
 	"invite.list": InviteInfo[];
 	"invite.revoke": InviteInfo;
@@ -3022,6 +3035,13 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		hints: z.array(NetAddress).max(16).default([]),
 		relays: z.array(NetAddress).max(16).default([]),
 	}),
+	/**
+	 * On `know/pair/1`: the digits the receiver's owner gave the sender's owner by another channel,
+	 * entered by the sender's person (`peer.confirm` there). Only for a request to be linked that
+	 * waits on the receiver and asks for a code. Wrong digits are refused with `wrong_code` and
+	 * counted: five close the request. The digits are never sent the other way.
+	 */
+	z.object({ op: z.literal("peer.confirm"), code: z.string().min(4).max(20) }),
 	/** `know/link/1` from here on. The sender accepted the receiver's earlier `peer.pair`: they are linked. */
 	z.object({ op: z.literal("peer.accepted"), name: z.string().min(1).max(200) }),
 	/**
@@ -3237,6 +3257,12 @@ export interface PeerResults {
 		granted: PeerGranted | null;
 	};
 	"peer.accepted": Record<string, never>;
+	/**
+	 * The digits were right: the sender's instance may now be linked. `accepted`: the receiver's
+	 * owner has accepted the request as well, so the link is in effect; false means the digits are
+	 * recorded and the link waits for the acceptance. `granted` and `principals` as for `peer.pair`.
+	 */
+	"peer.confirm": { accepted: boolean; instance: { id: InstanceId; name: string }; tier: Tier; principals: PeerPrincipal[]; granted: PeerGranted | null };
 	"peer.cards": Omit<Found, "via" | "hub" | "linked" | "seen_at">;
 	"hub.publish": { listed_until: string };
 	"hub.query": { found: Omit<Found, "via" | "hub" | "linked">[] };
@@ -3284,6 +3310,8 @@ export type PeerCode =
 	| "expired"
 	| "contact_pending"
 	| "approval_pending"
+	/** Recorded, and its owner also has to give the asking person a code that their instance sends back. */
+	| "code_pending"
 	| "invite_unknown"
 	| "invite_expired"
 	| "invite_used"
@@ -3292,6 +3320,7 @@ export type PeerCode =
 	| "unknown_channel"
 	| "unknown_task"
 	| "refused"
+	| "wrong_code"
 	| "blocked"
 	| "bad_request"
 	| "unsupported"

@@ -118,6 +118,11 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 		if (alpn !== "pair") throw new PeerError("unsupported", "peer.cards is asked on know/pair/1");
 		return discovery.answerCards(ctx, me, from, req);
 	}
+	// The digits this instance gave for a request it holds; nobody has to be linked to send them.
+	if (req.op === "peer.confirm") {
+		if (alpn !== "pair") throw new PeerError("unsupported", "peer.confirm is asked on know/pair/1");
+		return confirmed(ctx, me, from, req);
+	}
 	// The answer to a request to be linked may be a no, from an instance that then holds no link to say it over.
 	if (alpn !== "link" && req.op !== "peer.answered") {
 		throw new PeerError("unsupported", `know/pair/1 serves peer.pair and peer.cards; ${req.op} is asked on know/link/1 once linked`);
@@ -179,6 +184,8 @@ interface Paired {
 	pending: boolean;
 	/** `pending`: the request a person has to answer. */
 	request?: string;
+	/** `pending`: the instance asks for the digits its person is to give the asking person. */
+	code?: boolean;
 }
 
 async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq<"peer.pair">): Promise<PeerResults["peer.pair"]> {
@@ -212,6 +219,9 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 				id: from,
 				givenName: req.name,
 				status: known?.status === "accepted" ? "accepted" : "pending",
+				// Asking each other at the same time is consent enough for a link, but not for one that
+				// wants a code: that instance's person still has to hand the digits over.
+				unlinked: rule.confirm && known?.status !== "accepted",
 				where: req,
 			});
 			await peers.seePrincipals(tx, peer, vouched);
@@ -258,9 +268,11 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 					`${me.name} is linked only by an invite or a pairing code, so nothing was recorded and nobody there was told. Ask the person who runs it for a know:// URL with an invite, or for a pairing code to redeem (peer.connect with \`code\` and \`instance\`)`,
 				);
 			}
-			const request = await peers.recordContactRequest(tx, { peer: from, from: actor, to, note: req.note ?? null });
+			// Digits for this request, kept here: the person gives them to the person who asked.
+			const digits = rule.confirm ? peers.newDigits() : null;
+			const request = await peers.recordContactRequest(tx, { peer: from, from: actor, to, note: req.note ?? null, confirmation: digits });
 			await peers.logUse(tx, { peer: from, principal: actor, op: req.op, detail: null, allowed: false, reason: "no invite: waits for a person to accept" });
-			return { peer, to: null, pending: true, request };
+			return { peer, to: null, pending: true, request, code: digits !== null };
 		});
 	} catch (err) {
 		// The transaction is gone, and with it the principals it made known: the refusal is the instance's.
@@ -271,9 +283,15 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 	}
 	if (outcome.pending) {
 		if (outcome.request !== undefined) await inbox.notifyRequest(ctx, outcome.request);
+		if (outcome.code === true) {
+			throw new PeerError(
+				"code_pending",
+				`${me.name} recorded your request to be linked. Its owner has to accept it and to give the person you work for a six-digit code, by whatever way the two of them already have; that person then enters it here (peer.confirm). Nothing is in effect until both have happened. Tell the person you work for and carry on meanwhile`,
+			);
+		}
 		throw new PeerError(
 			"approval_pending",
-			`${me.name} recorded your request to be linked; its owner has to accept it. Nothing else happened. Tell the person you work for, carry on meanwhile, and connect again later to see whether it was accepted (a know:// URL with an invite is accepted at once)`,
+			`${me.name} recorded your request to be linked; its owner has to accept it. Nothing else happened. Tell the person you work for, carry on with other work, and connect again later to see whether it was accepted (a know:// URL with an invite is accepted at once)`,
 		);
 	}
 	// Before the answer: the instance may dial the moment it reads it.
@@ -289,6 +307,47 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 	};
 }
 
+
+/**
+ * Answers `peer.confirm`: the digits a person here gave the person who asked, sent back by their
+ * instance. Right digits make the request confirmed, and link the two if a person has accepted
+ * it; wrong ones are counted, and five of them close the request. What the digits are is never
+ * said, not even in a refusal.
+ */
+async function confirmed(ctx: Peering, me: peers.Instance, from: string, req: PeerReq<"peer.confirm">): Promise<PeerResults["peer.confirm"]> {
+	const { sql } = ctx;
+	const asking = (await peers.contactRequests(sql, { pendingOnly: false })).find(
+		request =>
+			request.peer.id === from && request.confirmation !== null && !request.confirmed && (request.status === "pending" || request.status === "accepted"),
+	);
+	if (!asking) {
+		await peers.logUse(sql, { peer: from, principal: null, op: req.op, detail: null, allowed: false, reason: "no request of yours asks for a code" });
+		throw new PeerError(
+			"refused",
+			`${me.name} holds no request of your instance that waits for a code; ask to be linked again (peer.connect there) and its owner will give the person you work for new digits`,
+		);
+	}
+	if (!peers.sameDigits(req.code, asking.confirmation ?? "")) {
+		const left = await peers.countWrongCode(sql, asking.id);
+		await peers.logUse(sql, { peer: from, principal: null, op: req.op, detail: `${asking.wrong_tries + 1} wrong`, allowed: false, reason: "wrong code" });
+		await inbox.notifyRequest(ctx, asking.id);
+		throw new PeerError(
+			"wrong_code",
+			left > 0
+				? `those are not the digits the owner of ${me.name} gave; ${left} ${left === 1 ? "try" : "tries"} left before the request is closed. Ask the person who gave them to read them out again`
+				: `those are not the digits the owner of ${me.name} gave, and too many were tried: the request is closed. Ask to be linked again (peer.connect) for a new one`,
+		);
+	}
+	const linked = await peers.confirmRequest(sql, asking.id);
+	await inbox.notifyRequest(ctx, asking.id);
+	await peers.logUse(sql, { peer: from, principal: null, op: req.op, detail: linked === null ? "confirmed, waiting for a person" : "confirmed and linked", allowed: true });
+	if (linked === null) return { accepted: false, instance: { id: me.id, name: me.name }, tier: "peer", principals: [], granted: null };
+	await syncGate(ctx);
+	const granted = await peers.grantedTo(sql, linked, asking.from?.id ?? null);
+	const mentioned = [...(asking.to === null ? [] : [asking.to.id]), ...(granted === null || granted.agents === "all" ? [] : granted.agents)];
+	const described = mentioned.length === 0 ? [] : await peers.describePrincipals(sql, me.id, mentioned, true);
+	return { accepted: true, instance: { id: me.id, name: me.name }, tier: linked.tier, principals: described.filter(p => p.home === me.id), granted };
+}
 /** Answers `peer.answered`: what a person on the sender decided about something a local principal asked of it. */
 async function answered(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.answered">): Promise<PeerResults["peer.answered"]> {
 	const { sql } = ctx;
@@ -653,30 +712,43 @@ async function tellAnswer(ctx: Peering, caller: Caller, peerId: string, asker: s
 }
 
 /**
- * Where this instance asks for the confirmation code, the person accepting has to have entered
- * the digits the other side reads out: the two instances compute them from their ids alone.
+ * The digits the other instance's owner gave this instance's owner, entered by the person who
+ * was given them. They go to that instance, which alone knows what is right.
  */
-async function requireConfirmation(ctx: Peering, peer: string, given: string | undefined): Promise<void> {
-	const { sql } = ctx;
-	const rule = await discovery.pairingRule(sql);
-	if (!rule.confirm) return;
-	const other = await peers.findPeer(sql, peer);
-	if (other.status === "accepted") return;
-	const own = await peers.requireInstance(sql);
-	if (given === undefined) {
-		throw new KnowError(
-			"this instance asks for the confirmation code before it links with another: have the person on the other side read out the six digits their instance shows them (peer.connect answers with them there), and pass them as `confirmation`. Nothing was accepted",
-		);
+export async function confirmPeer(ctx: Peering, caller: Caller, req: Req<"peer.confirm">): Promise<Results["peer.confirm"]> {
+	const { sql, link } = ctx;
+	peers.requirePerson(caller, "enter the code another instance asks for");
+	const peer = await peers.findPeer(sql, req.peer);
+	if (peer.status === "accepted" && !peer.wants_code) {
+		throw new KnowError(`this instance is linked with ${peer.name} already; nothing there waits for a code`);
 	}
-	if (!peers.confirms(given, own.id, other.id)) {
-		throw new KnowError(
-			`that is not the code ${other.name} shows: this instance has ${peers.confirmation(own.id, other.id)} for it. Different digits mean the two are not talking to each other but to something in between; nothing was accepted`,
-		);
+	let answer: unknown;
+	try {
+		answer = await link.send(peer.id, "pair", { op: "peer.confirm", code: req.code }, peer, FIRST_TRY_MS);
+	} catch (err) {
+		if (err instanceof PeerRefusal && err.code === "wrong_code") throw new KnowError(err.message);
+		throw explain(err, peer.name, "the code you entered");
 	}
+	const result = answer as Partial<PeerResults["peer.confirm"]> | null;
+	const linked = result?.accepted === true;
+	const vouched = linked ? vouchedIn(result?.principals, peer.name) : [];
+	const row = await sql.begin(async tx => {
+		const updated = await peers.recordPeer(tx, {
+			id: peer.id,
+			givenName: typeof result?.instance?.name === "string" ? result.instance.name : undefined,
+			status: linked ? "accepted" : "requested",
+			tier: result?.tier === "mine" ? "mine" : undefined,
+			wantsCode: false,
+		});
+		if (linked) await learn(tx, updated, vouched);
+		return updated;
+	});
+	await syncGate(ctx);
+	if (linked) await people.exchangeIdentity(ctx, row);
+	return { peer: await peers.peerInfo(sql, row.id), linked, granted: await toGranted(sql, result?.granted) };
 }
 
 export async function acceptPeer(ctx: Peering, caller: Caller, req: Req<"peer.accept">): Promise<Results["peer.accept"]> {
-	await requireConfirmation(ctx, req.peer, req.confirmation);
 	const { peer, waited, asked, requests } = await peers.acceptPeer(ctx.sql, caller, req);
 	await syncGate(ctx);
 	if (waited) await tellAccepted(ctx, peer);
@@ -698,8 +770,6 @@ export async function removePeer(ctx: Peering, caller: Caller, req: Req<"peer.re
 }
 
 export async function resolveContact(ctx: Peering, caller: Caller, req: Req<"contact.resolve">): Promise<Results["contact.resolve"]> {
-	const [waiting] = await peers.contactRequests(ctx.sql, { id: req.id, pendingOnly: false });
-	if (req.accept && waiting) await requireConfirmation(ctx, waiting.peer.id, req.confirmation);
 	const { request, accepted: linked } = await peers.resolveContact(ctx.sql, caller, req);
 	if (linked !== null) {
 		await syncGate(ctx);
@@ -759,20 +829,24 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 			where,
 		);
 	} catch (err) {
-		if (!(err instanceof PeerRefusal) || err.code !== "approval_pending") throw explain(err, label, "the request to be linked");
+		const pending = err instanceof PeerRefusal && (err.code === "approval_pending" || err.code === "code_pending");
+		if (!pending) throw explain(err, label, "the request to be linked");
 		// This instance asked: the other is let in from now on, so that it can say when it accepts.
 		// Its answer also says that it does not hold this instance as a peer, whatever was recorded here.
+		const wantsCode = err instanceof PeerRefusal && err.code === "code_pending";
 		const asked = await sql.begin(tx =>
-			peers.recordPeer(tx, { id: url.instance, status: "requested", tier: req.tier, where, unlinked: true }),
+			peers.recordPeer(tx, { id: url.instance, status: "requested", tier: req.tier, where, unlinked: true, wantsCode }),
 		);
 		await peers.recordAsk(sql, { peer: asked.id, principal: caller.principal.id, target: url.principal });
 		await syncGate(ctx);
+		// Whether a code is wanted is the other instance's answer; whether anyone was watching is not part of it.
+		void inbox.notifyCode(ctx, asked.id);
 		return {
 			peer: await peers.peerInfo(sql, asked.id),
 			principal: null,
 			accepted: asked.status === "accepted",
 			granted: null,
-			confirmation: peers.confirmation(own.id, url.instance),
+			confirm: wantsCode,
 		};
 	}
 	const result = answer as Partial<PeerResults["peer.pair"]> | null;
@@ -781,20 +855,32 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 	}
 	const vouched = vouchedIn(result.principals, label);
 	const given = result.instance.name;
+	// That instance accepted this one; a code this instance asked of IT is still owed, and until
+	// the digits arrive nothing of its is in effect here either.
+	const owed = (await peers.contactRequests(sql, { pendingOnly: false })).find(
+		request => request.peer.id === url.instance && request.confirmation !== null && !request.confirmed && request.status !== "denied",
+	);
 	const peer = await sql.begin(async tx => {
-		const row = await peers.recordPeer(tx, { id: url.instance, givenName: given, status: "accepted", tier: req.tier, where });
+		const row = await peers.recordPeer(tx, {
+			id: url.instance,
+			givenName: given,
+			status: owed === undefined ? "accepted" : "requested",
+			tier: req.tier,
+			where,
+			unlinked: owed !== undefined,
+		});
 		await learn(tx, row, vouched);
 		return row;
 	});
 	await syncGate(ctx);
-	await people.exchangeIdentity(ctx, peer);
+	if (owed === undefined) await people.exchangeIdentity(ctx, peer);
 	const named = url.principal === null ? [] : await peers.principalsById(sql, [url.principal]);
 	return {
 		peer: await peers.peerInfo(sql, peer.id),
 		principal: named[0] ?? null,
-		accepted: true,
+		accepted: owed === undefined,
 		granted: await toGranted(sql, result.granted),
-		confirmation: peers.confirmation(own.id, url.instance),
+		confirm: false,
 	};
 }
 

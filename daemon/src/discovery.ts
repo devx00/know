@@ -21,7 +21,6 @@ import {
 	type HubInfo,
 	type InstanceCard,
 	type LanCard,
-	PAIRING_CONFIRM,
 	type PairingSettings,
 	type PeerRequest,
 	type PeerResults,
@@ -522,7 +521,13 @@ async function publishTo(ctx: Peering, peer: PeerRow): Promise<void> {
 		await link.send(
 			peer.id,
 			"link",
-			{ op: "hub.publish", instance: { ...cards.instance }, people: cards.people.map(card => ({ ...card })), agents: cards.agents.map(card => ({ ...card })), ttl_s: LISTING_S },
+			{
+				op: "hub.publish",
+				instance: { ...cards.instance },
+				people: cards.people.map((card: PersonCard) => ({ ...card })),
+				agents: cards.agents.map((card: AgentCard) => ({ ...card })),
+				ttl_s: LISTING_S,
+			},
 			peer,
 			10_000,
 		);

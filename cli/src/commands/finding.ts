@@ -94,7 +94,7 @@ function foundBlock(found: Found): string {
 			? "takes only invites and pairing codes"
 			: card.pairing.requests === "auto"
 				? "accepts requests by itself"
-				: `a request waits for its owner${card.pairing.confirm ? ", who will ask for the confirmation code" : ""}`;
+				: `a request waits for its owner${card.pairing.confirm ? ", who then gives the person asking digits to enter" : ""}`;
 	const lines = [
 		`${bold(card.name)}  found ${via}, ${when(found.seen_at)} · ${found.linked ? "linked with this instance already" : takes}`,
 		`  ${dim(card.id)}`,
@@ -217,8 +217,8 @@ function pairingText(settings: PairingSettings): string {
 				? `${bold("ask")}: a request without an invite waits for you (\`know contacts\`).`
 				: `${bold("auto: REQUESTS ARE ACCEPTED WITHOUT ANYONE BEING ASKED")}\n${AUTO_RISK}\n${grantLines(settings.auto_grant).join("\n")}`;
 	const confirm = settings.confirm
-		? `${bold("Confirmation code: required")}. To accept a request you enter the six digits its sender reads to you; they have to match the ones shown beside the request.`
-		: `${bold("Confirmation code: not required")}. The digits are shown beside each request to compare if you wish. \`know pairing set --confirm on\` makes entering them a condition.`;
+		? `${bold("Confirmation code: asked for")}. Each request to be linked carries six digits of its own, shown with it (\`know contacts\`). You give them to the person who asked, over a call or in person, if you want them linked; they enter them on their instance, and nothing here sends them. The link waits until they arrive.`
+		: `${bold("Confirmation code: not asked for")}. Accepting a request is enough. \`know pairing set --confirm on\` adds the digits, so that only someone you spoke to gets in.`;
 	return [`Requests to be linked with this instance: ${how}`, confirm, dim("An invite or pairing code links at once whatever this says: it is your word given ahead.")].join("\n\n");
 }
 
@@ -343,16 +343,16 @@ export const FINDING: readonly Command[] = [
 	{
 		path: ["pairing"],
 		summary: "Show how this instance takes requests to be linked: only with an invite, by asking you, or by itself; and whether a confirmation code is required.",
-		details: `A request to be linked arrives when someone opens this instance's address without an invite, or is introduced by a hub.\n  invite  it is turned away: only invites and pairing codes link\n  ask     it waits for you (\`know contacts\`)\n  auto    it is accepted at once\n\n${AUTO_RISK}\n\nThe confirmation code is six digits made from the two instances' ids, the same on both sides. Comparing it over a call or in person tells you the request came from the instance you think it did.`,
+		details: `A request to be linked arrives when someone opens this instance's address without an invite, or is introduced by a hub.\n  invite  it is turned away: only invites and pairing codes link\n  ask     it waits for you (\`know contacts\`)\n  auto    it is accepted at once\n\n${AUTO_RISK}\n\nWith the confirmation code on, each such request gets six digits of its own, which only this instance holds. You hand them to the person who asked, by another channel; they enter them there (\`know peers confirm\`), and the link takes effect once both that and your acceptance have happened. Five wrong tries close the request.`,
 		run: pairing,
 	},
 	{
 		path: ["pairing", "set"],
-		summary: "Change how requests to be linked are taken, and whether accepting one needs the confirmation code.",
+		summary: "Change how requests to be linked are taken, and whether each one asks for a confirmation code.",
 		details: `${AUTO_RISK}\n\nWith --requests auto the grant flags say what an automatically accepted instance may do; with none of them it is linked and granted nothing. It never becomes an instance of your own.`,
 		flags: [
 			{ name: "requests", kind: "string", choices: REQUESTS, description: "`invite`: only invites and pairing codes link. `ask`: a request waits for you. `auto`: a request is accepted at once (a risk)." },
-			{ name: "confirm", kind: "string", value: "on|off", description: "Whether accepting a request needs the six-digit confirmation code its sender reads to you." },
+			{ name: "confirm", kind: "string", value: "on|off", description: "Whether each request to be linked gets six digits that you give to the person asking, which they have to enter before the link takes effect." },
 			...policyFlags("With --requests auto: how long what is granted lasts from the moment an instance is accepted (30m, 8h, 7d). Until revoked when not given."),
 		],
 		run: pairingSet,

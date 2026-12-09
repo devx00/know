@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { STARTER_TYPES } from "../starter.ts";
 import { AnswerError, type AnswerKey, type Answers, type AutoGrant, DISCOVERY_METHODS, type ServiceChoice, type Shows, setAnswer, showsText } from "./answers.ts";
 import { autoGrantOf, commandLine, KNOW_SERVICES, linkFlags, missingStarterTypes, SERVICE_ANSWER, Secret, type Secrets, switchesAfter, wantedReach } from "./plan.ts";
-import { isCurrent, type LinkSwitches, type Reach, SERVICE_IDS, type Service, type ServiceId, type State } from "./state.ts";
+import { isCurrent, type LinkSwitches, NOTIFIER_PATH, type Notifier, type Reach, SERVICE_IDS, type Service, type ServiceId, type State } from "./state.ts";
 import type { Ui } from "./ui.ts";
 
 /**
@@ -325,8 +325,10 @@ const PAIRING: Section = {
 					? ok("Only an invite or a pairing code links an instance: a request without one is turned away and nothing is recorded.")
 					: problem(`ANY instance that asks to be linked is accepted at once, without anyone being told, and ${GRANT_TEXT[grant]}.`, "`know setup pairing` turns this off; it lets in whoever finds this instance."),
 			confirm
-				? ok("Accepting a request asks for the confirmation digits, which you and the other person compare out of band: that is what proves the request comes from who you think.")
-				: off("Accepting a request does not ask for the confirmation digits, so nothing proves that the instance asking is the one you were told about.", "`know setup pairing` turns them on."),
+				? ok(
+						"A request to be linked carries six digits that only you are shown: whoever asks is linked once they have entered the digits you gave them by another channel, which is what proves the request comes from who you think.",
+					)
+				: off("A request to be linked asks the other side for nothing, so nothing proves that the instance asking is the one you were told about.", "`know setup pairing` turns the digits on."),
 			...(requests === "auto" ? [] : [info(`what an instance accepted without anyone being asked would get: ${GRANT_TEXT[grant]}.`)]),
 		];
 	},
@@ -363,30 +365,39 @@ const PAIRING: Section = {
 		} else if (held !== "cleared" && (await ui.yes("Drop the grant kept for instances accepted without anyone being asked? Nothing uses it while requests are not accepted automatically.", false))) {
 			answers.pairing_auto_grant = "cleared";
 		}
-		const digits = await askToggle(ui, "Ask for the confirmation digits when you accept a request? You and the other person read them to each other out of band; they are what proves the request comes from who you think.", confirm);
+		const digits = await askToggle(
+			ui,
+			"Ask for a confirmation code? You are then shown six digits with each request, which you give the person asking by another channel (a call, a message); their instance is linked once they have entered them. They never see the digits otherwise.",
+			confirm,
+		);
 		if (digits !== undefined) answers.pairing_confirm = digits;
 	},
 };
 
-/** What shows a notification with the backend that is set, and whether that is there. */
+/** What shows a notification with the backend that is set, and whether a login service would find it. */
 function notifierFinding(state: State): Finding {
 	const { backend, command } = state.config.notify;
 	const { terminalNotifier, osascript } = state.notifiers;
 	const fix = "`know setup notifications`.";
+	// The notifier runs from the login service, which launchd starts with neither your PATH nor your shell's.
+	const elsewhere = (program: string, found: Notifier): string =>
+		found.shell === null ? "" : ` Your shell has one at ${found.shell}, which a login service would not find: \`${program}\` has to be where launchd looks (${NOTIFIER_PATH.join(", ")}).`;
 	switch (backend) {
 		case "none":
 			return off("Nothing is shown when something arrives for you (`notify.backend` is `none`); it waits in your inbox.");
 		case "command":
 			return command === null ? problem("`notify.backend` is `command`, and no `notify.command` is set.", fix) : ok(`A notification runs your command: ${command}`);
 		case "terminal-notifier":
-			return terminalNotifier === null ? problem("`notify.backend` is `terminal-notifier`, which is not installed (`brew install terminal-notifier`).", fix) : ok(`A notification is shown by terminal-notifier (${terminalNotifier}).`);
+			return terminalNotifier.service === null
+				? problem(`\`notify.backend\` is \`terminal-notifier\`, which \`know notify\` would not find (\`brew install terminal-notifier\`).${elsewhere("terminal-notifier", terminalNotifier)}`, fix)
+				: ok(`A notification is shown by terminal-notifier (${terminalNotifier.service}).`);
 		case "osascript":
-			return osascript === null ? problem("`notify.backend` is `osascript`, which this system does not have.", fix) : ok("A notification is shown by macOS itself (`osascript`).");
+			return osascript.service === null ? problem("`notify.backend` is `osascript`, which this system does not have.", fix) : ok(`A notification is shown by macOS itself (${osascript.service}).`);
 		case "auto":
 			if (command !== null) return ok(`A notification runs your command: ${command}`);
-			if (terminalNotifier !== null) return ok(`A notification is shown by terminal-notifier (${terminalNotifier}), which was found on PATH.`);
-			if (osascript !== null) return ok("A notification is shown by macOS itself (`osascript`); terminal-notifier is not installed.");
-			return warn("Nothing here can show a notification: neither terminal-notifier nor `osascript` is on this system, and no `notify.command` is set.", fix);
+			if (terminalNotifier.service !== null) return ok(`A notification is shown by terminal-notifier (${terminalNotifier.service}).`);
+			if (osascript.service !== null) return ok(`A notification is shown by macOS itself (${osascript.service}); terminal-notifier is not where \`know notify\` looks.${elsewhere("terminal-notifier", terminalNotifier)}`);
+			return warn(`Nothing here can show a notification: neither terminal-notifier nor \`osascript\` is where \`know notify\` looks, and no \`notify.command\` is set.${elsewhere("terminal-notifier", terminalNotifier)}`, fix);
 	}
 }
 
@@ -409,9 +420,12 @@ const NOTIFICATIONS: Section = {
 		const chosen = await ui.pick<typeof notify.backend>(
 			"How a notification is shown:",
 			[
-				{ value: "auto", label: `auto: your own command when one is set, else terminal-notifier when it is installed (${terminalNotifier === null ? "not here" : "it is"}), else macOS's own notification.` },
+				{
+					value: "auto",
+					label: `auto: your own command when one is set, else terminal-notifier where \`know notify\` looks for it (${terminalNotifier.service === null ? "not there" : terminalNotifier.service}), else macOS's own notification.`,
+				},
 				{ value: "terminal-notifier", label: "terminal-notifier: that program only; a failure is reported instead of trying another way." },
-				{ value: "osascript", label: `osascript: macOS's own \`display notification\`${osascript === null ? " (not on this system)" : ""}.` },
+				{ value: "osascript", label: `osascript: macOS's own \`display notification\`${osascript.service === null ? " (not on this system)" : ""}.` },
 				{ value: "command", label: "command: a command of your own, run for each notification." },
 				{ value: "none", label: "none: nothing is shown. What arrives still waits in your inbox." },
 			],

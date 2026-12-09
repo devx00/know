@@ -396,7 +396,9 @@ function pairing(state: State, answers: Answers): Step[] {
 							? "only an invite or a pairing code links an instance; a request without one is turned away"
 							: "ANY instance that asks to be linked is accepted at once, without anyone being told",
 				]),
-		...(change.confirm === undefined ? [] : [change.confirm ? "accepting one asks for the confirmation digits" : "accepting one does not ask for the confirmation digits"]),
+		...(change.confirm === undefined
+			? []
+			: [change.confirm ? "each request carries six digits, which you give the person asking and they enter" : "a request is no longer confirmed with digits you hand over"]),
 		...(change.auto_grant === undefined || grant === null
 			? []
 			: [grant === "cleared" ? "nothing is granted automatically" : `one accepted that way is granted ${grant === "nothing" ? "nothing" : grant.replaceAll("-", " ")}`]),

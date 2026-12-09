@@ -19,6 +19,9 @@ const DAY = 86400;
 /** How long the contact that accepting a request grants can last, in seconds, besides "no limit". */
 const CONTACT_LASTS: readonly number[] = [DAY, 7 * DAY, 30 * DAY];
 const NOTE_MAX = 500;
+/** The length `peer.confirm` takes for the digits. */
+const CODE_MIN = 4;
+const CODE_MAX = 20;
 const URL_MAX = 2000;
 /** How often the time left on a grant is told anew. */
 const CLOCK_MS = 60_000;
@@ -50,8 +53,10 @@ export function Peers() {
 
 function Contacts() {
 	const [all, setAll] = useState(false);
-	const contacts = useContacts(all ? "all" : "pending");
-	const list = contacts.data ?? [];
+	// A request accepted and still waiting for the digits is unfinished business: it stays listed,
+	// because the digits to give are on it.
+	const contacts = useContacts("all");
+	const list = (contacts.data ?? []).filter(request => all || request.status === "pending" || waitingForCode(request));
 	return (
 		<section>
 			<h3>Waiting for your answer</h3>
@@ -79,25 +84,28 @@ function Contacts() {
 	);
 }
 
+/** A request that was accepted and whose digits have not arrived: the link is not in effect yet. */
+export function waitingForCode(request: ContactRequest): boolean {
+	return request.status === "accepted" && request.confirmation !== null && !request.confirmed;
+}
+
 function ContactCard({ request }: { request: ContactRequest }) {
 	const { connection } = useKnowd();
 	const changed = useInstancesChanged();
 	/** Seconds the contact lasts, as the select has them; empty for no limit. */
 	const [lasts, setLasts] = useState("");
-	/** The digits the requester read out, as typed. */
-	const [heard, setHeard] = useState("");
-	const digits = heard.replace(/\D/g, "");
 	const resolve = useMutation({
-		mutationFn: async (accept: boolean): Promise<void> => {
+		mutationFn: (accept: boolean) => {
 			const req: ResolveRequest = { op: "contact.resolve", id: request.id, accept };
 			if (accept && lasts !== "") req.expires_in = Number(lasts);
-			if (accept && digits !== "") req.confirmation = digits;
-			await connection.request(req);
+			return connection.request(req);
 		},
 		// Accepting can link the instance, and its principals become known here with it.
 		onSuccess: () => changed(true),
 	});
-	const { from, to, peer } = request;
+	const { from, to, peer, confirmation } = request;
+	// Accepted but still waiting for the digits: nothing is granted there until they arrive.
+	const waiting = waitingForCode(request);
 	return (
 		<article className="card">
 			<div className="byline">
@@ -115,29 +123,25 @@ function ContactCard({ request }: { request: ContactRequest }) {
 				)}
 				<Time at={request.created_at} />
 				<span className={`status ${request.status}`}>{request.status === "denied" ? "declined" : request.status}</span>
+				{confirmation !== null && request.confirmed && <span className="status granted">the digits arrived</span>}
+				{waiting && <span className="status">accepted; waiting for the digits</span>}
 			</div>
 			{request.note !== null && <p className="prose">{request.note}</p>}
-			{request.status === "pending" && typeof request.confirmation === "string" && (
+			{confirmation !== null && request.status !== "denied" && (
 				<div className="instances-form">
 					<p>
-						Confirmation code <span className="pairing-code mono">{request.confirmation}</span>
+						Digits to give them <span className="pairing-code mono">{confirmation}</span>
 					</p>
-					<label>
-						Ask the requester, by phone or in person, to read you the code on their screen, and type what they say
-						<input
-							className="mono instances-narrow"
-							value={heard}
-							onChange={event => setHeard(event.target.value)}
-							inputMode="numeric"
-							maxLength={7}
-							placeholder="123 456"
-							autoComplete="off"
-						/>
-					</label>
 					<p className="hint">
-						The two match only if the request comes from the instance it names. Where this instance requires the code (Config,
-						Pairing), accepting without it is refused.
+						{request.confirmed
+							? "They sent the right digits. The link takes effect as soon as you accept."
+							: "Give these digits to the person asking, by a way you know reaches them — a call, a message in another app — and only if you want them linked. They enter them on their own instance; nothing of this is sent there. The link takes effect once you have accepted and the digits have arrived, in either order."}
 					</p>
+					{request.wrong_tries > 0 && (
+						<p className="problem">
+							{count(request.wrong_tries, "wrong try", "wrong tries")} so far. At five the request is declined and they have to ask again.
+						</p>
+					)}
 				</div>
 			)}
 			{request.status === "pending" ? (
@@ -174,6 +178,7 @@ function ContactCard({ request }: { request: ContactRequest }) {
 							<Time at={request.resolved_at} />
 						</>
 					)}
+					{waiting && " Nothing is granted there until the digits arrive."}
 				</p>
 			)}
 			<Problem error={resolve.error} />
@@ -271,6 +276,13 @@ function Connect() {
 							</>
 						)}
 					</p>
+					{answer.confirm && (
+						<p className="hint">
+							It also wants digits: its owner has six digits for you. Ask them for the digits by a way you know reaches them,
+							and enter them on its card under Linked instances. The link takes effect once they have accepted and the digits
+							have arrived, in either order.
+						</p>
+					)}
 					{answer.accepted && (
 						<>
 							<p className="hint">What it lets this instance do there right now:</p>
@@ -345,7 +357,9 @@ function PeerCard({ peer }: { peer: PeerInfo }) {
 						</span>
 					))}
 				{peer.status === "pending" && <span className="status">asked to be linked; not accepted yet</span>}
-				{peer.status === "requested" && <span className="status">asked; waiting for its owner to accept</span>}
+				{peer.status === "requested" && (
+					<span className="status">{peer.wants_code ? "asked; it wants the digits its owner gave you" : "asked; waiting for its owner to accept"}</span>
+				)}
 				{peer.status === "accepted" && (
 					<span className="status granted">
 						linked
@@ -425,10 +439,76 @@ function PeerCard({ peer }: { peer: PeerInfo }) {
 			<Problem error={accept.error} />
 			<Problem error={setTier.error} />
 			<Problem error={remove.error} />
+			{peer.status === "requested" && peer.wants_code && <ConfirmCode peer={peer} />}
 			<PeerGrants peer={peer} />
 			{peer.status === "accepted" && <PeerGranted peer={peer} />}
 			{peer.status === "accepted" && <PeerAgents peer={peer} />}
 		</article>
+	);
+}
+
+/**
+ * The digits the other instance's owner gave the person here, by a call or a message elsewhere.
+ * Entering them is what completes the link; nothing beside the field says what they are, because
+ * this instance is never told.
+ */
+function ConfirmCode({ peer }: { peer: PeerInfo }) {
+	const { connection } = useKnowd();
+	const changed = useInstancesChanged();
+	const now = useNow(CLOCK_MS);
+	const [typed, setTyped] = useState("");
+	const code = typed.replace(/\s/g, "");
+	const confirm = useMutation({
+		mutationFn: () => connection.request({ op: "peer.confirm", peer: peer.id, code }),
+		onSuccess: () => changed(true),
+	});
+	const answer = confirm.data;
+	return (
+		<form
+			className="instances-form"
+			onSubmit={event => {
+				event.preventDefault();
+				if (code.length >= CODE_MIN && !confirm.isPending) confirm.mutate();
+			}}
+		>
+			<h4 className="instances-direction">It asks for the digits</h4>
+			<p className="hint">
+				Its owner has digits for you. Ask them for the digits by a way you know reaches them, and enter them here; they are
+				not sent to this instance in any other way. The link takes effect once their owner has accepted and these digits have
+				arrived, in either order. Five wrong tries close the request, and you would ask to be linked again.
+			</p>
+			<label>
+				The digits they gave you
+				<input
+					className="mono instances-narrow"
+					value={typed}
+					onChange={event => setTyped(event.target.value)}
+					inputMode="numeric"
+					maxLength={CODE_MAX}
+					autoComplete="off"
+				/>
+			</label>
+			<div className="actions">
+				<button type="submit" disabled={code.length < CODE_MIN || confirm.isPending}>
+					Send the digits
+				</button>
+			</div>
+			{answer && (
+				<div className="instances-result" role="status">
+					<p>
+						{answer.linked ? (
+							<>
+								The digits were right and <span className="who mono">{answer.peer.name}</span> is linked.
+							</>
+						) : (
+							"The digits were right. The link takes effect when its owner accepts."
+						)}
+					</p>
+					{answer.linked && <GrantedSummary granted={answer.granted} now={now} />}
+				</div>
+			)}
+			<Problem error={confirm.error} />
+		</form>
 	);
 }
 

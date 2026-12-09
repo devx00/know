@@ -229,6 +229,11 @@ function peerBlock(peer: PeerInfo): string {
 	lines.push(`  ${dim(`${peer.id}${peer.given_name === peer.name ? "" : ` · calls itself ${peer.given_name}`}${peer.last_seen === null ? "" : ` · last heard from ${when(peer.last_seen)}`}`)}`);
 	if (peer.person !== null) lines.push(`  an instance of @${peer.person.name}, shown by a certificate of their person key${peer.proven ? ": yours by that, not by your word alone" : ""}`);
 	else if (peer.tier === "mine") lines.push(`  ${dim("yours by your word alone: it showed no certificate of your person key (`know person certify` makes one)")}`);
+	if (peer.wants_code) {
+		lines.push(
+			`  ${bold("it is waiting for the digits its owner gave you")}: nothing is granted to you there until you enter them — \`know peers confirm ${peer.name} <digits>\``,
+		);
+	}
 	if (peer.status === "accepted" || peer.tier === "mine") {
 		const live = peer.grants.filter(grant => grant.live);
 		if (peer.tier === "mine") lines.push(`  may do ${EVERYTHING}`);
@@ -276,22 +281,26 @@ function inviteBlock(invite: InviteInfo): string {
 	return lines.join("\n");
 }
 
-/** What a person types of a confirmation code, as it is sent: the digits. */
-function digits(code: string | undefined): string | undefined {
-	return code?.replace(/\D/g, "");
-}
-
 function contactBlock(request: ContactRequest): string {
 	const who = request.from === null ? `the instance ${request.peer.name}` : request.from.handle;
 	const wants = request.to === null ? "asks to be linked with this instance" : `asks to reach ${request.to.handle}`;
 	const answered = request.resolved_by === null || request.resolved_at === null ? "" : ` by ${request.resolved_by.handle}, ${when(request.resolved_at)}`;
-	const lines = [`${bold(who)} ${wants}`, `  ${request.id}  ${request.status}${answered} · asked ${when(request.created_at)} · instance ${request.peer.name} (${shortId(request.peer.id)})`];
+	const waiting = request.status === "accepted" && request.confirmation !== null && !request.confirmed ? ", waiting for the digits" : "";
+	const lines = [
+		`${bold(who)} ${wants}`,
+		`  ${request.id}  ${request.status}${answered}${waiting} · asked ${when(request.created_at)} · instance ${request.peer.name} (${shortId(request.peer.id)})`,
+	];
 	if (request.note !== null) lines.push(indent(request.note, "  "));
 	const { confirmation } = request;
-	if (request.status === "pending" && confirmation !== null) {
+	if (confirmation !== null) {
 		lines.push(
-			`  confirmation code ${bold(confirmation)}: have whoever asked read you theirs, over a call or in person. Accept only when the two are the same, by entering it: know contacts accept ${request.id} --confirmation <their code>`,
+			`  digits to give: ${bold(confirmation)}`,
+			`  ${dim("Give them to the person who asked, over a call or in person, only if you want them linked. They enter them on their instance; nothing here sends them. Until they arrive, and until you accept, that instance gets nothing.")}`,
 		);
+	}
+	if (request.confirmed) lines.push(`  ${request.status === "accepted" ? "the digits arrived: the link is in effect" : "the digits arrived: accepting links the two at once"}`);
+	if (request.wrong_tries > 0) {
+		lines.push(`  ${bold(count(request.wrong_tries, "wrong try", "wrong tries"))} so far; at five the request is declined and they have to ask again`);
 	}
 	return lines.join("\n");
 }
@@ -401,9 +410,21 @@ async function peersAccept(ctx: Context, input: Input): Promise<void> {
 		peer: input.arg("peer"),
 		tier: input.on("mine") ? "mine" : undefined,
 		name: input.text("name"),
-		confirmation: digits(input.text("confirmation")),
 	});
 	ctx.show(peer, () => `Accepted.\n${peerBlock(peer)}`);
+}
+
+/** The requesting side enters the digits the other instance's owner gave the person here. */
+async function peersConfirm(ctx: Context, input: Input): Promise<void> {
+	const knowd = await ctx.knowd();
+	const result = await knowd.request({ op: "peer.confirm", peer: input.arg("peer"), code: input.arg("digits").replace(/\s+/g, "") });
+	ctx.show(result, () => {
+		const { peer } = result;
+		if (!result.linked) {
+			return `The digits were right. ${peer.name} has not accepted the request yet; the link takes effect when its owner does (\`know peers\` shows it).\n${peerBlock(peer)}`;
+		}
+		return [`The digits were right and ${bold(peer.name)} had accepted: the two are linked.`, grantedText(result.granted, peer.name), peerBlock(peer)].join("\n");
+	});
 }
 
 async function peersRename(ctx: Context, input: Input): Promise<void> {
@@ -596,11 +617,10 @@ async function connect(ctx: Context, input: Input): Promise<void> {
 				`Asked ${bold(peer.name)}${principal === null ? " to be linked" : ` to reach ${principal.handle}`}. The request carries no invite, so its owner has to accept first; nothing can be sent until then.`,
 				`\`know peers\` shows when it is linked.${principal === null ? "" : ` Then: know message ${principal.handle} <text>`}`,
 			);
-			const { confirmation } = result;
-			if (confirmation !== null) {
+			if (result.confirm) {
 				lines.push(
-					`Confirmation code: ${bold(confirmation)}`,
-					"Its owner sees the same digits beside your request when it really came from this instance. If they ask, read yours to them over a call or in person: they accept by entering it.",
+					`${bold(`${peer.name} also wants a confirmation code`)}: its owner has six digits for you and gives them to you over a call or in person. When you have them: know peers confirm ${peer.name} <digits>`,
+					"The digits come from them, never from here, and the link takes effect only once they are entered and the request is accepted. Five wrong tries close the request, and you have to ask again.",
 				);
 			}
 		} else {
@@ -684,13 +704,17 @@ async function contactsList(ctx: Context, input: Input): Promise<void> {
 
 async function contactsAccept(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const request = await knowd.request({ op: "contact.resolve", id: input.arg("id"), accept: true, confirmation: digits(input.text("confirmation")), ...lifetime(input.text("expires")) });
+	const request = await knowd.request({ op: "contact.resolve", id: input.arg("id"), accept: true, ...lifetime(input.text("expires")) });
 	ctx.show(request, () => {
+		const held =
+			request.confirmation !== null && !request.confirmed
+				? ` It is not linked yet: it is waiting for the digits ${bold(request.confirmation)}, which you give to the person who asked. Until they enter them, that instance gets nothing.`
+				: "";
 		const what =
 			request.from === null || request.to === null
 				? `${request.peer.name} is linked with this instance. It may do nothing here until you grant it something (\`know grants add ${request.peer.name} ...\`).`
 				: `${request.from.handle} may start conversations with ${request.to.handle} from now on (\`know grants\` shows the grant, \`know grants revoke\` ends it).`;
-		return `Accepted: ${what} Its instance was told.\n${contactBlock(request)}`;
+		return `Accepted: ${what}${held} Its instance was told.\n${contactBlock(request)}`;
 	});
 }
 
@@ -738,13 +762,6 @@ async function discoveryDefault(ctx: Context, input: Input): Promise<void> {
 
 const ID_FLAG = { name: "ids", kind: "boolean", description: "Show each principal's id (a UUID) under its handle." } as const;
 const ALL_GRANTS = { name: "all", kind: "boolean", description: "Grants that were revoked or have expired too." } as const;
-const CONFIRMATION = {
-	name: "confirmation",
-	kind: "string",
-	value: "code",
-	description: "The six-digit confirmation code as whoever asked reads it to you. Needed when this instance asks for one (`know pairing`); it has to match the one shown here beside the request.",
-} as const;
-
 export const LINKING: readonly Command[] = [
 	{
 		path: ["instance"],
@@ -784,9 +801,16 @@ export const LINKING: readonly Command[] = [
 		flags: [
 			{ name: "mine", kind: "boolean", description: `It is another instance of your own: it may do ${EVERYTHING}.` },
 			{ name: "name", kind: "string", value: "name", description: "What to call it here, instead of a name made from what it calls itself." },
-			CONFIRMATION,
 		],
 		run: peersAccept,
+	},
+	{
+		path: ["peers", "confirm"],
+		summary: "Enter the digits the other instance's owner gave you, for a request of yours that waits for them.",
+		details:
+			"When you ask an instance to be linked without an invite and it asks for a confirmation code, its owner has six digits for you. They give them to you themselves, over a call or in person; nothing carries them between the instances. Enter them here and your instance sends them to theirs.\n\nThe link takes effect once the digits are right and their owner has accepted the request, in either order. Wrong digits are refused without saying what is right, and at five wrong tries the request is closed: ask again with `know connect`, which makes a new request with new digits.\n\nOnly you can do this, not an agent: the digits are yours and are never shown to one.",
+		args: [PEER, { name: "digits", description: "The digits they gave you; spaces are ignored." }],
+		run: peersConfirm,
 	},
 	{
 		path: ["peers", "rename"],
@@ -924,16 +948,17 @@ export const LINKING: readonly Command[] = [
 		path: ["contacts"],
 		summary: "List the requests from other instances that wait for your answer: to be linked, or to reach an agent here.",
 		details:
-			"A request arrives when someone opens an address of yours that carries no invite (`know instance url`), or when a principal of a linked instance writes to an agent here that no grant lets it reach.",
+			"A request arrives when someone opens an address of yours that carries no invite (`know instance url`), or when a principal of a linked instance writes to an agent here that no grant lets it reach.\n\nWhen this instance asks for a confirmation code (`know pairing set --confirm on`), a request to be linked carries six digits for you to give to the person who asked, over a call or in person, if you want them linked. They enter them on their instance; nothing here sends them. The link takes effect once you have accepted and their digits have arrived, in either order, and each request shows which of the two is still missing.",
 		flags: [{ name: "all", kind: "boolean", description: "Answered requests too." }],
 		run: contactsList,
 	},
 	{
 		path: ["contacts", "accept"],
 		summary: "Accept a request: the instance is linked if it was not, and whoever asked may start conversations with the agent asked for.",
-		details: "That is all it grants: contact with that one principal, for the one that asked. `know grants add` grants more.",
+		details:
+			"That is all it grants: contact with that one principal, for the one that asked. `know grants add` grants more.\n\nA request that asks for a confirmation code is accepted and then waits: nothing reaches that instance until the person who asked enters the digits shown with the request.",
 		args: [{ name: "id", description: "The request's id (`know contacts`)." }],
-		flags: [{ name: "expires", kind: "string", value: "time", description: "How long the contact lasts from now (30m, 8h, 7d), or the date or time it ends. Until revoked when not given." }, CONFIRMATION],
+		flags: [{ name: "expires", kind: "string", value: "time", description: "How long the contact lasts from now (30m, 8h, 7d), or the date or time it ends. Until revoked when not given." }],
 		run: contactsAccept,
 	},
 	{ path: ["contacts", "decline"], summary: "Decline a request: nothing is granted.", args: [{ name: "id", description: "The request's id (`know contacts`)." }], run: contactsDecline },

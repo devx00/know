@@ -139,8 +139,11 @@ export interface State {
 	key: { path: string | null; mode: number | null; inEnv: boolean };
 	/** The `know` program a login service would start, and whether that build has the commands two of the services run. */
 	know: { path: string; notify: boolean; handoff: boolean } | null;
-	/** What a notification can be shown with on this machine. */
-	notifiers: { terminalNotifier: string | null; osascript: string | null };
+	/**
+	 * What a notification can be shown with, found as `know notify` finds it: a login service has
+	 * no PATH of yours, so a program installed by Homebrew is looked for where Homebrew puts it.
+	 */
+	notifiers: { terminalNotifier: Notifier; osascript: Notifier };
 	services: Record<ServiceId, Service>;
 }
 
@@ -314,6 +317,27 @@ async function knowd(host: Host, config: Config, down: string | null, user: stri
 	}
 }
 
+/** Where a program that shows a notification is: as a login service finds it, and as your shell does. */
+export interface Notifier {
+	/** Null when a login service would not find it. */
+	service: string | null;
+	/** Where your shell finds it, when that is somewhere a login service does not look. */
+	shell: string | null;
+}
+
+/**
+ * What `know notify` looks through for the program that shows a notification: what launchd gives
+ * a job, and where Homebrew installs one. A login service has neither your PATH nor your shell's,
+ * so what it uses is what is found here, not what your terminal happens to have.
+ */
+export const NOTIFIER_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"];
+
+function notifier(host: Host, name: string): Notifier {
+	const service = NOTIFIER_PATH.map(dir => join(dir, name)).find(path => host.mode(path) !== null) ?? null;
+	const shell = host.which(name);
+	return { service, shell: shell === null || shell === service ? null : shell };
+}
+
 /**
  * What the machine looks like now. `asUser`: ask knowd as that person instead of the one the
  * configuration names, for a run that is about to set `user.name` to it.
@@ -351,7 +375,7 @@ export async function probe(host: Host, asUser?: string): Promise<State> {
 		},
 		key: { path: keyPath, mode: keyPath === null ? null : host.mode(keyPath), inEnv: (host.env[config.inference.key_env] ?? "").trim() !== "" },
 		know: know === null ? null : { path: know, notify: await has("notify"), handoff: await has("handoff") },
-		notifiers: { terminalNotifier: host.which("terminal-notifier"), osascript: host.platform === "darwin" ? host.which("osascript") : null },
+		notifiers: { terminalNotifier: notifier(host, "terminal-notifier"), osascript: host.platform === "darwin" ? notifier(host, "osascript") : { service: null, shell: null } },
 		services: {
 			link: linkService,
 			curator: await service(host, SERVICE_LABELS.curator),

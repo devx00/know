@@ -577,34 +577,72 @@ function itemNotification(item: InboxItem): Notification {
 	};
 }
 
-function requestNotification(request: ContactRequest, person: Principal, confirm: boolean): Notification {
+function requestNotification(request: ContactRequest, person: Principal): Notification {
 	const { id } = request;
 	const who = request.from?.handle ?? `the instance ${request.peer.name}`;
-	// Where the instance asks for the confirmation code, accepting takes it: the action says so.
-	const digits: NotifyAction["inputs"] =
-		confirm && request.peer.status !== "accepted"
-			? [{ name: "confirmation", kind: "text", label: `Confirmation code (this instance has ${request.confirmation ?? "none"})`, required: true }]
-			: [];
 	const actions: NotifyAction[] =
 		request.status !== "pending"
 			? []
 			: [
-					{ id: "accept", label: "Accept", op: "contact.resolve", params: { id, accept: true }, inputs: digits },
+					{ id: "accept", label: "Accept", op: "contact.resolve", params: { id, accept: true }, inputs: [] },
 					{ id: "decline", label: "Decline", op: "contact.resolve", params: { id, accept: false }, inputs: [] },
 					{ id: "block", label: "Block the instance", op: "block.create", params: { instance: request.peer.id }, inputs: [SECONDS] },
 				];
+	// The digits are this person's to hand over, by whatever way they and the other person already have.
+	const code =
+		request.confirmation === null
+			? ""
+			: request.confirmed
+				? "\nThey have entered the code."
+				: `\nGive them this code if you want them linked: ${request.confirmation}. Say it by another way than this request came, and never to an agent. Nothing is in effect until they enter it.${request.wrong_tries > 0 ? ` ${request.wrong_tries} wrong ${request.wrong_tries === 1 ? "try" : "tries"} so far; at five the request is closed.` : ""}`;
 	return {
 		id,
 		kind: "request",
 		for: person,
 		from: request.from,
 		title: request.to === null ? `${who} asks to link ${request.peer.name} with this instance` : `${who} asks to contact ${request.to.handle}`,
-		body: request.note ?? "",
+		body: `${request.note ?? ""}${code}`,
 		at: request.resolved_at ?? request.created_at,
 		item: null,
 		request,
 		actions,
 	};
+}
+
+/**
+ * Tells the people of this instance that another instance wants a code from them: its owner
+ * gives the digits to one of them, who enters them here. False when nobody is watching.
+ */
+export async function notifyCode(ctx: Peering, peer: string): Promise<boolean> {
+	const watchers = ctx.hub.watchers("notify");
+	const row = await peers.peerById(ctx.sql, peer);
+	if (!row) return false;
+	for (const session of watchers) {
+		session.send({
+			push: "notify",
+			notification: {
+				id: row.id,
+				kind: "code",
+				for: session.caller.principal,
+				from: null,
+				title: `${row.name} wants a code before it links with this instance`,
+				body: "Its owner has six digits for you. Ask them for the digits by a way the two of you already have, and enter them here; they are never sent between the instances, and no agent should be asked for them.",
+				at: new Date().toISOString(),
+				item: null,
+				request: null,
+				actions: [
+					{
+						id: "confirm",
+						label: "Enter the code",
+						op: "peer.confirm",
+						params: { peer: row.id },
+						inputs: [{ name: "code", kind: "text", label: "The six digits their owner gave you", required: true }],
+					},
+				],
+			},
+		});
+	}
+	return watchers.length > 0;
 }
 
 /** A proposed write as a notification; see {@link notifyProposal}. */
@@ -657,8 +695,7 @@ export async function notifyRequest(ctx: Peering, id: string): Promise<void> {
 	if (watchers.length === 0) return;
 	const [request] = await peers.contactRequests(ctx.sql, { id, pendingOnly: false });
 	if (!request) return;
-	const { confirm } = await discovery.pairingRule(ctx.sql);
-	for (const session of watchers) session.send({ push: "notify", notification: requestNotification(request, session.caller.principal, confirm) });
+	for (const session of watchers) session.send({ push: "notify", notification: requestNotification(request, session.caller.principal) });
 }
 
 /** Tells every watching person how a proposed write stands. */
@@ -675,7 +712,6 @@ export async function waiting(sql: SQL, caller: Caller): Promise<Notification[]>
 	const items: ItemRow[] = await sql`
 		${sql.unsafe(ITEM)} where i.principal_id = ${me.id}::uuid and i.state = 'new' order by i.updated_at desc limit 100`;
 	const requests = await peers.contactRequests(sql, { pendingOnly: true });
-	const { confirm } = await discovery.pairingRule(sql);
 	const proposals: { id: string; from: Principal; entry_id: string; title: string; change: string | null; created_at: Date }[] = await sql`
 		select o.id, know_principal(p) as "from", o.entry_id, o.put ->> 'title' as title, o.put ->> 'change' as change, o.created_at
 		from proposals o join principals p on p.id = o.proposer
@@ -683,7 +719,7 @@ export async function waiting(sql: SQL, caller: Caller): Promise<Notification[]>
 		order by o.created_at desc limit 100`;
 	return [
 		...items.map(row => itemNotification(toItem(row))),
-		...requests.map(request => requestNotification(request, me, confirm)),
+		...requests.map(request => requestNotification(request, me)),
 		...proposals.map(row =>
 			proposalNotification({ id: row.id, from: row.from, entry: row.entry_id, title: row.title, change: row.change, pending: true, at: row.created_at.toISOString() }, me),
 		),

@@ -201,25 +201,29 @@ function foundSection(app: App): Section {
 	const connect = (found: Found): void =>
 		app.form({
 			title: `Ask ${found.instance.name} to be linked`,
-			intro: `Its owner decides. ${found.instance.pairing.requests === "invite" ? "It takes requests only with an invite or a pairing code, so this is likely to be turned away." : found.instance.pairing.requests === "auto" ? "It accepts requests at once." : "It records the request for a person there."}${found.instance.pairing.confirm ? " It asks for a confirmation code: read the digits this returns to whoever accepts it there." : ""}`,
+			intro: `Its owner decides. ${found.instance.pairing.requests === "invite" ? "It takes requests only with an invite or a pairing code, so without one this is turned away." : found.instance.pairing.requests === "auto" ? "It accepts requests at once." : "It records the request for a person there."}${found.instance.pairing.confirm ? " It asks for a confirmation code: its owner gives you six digits by some other channel, and you enter them under Linked (K on its card)." : ""} Finding an instance is not enough to ask it: give the pairing code you were read out, or its know:// address.`,
 			fields: [
+				{ kind: "choice", id: "by", label: "By", options: [{ value: "code", label: "a pairing code (ABCD-EFGH)" }, { value: "url", label: "its know:// address or an invite link" }] },
+				{ kind: "text", id: "code", label: "Code", placeholder: "ABCD-EFGH", when: values => values.text("by") === "code" },
+				{ kind: "text", id: "url", label: "Address", placeholder: "know://…", when: values => values.text("by") === "url" },
 				{ kind: "choice", id: "tier", label: "It is", options: [{ value: "peer", label: "someone else's instance" }, { value: "mine", label: "one of my own: trusted with everything, for good" }] },
 				{ kind: "text", id: "note", label: "Note", hint: "Shown to its owner with the request." },
 			],
 			submit: "Ask",
+			check: values => (values.text("by") === "code" ? (values.text("code").length < 8 ? "Write the pairing code, as ABCD-EFGH." : null) : values.text("url").length < 8 ? "Paste its know:// address or an invite link." : null),
 			run: async values => {
 				const note = values.text("note");
+				const byCode = values.text("by") === "code";
 				const linked = await app.request({
 					op: "peer.connect",
-					instance: found.instance.id,
-					hints: found.instance.hints,
+					...(byCode ? { code: values.text("code"), instance: found.instance.id, hints: found.instance.hints } : { url: values.text("url") }),
 					tier: values.text("tier") === "mine" ? "mine" : "peer",
 					...(note === "" ? {} : { note }),
 				});
 				app.store.invalidate("inst|");
 				app.store.invalidate("settings|found");
-				const digits = linked.confirmation === null ? "" : ` Read these digits to whoever accepts it there: ${linked.confirmation}.`;
-				return linked.accepted ? `Linked with ${linked.peer.name}.${digits}` : `${linked.peer.name} recorded the request; its owner has yet to accept it.${digits}`;
+				const wants = linked.confirm ? " It wants a confirmation code: ask its owner for the digits, then enter them under Linked with K on its card." : "";
+				return linked.accepted ? `Linked with ${linked.peer.name}.${wants}` : `${linked.peer.name} recorded the request; its owner has yet to accept it.${wants}`;
 			},
 		});
 	const { items, panes } = listPanes<Found>({
@@ -336,7 +340,7 @@ function pairingSection(app: App): Section {
 		row: (row): Line[] => {
 			const settings = read().data;
 			if (row.kind === "requests") return [[seg("Requests from strangers", st.bold), seg(`  ${settings?.requests ?? ""}`, settings?.requests === "auto" ? st.bad : st.plain)], [seg(`  ${settings === undefined ? "" : words[settings.requests]}`, st.dim)]];
-			if (row.kind === "confirm") return [[seg("Confirmation code", st.bold), seg(settings?.confirm === true ? "  required" : "  not required", settings?.confirm === true ? st.good : st.dim)], [seg("  six digits both sides compare out of band before a request is accepted", st.dim)]];
+			if (row.kind === "confirm") return [[seg("Confirmation code", st.bold), seg(settings?.confirm === true ? "  required" : "  not required", settings?.confirm === true ? st.good : st.dim)], [seg("  the person asking must enter six digits that you give them by another channel", st.dim)]];
 			return [
 				[seg("What an automatically accepted instance gets", st.bold), seg(settings?.auto_grant == null ? "  nothing" : "  a grant is set", settings?.auto_grant == null ? st.dim : st.warn)],
 				[seg(settings?.auto_grant == null ? "  without one, requests cannot be accepted at once" : "  e changes it; it is never tier mine", st.dim)],
@@ -354,7 +358,7 @@ function pairingSection(app: App): Section {
 			}
 			if (row.kind === "confirm") {
 				doc.text("Confirmation code", st.bold);
-				doc.text("Six digits worked out from both instances' ids, the same on both sides. Whoever asks reads them out; whoever accepts here types them in, so that the link is with the instance that was meant and not with whoever got in first. The digits are on each request under Linked, and on what Connect answers.");
+				doc.text("Six digits this instance makes for each request to be linked that carries no invite and no pairing code. They are shown to you on the request, under Linked; you give them to the person asking by some other channel, and they enter them on their instance. They are never sent anywhere by Know, so whoever cannot reach you cannot be linked, and five wrong tries close the request.");
 				doc.blank().note("t turns it on or off.");
 				return;
 			}
@@ -413,7 +417,7 @@ function pairingSection(app: App): Section {
 							app.act(
 								app.request({ op: "pairing.configure", confirm: !settings.confirm }).then(() => {
 									app.store.invalidate("settings|pairing");
-									return settings.confirm ? "A confirmation code is no longer asked for." : "A confirmation code is required from now on.";
+									return settings.confirm ? "A confirmation code is no longer asked for." : "From now on, whoever asks to be linked has to enter the digits you give them.";
 								}),
 							),
 					},

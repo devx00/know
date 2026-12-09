@@ -119,7 +119,7 @@ export const ANSWERS: readonly AnswerDef[] = [
 	{ key: "discovery_browse_mdns", section: "discovery", spec: toggle, description: "Whether this instance looks for others on the local network. It can look without being found." },
 	{ key: "discovery_serves_hub", section: "discovery", spec: toggle, description: "Whether this instance is a directory for the instances linked with it." },
 	{ key: "pairing_requests", section: "pairing", spec: choice("invite", "ask", "auto"), description: "How a request to be linked that carries no invite is taken: `invite` (turned away), `ask` (waits for you), `auto` (accepted at once, a risk)." },
-	{ key: "pairing_confirm", section: "pairing", spec: toggle, description: "Whether accepting a request asks for the confirmation digits the other side reads to you." },
+	{ key: "pairing_confirm", section: "pairing", spec: toggle, description: "Whether a request to be linked has to be confirmed with six digits that you alone are shown and give the person asking by another channel." },
 	{ key: "pairing_auto_grant", section: "pairing", spec: choice(...AUTO_GRANTS), description: "What an instance accepted by `pairing_requests: auto` is granted: `nothing`, `contact`, `contact-and-tasks`, or `cleared` for no automatic grant at all." },
 	{ key: "notify_backend", section: "notifications", spec: config("notify.backend"), description: "How `know notify` shows what arrived for you: `auto`, `terminal-notifier`, `osascript`, `command` or `none`." },
 	{ key: "notify_command", section: "notifications", spec: config("notify.command"), description: "A command of your own that is run for each notification, through `sh -c`." },
