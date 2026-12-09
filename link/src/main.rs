@@ -9,7 +9,7 @@ use know_link::{
 	net::{Bind, DEFAULT_PORT, Exposure, NetConfig, RelayUse, Relays},
 	node::{PathKind, PathReport, PingReport},
 	proto::Mdns,
-	state::{HOME_ENV, StateDir},
+	state::{HOME_ENV, NameSource, StateDir},
 };
 use serde_json::Value;
 use tokio::signal::unix::{SignalKind, signal};
@@ -179,7 +179,7 @@ async fn execute(cli: Cli) -> Result<()> {
 			Ok(())
 		}
 		Command::Name { name: None } => {
-			println!("{}", state.name()?);
+			println!("{}", state.name()?.name);
 			Ok(())
 		}
 		Command::Name { name: Some(name) } => rename(&state, &name).await,
@@ -329,7 +329,11 @@ async fn status(state: &StateDir, json: bool) -> Result<()> {
 	let list = |items: &[String]| if items.is_empty() { "none".to_owned() } else { items.join(", ") };
 	let link = &status.link;
 	println!("id:      {}", link.id);
-	println!("name:    {}", link.name);
+	let chosen = match link.name_source {
+		NameSource::Chosen => "chosen",
+		NameSource::Derived => "from the host name at first run; `know-link name <name>` changes it",
+	};
+	println!("name:    {} ({chosen})", link.name);
 	println!("pid:     {}", status.pid);
 	println!("knowd:   {} {}", status.knowd.url, status.knowd.state);
 	println!("listen:  UDP {}", list(&link.bound));

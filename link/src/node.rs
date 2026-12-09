@@ -33,7 +33,7 @@ use crate::{
 	net::{self, Bound, Exposure, NetConfig, Relays},
 	proto::{ALPN_LINK, ALPN_PAIR, Alpn, Described, Discovery, InstanceInfo, LinkPeer, Seen, SendParams, close, code, op},
 	reached::{Reached, format_addr},
-	state::{StateDir, clean_name},
+	state::{InstanceName, NameSource, StateDir, clean_name},
 };
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -155,6 +155,8 @@ pub struct PeerStatus {
 pub struct Status {
 	pub id: EndpointId,
 	pub name: String,
+	/// Whether the name was chosen or derived from the host name at first run.
+	pub name_source: NameSource,
 	/// The sockets the endpoint listens on.
 	pub bound: Vec<String>,
 	/// Which ways to be found or reached from beyond the local network are on.
@@ -274,6 +276,7 @@ impl Link {
 		Status {
 			id: described.id,
 			name: described.name,
+			name_source: self.name().source,
 			bound: self.0.endpoint.bound_sockets().iter().map(ToString::to_string).collect(),
 			exposure: Exposure::of(&self.0.config, self.0.lan.status()),
 			relays: described.relays,
@@ -355,10 +358,13 @@ impl Link {
 		self.0.gate.read().unwrap_or_else(PoisonError::into_inner)
 	}
 
-	fn name(&self) -> String {
+	fn name(&self) -> InstanceName {
 		self.0.state.name().unwrap_or_else(|err| {
 			warn!(err = %format!("{err:#}"), "cannot read the display name; using the instance id");
-			self.id().fmt_short().to_string()
+			InstanceName {
+				name: self.id().fmt_short().to_string(),
+				source: NameSource::Derived,
+			}
 		})
 	}
 
@@ -874,7 +880,7 @@ impl Link {
 		let result = match asked_op.as_str() {
 			op::PING => encode(InstanceInfo {
 				id: self.id(),
-				name: self.name(),
+				name: self.name().name,
 			}),
 			op::WHOAMI => encode(InstanceInfo {
 				id: remote,
@@ -915,7 +921,7 @@ impl Handler for Link {
 		);
 		Described {
 			id: self.id(),
-			name: self.name(),
+			name: self.name().name,
 			hints: hints.iter().map(ToString::to_string).collect(),
 			relays: addr.relay_urls().map(ToString::to_string).collect(),
 		}

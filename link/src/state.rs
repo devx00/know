@@ -37,6 +37,27 @@ pub struct StateDir {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Instance {
 	name: String,
+	/// Where `name` came from. Missing in state written before the derived name was kept: a
+	/// name there can only have been chosen, as nothing else wrote one.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	name_source: Option<NameSource>,
+}
+
+/// How the instance came by its display name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NameSource {
+	/// Set with `know-link name <name>`.
+	Chosen,
+	/// Taken from the host name at first run, and kept since.
+	Derived,
+}
+
+/// The instance's display name and where it came from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstanceName {
+	pub name: String,
+	pub source: NameSource,
 }
 
 impl StateDir {
@@ -105,21 +126,40 @@ impl StateDir {
 		Ok(secret)
 	}
 
-	/// The instance's display name: what was set with [`StateDir::set_name`], else the host name.
-	pub fn name(&self) -> Result<String> {
-		let stored = self.instance().read()?.name;
-		if !stored.is_empty() {
-			return Ok(stored);
+	/// The instance's display name. It is settled once: the first run takes it from the host
+	/// name and stores it, and from then on only [`StateDir::set_name`] changes it. Other
+	/// instances address this one by this name, so it must not follow the host name as that
+	/// changes (a Mac is `mbp.example.com` on one network and `mbp.local` on the next).
+	pub fn name(&self) -> Result<InstanceName> {
+		self.settle_name(&gethostname::gethostname().to_string_lossy())
+	}
+
+	fn settle_name(&self, host: &str) -> Result<InstanceName> {
+		let instance = self.instance();
+		let stored = instance.read()?;
+		if let (false, Some(source)) = (stored.name.is_empty(), stored.name_source) {
+			return Ok(InstanceName { name: stored.name, source });
 		}
-		let host = gethostname::gethostname().to_string_lossy().into_owned();
-		let host = host.strip_suffix(".local").unwrap_or(&host);
-		Ok(clean_name(host).unwrap_or_else(|| "know".to_owned()))
+		let derived = from_host(host);
+		instance.update(|instance| {
+			if instance.name.is_empty() {
+				instance.name.clone_from(&derived);
+				instance.name_source = Some(NameSource::Derived);
+			} else if instance.name_source.is_none() {
+				instance.name_source = Some(NameSource::Chosen);
+			}
+			Ok(InstanceName {
+				name: instance.name.clone(),
+				source: instance.name_source.unwrap_or(NameSource::Derived),
+			})
+		})
 	}
 
 	pub fn set_name(&self, name: &str) -> Result<String> {
 		let name = clean_name(name).context("a display name needs at least one visible character")?;
 		self.instance().update(|instance| {
 			instance.name.clone_from(&name);
+			instance.name_source = Some(NameSource::Chosen);
 			Ok(())
 		})?;
 		Ok(name)
@@ -128,6 +168,13 @@ impl StateDir {
 	fn instance(&self) -> JsonFile<Instance> {
 		JsonFile::new(self.path(INSTANCE_FILE))
 	}
+}
+
+/// The display name an instance starts with: the host name, without the suffix a machine
+/// carries on a local network.
+fn from_host(host: &str) -> String {
+	let host = host.strip_suffix(".local").unwrap_or(host);
+	clean_name(host).unwrap_or_else(|| "know".to_owned())
 }
 
 /// A display name as it is stored and shown: one line, no control characters, bounded.
@@ -386,13 +433,66 @@ mod tests {
 	}
 
 	#[test]
-	fn name_defaults_to_host_and_can_be_set() {
+	fn the_name_is_settled_once_and_the_host_name_may_then_change() {
 		let dir = tempfile::tempdir().unwrap();
 		let state = StateDir::open(dir.path()).unwrap();
-		assert!(!state.name().unwrap().is_empty());
+		let derived = InstanceName {
+			name: "mbp".to_owned(),
+			source: NameSource::Derived,
+		};
+		assert_eq!(state.settle_name("mbp.example.com").unwrap(), {
+			let mut first = derived.clone();
+			first.name = "mbp.example.com".to_owned();
+			first
+		});
+		// The machine moves to another network and the host name follows; the instance's does not.
+		assert_eq!(state.settle_name("mbp.local").unwrap().name, "mbp.example.com");
+		assert_eq!(state.name().unwrap().name, "mbp.example.com");
+
+		// Only a chosen name replaces it, and that one is kept as chosen.
 		assert_eq!(state.set_name("  work\tstation\n").unwrap(), "workstation");
-		assert_eq!(state.name().unwrap(), "workstation");
+		assert_eq!(
+			state.settle_name("mbp.local").unwrap(),
+			InstanceName {
+				name: "workstation".to_owned(),
+				source: NameSource::Chosen,
+			}
+		);
 		assert!(state.set_name(" \n ").is_err());
+		assert_eq!(state.name().unwrap().name, "workstation");
+
+		// A fresh instance on a machine that calls itself `<host>.local` drops that suffix.
+		let dir = tempfile::tempdir().unwrap();
+		let state = StateDir::open(dir.path()).unwrap();
+		assert_eq!(state.settle_name("mbp.local").unwrap(), derived);
+		assert_eq!(state.settle_name("").unwrap().name, "mbp");
+	}
+
+	#[test]
+	fn state_from_before_the_name_was_kept_settles_on_what_it_has() {
+		let dir = tempfile::tempdir().unwrap();
+		// Written by an earlier version: a chosen name, or none and the host name derived anew.
+		fs::write(dir.path().join(INSTANCE_FILE), br#"{"name":"desk"}"#).unwrap();
+		let state = StateDir::open(dir.path()).unwrap();
+		assert_eq!(
+			state.settle_name("mbp.local").unwrap(),
+			InstanceName {
+				name: "desk".to_owned(),
+				source: NameSource::Chosen,
+			}
+		);
+
+		let dir = tempfile::tempdir().unwrap();
+		fs::write(dir.path().join(INSTANCE_FILE), br#"{"name":""}"#).unwrap();
+		let state = StateDir::open(dir.path()).unwrap();
+		assert_eq!(
+			state.settle_name("mbp.example.com").unwrap(),
+			InstanceName {
+				name: "mbp.example.com".to_owned(),
+				source: NameSource::Derived,
+			}
+		);
+		assert_eq!(state.settle_name("mbp.local").unwrap().name, "mbp.example.com");
 	}
 
 	#[test]
