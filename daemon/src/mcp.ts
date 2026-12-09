@@ -43,6 +43,7 @@ const EXCLUDED = [
 	"desk.reports",
 	"desk.block",
 	"desk.unblock",
+	"desk.admit",
 	"desk.trust",
 	"notify.watch",
 	"handoff.watch",

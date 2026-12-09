@@ -638,6 +638,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return desk.block(sql, caller, req);
 		case "desk.unblock":
 			return desk.unblock(sql, caller, req);
+		case "desk.admit":
+			return desk.admit(crossing, caller, req);
 		case "desk.found":
 			return desk.found(crossing);
 		case "desk.trust":

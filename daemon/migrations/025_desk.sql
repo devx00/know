@@ -29,10 +29,14 @@ create table desk (
 insert into desk default values;
 
 -- An instance that filed a report here, or was blocked before it could. `instance` is its id as
--- the link endpoint authenticated it; `name` is what it called itself.
+-- the link endpoint authenticated it; `name` is what it called itself. `person_key` is the key
+-- of the person its last report showed a valid certificate of, and `person_name` what that
+-- certificate calls them.
 create table desk_reporters (
 	instance text primary key check (instance ~ '^[0-9a-f]{64}$'),
 	name text,
+	person_key text check (person_key ~ '^[0-9a-f]{64}$'),
+	person_name text,
 	first_seen timestamptz not null default now(),
 	last_seen timestamptz not null default now(),
 	blocked_at timestamptz,
@@ -42,8 +46,25 @@ create table desk_reporters (
 	blocked_by uuid references principals (id)
 );
 
--- A report taken here. It is a task of this instance, assigned to the desk agent; `ticket` is
--- what the reporter calls it, and `token_hash` the SHA-256 of what it has to show to ask after it.
+-- Whose reports reach the desk's agent: an instance, by id, or every instance that shows a valid
+-- certificate of a person's key. A report from anyone else is held until a person here admits
+-- its instance or its person. The instances of this instance's own person need no row.
+create table desk_admitted (
+	kind text not null check (kind in ('instance', 'person')),
+	-- The instance's id, or the person's key: 64 hex characters either way.
+	value text not null check (value ~ '^[0-9a-f]{64}$'),
+	-- What it was called when it was admitted; a label, nothing is decided by it.
+	name text,
+	added_by uuid references principals (id),
+	added_at timestamptz not null default now(),
+	primary key (kind, value)
+);
+
+-- A report taken here. From an admitted reporter it is a task of this instance, assigned to the
+-- desk agent. From anyone else it is held: no task, and its text is kept here (`body`) until a
+-- person admits the reporter, when it becomes a task and the text is dropped from this row.
+-- `ticket` is what the reporter calls it, and `token_hash` the SHA-256 of what it has to show to
+-- ask after it.
 create table desk_reports (
 	ticket uuid primary key,
 	instance text not null references desk_reporters (instance),
@@ -52,7 +73,11 @@ create table desk_reports (
 	filed_as text,
 	kind text not null check (kind in ('issue', 'help')),
 	subject text not null,
-	task uuid not null references tasks (id),
+	task uuid references tasks (id),
+	body text,
+	-- The key of the person the reporting instance showed a valid certificate of with this report.
+	person_key text check (person_key ~ '^[0-9a-f]{64}$'),
+	check ((task is null) = (body is not null)),
 	token_hash text not null,
 	-- How often the reporter added to it; a report takes a few additions and no more.
 	follows int not null default 0,
@@ -60,6 +85,7 @@ create table desk_reports (
 );
 create index desk_reports_instance_idx on desk_reports (instance, created_at desc);
 create index desk_reports_task_idx on desk_reports (task);
+create index desk_reports_held_idx on desk_reports (created_at) where task is null;
 
 -- The limits count what the peer log already records of the desk.
 create index peer_log_desk_idx on peer_log (at) where allowed and op in ('desk.report', 'desk.follow');
@@ -87,11 +113,11 @@ create table desk_sent (
 	subject text not null,
 	body text not null,
 	filed_by uuid not null references principals (id),
-	status text not null default 'open' check (status in ('open', 'claimed', 'done', 'cancelled')),
+	-- `held`: the desk has it, and its agent does not until the desk's owner admits this instance.
+	status text not null default 'open' check (status in ('held', 'open', 'claimed', 'done', 'cancelled')),
 	-- What the desk agent wrote, oldest first: [{ at, body }].
 	notes jsonb not null default '[]'::jsonb,
 	result text,
-	reason text,
 	created_at timestamptz not null default now(),
 	-- When the desk was last asked, and when its answer last differed from what is kept here.
 	asked_at timestamptz,
@@ -99,4 +125,4 @@ create table desk_sent (
 	-- How often in a row the desk did not answer; it is asked after less often the longer that lasts.
 	failures int not null default 0
 );
-create index desk_sent_open_idx on desk_sent (asked_at nulls first) where status in ('open', 'claimed');
+create index desk_sent_open_idx on desk_sent (asked_at nulls first) where status in ('held', 'open', 'claimed');
