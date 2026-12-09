@@ -79,6 +79,7 @@ Migration `018_notes.sql`, `daemon/src/notes.ts`, and the note ops in `protocol/
 | --- | --- |
 | `note.add { text, about?, context?, scope?, topic? }` | Leaves a note. Scope: the writer's `<project>/*`, or everyone for a person. Topic: `notes.<project>` (a `.` in the project becomes `-`), or `notes` for a person. The title is the first line, cut at 120 characters. |
 | `note.list { status, by?, owner?, project?, about?, entry?, limit }` | Notes the caller may read, newest first. `about`: notes about an entry. `entry`: the resolved notes an entry was promoted or merged from. |
+| `note.get { id }` | One note, pending or resolved, with its resolution. A note the caller may not read is answered like an id that is no note's. |
 | `note.resolve { id, outcome, entries?, reason }` | Retires the note and records the outcome, the reason and the entries. `promoted` and `merged` need at least one entry, none of them a note; `discarded` takes none. A resolution cannot be changed. |
 | `note.matching { ...the fields of entry.query }` | `{ count }` of pending notes the caller may read that match. |
 | `note.status` | `{ pending, oldest }` for the caller. |

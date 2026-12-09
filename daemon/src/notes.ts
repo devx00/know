@@ -164,6 +164,25 @@ export async function listNotes(sql: SQL, caller: Caller, req: Req<"note.list">)
 	);
 }
 
+/** One note by id, pending or resolved. Unreadable and unknown are one answer, as for a note left out of a list. */
+export async function getNote(sql: SQL, caller: Caller, id: string): Promise<Note> {
+	const found = await selectEntries(sql, {
+		notes: "only",
+		ids: [id],
+		includeRetired: true,
+		reader: caller.principal,
+		readableOnly: true,
+		order: "newest",
+		limit: 1,
+	});
+	const [note] = await toNotes(
+		sql,
+		found.filter((entry): entry is Entry => !entry.restricted),
+	);
+	if (!note) throw new KnowError(`unknown note ${id}; list the notes you may read (note.list with \`status: "all"\`) to find the right id`);
+	return note;
+}
+
 /** Row shape of the lookup of a resolution's entries in {@link resolveNote}. */
 interface NamedEntryRow {
 	id: string;

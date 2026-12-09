@@ -120,7 +120,8 @@ async function selectRequests(sql: SQL, q: RequestSelect): Promise<AccessRequest
 			rp.id as reviser_id, rp.handle as reviser_handle, rp.kind as reviser_kind,
 			rp.home as reviser_home,
 			rp.project as reviser_project, rp.name as reviser_name, rp.owner as reviser_owner,
-			s.upvotes, s.verified, s.refuted, s.stated, s.confidence
+			s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
+			o.instance as imported_instance, o.revision as imported_revision, o.imported_at
 		from access_requests r
 		join principals q on q.id = r.requester
 		left join principals v on v.id = r.resolved_by
@@ -130,6 +131,7 @@ async function selectRequests(sql: SQL, q: RequestSelect): Promise<AccessRequest
 			join entry_scores s on s.entry_id = e.entry_id and s.revision = e.revision
 			join principals p on p.id = en.created_by
 			join principals rp on rp.id = e.revised_by
+			left join entry_origins o on o.entry_id = en.id
 		) on en.id = r.entry_id
 		where (${id}::uuid is null or r.id = ${id})
 			and (${party}::uuid is null or r.requester = ${party}::uuid or en.created_by = ${party}::uuid)

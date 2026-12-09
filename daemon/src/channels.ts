@@ -518,17 +518,19 @@ async function insertMessage(
 
 /**
  * A message another instance delivered: appended under the id it has there, so a repeated
- * delivery adds nothing (null then). The author's read position is its home's business.
+ * delivery adds nothing (null then). The author's read position is its home's business. `task`:
+ * the task of this instance it announces.
  */
 export async function receiveMessage(
 	sql: SQL,
-	m: { id: string; channel: string; body: string; author: Principal; session: string },
+	m: { id: string; channel: string; body: string; author: Principal; session: string; task?: string },
 ): Promise<Message | null> {
+	const task = m.task ?? null;
 	const rows: InsertedRow[] = await sql.begin(async tx => {
 		await tx`select pg_advisory_xact_lock(${MESSAGE_LOCK})`;
 		return tx`
-			insert into messages (id, channel, body, created_by, session_id)
-			values (${m.id}::uuid, ${m.channel}, ${m.body}, ${m.author.id}::uuid, ${m.session})
+			insert into messages (id, channel, body, created_by, session_id, task)
+			values (${m.id}::uuid, ${m.channel}, ${m.body}, ${m.author.id}::uuid, ${m.session}, ${task}::uuid)
 			on conflict (id) do nothing
 			returning id, seq, created_at`;
 	});
@@ -543,7 +545,7 @@ export async function receiveMessage(
 		session: m.session,
 		created_at: row.created_at.toISOString(),
 		request: null,
-		task: null,
+		task,
 		entry: null,
 	};
 }
@@ -596,12 +598,13 @@ export async function commitPost(
  * Posts `body` as the caller in the direct channel between it and the principal `to`, which is
  * made on first use: how the daemon tells one principal something on behalf of another. `about`
  * names what the message announces or answers. The caller did not write it in the channel, so it
- * says nothing about how far the caller has read there.
+ * says nothing about how far the caller has read there. `id`: the id the message is to have,
+ * when another instance is told of it under that id.
  */
-export async function sendDirect(sql: SQL, from: Caller, to: string, body: string, about?: About): Promise<Posted> {
+export async function sendDirect(sql: SQL, from: Caller, to: string, body: string, about?: About, id?: string): Promise<Posted> {
 	const channel = await openDirect(sql, from.principal, [to]);
 	return {
-		message: await insertMessage(sql, from, channel.name, body, { about, read: false }),
+		message: await insertMessage(sql, from, channel.name, body, { about, read: false, id }),
 		direct: true,
 		participants: channel.participants,
 	};

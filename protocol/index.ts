@@ -358,6 +358,14 @@ const entryFilter = {
 /** How a request names a linked instance: by its id, by the name this instance has for it, or by the start of its id. */
 export const PeerRef = z.string().min(1).max(100);
 
+/**
+ * On the ops that read, rate or record one entry: the linked instance that holds it
+ * (`EntryHead.home` of a result of `entry.search`), when it is not this one. The request is then
+ * carried there and answered by that instance for the caller, under what it grants the caller;
+ * what it refuses, and an instance that cannot be reached, fail the request with the reason.
+ */
+const elsewhere = { instance: PeerRef.optional() };
+
 /** `mine`: another instance of the same person, trusted with everything. `peer`: gets only what it is granted. */
 export const Tier = z.enum(["mine", "peer"]);
 export type Tier = z.infer<typeof Tier>;
@@ -481,6 +489,13 @@ export const Request = z.discriminatedUnion("op", [
 	 * may revise it, and the previous revisions stay retrievable. The whole content is given again:
 	 * a revision replaces title, data, topic, tags and summary, never patches them. A revision
 	 * identical to the current one changes nothing.
+	 *
+	 * With `instance` the entry is recorded on that linked instance, as the caller, under what that
+	 * instance grants it to write (`Granted.write`): at once when the grant says `direct`, and
+	 * otherwise as a proposal, in which case `outcome` is `proposed`, nothing is recorded yet, and
+	 * the caller is told by direct message when someone there accepted or rejected it. `scope` then
+	 * names scopes of that instance and has to lie within the grant; `origin` and `related_scopes`
+	 * are not carried.
 	 */
 	z.object({
 		op: z.literal("entry.put"),
@@ -514,6 +529,7 @@ export const Request = z.discriminatedUnion("op", [
 		id: z.uuid().optional(),
 		/** With `update`, required: what changed and why. Kept in the entry's history. */
 		change: z.string().min(3).max(1000).optional(),
+		...elsewhere,
 	}),
 	/**
 	 * Records many entries of one type in one transaction: all of them or none. `mode: "create"`
@@ -574,12 +590,44 @@ export const Request = z.discriminatedUnion("op", [
 		limit: z.number().int().min(1).max(100).default(20),
 	}),
 	/**
+	 * The federated query: `entry.query` asked of this instance and of linked ones at once. Each
+	 * instance answers from its own database under its own policy for the caller, and nothing is
+	 * copied. `instances` says which: by default `"mine"`, every linked instance of tier `mine`,
+	 * i.e. the owner's own; `"all"` adds the other linked instances, which answer only as far as
+	 * they granted this one `read`; or a list of them. Filters mean on each instance what they mean
+	 * there: `scopes` and `by` name scopes and principals of the instance asked, so a query that
+	 * gives them is best sent to one instance.
+	 *
+	 * No instance can fail the query: each is given `wait_ms`, and what it did is reported in
+	 * `instances` (`answered`, `refused`, `unreachable`, `timeout`). One that could not be reached is
+	 * left out of the defaults for a minute and reported as `skipped`; naming it asks it anyway.
+	 *
+	 * `entries` holds at most `limit` of what came back, each with `home` saying where it is from.
+	 * They are merged by what can be compared across instances: similarity with `semantic`, time
+	 * with `order: "newest"` (or no ranking), weight with `order: "top"`. A `text` ranking cannot be
+	 * compared, so there the instances take turns, this one first, each in its own order.
+	 */
+	z.object({
+		op: z.literal("entry.search"),
+		...entryFilter,
+		/** As for `entry.query`. */
+		semantic: z.string().min(1).max(1000).optional(),
+		min_similarity: z.number().min(-1).max(1).optional(),
+		order: z.enum(["newest", "top"]).optional(),
+		limit: z.number().int().min(1).max(100).default(20),
+		instances: z.union([z.enum(["mine", "all"]), z.array(PeerRef).max(20)]).default("mine"),
+		/** Whether this instance is searched too. */
+		local: z.boolean().default(true),
+		/** How long each other instance has to answer. */
+		wait_ms: z.number().int().min(200).max(20000).default(4000),
+	}),
+	/**
 	 * How many entries matching the filters each topic holds, by exact topic (not counting the
 	 * topics below it), in topic order. What a topic tree is built from.
 	 */
-	z.object({ op: z.literal("entry.topics"), ...entryFilter }),
+	z.object({ op: z.literal("entry.topics"), ...entryFilter, ...elsewhere }),
 	/** How many entries matching the filters carry each tag, most used first. With `entry.topics`, the vocabulary in use. */
-	z.object({ op: z.literal("entry.tags"), ...entryFilter }),
+	z.object({ op: z.literal("entry.tags"), ...entryFilter, ...elsewhere }),
 	/**
 	 * Whether meaning-based search works right now and how much it covers: entries are embedded in
 	 * the background after they are recorded, and until then `semantic` cannot find them.
@@ -598,7 +646,7 @@ export const Request = z.discriminatedUnion("op", [
 	 * One entry with the assessments of the shown revision and their evidence, or its stub when it
 	 * is outside the caller's scope. `revision` reads an earlier revision instead of the current one.
 	 */
-	z.object({ op: z.literal("entry.get"), id: z.uuid(), revision: z.number().int().positive().optional() }),
+	z.object({ op: z.literal("entry.get"), id: z.uuid(), revision: z.number().int().positive().optional(), ...elsewhere }),
 	/** Every revision of an entry, newest first: who made it, when, why, and how it was assessed. */
 	z.object({ op: z.literal("entry.history"), id: z.uuid() }),
 	/**
@@ -618,6 +666,7 @@ export const Request = z.discriminatedUnion("op", [
 		via: z.string().min(1).max(200).optional(),
 		notes: NotesMode.default("exclude"),
 		limit: z.number().int().min(1).max(200).default(50),
+		...elsewhere,
 	}),
 	/**
 	 * Where an entry was shared in channels (`channel.post` with `entry`): how many messages share
@@ -625,7 +674,7 @@ export const Request = z.discriminatedUnion("op", [
 	 */
 	z.object({ op: z.literal("entry.shared"), id: z.uuid(), limit: z.number().int().min(1).max(200).default(50) }),
 	/** Marks an entry as useful. One upvote per principal per entry; not on one's own or unreadable entries. */
-	z.object({ op: z.literal("entry.upvote"), id: z.uuid(), retract: z.boolean().default(false) }),
+	z.object({ op: z.literal("entry.upvote"), id: z.uuid(), retract: z.boolean().default(false), ...elsewhere }),
 	/**
 	 * Records that the caller independently checked the current revision of an entry. One
 	 * assessment per principal per revision (a later one replaces it); not on revisions the caller
@@ -640,7 +689,41 @@ export const Request = z.discriminatedUnion("op", [
 		confidence: z.number().gt(0).max(1),
 		/** What was checked and what was observed. */
 		evidence: z.string().min(20).max(4000),
+		...elsewhere,
 	}),
+	/**
+	 * Copies an entry of a linked instance here: the caller reads it there (so it needs `read` for
+	 * it) and records a copy under the same id, with where it came from kept (`EntryHead.imported`).
+	 * The copy is this instance's from then on: it has its own scope (default: the importer's
+	 * project for an agent, everyone for a person), revisions and feedback, and does not follow the
+	 * original. Importing again brings it up to date as a new revision when the original changed.
+	 * The entry's type is defined here from the other instance's if this one has none of that
+	 * name; the entries it references have to be here already (import those first).
+	 */
+	z.object({ op: z.literal("entry.import"), id: z.uuid(), instance: PeerRef, scope: Scope.optional() }),
+	/**
+	 * Proposals: writes that wait for acceptance. A principal of a linked instance whose grant says
+	 * `write_mode: "proposed"` does not change anything here by `entry.put`; its write is kept as a
+	 * proposal. `received` lists those made here that the caller may read (people: all; an agent:
+	 * those for entries, or new entries in scopes, it can read); `sent` those the caller's own
+	 * instance made elsewhere (people: all; an agent: its own).
+	 */
+	z.object({
+		op: z.literal("proposal.list"),
+		direction: z.enum(["received", "sent"]).default("received"),
+		status: z.enum(["pending", "all"]).default("pending"),
+		/** Only proposals for this entry. */
+		entry: z.uuid().optional(),
+		limit: z.number().int().min(1).max(200).default(50),
+	}),
+	/**
+	 * Accepts or rejects a pending proposal made here. Accepting applies it as a revision (or a new
+	 * entry) attributed to the proposer; it is refused when the entry was revised since the
+	 * proposal was made, which leaves rejecting it. A person may answer any; an agent only one that
+	 * revises an entry it first recorded. `reason` is required to reject. The proposer is told by
+	 * direct message either way.
+	 */
+	z.object({ op: z.literal("proposal.resolve"), id: z.uuid(), accept: z.boolean(), reason: z.string().min(3).max(1000).optional() }),
 	/** Replaces an entry's scope. Only its creator or a person may. */
 	z.object({ op: z.literal("entry.scope"), id: z.uuid(), scope: Scope }),
 	/** Replaces an entry's `related_scopes`. Anyone who can read the entry may. */
@@ -691,6 +774,11 @@ export const Request = z.discriminatedUnion("op", [
 		entry: z.uuid().optional(),
 		limit: z.number().int().min(1).max(200).default(50),
 	}),
+	/**
+	 * One note by id, pending or resolved, with its resolution. A note the caller may not read and
+	 * an id that is no note's are answered alike, as unknown.
+	 */
+	z.object({ op: z.literal("note.get"), id: z.uuid() }),
 	/**
 	 * Resolves a pending note: it is retired, with the outcome and reason kept. `promoted`: proper
 	 * entries were recorded from it. `merged`: what it says was added to existing entries. Both
@@ -921,7 +1009,14 @@ export const Request = z.discriminatedUnion("op", [
 		description: z.string().min(1).max(8000),
 		/** Who can see and act on it. Default: the creator's project for an agent, everyone for a person. */
 		scope: Scope.optional(),
-		/** Assign it straight away; the assignee must be in scope. Otherwise it is open for anyone in scope to claim. */
+		/**
+		 * Assign it straight away; the assignee must be in scope. Otherwise it is open for anyone in
+		 * scope to claim. The assignee may be a principal of a linked instance (`handle@instance`), if
+		 * that instance grants the caller's `tasks` and reach of it: the task stays here, that instance
+		 * keeps a copy for its principal (`Task.home`), and notes and completion flow both ways. The
+		 * scope does not have to admit a remote assignee, and nothing is created if its instance refuses
+		 * or cannot be reached.
+		 */
 		assignee: PrincipalRef.optional(),
 	}),
 	/** Tasks in the caller's scope. `active` is open and claimed. Most recently updated first. */
@@ -946,7 +1041,10 @@ export const Request = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("task.claim"), id: z.uuid() }),
 	/** Returns a claimed task to open. Its assignee, its creator or a person may. */
 	z.object({ op: z.literal("task.release"), id: z.uuid() }),
-	/** Gives an open or claimed task to a principal in its scope. Its creator or a person may. */
+	/**
+	 * Gives an open or claimed task to a principal in its scope, or to one of a linked instance as
+	 * for `task.create`. Its creator or a person may. Not for a copy of another instance's task.
+	 */
 	z.object({ op: z.literal("task.assign"), id: z.uuid(), assignee: PrincipalRef }),
 	/** Adds a progress note or question to a task that is not finished. Anyone who can see it may. */
 	z.object({ op: z.literal("task.note"), id: z.uuid(), body: z.string().min(1).max(8000) }),
@@ -1006,10 +1104,16 @@ export const Request = z.discriminatedUnion("op", [
 	}),
 	/**
 	 * The principals a peer lets this instance see: those it lists, and those its grants let the
-	 * caller reach. Asked of the peer now; each one returned becomes a remote principal here and
-	 * can be named in requests from then on.
+	 * caller reach (`RemoteCard.reachable` tells the two apart). Asked of the peer now; each one
+	 * returned becomes a remote principal here and can be named in requests from then on.
 	 */
 	z.object({ op: z.literal("peer.directory"), peer: PeerRef, text: z.string().min(1).max(200).optional() }),
+	/**
+	 * What a peer lets the caller do there right now ({@link Granted}): asked of the peer, so it
+	 * reflects grants made, revoked or expired since the instances were linked. Null when it
+	 * grants the caller nothing.
+	 */
+	z.object({ op: z.literal("peer.granted"), peer: PeerRef }),
 	/**
 	 * The `know://` address of this instance, or with `principal` of one of its principals. An
 	 * address grants nothing: whoever uses it asks, and a person here decides. See `invite.create`
@@ -1215,6 +1319,14 @@ export interface EntryHead extends EntryScore {
 	branch: Origin | null;
 	/** The public description of the entry, if one was given. */
 	summary: string | null;
+	/**
+	 * The instance that holds the entry and answered with it; null for this one. An entry with a
+	 * `home` is read, rated and revised there: pass `home` as `instance` to the entry ops. Its
+	 * `scope` names scopes of that instance, and its principals are that instance's.
+	 */
+	home: InstanceId | null;
+	/** Set on a copy made by `entry.import`: where the original is and which of its revisions was copied. */
+	imported: { instance: InstanceId; revision: number; at: string } | null;
 	/** Cosine similarity to the query's `semantic` text, in [-1, 1]; only on such queries. */
 	similarity?: number;
 }
@@ -1508,6 +1620,13 @@ export interface Task {
 	created_at: string;
 	/** When its status, assignee, scope or notes last changed. */
 	updated_at: string;
+	/**
+	 * Null for a task of this instance. Otherwise this is the copy of a task that lives on that
+	 * linked instance, assigned to a principal of this one: the assignee notes on it and completes
+	 * it here as on any task, and each of those is carried to its home; everything else about it
+	 * (assigning, cancelling, its scope) is decided there.
+	 */
+	home: InstanceId | null;
 }
 
 export interface TaskEvent {
@@ -1518,6 +1637,57 @@ export interface TaskEvent {
 	/** `assigned`: whom the task was given to. Null for the other kinds. */
 	assignee: Principal | null;
 	at: string;
+}
+
+/** What one linked instance did with a federated query. */
+export interface InstanceAnswer {
+	instance: InstanceId;
+	/** The name this instance has for it. */
+	name: string;
+	/**
+	 * `answered`: its entries are in the result. `refused`: it answered that the caller may not
+	 * (`error` says what is missing). `unreachable`, `timeout`: no answer within the wait.
+	 * `skipped`: not asked, because it could not be reached a moment ago.
+	 */
+	status: "answered" | "refused" | "unreachable" | "timeout" | "skipped";
+	/** How many entries it returned, before the merged result was cut to `limit`. */
+	entries: number;
+	error: string | null;
+	/** How long it took. */
+	ms: number;
+}
+
+/** A write that waits, or waited, for acceptance; see `proposal.list`. */
+export interface Proposal {
+	id: string;
+	/** `received`: made here by a principal of `peer`. `sent`: made on `peer` by a principal of this instance. */
+	direction: "received" | "sent";
+	peer: { id: InstanceId; name: string };
+	proposer: Principal;
+	/** The entry it would revise, or the id the entry it would create gets. */
+	entry: string;
+	/** The revision it was made against; null when it would create the entry. */
+	base_revision: number | null;
+	/** What it would record: the fields of the `entry.put` it was. `scope` only when it would create. */
+	put: {
+		type: string;
+		topic: string;
+		tags: string[];
+		title: string;
+		data: Record<string, unknown>;
+		summary: string | null;
+		scope: string[] | null;
+		change: string | null;
+	};
+	status: "pending" | "accepted" | "rejected";
+	/** Why it was rejected, or what the acceptor added; null while pending. */
+	reason: string | null;
+	created_at: string;
+	/** Null while pending, and for a sent proposal whose resolver this instance was not told. */
+	resolved_by: Principal | null;
+	resolved_at: string | null;
+	/** The revision it became when accepted. */
+	revision: number | null;
 }
 
 export interface TaskDetail extends Task {
@@ -1544,9 +1714,9 @@ export interface InstanceInfo {
  * | --- | --- |
  * | `contact` | it may open a conversation with a reachable principal unprompted; without it the attempt becomes a contact request for a person to accept |
  * | `agents` | the local principals it may reach: see in the directory though hidden, contact, and (with `tasks`) assign to |
- * | `read` | the scopes whose entries it may search and read |
- * | `write`, `write_mode` | the scopes it may record in, applied at once (`direct`) or held for a local principal to accept (`proposed`) |
- * | `tasks` | it may assign tasks to reachable principals |
+ * | `read` | the scopes whose entries it may search and read: an entry is readable when its scope names one of them. Nothing else is, not even what is public here, unless `*` is among them |
+ * | `write`, `write_mode` | the scopes it may record in (create entries with a scope made of these, revise entries whose scope names one), applied at once (`direct`) or held as a proposal for a local principal to accept (`proposed`). Writing a scope includes reading it |
+ * | `tasks` | it may assign tasks to the principals it reaches, which also lets it talk to them about those tasks |
  * | `expires` | when all of this ends |
  *
  * A peer of tier `mine` needs no grant: it may do all of it, for good.
@@ -1574,6 +1744,28 @@ export interface Grant extends Policy {
 	revoked_at: string | null;
 	/** Neither revoked nor expired. */
 	live: boolean;
+}
+
+/**
+ * What ANOTHER instance lets the caller do there right now: this instance's tier there, and
+ * every live grant that covers the caller (for its instance, or for it alone) taken together.
+ * The fields read as in {@link Policy}, from the other side: `agents` are the principals of that
+ * instance the caller reaches, `read` and `write` are scopes there (`read` includes what it may
+ * write). `expires`: the earliest time at which a part of this ends; null when none of it does.
+ * Tier `mine` is all of it, for good.
+ *
+ * Grants do not add up within one request: contacting an agent unprompted needs one grant that
+ * gives both `contact` and that agent, and likewise for assigning it tasks. So `contactable` and
+ * `assignable` say for whom that holds, and `contact` and `tasks` only whether it holds for
+ * anyone: `contact: true` next to `agents: "all"` does not mean every agent can be contacted.
+ * `write_direct` are the scopes of `write` where a write applies at once; elsewhere it is held as
+ * a proposal. `write_mode` is `direct` only when that is all of `write`.
+ */
+export interface Granted extends Policy {
+	tier: Tier;
+	contactable: "all" | Principal[];
+	assignable: "all" | Principal[];
+	write_direct: "all" | string[];
 }
 
 export interface PeerInfo {
@@ -1662,6 +1854,12 @@ export interface RemoteCard extends Principal {
 	status: SessionStatus | null;
 	detail: string | null;
 	last_seen: string | null;
+	/**
+	 * Whether a grant of the peer lets the caller reach it, rather than its merely being listed.
+	 * Reaching is what contact, and assigning tasks, are granted on top of (see {@link Granted}); a
+	 * principal that is only listed can be asked for contact, which its instance's owner decides.
+	 */
+	reachable: boolean;
 }
 
 /** What other instances may discover of one local principal. */
@@ -1692,13 +1890,20 @@ export interface Results {
 		id: string;
 		seq: number;
 		revision: number;
-		outcome: "created" | "updated" | "unchanged";
+		/**
+		 * `proposed`: only for a write to another instance (`instance`) that it holds for acceptance.
+		 * Nothing was recorded: `id` is the entry it would revise or the id the new entry would get,
+		 * `revision` the one it would become, `seq` is 0, and `proposal` names the proposal.
+		 */
+		outcome: "created" | "updated" | "unchanged" | "proposed";
 		/** Empty unless this entry introduced a topic or tag that resembles existing ones. */
 		hints: VocabularyHint[];
+		proposal?: string;
 	};
 	/** `ids` are in the order of `items`; `hints` cover the whole batch, each value once. */
 	"entry.bulk": { created: number; updated: number; unchanged: number; ids: string[]; hints: VocabularyHint[] };
 	"entry.query": EntryResult[];
+	"entry.search": { entries: EntryResult[]; instances: InstanceAnswer[] };
 	"entry.topics": TopicCount[];
 	"entry.tags": TagCount[];
 	"search.status": SearchStatus;
@@ -1712,10 +1917,15 @@ export interface Results {
 	/** The entry's score after the change. */
 	"entry.upvote": EntryScore;
 	"entry.assess": EntryScore;
+	/** As `entry.put`: the copy's id (the original's), its revision here, and whether anything changed. */
+	"entry.import": { id: string; seq: number; revision: number; outcome: "created" | "updated" | "unchanged" };
+	"proposal.list": Proposal[];
+	"proposal.resolve": Proposal;
 	"entry.scope": Entry;
 	"entry.relate": Entry;
 	"note.add": Note;
 	"note.list": Note[];
+	"note.get": Note;
 	"note.resolve": Note;
 	"note.matching": { count: number };
 	"note.status": NoteStatus;
@@ -1776,9 +1986,14 @@ export interface Results {
 	"peer.revoke": Grant;
 	"peer.log": PeerLogEntry[];
 	"peer.directory": RemoteCard[];
+	"peer.granted": Granted | null;
 	"peer.url": { url: string };
-	/** `principal`: the remote principal the URL named, as it is known here now. */
-	"peer.connect": { peer: PeerInfo; principal: Principal | null; accepted: boolean };
+	/**
+	 * `principal`: the remote principal the URL named, as it is known here now. `granted`: what the
+	 * other instance lets the caller do now, e.g. what the invite gave; null when nothing, or when
+	 * the link still waits to be accepted.
+	 */
+	"peer.connect": { peer: PeerInfo; principal: Principal | null; accepted: boolean; granted: Granted | null };
 	"invite.create": { invite: InviteInfo; url: string };
 	"invite.list": InviteInfo[];
 	"invite.revoke": InviteInfo;
@@ -2048,6 +2263,30 @@ const acting = {
 	principals: z.array(PeerPrincipal).min(1).max(50),
 };
 
+/** The ops of the client protocol that `peer.entry` carries. */
+export const PEER_ENTRY_OPS = [
+	"entry.query",
+	"entry.get",
+	"entry.links",
+	"entry.topics",
+	"entry.tags",
+	"entry.upvote",
+	"entry.assess",
+	"entry.put",
+	"type.get",
+] as const;
+export type PeerEntryRequest = Extract<Request, { op: (typeof PEER_ENTRY_OPS)[number] }>;
+
+/**
+ * A message the sender's `as` leaves for one principal of the receiver, in the direct channel
+ * between the two and the person each works for. Both instances store it under `id`.
+ */
+const Notice = z.object({
+	id: z.uuid(),
+	body: z.string().min(1).max(8000),
+	created_at: z.iso.datetime({ offset: true }),
+});
+
 export const PeerRequest = z.discriminatedUnion("op", [
 	/**
 	 * The only op on `know/pair/1`: the sender asks to be linked. With `token` it redeems an invite:
@@ -2109,6 +2348,91 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		}),
 		...acting,
 	}),
+	/**
+	 * Reading, rating and recording entries on the receiver, as the remote principal `as`.
+	 * `request` is one request of the client protocol, exactly as a client of the receiver would
+	 * send it, limited to the ops in {@link PEER_ENTRY_OPS} and without `instance`: nothing is
+	 * forwarded on. The receiver answers it under the sender's tier and grants:
+	 *
+	 * - reads (`entry.query`, `entry.get`, `entry.links`, `entry.topics`, `entry.tags`, `type.get`)
+	 *   and feedback (`entry.upvote`, `entry.assess`) need `read`. Only entries in the granted scopes
+	 *   exist for the sender: others are left out of results, not returned as stubs, and naming one
+	 *   by id is refused with `not_granted` whether or not it exists. `scopes` in a query have to be
+	 *   among those granted.
+	 * - `entry.put` needs `write` for the entry's scope. With a `proposed` grant it is stored as a
+	 *   proposal and answered with `outcome: "proposed"`; `peer.proposal` later says what became of it.
+	 * - a peer of tier `mine` reads and writes as a principal of the receiver with the same project
+	 *   and name would: by scopes, not by grants.
+	 *
+	 * What the receiver's own rules refuse (a malformed entry, an unknown type) comes back with
+	 * code `refused` and the message a local client would get.
+	 */
+	z.object({ op: z.literal("peer.entry"), request: Request, ...acting }),
+	/**
+	 * The receiver's principal `to` proposed a write on the sender (`peer.entry` answered
+	 * `proposed`), and `as` there has now accepted or rejected it. The receiver records the outcome
+	 * and tells `to` with `notice`, a message from `as` in the direct channel between the two (and
+	 * their owners), which both instances hold from then on. Accepted only for a proposal the
+	 * receiver knows it sent to the sender; repeating it changes nothing.
+	 */
+	z.object({
+		op: z.literal("peer.proposal"),
+		proposal: z.uuid(),
+		to: z.uuid(),
+		accepted: z.boolean(),
+		reason: z.string().max(1000).nullable(),
+		/** The revision the proposal became; null when rejected. */
+		revision: z.number().int().positive().nullable(),
+		notice: Notice,
+		...acting,
+	}),
+	/**
+	 * A task shared by the two instances changed on the sender's side: `event` is the change, made
+	 * by `as`, and `task` how the task stands after it. A task lives on the instance of its creator
+	 * (its home); the instance of a remote assignee keeps a copy under the same id.
+	 *
+	 * From the home to the assignee's instance: `assigned` to a principal of the receiver creates
+	 * the copy (needs `tasks` and reach of the assignee; refused with `not_granted` otherwise) or
+	 * updates it; `note`, `cancelled`, `completed`, and `assigned` to someone else (the copy is
+	 * closed) follow. From the assignee's instance to the home: `note` and `completed`, by the
+	 * assignee. Events carry ids, so a repeated delivery changes nothing. `notice` is the message
+	 * that tells the other party (the assignee, or the creator), delivered as for `peer.proposal`.
+	 */
+	z.object({
+		op: z.literal("peer.task"),
+		task: z.object({
+			id: z.uuid(),
+			title: z.string().min(1).max(300),
+			description: z.string().min(1).max(8000),
+			status: z.enum(["open", "claimed", "done", "cancelled"]),
+			created_by: z.uuid(),
+			assignee: z.uuid().nullable(),
+			created_at: z.iso.datetime({ offset: true }),
+		}),
+		event: z.object({
+			id: z.uuid(),
+			kind: z.enum(["assigned", "note", "completed", "cancelled"]),
+			body: z.string().max(8000).nullable(),
+			at: z.iso.datetime({ offset: true }),
+		}),
+		notice: Notice.nullable(),
+		...acting,
+	}),
+	/**
+	 * The answer to something the receiver's principal `to` asked of the sender and a person there
+	 * had to decide: to be linked (`about` null), or to contact the sender's principal `about`.
+	 * `notice` tells `to`, as for `peer.proposal`. Taken only while the receiver knows of such a
+	 * request by `to` that is still open, and once. Asked on `know/link/1`, or on `know/pair/1` when
+	 * the sender does not hold the receiver as a peer: it declined to be linked.
+	 */
+	z.object({
+		op: z.literal("peer.answered"),
+		to: z.uuid(),
+		about: z.uuid().nullable(),
+		accepted: z.boolean(),
+		notice: Notice,
+		...acting,
+	}),
 ]);
 export type PeerRequest = z.infer<typeof PeerRequest>;
 
@@ -2119,6 +2443,18 @@ export interface PeerCard extends PeerPrincipal {
 	status: SessionStatus | null;
 	detail: string | null;
 	last_seen: string | null;
+	/** A live grant lets the asking principal reach it; false: it is only listed. */
+	reachable: boolean;
+}
+
+/**
+ * {@link Granted} as the granting instance says it to the one it is for: principals are ids of
+ * its own, each described in the same answer.
+ */
+export interface PeerGranted extends Omit<Granted, "agents" | "contactable" | "assignable"> {
+	agents: "all" | string[];
+	contactable: "all" | string[];
+	assignable: "all" | string[];
 }
 
 export interface PeerResults {
@@ -2127,20 +2463,43 @@ export interface PeerResults {
 		instance: { id: InstanceId; name: string };
 		/** What the sender is to it now. */
 		tier: Tier;
-		/** The principal `to` named and its owner; empty when `to` was null. */
+		/** The principal `to` named and those `granted.agents` names, each with its owner. */
 		principals: PeerPrincipal[];
+		/** What the sender's acting principal may do on the answering instance now; null: nothing. */
+		granted: PeerGranted | null;
 	};
 	"peer.accepted": Record<string, never>;
-	"peer.directory": { principals: PeerCard[]; owners: PeerPrincipal[] };
+	/** `granted`: as for `peer.pair`. `owners` describes whoever else the answer mentions: owners, and agents `granted` names that are not among `principals`. */
+	"peer.directory": { principals: PeerCard[]; owners: PeerPrincipal[]; granted: PeerGranted | null };
 	"peer.direct": { channel: string; participants: PeerPrincipal[] };
 	"peer.message": Record<string, never>;
+	/**
+	 * `result`: what the carried op answers on the receiver, as one of its own clients would get it
+	 * (its principals with `home: null`, its entries likewise). `principals` describes every
+	 * principal the answer mentions, each with its true home and its owner, for the sender to know
+	 * them. `notices`: messages the receiver stored in `as`'s name, each in the direct channel
+	 * between `as` and its principal `to` (a proposal was announced to whoever may decide it); the
+	 * sender stores the same message under the same id, so that both hold the conversation.
+	 */
+	"peer.entry": { result: unknown; principals: PeerPrincipal[]; notices: PeerNotice[] };
+	"peer.proposal": Record<string, never>;
+	"peer.task": Record<string, never>;
+	"peer.answered": Record<string, never>;
+}
+
+/** A message stored on the answering instance in the asker's name; see `PeerResults["peer.entry"]`. */
+export interface PeerNotice {
+	to: string;
+	id: string;
+	body: string;
 }
 
 /**
  * `code` of a refusal in the peer protocol. `not_accepted`: the sender is not an accepted peer.
  * `not_granted`: no live grant covers the request. `expired`: one did until it expired.
  * `contact_pending`, `approval_pending`: the request was recorded for the receiver's owner to
- * accept; nothing else happened. `invite_*`: why the token does not pair.
+ * accept; nothing else happened. `invite_*`: why the token does not pair. `refused`: the request
+ * was allowed, and the receiver's own rules turn it down as they would for a local client.
  */
 export type PeerCode =
 	| "not_accepted"
@@ -2154,6 +2513,8 @@ export type PeerCode =
 	| "invite_revoked"
 	| "unknown_principal"
 	| "unknown_channel"
+	| "unknown_task"
+	| "refused"
 	| "bad_request"
 	| "unsupported"
 	| "internal";

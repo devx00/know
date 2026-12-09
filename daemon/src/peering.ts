@@ -14,12 +14,15 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
 	type ChannelSummary,
+	type Granted,
+	isUuid,
 	LINK_VERSION,
 	type LinkAlpn,
 	type LinkCode,
 	LinkRequest,
 	type LinkResults,
 	type PeerCard,
+	type PeerGranted,
 	type PeerCode,
 	PeerPrincipal,
 	PeerRequest,
@@ -33,73 +36,38 @@ import {
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import * as channels from "./channels.ts";
-import type { Hub, Posted, Session } from "./hub.ts";
-import { type Link, LinkFailure, type LinkSocket, PeerRefusal } from "./link.ts";
+import {
+	actorOf,
+	deliverAllOwed,
+	deliverOwed,
+	explain,
+	FIRST_TRY_MS,
+	hasOwed,
+	learn,
+	linkedPeer,
+	owe,
+	type Peering,
+	requireActor,
+	takeNotice,
+	tell,
+	unusable,
+	vouchedIn,
+} from "./crossing.ts";
+import * as federation from "./federation.ts";
+import type { Posted, Session } from "./hub.ts";
+import { LinkFailure, type LinkSocket, PeerRefusal } from "./link.ts";
 import * as peers from "./peers.ts";
 import { PeerError, type PeerRow } from "./peers.ts";
 import { resolvePrincipals } from "./scopes.ts";
 import { KnowError } from "./store.ts";
+import * as tasklink from "./tasklink.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 type PeerReq<O extends PeerRequest["op"]> = Extract<PeerRequest, { op: O }>;
 
-/** What crossing to another instance needs: the database, the endpoint, and the sessions to push to. */
-export interface Peering {
-	sql: SQL;
-	link: Link;
-	hub: Hub;
-}
-
 /** Tells the endpoint whom to let in and whom it may dial, as the database has it now. */
 async function syncGate(ctx: Peering): Promise<void> {
 	ctx.link.peers(await peers.gateList(ctx.sql));
-}
-
-/** A failure to get an answer from another instance, as the client that asked is told. */
-function explain(err: unknown, peer: string, doing: string): Error {
-	if (err instanceof PeerRefusal) return new KnowError(`${peer} refused ${doing}: ${err.message}`);
-	if (!(err instanceof LinkFailure)) return err instanceof Error ? err : new Error(String(err));
-	if (err.code === "not_accepted") {
-		return new KnowError(
-			`${peer} does not accept this instance as a peer (any more), so ${doing} did not happen. Its owner can accept this instance again, or give out a new know:// URL to redeem (peer.connect)`,
-		);
-	}
-	if (err.maybeDelivered) {
-		return new KnowError(
-			`${peer} did not answer ${doing} (${err.message}). It may or may not have acted on it; look at the result before trying again`,
-		);
-	}
-	return new KnowError(`${peer} could not be reached for ${doing} (${err.message}). Nothing was sent; try again later`);
-}
-
-/**
- * An answer of another instance that this one cannot act on, as the client that asked is told:
- * it is the other instance's doing, not a failure here and not the caller's mistake.
- */
-function unusable(peer: string, what: string): KnowError {
-	return new KnowError(
-		`${peer} answered, but not in a way this instance can accept: ${what}. The two instances may run different versions of Know, or ${peer} was set up anew under another key and is to this instance a different one than before. Tell the person you work for; trying again will not help`,
-	);
-}
-
-/** The principals in an answer from another instance, or an error when they are not that. */
-function vouchedIn(value: unknown, peer: string): PeerPrincipal[] {
-	if (!Array.isArray(value)) throw unusable(peer, "its answer lacks the list of principals it should carry");
-	return value.map(item => {
-		const parsed = PeerPrincipal.safeParse(item);
-		if (!parsed.success) throw unusable(peer, "it described a principal in a shape this instance cannot read");
-		return parsed.data;
-	});
-}
-
-/** Makes the principals in a peer's answer known here; what it may not vouch for is its mistake, said as such. */
-async function learn(sql: SQL, peer: PeerRow, vouched: PeerPrincipal[]): Promise<void> {
-	try {
-		await peers.seePrincipals(sql, peer, vouched);
-	} catch (err) {
-		if (!(err instanceof PeerError)) throw err;
-		throw unusable(peer.name, err.message);
-	}
 }
 
 // ─── Inbound ────────────────────────────────────────────────────────────────────────────────
@@ -132,9 +100,13 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 		if (alpn !== "pair") throw new PeerError("unsupported", "peer.pair is asked on know/pair/1");
 		return pair(ctx, me, from, req);
 	}
-	if (alpn !== "link") throw new PeerError("unsupported", `know/pair/1 serves peer.pair only; ${req.op} is asked on know/link/1 once linked`);
+	// The answer to a request to be linked may be a no, from an instance that then holds no link to say it over.
+	if (alpn !== "link" && req.op !== "peer.answered") {
+		throw new PeerError("unsupported", `know/pair/1 serves peer.pair only; ${req.op} is asked on know/link/1 once linked`);
+	}
 	const peer = await peers.peerById(sql, from);
-	const linked = peer?.status === "accepted" || (req.op === "peer.accepted" && peer?.status === "requested");
+	const answering = req.op === "peer.accepted" || req.op === "peer.answered";
+	const linked = peer?.status === "accepted" || (answering && peer?.status === "requested");
 	if (!peer || !linked) {
 		await peers.logUse(sql, { peer: from, principal: null, op: req.op, detail: null, allowed: false, reason: "not a linked instance" });
 		throw new PeerError(
@@ -151,13 +123,14 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 			return direct(ctx, me, peer, req);
 		case "peer.message":
 			return message(ctx, me, peer, req);
-	}
-}
-
-/** Throws unless `as` is among the principals the request vouches for. */
-function requireActor(req: { as: string; principals: PeerPrincipal[] }): void {
-	if (!req.principals.some(p => p.id === req.as)) {
-		throw new PeerError("bad_request", `\`as\` (${req.as}) has to be described in \`principals\`, with the person it works for`);
+		case "peer.entry":
+			return federation.answerEntry(ctx, me, peer, req);
+		case "peer.proposal":
+			return federation.answerProposal(ctx, peer, req);
+		case "peer.task":
+			return tasklink.answerTask(ctx, me, peer, req);
+		case "peer.answered":
+			return answered(ctx, peer, req);
 	}
 }
 
@@ -229,8 +202,30 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 	}
 	// Before the answer: the instance may dial the moment it reads it.
 	await syncGate(ctx);
-	const described = outcome.to === null ? [] : await peers.describePrincipals(sql, me.id, [outcome.to], true);
-	return { instance: { id: me.id, name: me.name }, tier: outcome.peer.tier, principals: described.filter(p => p.home === me.id) };
+	const granted = await peers.grantedTo(sql, outcome.peer, actor);
+	const mentioned = [...(outcome.to === null ? [] : [outcome.to]), ...(granted === null || granted.agents === "all" ? [] : granted.agents)];
+	const described = mentioned.length === 0 ? [] : await peers.describePrincipals(sql, me.id, mentioned, true);
+	return {
+		instance: { id: me.id, name: me.name },
+		tier: outcome.peer.tier,
+		principals: described.filter(p => p.home === me.id),
+		granted,
+	};
+}
+
+/** Answers `peer.answered`: what a person on the sender decided about something a local principal asked of it. */
+async function answered(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.answered">): Promise<PeerResults["peer.answered"]> {
+	const { sql } = ctx;
+	const actor = await actorOf(sql, peer, req);
+	const detail = `${req.accepted ? "accepted" : "declined"} ${req.about === null ? "the link" : `contact with ${req.about}`}`;
+	// Only an answer to a question: without this, the op would let any peer write to any principal here.
+	if (!(await peers.takeAsk(sql, { peer: peer.id, principal: req.to, target: req.about }))) {
+		await peers.logUse(sql, { peer: peer.id, principal: actor.id, op: req.op, detail, allowed: false, reason: "nobody here waits for that answer" });
+		throw new PeerError("refused", `no principal of this instance waits for that answer: ${req.to} asked no such thing of your instance, or was answered already`);
+	}
+	await takeNotice(ctx, actor, req.to, req.notice, {});
+	await peers.logUse(sql, { peer: peer.id, principal: actor.id, op: req.op, detail, allowed: true });
+	return {};
 }
 
 async function accepted(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.accepted">): Promise<PeerResults["peer.accepted"]> {
@@ -270,11 +265,21 @@ async function directory(ctx: Peering, me: peers.Instance, peer: PeerRow, req: P
 			description: row.description,
 			...presence(online.get(row.principal_id) ?? []),
 			last_seen: row.last_seen.toISOString(),
+			reachable: row.reachable,
 		}),
 	);
-	const owners = [...new Set(cards.flatMap(card => (card.owner === null ? [] : [card.owner])))];
+	const granted = await peers.grantedTo(sql, peer, req.as);
+	const shown = new Set(cards.map(card => card.id));
+	const others = [
+		...cards.flatMap(card => (card.owner === null ? [] : [card.owner])),
+		...(granted === null || granted.agents === "all" ? [] : granted.agents.filter(id => !shown.has(id))),
+	];
 	await peers.logUse(sql, { peer: peer.id, principal: req.as, op: req.op, detail: `${cards.length} shown`, allowed: true });
-	return { principals: cards, owners: await peers.describePrincipals(sql, me.id, owners, false) };
+	return {
+		principals: cards,
+		owners: (await peers.describePrincipals(sql, me.id, [...new Set(others)], true)).filter(p => p.home === me.id && !shown.has(p.id)),
+		granted,
+	};
 }
 
 async function direct(ctx: Peering, me: peers.Instance, peer: PeerRow, req: PeerReq<"peer.direct">): Promise<PeerResults["peer.direct"]> {
@@ -498,17 +503,6 @@ export async function linkClosed(ctx: Peering, conn: LinkConn): Promise<void> {
 
 // ─── Outbound ───────────────────────────────────────────────────────────────────────────────
 
-/** The linked instance a client op concerns; throws when the link is not (yet) there. */
-async function linkedPeer(sql: SQL, ref: string): Promise<PeerRow> {
-	const peer = await peers.findPeer(sql, ref);
-	if (peer.status === "accepted") return peer;
-	throw new KnowError(
-		peer.status === "requested"
-			? `${peer.name} has not accepted this instance yet: its owner has to accept the request made to it. Connect again later (peer.connect with its URL) to see whether it has`
-			: `${peer.name} asked to be linked and no person here has accepted it yet (peer.accept, or contact.resolve for its request); until then nothing is exchanged with it`,
-	);
-}
-
 /** Tells an instance that had asked to be linked that it is; it can also find out by asking again, so a failure is only logged. */
 async function tellAccepted(ctx: Peering, peer: PeerRow): Promise<void> {
 	try {
@@ -519,10 +513,45 @@ async function tellAccepted(ctx: Peering, peer: PeerRow): Promise<void> {
 	}
 }
 
+/**
+ * Tells the remote principal that asked to be linked, or to contact `about`, what a person here
+ * decided: by a direct message from that person, which both instances hold.
+ */
+async function tellAnswer(ctx: Peering, caller: Caller, peerId: string, asker: string, about: Principal | null, accepted: boolean): Promise<void> {
+	const { sql, link, hub } = ctx;
+	const peer = await peers.peerById(sql, peerId);
+	if (!peer) return;
+	const own = await peers.requireInstance(sql);
+	const me = caller.principal;
+	const what = about === null ? `to link your instance with ${own.name}` : `to contact ${about.handle} on ${own.name}`;
+	const then = about === null ? "its directory shows whom you can reach there (peer.directory)" : "open the conversation now (channel.direct)";
+	const body = `${me.handle} ${accepted ? "accepted" : "declined"} your request ${what}${accepted ? `: ${then}` : ""}.`;
+	const notice = { id: crypto.randomUUID(), body, created_at: new Date().toISOString() };
+	hub.publish({ kind: "message", ...(await channels.sendDirect(sql, caller, asker, body, undefined, notice.id)) });
+	const answer: PeerReq<"peer.answered"> = {
+		op: "peer.answered",
+		to: asker,
+		about: about?.id ?? null,
+		accepted,
+		notice,
+		as: me.id,
+		principals: await peers.describePrincipals(sql, own.id, [me.id], true),
+	};
+	if (peer.status === "accepted") return tell(ctx, peer, answer);
+	// Declined to be linked: there is no link to say it over and nothing to queue it on, so it is
+	// said once, the way the request came.
+	try {
+		await link.send(peer.id, "pair", answer, peer, FIRST_TRY_MS);
+	} catch (err) {
+		console.warn(`could not tell ${peer.name} that its request was declined:`, err instanceof Error ? err.message : err);
+	}
+}
+
 export async function acceptPeer(ctx: Peering, caller: Caller, req: Req<"peer.accept">): Promise<Results["peer.accept"]> {
-	const { peer, waited } = await peers.acceptPeer(ctx.sql, caller, req);
+	const { peer, waited, asked } = await peers.acceptPeer(ctx.sql, caller, req);
 	await syncGate(ctx);
 	if (waited) await tellAccepted(ctx, peer);
+	for (const asker of asked) await tellAnswer(ctx, caller, peer.id, asker, null, true);
 	return peers.peerInfo(ctx.sql, peer.id);
 }
 
@@ -544,6 +573,7 @@ export async function resolveContact(ctx: Peering, caller: Caller, req: Req<"con
 		await syncGate(ctx);
 		await tellAccepted(ctx, linked);
 	}
+	if (request.from !== null) await tellAnswer(ctx, caller, request.peer.id, request.from.id, request.to, req.accept);
 	return request;
 }
 
@@ -591,8 +621,9 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 		const asked = await sql.begin(tx =>
 			peers.recordPeer(tx, { id: url.instance, status: "requested", tier: req.tier, where, unlinked: true }),
 		);
+		await peers.recordAsk(sql, { peer: asked.id, principal: caller.principal.id, target: url.principal });
 		await syncGate(ctx);
-		return { peer: await peers.peerInfo(sql, asked.id), principal: null, accepted: asked.status === "accepted" };
+		return { peer: await peers.peerInfo(sql, asked.id), principal: null, accepted: asked.status === "accepted", granted: null };
 	}
 	const result = answer as Partial<PeerResults["peer.pair"]> | null;
 	if (result?.instance?.id !== url.instance || typeof result.instance.name !== "string") {
@@ -607,13 +638,45 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 	});
 	await syncGate(ctx);
 	const named = url.principal === null ? [] : await peers.principalsById(sql, [url.principal]);
-	return { peer: await peers.peerInfo(sql, peer.id), principal: named[0] ?? null, accepted: true };
+	return {
+		peer: await peers.peerInfo(sql, peer.id),
+		principal: named[0] ?? null,
+		accepted: true,
+		granted: await toGranted(sql, result.granted),
+	};
 }
 
-/** What a peer shows of its principals, each made known here on the way. */
-export async function remoteDirectory(ctx: Peering, caller: Caller, req: Req<"peer.directory">): Promise<RemoteCard[]> {
+/** What a peer said it grants, with the principals it names as they are known here. Nothing, when it said nothing a `Granted` can be read from. */
+async function toGranted(sql: SQL, said: unknown): Promise<Granted | null> {
+	if (typeof said !== "object" || said === null) return null;
+	const g = said as Partial<PeerGranted>;
+	const scopes = (value: unknown): "all" | string[] =>
+		value === "all" ? "all" : Array.isArray(value) ? value.filter(scope => typeof scope === "string") : [];
+	const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter(id => typeof id === "string" && isUuid(id)) : []);
+	const known = await peers.principalsById(sql, [...new Set([...ids(g.agents), ...ids(g.contactable), ...ids(g.assignable)])]);
+	known.sort((a, b) => (a.handle < b.handle ? -1 : 1));
+	const named = (value: unknown): "all" | Principal[] => {
+		const wanted = ids(value);
+		return value === "all" ? "all" : known.filter(principal => wanted.includes(principal.id));
+	};
+	return {
+		tier: g.tier === "mine" ? "mine" : "peer",
+		contact: g.contact === true,
+		agents: named(g.agents),
+		contactable: named(g.contactable),
+		assignable: named(g.assignable),
+		read: scopes(g.read),
+		write: scopes(g.write),
+		write_direct: scopes(g.write_direct),
+		write_mode: g.write_mode === "direct" ? "direct" : "proposed",
+		tasks: g.tasks === true,
+		expires: typeof g.expires === "string" ? g.expires : null,
+	};
+}
+
+/** A peer's directory as it answers it now: the cards, and what it grants the caller. */
+async function askDirectory(ctx: Peering, caller: Caller, peer: PeerRow, text: string | undefined): Promise<{ cards: RemoteCard[]; granted: Granted | null }> {
 	const { sql, link } = ctx;
-	const peer = await linkedPeer(sql, req.peer);
 	const own = await peers.requireInstance(sql);
 	let answer: unknown;
 	try {
@@ -622,7 +685,7 @@ export async function remoteDirectory(ctx: Peering, caller: Caller, req: Req<"pe
 			"link",
 			{
 				op: "peer.directory",
-				text: req.text,
+				text,
 				as: caller.principal.id,
 				principals: await peers.describePrincipals(sql, own.id, [caller.principal.id], true),
 			},
@@ -639,19 +702,33 @@ export async function remoteDirectory(ctx: Peering, caller: Caller, req: Req<"pe
 		sql,
 		cards.map(card => card.id),
 	);
-	return known
-		.map((principal): RemoteCard => {
-			const card = cards.find(candidate => candidate.id === principal.id);
-			return {
-				...principal,
-				description: typeof card?.description === "string" ? card.description : null,
-				online: card?.online === true,
-				status: card?.status ?? null,
-				detail: typeof card?.detail === "string" ? card.detail : null,
-				last_seen: typeof card?.last_seen === "string" ? card.last_seen : null,
-			};
-		})
-		.sort((a, b) => (a.handle < b.handle ? -1 : a.handle > b.handle ? 1 : 0));
+	return {
+		cards: known
+			.map((principal): RemoteCard => {
+				const card = cards.find(candidate => candidate.id === principal.id);
+				return {
+					...principal,
+					description: typeof card?.description === "string" ? card.description : null,
+					online: card?.online === true,
+					status: card?.status ?? null,
+					detail: typeof card?.detail === "string" ? card.detail : null,
+					last_seen: typeof card?.last_seen === "string" ? card.last_seen : null,
+					reachable: card?.reachable === true,
+				};
+			})
+			.sort((a, b) => (a.handle < b.handle ? -1 : a.handle > b.handle ? 1 : 0)),
+		granted: await toGranted(sql, result?.granted),
+	};
+}
+
+/** What a peer shows of its principals, each made known here on the way. */
+export async function remoteDirectory(ctx: Peering, caller: Caller, req: Req<"peer.directory">): Promise<RemoteCard[]> {
+	return (await askDirectory(ctx, caller, await linkedPeer(ctx.sql, req.peer), req.text)).cards;
+}
+
+/** What a peer lets the caller do there now. */
+export async function remoteGranted(ctx: Peering, caller: Caller, req: Req<"peer.granted">): Promise<Granted | null> {
+	return (await askDirectory(ctx, caller, await linkedPeer(ctx.sql, req.peer), undefined)).granted;
 }
 
 /**
@@ -695,6 +772,10 @@ export async function directChannel(ctx: Peering, caller: Caller, req: Req<"chan
 			peer,
 		);
 	} catch (err) {
+		// A person there now has the question: whoever asked is told when it is answered.
+		if (err instanceof PeerRefusal && (err.code === "contact_pending" || err.code === "expired")) {
+			for (const asked of remote) await peers.recordAsk(sql, { peer: peer.id, principal: caller.principal.id, target: asked.id });
+		}
 		throw explain(err, peer.name, `opening a conversation with ${remote.map(principal => principal.handle).join(", ")}`);
 	}
 	const result = answer as Partial<PeerResults["peer.direct"]> | null;
@@ -752,99 +833,14 @@ export async function postMessage(ctx: Peering, caller: Caller, req: Req<"channe
 			await link.send(peer.id, "link", delivery, peer, FIRST_TRY_MS);
 		} catch (err) {
 			const unreached = err instanceof LinkFailure && (err.code === "unreachable" || err.maybeDelivered);
-			if (!unreached) throw explain(err, peer.name, "the message, and nothing was posted");
+			if (!unreached) {
+				const why = explain(err, peer.name, "the delivery of your message");
+				throw why instanceof KnowError ? new KnowError(`${why.message.replace(/\.?$/, ".")} Nothing was posted`) : why;
+			}
 			owed.push(peer);
 		}
 	}
 	const posted = await channels.commitPost(sql, caller, req, target, id);
-	for (const peer of owed) {
-		await sql`insert into peer_outbox (peer, req) values (${peer.id}, ${JSON.stringify(delivery)}::text::jsonb)`;
-		deliverOwed(ctx, peer.id);
-	}
+	for (const peer of owed) await owe(ctx, peer.id, delivery);
 	return { ...posted, undelivered: owed.map(peer => peer.id) };
-}
-
-async function hasOwed(sql: SQL, peer: string): Promise<boolean> {
-	const rows: unknown[] = await sql`select 1 from peer_outbox where peer = ${peer} and refused_at is null limit 1`;
-	return rows.length > 0;
-}
-
-/** Row shape of the outbox read in {@link deliver}. */
-interface OwedRow {
-	seq: string;
-	req: PeerRequest;
-	attempts: number;
-}
-
-/**
- * How long the poster of a message waits for a peer before the message is posted here and queued
- * for it: an instance that is away should cost its correspondents seconds, not the full budget.
- */
-const FIRST_TRY_MS = 5_000;
-const RETRY_MIN_MS = 5_000;
-const RETRY_MAX_MS = 5 * 60_000;
-/**
- * How often a peer may turn this instance away before a queued request is given up. An endpoint
- * that has just started accepts nobody until its knowd has attached, which looks the same as
- * having been removed as a peer; the first passes within seconds, the second does not pass.
- */
-const TURNED_AWAY_TRIES = 6;
-
-/** Peers whose outbox is being delivered, and the timer of the next attempt for those that could not be reached. */
-const delivering = new Set<string>();
-const retries = new Map<string, Timer>();
-
-/** Starts delivering what is owed to a peer, unless that is under way. */
-function deliverOwed(ctx: Peering, peer: string): void {
-	if (delivering.has(peer)) return;
-	delivering.add(peer);
-	clearTimeout(retries.get(peer));
-	retries.delete(peer);
-	deliver(ctx, peer)
-		.catch(err => console.error(`delivery to ${peer.slice(0, 12)}… failed:`, err))
-		.finally(() => delivering.delete(peer));
-}
-
-/** In order, one at a time; stops at the first that does not get through and tries again later. */
-async function deliver(ctx: Peering, peerId: string): Promise<void> {
-	const { sql, link } = ctx;
-	for (;;) {
-		const peer = await peers.peerById(sql, peerId);
-		if (!peer || peer.status !== "accepted") return;
-		const rows: OwedRow[] = await sql`
-			select seq, req, attempts from peer_outbox where peer = ${peerId} and refused_at is null order by seq limit 1`;
-		const [next] = rows;
-		if (!next) return;
-		try {
-			await link.send(peerId, "link", next.req, peer);
-			await sql`delete from peer_outbox where seq = ${next.seq}`;
-		} catch (err) {
-			const why = err instanceof Error ? err.message : String(err);
-			// The peer's knowd being away or failing (`internal`) and its endpoint turning us away for a
-			// while are worth another try; any other answer of the peer would be the same next time.
-			const again =
-				err instanceof PeerRefusal
-					? err.code === "internal"
-					: !(err instanceof LinkFailure) || err.code !== "not_accepted" || next.attempts + 1 < TURNED_AWAY_TRIES;
-			if (!again) {
-				// Kept so that what was not delivered can be seen.
-				console.warn(`${peer.name} refused a queued ${next.req.op}: ${why}`);
-				await sql`update peer_outbox set refused_at = now(), last_error = ${why}, attempts = attempts + 1 where seq = ${next.seq}`;
-				continue;
-			}
-			await sql`update peer_outbox set last_error = ${why}, attempts = attempts + 1 where seq = ${next.seq}`;
-			const wait = Math.min(RETRY_MIN_MS * 2 ** next.attempts, RETRY_MAX_MS);
-			retries.set(
-				peerId,
-				setTimeout(() => deliverOwed(ctx, peerId), wait),
-			);
-			return;
-		}
-	}
-}
-
-/** Starts delivery to every peer something is owed; called when an endpoint attaches. */
-async function deliverAllOwed(ctx: Peering): Promise<void> {
-	const rows: { peer: string }[] = await ctx.sql`select distinct peer from peer_outbox where refused_at is null`;
-	for (const row of rows) deliverOwed(ctx, row.peer);
 }
