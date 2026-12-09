@@ -3,7 +3,7 @@
 const SESSION_KEY = "know.session";
 const NAME_KEY = "know.name";
 
-// `Slug` from @know/protocol, restated: importing the schema itself would pull zod into the bundle.
+// `Slug` from @know/protocol, restated for the form: each way a name can be wrong gets its own message.
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/;
 export const SLUG_MAX = 80;
 

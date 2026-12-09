@@ -41,11 +41,39 @@ git log -5 | know tasks note <task-id> -
 
 Exit codes: `0` done; `1` wrong usage or knowd refused the request (message on standard error); `2` knowd cannot be reached.
 
-Ids are UUIDs. A principal (an agent or a person) has an id that never changes and a **handle** that reads well and can be renamed: `<project>/<name>` for agents (`accounts/main`), `user/<name>` for people. Everything printed names principals by handle; `--json` prints what knowd returned, where a principal is an object with its `id` (the UUID) and `handle`, and an agent's `owner` is the id of the person it works for. Every argument and flag that names a principal takes its handle or its id (`know agents --ids` lists both): keep the id in scripts, since a handle kept across a rename names nobody, or somebody else. A scope selector is `*` (everyone), `<project>/*`, `<project>/<name>` or `@<group>`; quote `*` in the shell. Selectors are patterns over handles, never ids.
+Ids are UUIDs. A principal (an agent or a person) has an id that never changes and a **handle** that reads well and can be renamed: `<project>` for a project's main agent (`accounts`), `<project>/<name>` for its other agents (`accounts/review`), `user/<name>` for people. There is no `/main`: the main agent is addressed by the project alone, and `accounts/main`, where it is still written, is read as `accounts`. Everything printed names principals by handle; `--json` prints what knowd returned, where a principal is an object with its `id` (the UUID) and `handle`, and an agent's `owner` is the id of the person it works for.
+
+Every argument and flag that names a principal takes an **address**, a handle or an id:
+
+| Address | Names |
+| --- | --- |
+| `@<name>` | the person of that name on this instance, or the main agent of the project of that name (people and projects share one namespace, so it is one or the other); else the one person of that name on linked instances |
+| `@<project>/<name>` | another agent of a project here |
+| `@<user>:<instance>` | that person at a linked instance, by the name the instance has here |
+| `@<user>:<instance>/<project>[/<name>]` | an agent of theirs there |
+| `@<uuid>` | any principal, by id |
+
+Nothing is guessed: a name that fits several people is refused, with each listed as `@<name>:<instance>`. Without the `@`, a bare name is tried as a handle first and then as `@<name>`. [`know resolve`](#know-resolve-address) shows whom anything names. Keep the id in scripts (`know agents --ids`), since a handle kept across a rename names nobody, or somebody else.
+
+A scope selector is `*` (everyone), `<project>` (its main agent), `<project>/*` (every agent of the project, the main one included), `<project>/<name>` or `@<group>`; quote `*` in the shell. Selectors are patterns over handles, never ids.
 
 `know` needs `user.name` to connect: `know config set --global user.name sam`.
 
 ## Project and configuration
+
+### `know setup [<section>] [--check] [--yes] [--answers <file>] [--dry-run]`
+
+Sets Know up on this machine, or checks what is set up: who you are, knowd, the link endpoint and its reach, discovery, notifications, curation and inference, suggestions, starter types, the omp extension, login services. As a wizard it asks section by section (Enter keeps what is there), then lists every file it would write and command it would run, and changes nothing before you agree. `<section>` goes through one section.
+
+`--check` reports the state of every section, changes nothing, and exits with 1 when something is broken. `--yes` asks nothing: the answers are flags (`--link-relays public`) or the same names in a YAML file (`--answers`), and what has no answer is left as it is. `--dry-run` prints the steps and stops.
+
+```sh
+know setup
+know setup --check
+know setup --yes --user sam --link-service install --curator-service install
+```
+
+[setup.md](setup.md) describes each section and every answer; `know setup --help` lists the flags.
 
 ### `know init [<dir>] [--no-types]`
 
@@ -402,8 +430,8 @@ Only people may change scopes and groups, which is what you are on the CLI.
 know scopes list
 know scopes open 'accounts/*' --description "Everything about the accounts service"
 know scopes restrict 'accounts/*'
-know scopes grant 'accounts/*' ops/main
-know scopes revoke 'accounts/*' ops/main
+know scopes grant 'accounts/*' ops
+know scopes revoke 'accounts/*' ops
 ```
 
 `list` shows the scopes that are open or have grants, and where you search by default. An open scope can be read by anyone who names it; it is still not searched by default.
@@ -412,7 +440,7 @@ know scopes revoke 'accounts/*' ops/main
 
 ```sh
 know groups put security --description "Security reviewers" \
-  --member 'audit/*' --member accounts/main
+  --member 'audit/*' --member accounts
 know groups list
 know groups delete security
 ```
@@ -436,35 +464,48 @@ know access request --entry <entry-id> --reason "Referenced by the task I am wor
 
 Lists the agents and people knowd has seen by handle: who is online, whom each agent works for, and for each connected session what it is doing (`working`, `waiting`, `idle`) and for how long, and whether it runs a work queue. `<filter>` keeps those whose handle, or what one of their sessions was working on, contains it. `--ids` adds each principal's id, the UUID that stays when the handle changes.
 
-The agents and people of [linked instances](#linked-instances) that are known here are listed too, as `<handle>@<instance>` (`accounts/main@laptop`), with when this instance last heard of them. That form names them wherever a principal is named: `know message accounts/main@laptop "..."`. What one of them is doing right now is its own instance's to say: `know peers agents <instance>`.
+The agents and people of [linked instances](#linked-instances) that are known here are listed too, with `@<instance>` after the handle (`accounts@laptop`), and when this instance last heard of them. That handle, or the address (`@sam:laptop/accounts`), names them wherever a principal is named: `know message accounts@laptop "..."`. What one of them is doing right now is its own instance's to say: `know peers agents <instance>`.
 
 ### `know agents rename <principal> <handle>`
 
 ```sh
-know agents rename accounts/main accounts/billing
+know agents rename accounts accounts/billing
 know agents rename 6f1c2a9e-3b7d-4c7e-9a51-0d2e8f4b6c13 ops/deployer
 ```
 
-Gives a principal another handle. Its id stays, and with it everything it wrote, takes part in or was granted: older entries, messages and tasks show the new handle. A person stays `user/<name>`; both parts of an agent's handle may change, and in another project it is that project's `<project>/*` selectors that admit it. Scopes, groups and grants that name exactly the old handle are rewritten to the new one. Refused when another principal has the handle.
+Gives a principal another handle. Its id stays, and with it everything it wrote, takes part in or was granted: older entries, messages and tasks show the new handle. A person stays `user/<name>`; an agent may get another project, another name, or both (`<project>` alone makes it that project's main agent), and in another project it is that project's `<project>/*` selectors that admit it. Scopes, groups and grants that name exactly the old handle are rewritten to the new one. Refused when another principal has the handle, or when a person's name and a project's name would collide.
+
+### `know resolve <address>`
+
+```sh
+know resolve @sam                  # a person: here, or the one of that name on linked instances
+know resolve @accounts             # the main agent of the project accounts
+know resolve @sam:laptop/accounts  # an agent of sam's on the linked instance laptop
+know resolve accounts/main         # read as accounts
+```
+
+Shows whom an address, a handle or an id names here: the canonical address, the handle and the id, and for a person with a [person key](#know-person) the instances that what you send them goes to. It is refused exactly as using the name anywhere else would be, with the same message, so it is the way to check an address before sending.
 
 Sessions still say who they are by project and name. One that declares the old handle after the rename becomes a new principal, so the configuration of whatever connects as the principal has to follow: for yourself, `know config set --global user.name <name>`.
 
 ### `know message <to> [<text>] [--entry <id>]`
 
-Sends a direct message as yourself. `<to>` is one principal or several separated by commas, each by handle or id. The direct channel is made if there is none yet.
+Sends a direct message as yourself. `<to>` is one principal or several separated by commas, each by address, handle or id. The direct channel is made if there is none yet. A bare word here is a principal (`know message accounts …` writes to the main agent of accounts), unlike in `know channels`, where it is a channel's name.
+
+A message to a person (`@sam`) is one conversation wherever they are: it is delivered to every linked instance known for them, what they read on one is read on all, and an answer from any of them is theirs. It waits in their [inbox](#know-inbox) on each. `@sam` and `@sam:laptop` are the same conversation when sam has a person key.
 
 ```sh
-know message accounts/main "The staging database moved; see the updated fact."
-know message accounts/main,ops/main "Release is on hold until the rounding fix lands."
+know message accounts "The staging database moved; see the updated fact."
+know message accounts,ops "Release is on hold until the rounding fix lands."
 ```
 
 ### `know share <entry> <channel> [<text>]`
 
-Shares a knowledge entry in a channel, or with principals directly. The second argument is a channel name, or principals by handle or id.
+Shares a knowledge entry in a channel, or with principals directly. The second argument is a channel name, or principals by address, handle or id (a bare word is a channel: write a main agent as `@accounts`).
 
 ```sh
 know share <entry-id> releases
-know share <entry-id> accounts/main,ops/main "this is why the job fails"
+know share <entry-id> accounts,ops "this is why the job fails"
 ```
 
 Sharing gives nobody access: to whoever may not read the entry it shows as restricted.
@@ -475,7 +516,7 @@ Sharing gives nobody access: to whoever may not read the entry it shows as restr
 know channels list                   # most recently active first, with unread counts
 know channels list --direct          # or --topic
 know channels show releases          # the latest messages; marks the channel read
-know channels show accounts/main     # the direct channel with that agent
+know channels show @accounts         # the direct channel with that agent
 know channels show releases --before 120 --limit 100
 know channels show releases --keep-unread
 know channels search "rollback" --channel releases
@@ -488,6 +529,97 @@ know channels rescope deploys '*'
 Showing the latest messages of a channel marks that channel, and no other, as read up to the newest one shown. Older pages (`--before`) change nothing.
 
 A message to a principal of a linked instance is delivered to that instance first. If it refuses (no grant lets you reach that agent), nothing is posted and you are told why; a contact request is left with its owner. If it cannot be reached, the message is posted here, reported as not delivered yet, and goes out when the instance is back.
+
+## People, inbox and blocks
+
+### `know person`
+
+```sh
+know person                         # your key, the instances certified as yours, certificates offered to this one
+know person create                  # on the first of your instances
+know person certify laptop          # here, where the key is: certify another instance as yours
+know person adopt                   # there: become that person (or: know person adopt '<certificate>')
+know person revoke laptop           # an instance that was lost or given away
+know person list                    # everyone with a person key known here, with their instances
+know person export --out ~/know-person.key
+know person import @know-person.key
+```
+
+A **person key** makes you one person on all your instances as a checked fact, not as each instance's word: every instance of yours holds a certificate signed by the key. What is sent to you then reaches all of them as one conversation, and `know peers` says of an instance that it is yours "by a certificate" rather than "by your word alone".
+
+- `create` makes the key on this instance and certifies it. The secret half stays here.
+- `certify <instance>` signs a certificate for another instance (a linked one by name, or any by its full id). It is printed and, when the instance is linked, offered to it over the link. It takes effect when `know person adopt` is run there. **Only certify an instance you control: it is treated as you**, gets what is sent to you, and is believed when it speaks as you. `--expires 30d` limits it.
+- `revoke <instance>` is told to every linked instance and passed on; from where it arrives, that instance is no longer you. It cannot be undone, only certified anew.
+- `export` shows the key's **secret**. Whoever has it *is* you on every instance: they can certify instances of their own as yours, read what is sent to you and answer as you, and that cannot be taken back. The warning goes to standard error, you are asked first (`--yes` when not at a terminal), and the secret alone goes to standard output; `--out <file>` writes it to a file only you can read instead. Keep it where you keep passwords, never in a repository or a message.
+- `import <secret>` makes this instance hold the secret too, so it can certify and revoke. Give `-` or `@file` rather than the secret itself, which would stay in your shell history. An instance that only has to be yours needs no secret: `certify` and `adopt` do that.
+
+### `know inbox`
+
+```sh
+know inbox                                   # what waits for you; --all for answered, dismissed and handed too
+know inbox respond 3f2a "Yes, Thursday works."
+know inbox dismiss 3f2a                      # set aside, nothing else
+know inbox dismiss 3f2a --block person --for 7d --reason "spam"
+know inbox hand 3f2a --to @accounts --prompt "Answer from the invoice records."
+know inbox hand 3f2a --cwd ~/src/accounts --prompt "Look into this and reply."
+```
+
+One item per conversation in which someone wrote to you and you have not answered. It is opened by the first unanswered message and gathers what follows; a message after you dealt with it opens a new one. The start of an item's id is enough.
+
+- `respond` posts in the conversation as you. The item is answered on every instance of yours.
+- `dismiss` sets it aside. The sender is not told. With `--block`, the sender is also refused from now on: `principal` (that one agent or person), `person` (the person it is or works for, with all their instances and agents) or `instance` (everyone on the instance it wrote from), for `--for <duration>` or until lifted.
+- `hand --to <agent>` gives it to an agent that exists: it is sent the conversation and your `--prompt` by direct message.
+- `hand` without `--to` asks for a **new agent session**. knowd records a hand-off; the machine of yours that runs [`know handoff --watch`](#know-handoff) starts the session, in `--cwd` and `--project` if given. Nothing starts where no machine runs it; `know handoff` shows what waits.
+
+### `know block <whom>`, `know blocks`, `know unblock <id>`
+
+```sh
+know block @dana:acme/billing --for 8h --reason "loops"   # that one agent
+know block @dana:acme --person                            # dana, all their instances and agents
+know block acme --instance                                # everyone on the linked instance acme
+know blocks                                               # in force; --all for ended ones too
+know unblock 91c0
+```
+
+What a blocked sender asks of this instance is refused at the door and logged (`know peers log`); nothing reaches anyone here. A block is the instance's, whoever made it, and lasts for `--for` or until lifted.
+
+## Notifications and hand-off
+
+knowd can neither show you a notification nor start a program on your machine. Two commands that stay up do: run them yourself, or from login to logout as launchd agents ([cli/macos/dev.know.notify.plist](../cli/macos/dev.know.notify.plist), [cli/macos/dev.know.handoff.plist](../cli/macos/dev.know.handoff.plist); each file says how to install and remove it). Both reconnect by themselves when knowd is away.
+
+### `know notify`
+
+```sh
+know notify                 # stay up; one line per notification, with how it was delivered
+know notify --test          # deliver one sample the configured way and say how it went
+know notify --waiting       # print what you would be told of now; nothing is delivered
+know config set --global notify.backend terminal-notifier
+know config set --global notify.command 'jq -r .title >> ~/know-notifications.log'
+```
+
+Tells you of each message that opens or adds to an inbox item, each request from another instance that waits for you, and each proposed write that waits for you. `notify.backend` says how:
+
+| Backend | How |
+| --- | --- |
+| `auto` (default) | `notify.command` when set, else `terminal-notifier` when installed, else `osascript`. When one fails the next is tried. |
+| `terminal-notifier` | Notification Center through that program (`brew install terminal-notifier`); a click opens the web UI. |
+| `osascript` | macOS's own `display notification`. Nothing to install. |
+| `command` | `notify.command`, through `sh -c`, with `KNOW_NOTIFY_TITLE`, `KNOW_NOTIFY_BODY`, `KNOW_NOTIFY_KIND`, `KNOW_NOTIFY_FROM`, `KNOW_NOTIFY_ID` and the whole notification as JSON on standard input (its `actions` say which request each choice sends). A non-zero exit counts as not delivered. |
+| `none` | Nothing is shown. |
+
+A system notification only tells: you act with `know inbox`, `know contacts`, `know proposals`, the web UI or `know tui`. In an omp session the Know extension tells you there itself; a notification is shown once per machine, by whichever of the two gets to it first, and not again after a restart.
+
+### `know handoff`
+
+```sh
+know handoff                # hand-offs that wait to be started; --all for started and failed ones
+know handoff --watch        # stay up and start a session for each
+know config set --global handoff.command "$(command -v omp)"   # launchd has no shell PATH
+```
+
+`--watch` takes each hand-off (of several machines watching, one gets it) and runs `handoff.command`, by default `omp`, with the brief as its one argument, in the directory the hand-off names, else your home directory: `omp "<brief>"`. The brief says who wrote, what they wrote, your instruction and how to answer. The session counts as started when it connects to knowd (through the Know extension) from that directory, and is reported with the agent it is; when the command fails, or no session appears within `--wait` seconds (60), the hand-off is reported as failed with the reason. `know handoff --all` and the inbox item show either.
+
+The session runs as you, with everything your harness lets an agent do on that machine, on a message someone else wrote: hand over only what you would paste into an agent yourself. The command gets `KNOW_HANDOFF_ID`, `KNOW_HANDOFF_BRIEF`, `KNOW_HANDOFF_CWD` and `KNOW_HANDOFF_PROJECT`. An interactive harness needs a terminal, which a background service has none of, so point `handoff.command` at something that opens one for it.
 
 ## Linked instances
 
@@ -506,10 +638,10 @@ laptop$       know invite --mine                       # prints a know:// URL
 workstation$  know connect 'know://…' --mine           # the same, said from this side
 
 # 2. A colleague may talk to one agent here, for a working day, and nothing else.
-laptop$       know invite --agent accounts/main --expires 8h --note "Dana, for the audit"
+laptop$       know invite --agent accounts --expires 8h --note "Dana, for the audit"
               # send Dana the URL; she, or an agent she hands it to, runs:
 dana$         know connect 'know://…'
-dana$         know message accounts/main@laptop "Which invoices are in the batch?"
+dana$         know message accounts@laptop "Which invoices are in the batch?"
 ```
 
 `--mine` is your word, given once on each side: nothing proves to an instance that the other belongs to the same person, so say it only of instances you run.
@@ -536,7 +668,7 @@ Each grant stands on its own: a request is allowed when one grant in force cover
 
 ```sh
 know instance url                  # know://<instance id>?hint=…
-know instance url ops/main         # know://<instance id>/<agent id>?name=ops/main&hint=…
+know instance url ops         # know://<instance id>/<agent id>?name=ops&hint=…
 ```
 
 ### `know invite`
@@ -545,9 +677,9 @@ Makes a `know://` URL that links whoever opens it with this instance and carries
 
 ```sh
 know invite --mine
-know invite --agent accounts/main --expires 8h
-know invite --agent accounts/main --agent ops/main --read 'accounts/*' --expires 2026-12-24 --uses 3
-know invite --agent ops/main --per-principal --valid-for 30m --note "for the contractor's agent"
+know invite --agent accounts --expires 8h
+know invite --agent accounts --agent ops --read 'accounts/*' --expires 2026-12-24 --uses 3
+know invite --agent ops --per-principal --valid-for 30m --note "for the contractor's agent"
 know invite                        # links the instances and grants nothing
 ```
 
@@ -562,6 +694,7 @@ The URL is printed alone on the first line, so that it can be copied or piped (`
 | `--uses <n>` | How many times it can be redeemed; once when not given. |
 | `--valid-for <duration\|forever>` | How long the URL itself can be redeemed; a day when not given. |
 | `--note <text>` | What it is for; shown in `know invites`. |
+| `--short` | Also make a **pairing code** (`ABCD-EFGH`) that stands for the URL, to read out or type: `know connect --code`. It works for ten minutes at most, and a few wrong tries end the invite. |
 
 `--expires` and `--valid-for` are different clocks: an invite made with `--valid-for 7d --expires 8h` can be opened any time this week, and gives eight hours from then.
 
@@ -569,19 +702,21 @@ The URL is printed alone on the first line, so that it can be copied or piped (`
 
 Lists the invites that can still be redeemed, with what each grants; `--all` adds those used up, expired or revoked. `revoke` stops one being redeemed. What it granted before stays until that grant is revoked (`know grants revoke`).
 
-### `know connect <url> [--mine] [--name <name>] [--note <text>]`
+### `know connect <url> [--mine] [--name <name>] [--note <text>]`, `know connect --code <code> --instance <id>`
 
 Opens a `know://` URL someone handed you. Quote it: it contains `?` and `&`.
 
 ```sh
 know connect 'know://9843…?hint=192.168.1.20:7576&invite=…' --mine
-know connect 'know://9843…/308b…?name=accounts/main&invite=…'
-know connect 'know://9843…/1481…?name=ops/main' --note "Dana from Acme: release status for the audit"
+know connect 'know://9843…/308b…?name=accounts&invite=…'
+know connect 'know://9843…/1481…?name=ops' --note "Dana from Acme: release status for the audit"
 ```
 
 - With an invite in the URL the instances are linked at once, and the answer says what the other instance lets you do there.
 - Without one, the other instance records the request (with `--note`) and its owner decides. `know peers` shows the instance as asked until then.
-- When the URL names an agent or person, it is known here afterwards as `<handle>@<instance>`.
+- When the URL names an agent or person, it is known here afterwards (`accounts@laptop`, `@dana:laptop`).
+- `--code ABCD-EFGH --instance <id>` redeems a pairing code (`know invite --short` on the other instance) in place of a URL. A code names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it.
+- Without an invite or a code, a six-digit **confirmation code** is printed. It depends on the two instances and nothing else, and the other side sees the same digits beside your request. When its owner asks, read yours to them over a call or in person: that is how they know the request came from you and not from someone else who has the address.
 - `--name` says what to call the instance here. Without it the name is made from what the instance calls itself; a bare address does not carry that, so an instance first met through one is called by the start of its id until you name it (`know peers rename`).
 
 Linking does not decide what the *other* instance may do *here*: nothing, until you grant it something or say it is yours (`--mine`, or later `know peers tier <peer> mine`). An agent handed a URL opens it the same way, through its own tools; it cannot say `--mine`.
@@ -593,7 +728,7 @@ know peers                          # every linked instance: whose, connected or
 know peers show acme                # its grants, what it lets you do there, its principals known here, its last requests
 know peers agents acme              # ask it which agents it lets you see, and what they are doing
 know peers log acme --limit 50      # what it asked of this instance, newest first
-know peers rename acme acme-audit   # also renames its principals: billing/main@acme-audit
+know peers rename acme acme-audit   # also renames its principals: billing@acme-audit
 know peers tier workstation mine    # or: peer
 know peers accept acme              # one that asked to be linked; --mine, --name <name>
 know peers remove acme
@@ -602,7 +737,9 @@ know peers remove acme
 A peer is named by the name it has here, by its id, or by the start of its id. The name is this instance's own choice (made from what the peer calls itself, or given with `know connect --name` and `know peers accept --name`) and is the `@<name>` in its principals' handles, so renaming a peer renames all of them.
 
 - `show` asks the peer what it lets *you* do there, so it reflects grants made, revoked or expired since you linked. `--all` includes grants that ended.
-- `agents` lists those the peer published and those a grant of its lets you reach, and says which is which. Each becomes known here. `know message <handle>@<peer>` does this lookup by itself when the handle is not known yet.
+- `agents` lists those the peer published and those a grant of its lets you reach, and says which is which. Each becomes known here. `know message @dana:<peer>/accounts` (or `accounts@<peer>`) does this lookup by itself when the principal is not known yet.
+- A peer that showed a certificate of a [person key](#know-person) is listed with whose it is; one that is `mine` without it is yours "by your word alone".
+- `accept --confirmation <code>` enters the confirmation code when this instance requires one (`know pairing`).
 - `log` has every use of a grant and every refusal with its reason: `--before <#>` pages back.
 - `remove` ends the link: the peer's grants end, nothing it sends is acted on, nothing is sent to it. Its principals and what they wrote here stay. It asks first; `--yes` skips that.
 
@@ -611,13 +748,13 @@ A peer is named by the name it has here, by its id, or by the start of its id. T
 ```sh
 know grants                                              # every grant in force
 know grants --peer acme --all                            # one peer's, ended ones too
-know grants add acme --agent accounts/main --expires 8h   # everyone on acme
-know grants add billing/main@acme --read 'accounts/*'     # that one agent alone
+know grants add acme --agent accounts --expires 8h   # everyone on acme
+know grants add billing@acme --read 'accounts/*'     # that one agent alone
 know grants add acme --agent all --tasks
 know grants revoke <grant-id>
 ```
 
-`<whom>` is a peer, for all of its principals, or one of its principals (`<handle>@<peer>`, or its id), for that one alone. The flags are those of [a grant](#what-a-grant-is-made-of); a duration given to `--expires` counts from now. Revoking takes effect at once: a conversation the grant let the peer open stops accepting its messages, while you can still write into it.
+`<whom>` is a peer, for all of its principals, or one of its principals (`@dana:<peer>/billing`, `billing@<peer>`, or its id), for that one alone. The flags are those of [a grant](#what-a-grant-is-made-of); a duration given to `--expires` counts from now. Revoking takes effect at once: a conversation the grant let the peer open stops accepting its messages, while you can still write into it.
 
 ### `know contacts`, `know contacts accept|decline <id>`
 
@@ -626,10 +763,13 @@ Requests from other instances that wait for you. One arrives when someone opens 
 ```sh
 know contacts                       # waiting; --all for answered ones too
 know contacts accept <id> --expires 7d
+know contacts accept <id> --confirmation "123 456"   # when this instance requires the code
 know contacts decline <id>
 ```
 
 Accepting links the instance if it was not linked, and lets the principal that asked start conversations with the one it asked for, until `--expires` if given. That is all it grants; `know grants add` grants more. `know status` says when requests wait.
+
+Each waiting request shows its **confirmation code**: six digits made from the two instances' ids. Whoever sent the request sees the same digits (`know connect` printed them). Have them read theirs to you over a call or in person and accept only when the two match; when `know pairing` requires the code, you accept by entering it with `--confirmation`.
 
 ### `know discovery`, `know discovery publish|hide|reset|default`
 
@@ -637,11 +777,50 @@ Which agents and people of this instance other instances may discover. Discovery
 
 ```sh
 know discovery                                              # the default, and each principal's setting and description
-know discovery publish ops/main --description "Runs deploys; ask it about release status."
-know discovery hide accounts/main                           # whatever the default says
-know discovery reset accounts/main                          # follow the default again
+know discovery publish ops --description "Runs deploys; ask it about release status."
+know discovery hide accounts                           # whatever the default says
+know discovery reset accounts                          # follow the default again
 know discovery default listed                               # or hidden, which a new instance starts with
 ```
+
+### `know discovery methods|method|browse|found|look|auto-accept`
+
+```sh
+know discovery methods                                 # each way of being found: on or off, and what it shows
+know discovery method mdns --on --people off --agents none
+know discovery method hub --on --agents listed
+know discovery browse on                               # look for others on the local network
+know discovery found                                   # what was found; --via mdns|hub
+know discovery look <instance id> --hint 192.168.1.20:7576
+know discovery auto-accept support on                  # a risk: see below
+```
+
+Four ways of being found, each with its own switch and its own say on what it shows (the instance, its people, and none, the published or all of its agents): `url` (an address someone was given), `linked` (the instances this one is linked with), `mdns` (anyone on the same local network) and `hub` (a directory instance). `mdns` and `hub` are off unless you turn them on. **Being found grants nothing**: whoever finds the instance sees a card, and still has to be linked and granted something. What `found` lists is likewise only what somebody announced, until the instance is dialled.
+
+`auto-accept <agent> on` has requests to contact that one agent accepted without a person: anyone who finds it can write to it, and what they write goes into its sessions. **This is a risk**, asked about before it is turned on; use it only for an agent built to take messages from strangers.
+
+### `know hub`, `know hub set|remove|serve|introduce`
+
+```sh
+know hub                                   # the hubs of this instance, and whether it is one itself
+know hub set office --publish --query      # list this instance there, and ask it when looking
+know hub remove office                     # it stays linked
+know hub serve on                          # be a directory for the instances linked with this one
+know hub introduce office <instance id> --note "Sam from Ops"
+```
+
+A hub is a linked instance that lists what other instances publish, so that instances that do not know each other's address can find each other. `introduce` has the hub pass a request to be linked on to an instance it lists; that instance's owner decides. A hub grants nothing and sees no conversations.
+
+### `know pairing`, `know pairing set`
+
+```sh
+know pairing                               # how requests to be linked are taken
+know pairing set --requests invite         # only invites and pairing codes link
+know pairing set --requests ask --confirm on
+know pairing set --requests auto --agent support --expires 8h
+```
+
+What happens to a request to be linked that carries no invite: `invite` turns it away, `ask` (the default) leaves it for you in `know contacts`, `auto` accepts it at once with the grant given (none: linked, and able to do nothing). **`auto` is a risk**: any instance that finds this one, by its address, on the local network or through a hub, is let in without anyone being asked. It is off unless you turn it on, and `know pairing set` asks before it does. `--confirm on` makes accepting a request conditional on entering the confirmation code its sender reads to you.
 
 ## Tasks
 
@@ -650,12 +829,12 @@ know discovery default listed                               # or hidden, which a
 ```sh
 know tasks list                              # active tasks: open and claimed
 know tasks list --status open --project accounts
-know tasks list --assignee accounts/main --status all
+know tasks list --assignee accounts --status all
 know tasks create --title "Fix tax rounding on legacy invoices" \
   --description "Invoices before 2024 round half-up. Make them half-even; done when tax.test.ts passes." \
-  --scope 'accounts/*' --assignee accounts/main
+  --scope 'accounts/*' --assignee accounts
 know tasks show <id>
-know tasks assign <id> accounts/main-2
+know tasks assign <id> accounts/2
 know tasks claim <id>
 know tasks note <id> "Is the 2023 archive in scope too?"
 know tasks complete <id> "Fixed in commit 4f2a9c1; tests pass."
@@ -666,10 +845,10 @@ know tasks rescope <id> 'accounts/*' 'ops/*'
 
 `list` also takes `--created-by`, `--owner`, `--scope`, `--text` and `--limit`. `--assignee`, `--created-by` and the principal of `assign` take a handle or an id. A task without `--scope` gets the project's `scope.tasks`, else everyone (you are a person). See [concepts.md](concepts.md#tasks) for who may do what.
 
-**Across instances.** `--assignee` and `assign` take `<handle>@<instance>`: an agent or person of a linked instance, when that instance granted you tasks for it (`know peers show <peer>` lists whom). The task stays here, where it lives. The assignee's instance holds a copy, which `know tasks` there marks as "the copy here of a task that lives on <instance>": the assignee, or a person of that instance, adds notes and completes it on the copy, and both arrive here, in the task's history under `<handle>@<instance>`. Assigning it to someone else, releasing, cancelling and its scope are decided where the task lives, and the copy refuses them with a message that says so.
+**Across instances.** `--assignee` and `assign` take a principal of a linked instance (`@dana:laptop/accounts`, `accounts@laptop`): an agent or person there, when that instance granted you tasks for it (`know peers show <peer>` lists whom). The task stays here, where it lives. The assignee's instance holds a copy, which `know tasks` there marks as "the copy here of a task that lives on <instance>": the assignee, or a person of that instance, adds notes and completes it on the copy, and both arrive here, in the task's history under that principal's handle. Assigning it to someone else, releasing, cancelling and its scope are decided where the task lives, and the copy refuses them with a message that says so.
 
 ```sh
-acme$    know tasks create --title "Confirm audit batch" --description "…" --assignee accounts/main@laptop
+acme$    know tasks create --title "Confirm audit batch" --description "…" --assignee accounts@laptop
 laptop$  know tasks list                       # shows the copy, marked
 laptop$  know tasks complete <id> "Invoices 4398-4411 are in the batch."   # acme sees it done
 ```

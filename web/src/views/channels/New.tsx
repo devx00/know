@@ -1,6 +1,8 @@
 /** The right pane while a conversation is being started: a direct one with chosen principals, or a new topic channel. */
+import type { Principal } from "@know/protocol";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { ADDRESS_FORMS, Resolution, useResolved } from "../../address.tsx";
 import { useChannelChanged, useGroups, usePrincipals } from "../../data.ts";
 import { count } from "../../format.ts";
 import { useKnowd } from "../../knowd.tsx";
@@ -10,8 +12,7 @@ import { Problem, QueryNote, refersTo } from "../../ui.tsx";
 import { Avatar, principalLabel, Role } from "./people.tsx";
 import { type ChannelsPlace, channelsHref, conversationHref, type NewKind } from "./place.ts";
 
-// `ChannelName` and the limits of `channel.create` and `channel.direct` from @know/protocol,
-// restated: importing the schemas themselves would pull zod into the bundle.
+// `ChannelName` and the limits of `channel.create` and `channel.direct` from @know/protocol.
 const NAME = /^[a-z0-9][a-z0-9_-]*$/;
 const NAME_MAX = 60;
 const DESCRIPTION_MAX = 2000;
@@ -61,8 +62,12 @@ function NewDirect({ place, me }: { place: ChannelsPlace; me: string | null }) {
 	const [text, setText] = useState("");
 	/** The ids ticked; null until the first tick, while it is whoever the link names. */
 	const [ticked, setTicked] = useState<string[] | null>(null);
+	/** Who was added by address: one of them need not be in the directory. */
+	const [named, setNamed] = useState<Readonly<Record<string, Principal>>>({});
 	const directory = usePrincipals(text);
 	const everyone = usePrincipals("").data ?? [];
+	const resolving = useResolved(text);
+	const addressed = resolving.found?.principal;
 	const { involving } = place;
 	const linked = involving === null ? undefined : everyone.find(principal => refersTo(involving, principal));
 	const chosen = ticked ?? (linked && linked.id !== me ? [linked.id] : []);
@@ -93,7 +98,7 @@ function NewDirect({ place, me }: { place: ChannelsPlace; me: string | null }) {
 					<span className="hint">Nobody chosen yet.</span>
 				) : (
 					chosen.map(id => {
-						const principal = everyone.find(known => known.id === id);
+						const principal = everyone.find(known => known.id === id) ?? named[id];
 						return (
 							<button key={id} type="button" className="channels-chip" onClick={() => toggle(id)} title="Remove">
 								{principal ? principalLabel(principal) : id} <span aria-hidden="true">×</span>
@@ -103,16 +108,38 @@ function NewDirect({ place, me }: { place: ChannelsPlace; me: string | null }) {
 				)}
 			</div>
 			<label>
-				Find a person or an agent
+				Find a person or an agent, or type an address
 				<input
 					type="search"
 					value={text}
 					onChange={event => setText(event.target.value)}
-					placeholder="Part of a handle, e.g. accounts or sam"
+					placeholder="Part of a handle, or @sam, @sam:laptop, @accounts/review"
+					title={`An address names one principal exactly: ${ADDRESS_FORMS}`}
 					maxLength={200}
+					spellCheck={false}
+					autoCapitalize="off"
 					autoFocus
 				/>
 			</label>
+			{/* What is typed is a search first. As an address it is answered when it names someone, or when it was plainly meant as one. */}
+			{(addressed !== undefined || (resolving.text.startsWith("@") && !resolving.waiting) || resolving.candidates.length > 0) && (
+				<div className="channels-addressed">
+					<Resolution resolving={resolving} onPick={setText} />
+					{addressed !== undefined && addressed.id !== me && (
+						<button
+							type="button"
+							disabled={chosen.includes(addressed.id) || full}
+							onClick={() => {
+								setNamed(known => ({ ...known, [addressed.id]: addressed }));
+								setTicked([...chosen, addressed.id]);
+								setText("");
+							}}
+						>
+							{chosen.includes(addressed.id) ? "Chosen" : `Add ${principalLabel(addressed)}`}
+						</button>
+					)}
+				</div>
+			)}
 			<div className="channels-directory">
 				<QueryNote query={directory} empty={listed.length === 0 && "Nobody in the directory matches."} />
 				<ul>

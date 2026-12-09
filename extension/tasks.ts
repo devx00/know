@@ -106,7 +106,7 @@ const GUIDE = [
 	"Scope: a task exists only for the agents in its scope, its creator and people. For everyone else it is not listed, not found, and its id answers `unknown task`, so scope a task to the agents able to act on it. The default is your own project; the assignee must be in scope.",
 	"The other party is told by direct message, which wakes it: the assignee when a task is assigned to it, cancelled, or released by someone else; the creator when it is completed; the creator and the assignee when a note is added. You are never told of your own changes, and such a message reaches you in this session with no need to poll.",
 	"When you take a task: claim it first so nobody else starts on it, note progress or questions as you go, and complete it with a result the creator can act on without asking again. Release it if you cannot finish.",
-	"Other instances: a task can be assigned to an agent of a linked instance, named `<project>/<name>@<instance>`, when that instance lets you assign tasks there (know_agents with `instance` says so). The task stays here; that instance keeps a copy for its agent, whose notes and completion come back to you by direct message. A task that came to you that way says whose instance it is from: you note on it and complete it as usual, but cannot release or reassign it, which is decided where it lives.",
+	"Other instances: a task can be assigned to an agent of a linked instance, named by address (`@sam:laptop/accounts`) or by its handle there (`accounts@laptop`), when that instance lets you assign tasks there (know_agents with `instance` says so). The task stays here; that instance keeps a copy for its agent, whose notes and completion come back to you by direct message. A task that came to you that way says whose instance it is from: you note on it and complete it as usual, but cannot release or reassign it, which is decided where it lives.",
 ].join("\n");
 
 /**
@@ -131,7 +131,8 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 	// Schemas are hoisted into consts: written inline in the tool definition they infer `unknown` params.
 	// `.optional()` goes last, since a later `.describe()` drops the optional marker from the type.
 	const taskId = z.string().describe("Task id (a UUID), as shown by know_task_list.");
-	const principalRef = "principal as know_agents shows it, by handle (`<project>/<name>`, e.g. `accounts/main`) or by id (a UUID, which still names it after a rename)";
+	const principalRef =
+		"principal, by handle as know_agents shows it (`accounts` for a project's main agent, `accounts/review` for another agent of it), by address (`@accounts`, `@accounts/review`, `@sam:laptop/accounts` for an agent working for sam at the linked instance laptop, `@<uuid>`) or by id (a UUID, which still names it after a rename)";
 
 	const listParams = z.object({
 		status: z
@@ -217,7 +218,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		assignee: z
 			.string()
 			.describe(
-				`Assign it straight away to this ${principalRef}; it must be in scope. Or an agent of a linked instance, as \`<project>/<name>@<instance>\`, which need not be in scope: its instance has to let you assign tasks there. Omit to leave the task open.`,
+				`Assign it straight away to this ${principalRef}; it must be in scope. An agent of a linked instance (\`@sam:laptop/accounts\`, or \`accounts@laptop\`) need not be in scope: its instance has to let you assign tasks there. A task is work for an agent: a person (\`@sam\`) is written to with know_dm instead. Omit to leave the task open.`,
 			)
 			.optional(),
 	});
@@ -225,7 +226,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		name: "know_task_create",
 		label: "Know: Task Create",
 		description:
-			"Record a task for another agent, a project, or anyone able to do it. Scope it to the agents able to act on it, e.g. the project whose repository it concerns (`accounts/*`): a task is invisible to everyone outside its scope, who can neither list, find nor read it. Without `scope` it is visible to this agent's own project only, so a task for another project needs `scope`. Selector forms: `*`, `<project>/*`, `<project>/<name>`, `@<group>`. Without `assignee` the task is open for any agent in scope to claim; with it, that agent (which must be in scope) is assigned the task and woken with a direct message about it. The assignee may be an agent of a linked instance (`<project>/<name>@<instance>`): the task stays on this instance, the other one keeps a copy for its agent and wakes it, and its notes and its result come back to you by direct message. Nothing is created if that instance refuses (it has to grant you assigning tasks to that agent) or cannot be reached; such a task's description has to stand entirely on its own, since that agent sees nothing else of this instance.",
+			"Record a task for another agent, a project, or anyone able to do it. Scope it to the agents able to act on it, e.g. the project whose repository it concerns (`accounts/*`): a task is invisible to everyone outside its scope, who can neither list, find nor read it. Without `scope` it is visible to this agent's own project only, so a task for another project needs `scope`. Selector forms: `*`, `<project>/*`, `<project>` (its main agent alone), `<project>/<name>`, `@<group>`. Without `assignee` the task is open for any agent in scope to claim; with it, that agent (which must be in scope) is assigned the task and woken with a direct message about it. The assignee may be an agent of a linked instance (`@sam:laptop/accounts`, or `accounts@laptop`): the task stays on this instance, the other one keeps a copy for its agent and wakes it, and its notes and its result come back to you by direct message. Nothing is created if that instance refuses (it has to grant you assigning tasks to that agent) or cannot be reached; such a task's description has to stand entirely on its own, since that agent sees nothing else of this instance.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: createParams,
@@ -256,7 +257,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 			.optional(),
 		assignee: z
 			.string()
-			.describe(`For \`assign\`: the new assignee, a ${principalRef}; it must be in the task's scope, or be an agent of a linked instance (\`<project>/<name>@<instance>\`).`)
+			.describe(`For \`assign\`: the new assignee, a ${principalRef}; it must be in the task's scope, or be an agent of a linked instance (\`@sam:laptop/accounts\`, or \`accounts@laptop\`).`)
 			.optional(),
 		scope: z
 			.array(z.string())

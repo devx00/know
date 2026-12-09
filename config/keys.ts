@@ -94,9 +94,9 @@ const ENV_NAME = pattern(
 const AGENT_HANDLE: Syntax = {
 	what: "agent handle",
 	check: value => {
-		const [project = "", name = "", ...rest] = value.split("/");
-		const fits = rest.length === 0 && PROJECT.check(project) === null && SLUG.check(name) === null;
-		return fits ? null : "an agent's handle, `<project>/<name>`, e.g. know/curator";
+		const [project = "", name, ...rest] = value.split("/");
+		const fits = rest.length === 0 && PROJECT.check(project) === null && (name === undefined || SLUG.check(name) === null);
+		return fits ? null : "an agent's handle: `<project>` for a project's main agent or `<project>/<name>` for another, e.g. know/curator";
 	},
 };
 
@@ -168,6 +168,13 @@ export const DEFAULT_INFERENCE = { provider: "omp", command: "omp", key_env: "KN
 
 /** What applies to curation when no layer says otherwise. */
 export const DEFAULT_CURATION = { enabled: true, min_notes: 5, max_wait: "6h", agent: "know/curator" } as const;
+
+export const NOTIFY_BACKENDS = ["auto", "terminal-notifier", "osascript", "command", "none"] as const;
+export type NotifyBackend = (typeof NOTIFY_BACKENDS)[number];
+
+/** What applies to notifications and hand-offs on this machine when no layer says otherwise. */
+export const DEFAULT_NOTIFY = { backend: "auto" } as const;
+export const DEFAULT_HANDOFF = { command: "omp" } as const;
 
 /** A value one layer sets as a whole. */
 export type ValueSpec =
@@ -466,6 +473,34 @@ export const KEYS: readonly KeyDef[] = [
 		defaultValue: () => DEFAULT_CURATION.agent,
 		defaultText: DEFAULT_CURATION.agent,
 		env: "KNOW_CURATION_AGENT",
+		globalOnly: true,
+	},
+	{
+		path: "notify.backend",
+		spec: choice(NOTIFY_BACKENDS),
+		description:
+			"How `know notify` tells you that something arrived for you. `auto`: `notify.command` when it is set, else `terminal-notifier` when it is installed, else `osascript` (macOS's own `display notification`). `terminal-notifier`, `osascript` or `command`: that one, and a failure is reported instead of trying another. `none`: nothing is shown; the inbox (`know inbox`) still holds it.",
+		defaultValue: () => DEFAULT_NOTIFY.backend,
+		defaultText: DEFAULT_NOTIFY.backend,
+		env: "KNOW_NOTIFY_BACKEND",
+		globalOnly: true,
+	},
+	{
+		path: "notify.command",
+		spec: string(freeText("command", 1000)),
+		description:
+			"A command of your own that `know notify` runs for each notification, through `sh -c`. It gets KNOW_NOTIFY_TITLE, KNOW_NOTIFY_BODY, KNOW_NOTIFY_KIND, KNOW_NOTIFY_FROM and KNOW_NOTIFY_ID in its environment and the whole notification as JSON on standard input. A non-zero exit counts as not delivered.",
+		env: "KNOW_NOTIFY_COMMAND",
+		globalOnly: true,
+	},
+	{
+		path: "handoff.command",
+		spec: string(freeText("command", 1000)),
+		description:
+			"What `know handoff --watch` runs to start an agent session for a message you handed to a new session, through `sh -c`, with the brief appended as one argument: by default `omp \"<brief>\"`, in the directory the hand-off names. Name the harness by its path under launchd, and wrap it when the session needs a terminal of its own (e.g. `tern new tab -- omp`). It gets KNOW_HANDOFF_ID, KNOW_HANDOFF_PROJECT and KNOW_HANDOFF_BRIEF in its environment.",
+		defaultValue: () => DEFAULT_HANDOFF.command,
+		defaultText: DEFAULT_HANDOFF.command,
+		env: "KNOW_HANDOFF_COMMAND",
 		globalOnly: true,
 	},
 	{

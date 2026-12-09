@@ -54,6 +54,8 @@ import {
 	vouchedIn,
 } from "./crossing.ts";
 import * as federation from "./federation.ts";
+import * as inbox from "./inbox.ts";
+import * as people from "./people.ts";
 import type { Posted, Session } from "./hub.ts";
 import { LinkFailure, type LinkSocket, PeerRefusal } from "./link.ts";
 import * as peers from "./peers.ts";
@@ -95,6 +97,16 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 	if (own.id === null || own.name === null) throw new PeerError("internal", "this instance does not know its own id yet");
 	const me: peers.Instance = { id: own.id, name: own.name, hints: own.hints, relays: own.relays };
 	if (from === me.id) throw new PeerError("bad_request", "an instance is not its own peer");
+	// At the door: a blocked instance, principal or person gets no further than this, whatever it asks.
+	const acting = "as" in req && typeof req.as === "string" ? req.as : null;
+	const behind = acting === null || !("principals" in req) ? [] : req.principals.flatMap(p => (p.id === acting && p.owner !== null ? [p.owner] : []));
+	const block = await inbox.blockOn(sql, from, acting, behind[0] ?? null);
+	if (block !== null) {
+		const until = block.until === null ? "" : ` until ${block.until.toISOString()}`;
+		await peers.logUse(sql, { peer: from, principal: null, op: req.op, detail: acting, allowed: false, reason: `the ${block.what} is blocked${until}` });
+		const whom = block.what === "instance" ? "your instance is" : block.what === "person" ? "the person you are or work for is" : "you are";
+		throw new PeerError("blocked", `${me.name} takes nothing from you: ${whom} blocked there${until}. Tell the person you work for; asking again will not change it`);
+	}
 
 	if (req.op === "peer.pair") {
 		if (alpn !== "pair") throw new PeerError("unsupported", "peer.pair is asked on know/pair/1");
@@ -131,6 +143,12 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 			return tasklink.answerTask(ctx, me, peer, req);
 		case "peer.answered":
 			return answered(ctx, peer, req);
+		case "peer.identity":
+			return people.answerIdentity(ctx, peer, req);
+		case "peer.certificate":
+			return people.answerCertificate(ctx, me, peer, req);
+		case "peer.read":
+			return inbox.answerRead(ctx, peer, req);
 	}
 }
 
@@ -141,6 +159,8 @@ interface Paired {
 	to: string | null;
 	/** Recorded for a person to accept; not linked. */
 	pending: boolean;
+	/** `pending`: the request a person has to answer. */
+	request?: string;
 }
 
 async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq<"peer.pair">): Promise<PeerResults["peer.pair"]> {
@@ -183,9 +203,9 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 			}
 			const local = req.to === null ? [] : await peers.principalsById(tx, [req.to]);
 			const to = local.find(principal => principal.home === null)?.id ?? null;
-			await peers.recordContactRequest(tx, { peer: from, from: actor, to, note: req.note ?? null });
+			const request = await peers.recordContactRequest(tx, { peer: from, from: actor, to, note: req.note ?? null });
 			await peers.logUse(tx, { peer: from, principal: actor, op: req.op, detail: null, allowed: false, reason: "no invite: waits for a person to accept" });
-			return { peer, to: null, pending: true };
+			return { peer, to: null, pending: true, request };
 		});
 	} catch (err) {
 		// The transaction is gone, and with it the principals it made known: the refusal is the instance's.
@@ -195,6 +215,7 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 		throw err;
 	}
 	if (outcome.pending) {
+		if (outcome.request !== undefined) await inbox.notifyRequest(ctx, outcome.request);
 		throw new PeerError(
 			"approval_pending",
 			`${me.name} recorded your request to be linked; its owner has to accept it. Nothing else happened. Tell the person you work for, carry on meanwhile, and connect again later to see whether it was accepted (a know:// URL with an invite is accepted at once)`,
@@ -234,6 +255,8 @@ async function accepted(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.accepted
 		await peers.logUse(tx, { peer: peer.id, principal: null, op: req.op, detail: null, allowed: true });
 	});
 	await syncGate(ctx);
+	// Not awaited: the peer waits for this answer, and asks the same of this instance by itself.
+	void people.exchangeIdentity(ctx, peer);
 	return {};
 }
 
@@ -303,7 +326,7 @@ async function direct(ctx: Peering, me: peers.Instance, peer: PeerRow, req: Peer
 	const handles = found.map(principal => principal.handle).join(", ");
 	const verdict = await peers.judge(sql, peer, req.as, { contact: true, reach: wanted });
 	if (!verdict.allowed) {
-		for (const to of wanted) await peers.recordContactRequest(sql, { peer: peer.id, from: req.as, to, note: null });
+		for (const to of wanted) await inbox.notifyRequest(ctx, await peers.recordContactRequest(sql, { peer: peer.id, from: req.as, to, note: null }));
 		const expired = verdict.code === "expired";
 		const reason = expired
 			? `the grant to contact ${handles} expired at ${verdict.expired?.toISOString()}`
@@ -318,7 +341,10 @@ async function direct(ctx: Peering, me: peers.Instance, peer: PeerRow, req: Peer
 		);
 	}
 	const owners = found.flatMap(principal => (principal.owner === null ? [] : [principal.owner]));
-	const channel = await channels.ensureDirect(sql, req.as, [...new Set([...req.between, ...wanted, ...owners])]);
+	// A person asked for is one participant on all their instances: the others this instance
+	// knows take part too, so that an answer written here reaches them.
+	const selves = (await Promise.all(found.filter(principal => principal.kind === "user").map(principal => people.otherSelves(sql, principal.id)))).flat();
+	const channel = await channels.ensureDirect(sql, req.as, [...new Set([...req.between, ...wanted, ...owners, ...selves])]);
 	await peers.logUse(sql, { peer: peer.id, principal: req.as, op: req.op, detail: `${handles} in #${channel.name}`, allowed: true, grant: verdict.grant });
 	return { channel: channel.name, participants: await peers.describePrincipals(sql, me.id, channel.participants, false) };
 }
@@ -328,6 +354,16 @@ async function message(ctx: Peering, me: peers.Instance, peer: PeerRow, req: Pee
 	requireActor(req);
 	if (req.message.created_by !== req.as) throw new PeerError("bad_request", "a message is delivered by its author: `message.created_by` has to be `as`");
 	await peers.seePrincipals(sql, peer, req.principals);
+	// Another instance of a person who takes part is that person: it joins where it was not known when the channel was made.
+	await sql`
+		insert into channel_participants (channel, principal_id)
+		select c.name, them.id
+		from channels c, principals them
+		where c.name = ${req.channel} and c.kind = 'direct' and them.id = ${req.as}::uuid and them.person is not null
+			and exists (
+				select 1 from channel_participants cp join principals p on p.id = cp.principal_id
+				where cp.channel = c.name and p.person = them.person)
+		on conflict do nothing`;
 	const channel = await channels.directState(sql, req.channel);
 	const author = channel?.participants.find(participant => participant.id === req.as);
 	if (!channel || !author || author.home !== peer.id) {
@@ -435,7 +471,8 @@ async function linkRequest(ctx: Peering, conn: LinkConn, raw: unknown): Promise<
 		conn.attached = true;
 		link.attach(conn.socket);
 		console.log(`link endpoint attached: instance ${req.instance.name} (${req.instance.id.slice(0, 12)}…)`);
-		return { version: LINK_VERSION, peers: await peers.gateList(sql) };
+		// Discovery on the local network is off until a person turns it on.
+		return { version: LINK_VERSION, peers: await peers.gateList(sql), discovery: { mdns: "off", data: null } };
 	}
 	if (!conn.attached) throw new LinkRefusal("unauthorized", "send link.hello first");
 	if (req.op === "link.update") {
@@ -462,7 +499,12 @@ export async function linkFrame(ctx: Peering, conn: LinkConn, text: string): Pro
 		if (conn.attached && frame.push === "link.peer" && "peer" in frame && typeof frame.peer === "string" && "connected" in frame) {
 			const connected = frame.connected === true;
 			await peers.notePeerConnection(ctx.sql, frame.peer, connected);
-			if (connected) deliverOwed(ctx, frame.peer);
+			if (connected) {
+				deliverOwed(ctx, frame.peer);
+				// Who each side's people are is said whenever the two come into touch: it may have changed while they were apart.
+				const peer = await peers.peerById(ctx.sql, frame.peer);
+				if (peer?.status === "accepted") void people.exchangeIdentity(ctx, peer);
+			}
 		}
 		return;
 	}
@@ -548,10 +590,11 @@ async function tellAnswer(ctx: Peering, caller: Caller, peerId: string, asker: s
 }
 
 export async function acceptPeer(ctx: Peering, caller: Caller, req: Req<"peer.accept">): Promise<Results["peer.accept"]> {
-	const { peer, waited, asked } = await peers.acceptPeer(ctx.sql, caller, req);
+	const { peer, waited, asked, requests } = await peers.acceptPeer(ctx.sql, caller, req);
 	await syncGate(ctx);
 	if (waited) await tellAccepted(ctx, peer);
 	for (const asker of asked) await tellAnswer(ctx, caller, peer.id, asker, null, true);
+	for (const request of requests) await inbox.notifyRequest(ctx, request);
 	return peers.peerInfo(ctx.sql, peer.id);
 }
 
@@ -574,6 +617,7 @@ export async function resolveContact(ctx: Peering, caller: Caller, req: Req<"con
 		await tellAccepted(ctx, linked);
 	}
 	if (request.from !== null) await tellAnswer(ctx, caller, request.peer.id, request.from.id, request.to, req.accept);
+	await inbox.notifyRequest(ctx, request.id);
 	return request;
 }
 
@@ -637,6 +681,7 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 		return row;
 	});
 	await syncGate(ctx);
+	await people.exchangeIdentity(ctx, peer);
 	const named = url.principal === null ? [] : await peers.principalsById(sql, [url.principal]);
 	return {
 		peer: await peers.peerInfo(sql, peer.id),
@@ -732,74 +777,103 @@ export async function remoteGranted(ctx: Peering, caller: Caller, req: Req<"peer
 }
 
 /**
- * The direct channel between the caller and `with`. With a principal of another instance among
- * them, that instance is asked to open its copy first: it decides whether its principals may be
- * contacted, and both instances then hold a channel of the same name with the same participants.
+ * The direct channel between the caller and `with`. Every other instance that holds one of its
+ * participants is asked to open its copy first: it decides whether its principals may be
+ * contacted, and all then hold a channel of the same name. A person with a key who is named is
+ * asked for on every linked instance known for them, and it is enough that one of those takes
+ * the conversation: one that refuses is left out, one that is away is asked when it is back.
  */
 export async function directChannel(ctx: Peering, caller: Caller, req: Req<"channel.direct">): Promise<ChannelSummary> {
 	const { sql, link } = ctx;
-	const others = await resolvePrincipals(sql, req.with);
+	const named = await resolvePrincipals(sql, req.with);
+	const selves = (await Promise.all(named.filter(principal => principal.kind === "user").map(principal => people.otherSelves(sql, principal.id)))).flat();
+	const added = await peers.principalsById(
+		sql,
+		selves.filter(id => id !== caller.principal.id && !named.some(principal => principal.id === id)),
+	);
+	const others = [...named, ...added];
 	const remote = others.filter(principal => principal.home !== null);
 	if (remote.length === 0) return channels.directChannel(sql, caller, others);
-	const homes = [...new Set(remote.map(principal => principal.home))];
-	const [home] = homes;
-	if (home === undefined || home === null || homes.length > 1) {
+	const parties = await people.partiesOf(
+		sql,
+		others.map(principal => principal.id),
+	);
+	const homes = [...new Set(remote.flatMap(principal => (principal.home === null ? [] : [principal.home])))];
+	if (homes.length > 1 && new Set(remote.map(principal => parties.get(principal.id))).size > 1) {
 		throw new KnowError(
-			`${remote.map(principal => principal.handle).join(", ")} belong to more than one other instance, and a direct channel spans this instance and one other; open a channel per instance`,
+			`${remote.map(principal => principal.handle).join(", ")} belong to more than one other instance. A direct channel spans this instance and one other, or reaches one person on all their instances; open a channel per instance`,
 		);
 	}
-	const peer = await linkedPeer(sql, home);
 	const own = await peers.requireInstance(sql);
 	const locals = [caller.principal, ...others.filter(principal => principal.home === null)].map(principal => principal.id);
 	const between = await peers.describePrincipals(sql, own.id, locals, true);
-	// As far as this instance knows them; the other instance has the last word on its own side.
+	const ours = between.map(principal => principal.id);
+	// As far as this instance knows them; each other instance has the last word on its own side.
 	const theirs = await peers.describePrincipals(sql, own.id, remote.map(principal => principal.id), true);
-	const open = await channels.findDirect(sql, [...between, ...theirs].map(principal => principal.id));
-	if (open) return channels.directSummary(sql, caller, open.name);
+	const everyone = [...ours, ...theirs.map(principal => principal.id)];
+	const open = await channels.findDirect(sql, everyone);
+	if (open && everyone.every(id => open.participants.includes(id))) return channels.directSummary(sql, caller, open.name);
 
-	let answer: unknown;
-	try {
-		answer = await link.send(
-			peer.id,
-			"link",
-			{
-				op: "peer.direct",
-				as: caller.principal.id,
-				principals: between,
-				between: between.map(principal => principal.id),
-				with: remote.map(principal => principal.id),
-			},
-			peer,
-		);
-	} catch (err) {
-		// A person there now has the question: whoever asked is told when it is answered.
-		if (err instanceof PeerRefusal && (err.code === "contact_pending" || err.code === "expired")) {
-			for (const asked of remote) await peers.recordAsk(sql, { peer: peer.id, principal: caller.principal.id, target: asked.id });
+	const taken: string[] = [];
+	const namedBy = new Map<string, string>();
+	const away: { peer: PeerRow; ask: PeerReq<"peer.direct"> }[] = [];
+	const failures = new Map<string, Error>();
+	for (const home of homes) {
+		const wanted = remote.filter(principal => principal.home === home);
+		const ask: PeerReq<"peer.direct"> = { op: "peer.direct", as: caller.principal.id, principals: between, between: ours, with: wanted.map(principal => principal.id) };
+		let peer: PeerRow;
+		try {
+			peer = await linkedPeer(sql, home);
+		} catch (err) {
+			failures.set(home, err instanceof Error ? err : new Error(String(err)));
+			continue;
 		}
-		throw explain(err, peer.name, `opening a conversation with ${remote.map(principal => principal.handle).join(", ")}`);
+		try {
+			const result = (await link.send(peer.id, "link", ask, peer)) as Partial<PeerResults["peer.direct"]> | null;
+			// Participants of a third instance are that instance's to vouch for; the channel's name shows whether all agree on who takes part.
+			const participants = vouchedIn(result?.participants, peer.name).filter(participant => participant.home === peer.id);
+			await learn(sql, peer, participants);
+			taken.push(...participants.map(participant => participant.id));
+			namedBy.set(`${result?.channel}`, peer.name);
+		} catch (err) {
+			// A person there now has the question: whoever asked is told when it is answered.
+			if (err instanceof PeerRefusal && (err.code === "contact_pending" || err.code === "expired")) {
+				for (const asked of wanted) await peers.recordAsk(sql, { peer: peer.id, principal: caller.principal.id, target: asked.id });
+			}
+			if (err instanceof LinkFailure && (err.code === "unreachable" || err.maybeDelivered)) away.push({ peer, ask });
+			failures.set(home, explain(err, peer.name, `opening a conversation with ${wanted.map(principal => principal.handle).join(", ")}`));
+		}
 	}
-	const result = answer as Partial<PeerResults["peer.direct"]> | null;
-	const participants = vouchedIn(result?.participants, peer.name);
-	const ours = new Set(between.map(principal => principal.id));
-	if (participants.some(participant => participant.home !== peer.id && !ours.has(participant.id))) {
-		throw unusable(peer.name, "it opened the channel with participants this instance did not name and it cannot vouch for");
+	// Whoever was named has to be reached somewhere: here, or on an instance that took the conversation.
+	const reached = new Set(others.filter(principal => principal.home === null || taken.includes(principal.id)).map(principal => parties.get(principal.id)));
+	const lost = remote.find(principal => !reached.has(parties.get(principal.id)));
+	if (lost) throw failures.get(lost.home ?? "") ?? new Error(`${lost.handle} was not reached and no instance said why`);
+	const waiting = remote.filter(principal => away.some(({ peer }) => peer.id === principal.home)).map(principal => principal.id);
+	const channel = await channels.ensureDirect(sql, caller.principal.id, [...ours, ...taken, ...waiting]);
+	for (const [name, peer] of namedBy) {
+		if (name !== channel.name) throw unusable(peer, `it calls the channel #${name} and this instance #${channel.name}, so the two disagree on who takes part`);
 	}
-	await learn(sql, peer, participants.filter(participant => participant.home === peer.id));
-	const channel = await channels.ensureDirect(sql, caller.principal.id, participants.map(participant => participant.id));
-	if (channel.name !== result?.channel) {
-		throw unusable(peer.name, `it calls the channel #${result?.channel} and this instance #${channel.name}, so the two disagree on who takes part`);
-	}
+	for (const { peer, ask } of away) await owe(ctx, peer.id, ask);
 	return channels.directSummary(sql, caller, channel.name);
 }
 
 /**
- * Posts a message. In a direct channel with principals of another instance, that instance gets
- * it first: if it refuses, nothing is posted and the poster is told why; if it cannot be reached,
- * the message is posted here and delivered when it can be.
+ * Posts a message. In a direct channel with principals of other instances, those instances get
+ * it first: if one refuses, nothing is posted and the poster is told why; if one cannot be
+ * reached, the message is posted here and delivered when it can be. An instance that holds only
+ * a person who is reached elsewhere too cannot stop the post: what it refuses is theirs to miss there.
  */
 export async function postMessage(ctx: Peering, caller: Caller, req: Req<"channel.post">): Promise<Posted & { undelivered: string[] }> {
 	const { sql, link } = ctx;
 	const target = await channels.checkPost(sql, caller, req);
+	if (target.kind === "direct") {
+		const block = await inbox.blockOn(sql, null, caller.principal.id, caller.principal.owner);
+		if (block !== null) {
+			throw new KnowError(
+				`a person of this instance blocked ${block.what === "person" ? "the person you are or work for" : "you"}${block.until === null ? "" : ` until ${block.until.toISOString()}`}, so nothing you write in a direct channel is delivered. Nothing was posted; tell the person you work for`,
+			);
+		}
+	}
 	const homes = target.kind === "direct" ? await channels.remoteHomes(sql, req.channel) : [];
 	if (homes.length === 0) return { ...(await channels.commitPost(sql, caller, req, target)), undelivered: [] };
 	if (req.entry !== undefined) {
@@ -817,29 +891,49 @@ export async function postMessage(ctx: Peering, caller: Caller, req: Req<"channe
 		message: { id, body: req.body, created_by: caller.principal.id, created_at: new Date().toISOString() },
 	};
 	const owed: PeerRow[] = [];
-	for (const home of homes) {
+	// What one instance of a person does not take, another of theirs may: a party stops the post
+	// only when it is reached nowhere. Instances that alone hold a party are asked first, so that
+	// their refusal comes before anyone has the message.
+	const held = await people.holders(sql, req.channel);
+	const here = new Set(held.filter(holder => holder.home === null).map(holder => holder.party));
+	const alone = (home: string): boolean =>
+		held.some(holder => holder.home === home && !here.has(holder.party) && !held.some(other => other.party === holder.party && other.home !== home));
+	const got = new Set<string>();
+	const failed = new Map<string, Error>();
+	for (const home of [...homes].sort((a, b) => Number(alone(b)) - Number(alone(a)))) {
 		const peer = await peers.peerById(sql, home);
+		let failure: Error | null = null;
 		if (!peer || peer.status !== "accepted") {
-			throw new KnowError(
+			failure = new KnowError(
 				`the link with ${peer?.name ?? home.slice(0, 12)} was ended, so nothing can be delivered to its principals in this channel. Nothing was posted`,
 			);
-		}
-		// Behind what is already waiting for it, so that its copy keeps the order.
-		if (await hasOwed(sql, peer.id)) {
+		} else if (await hasOwed(sql, peer.id)) {
+			// Behind what is already waiting for it, so that its copy keeps the order.
 			owed.push(peer);
-			continue;
-		}
-		try {
-			await link.send(peer.id, "link", delivery, peer, FIRST_TRY_MS);
-		} catch (err) {
-			const unreached = err instanceof LinkFailure && (err.code === "unreachable" || err.maybeDelivered);
-			if (!unreached) {
-				const why = explain(err, peer.name, "the delivery of your message");
-				throw why instanceof KnowError ? new KnowError(`${why.message.replace(/\.?$/, ".")} Nothing was posted`) : why;
+		} else {
+			try {
+				await link.send(peer.id, "link", delivery, peer, FIRST_TRY_MS);
+			} catch (err) {
+				if (err instanceof LinkFailure && (err.code === "unreachable" || err.maybeDelivered)) owed.push(peer);
+				else {
+					const why = explain(err, peer.name, "the delivery of your message");
+					failure = why instanceof KnowError ? new KnowError(`${why.message.replace(/\.?$/, ".")} Nothing was posted`) : why;
+				}
 			}
-			owed.push(peer);
 		}
+		if (failure === null) got.add(home);
+		else if (alone(home)) throw failure;
+		else failed.set(home, failure);
 	}
+	const lost = held.find(
+		holder =>
+			holder.home !== null &&
+			failed.has(holder.home) &&
+			!here.has(holder.party) &&
+			!held.some(other => other.party === holder.party && other.home !== null && got.has(other.home)),
+	);
+	const why = lost?.home ? failed.get(lost.home) : undefined;
+	if (why) throw why;
 	const posted = await channels.commitPost(sql, caller, req, target, id);
 	for (const peer of owed) await owe(ctx, peer.id, delivery);
 	return { ...posted, undelivered: owed.map(peer => peer.id) };

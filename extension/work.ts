@@ -33,7 +33,8 @@ const PRINCIPAL_REF_MAX = 170;
 const CLIP = 70;
 
 const WORKQUEUE_USAGE = "/workqueue <how to handle the tasks assigned to this session> | /workqueue status | /workqueue stop";
-const DELEGATE_USAGE = "/delegate <project>/<name> <what to delegate> | /delegate list | /delegate stop <project>/<name>";
+const DELEGATE_USAGE =
+	"/delegate <agent> <what to delegate> | /delegate list | /delegate stop <agent> (an agent by handle, e.g. accounts/review, by address, e.g. @accounts or @sam:laptop/accounts, or by id)";
 
 interface Queue {
 	/** How to handle the tasks that arrive, and under which constraints; the person's words. */
@@ -414,7 +415,7 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 	};
 
 	const listDelegations = async (): Promise<string> => {
-		if (state.delegations.length === 0) return "This session delegates nothing. /delegate <project>/<name> <what> starts a delegation.";
+		if (state.delegations.length === 0) return "This session delegates nothing. /delegate <agent> <what> starts a delegation.";
 		const me = (await client.identify()).id;
 		const principals = await directory(me);
 		const rows: string[] = [];
@@ -433,7 +434,9 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 		const only = state.delegations.length === 1 ? state.delegations[0] : undefined;
 		// With one delegation there is no doubt which is meant.
 		const named = arg === "" && only !== undefined ? only.to : principalArg(arg);
-		const ended = state.delegations.find(delegation => delegation.to === named || delegation.handle === named);
+		const ended = state.delegations.find(
+			delegation => delegation.to === named || delegation.handle === named || `@${delegation.handle}` === named,
+		);
 		if (ended === undefined) {
 			return showOutput(pi, ctx, `/delegate stop ${named}`, `This session delegates nothing to ${named}. /delegate list shows the delegations.`);
 		}
@@ -516,7 +519,13 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 				if (first === "stop") return stopDelegation(ctx, rest);
 				const me = await client.identify();
 				// A first word shaped like a handle or an id names the agent; anything else is already the work.
-				const named = first.includes("/") || UUID.test(first);
+				// A project's main agent has a handle that reads like any word (`accounts`): it names the
+				// agent when the directory has it, and `@accounts` always does.
+				const named =
+					first.includes("/") ||
+					first.startsWith("@") ||
+					UUID.test(first) ||
+					(rest !== "" && (await directory(me.id)).some(principal => principal.kind === "agent" && principal.handle === first));
 				const given: Asked = named ? { to: principalArg(first), what: rest } : { to: "", what: args.trim() };
 				if (given.to === me.id || given.to === me.handle) throw new UsageError(`${me.handle} is this session's own identity`);
 				const asked = given.to !== "" && given.what !== "" ? given : await askDelegation(ctx, me.id, given.to, given.what);

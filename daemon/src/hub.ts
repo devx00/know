@@ -1,9 +1,11 @@
 import type {
 	ActivityPush,
 	Entry,
+	HandoffPush,
 	Message,
 	NoteStatus,
 	NotesPush,
+	NotifyPush,
 	Principal,
 	ServerPush,
 	SessionInfo,
@@ -62,11 +64,15 @@ export interface Session {
 	/** What the session is doing right now, as its client last said. */
 	state: SessionInfo["state"];
 	connectedAt: string;
-	send(push: ServerPush | NotesPush): void;
+	send(push: ServerPush | NotesPush | NotifyPush | HandoffPush): void;
 	feeds: Map<string, LiveFeed>;
 	closed: boolean;
 	/** Set by `watch`: the session is sent changes that have no feed of their own. */
 	watching: boolean;
+	/** Set by `notify.watch`: the session is told what its person should be told of. */
+	notifying: boolean;
+	/** Set by `handoff.watch`: the session is told of sessions to start for its person. */
+	starting: boolean;
 	/** Set by `note.watch`: what the session was last told of the pending notes it may read; null when it never asked. */
 	notes: NoteStatus | null;
 }
@@ -99,6 +105,8 @@ export function sessionState(
  */
 export class Hub {
 	readonly #sessions = new Set<Session>();
+	/** Called with every direct message that committed, whoever posted it and by which path: where the inbox follows from. */
+	onDirect: ((posted: Posted) => void) | null = null;
 	/** Announcements of notes run one after the other, so that a session is never told an older state after a newer one. */
 	#notes: Promise<void> = Promise.resolve();
 
@@ -183,6 +191,12 @@ export class Hub {
 				if (live.feed.wants(committed)) this.#drain(session, live);
 			}
 		}
+		if (committed.kind === "message" && committed.direct) this.onDirect?.(committed);
+	}
+
+	/** The sessions of people that asked to be told of what arrives for them (`notify`), or of sessions to start (`handoff`). */
+	watchers(of: "notify" | "handoff"): Session[] {
+		return [...this.#sessions].filter(session => session.caller.principal.kind === "user" && (of === "notify" ? session.notifying : session.starting));
 	}
 
 	/** Sends a change that is not part of any log (so cannot be replayed) to every watching session. */

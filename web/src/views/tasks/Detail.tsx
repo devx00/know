@@ -2,6 +2,7 @@
 import type { PrincipalInfo, Task, TaskDetail, TaskEvent } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
+import { AddressField, useResolved } from "../../address.tsx";
 import { useTask, useTaskChanged } from "../../data.ts";
 import { fullTime } from "../../format.ts";
 import { useKnowd } from "../../knowd.tsx";
@@ -9,7 +10,7 @@ import { go } from "../../route.ts";
 import { ScopeChips, ScopeEditor } from "../../scope.tsx";
 import { Problem, QueryNote, Time } from "../../ui.tsx";
 import { instanceLabel, usePeerNames } from "../instances/queries.ts";
-import { Person, Presence, PrincipalSelect } from "./people.tsx";
+import { Person, Presence } from "./people.tsx";
 import type { Act, Links } from "./place.ts";
 
 const TEXT_MAX = 8000;
@@ -245,10 +246,13 @@ function deed(event: TaskEvent): string {
 function AssignForm({ task, directory, onDone }: { task: Task; directory: ReadonlyMap<string, PrincipalInfo>; onDone(): void }) {
 	const { connection } = useKnowd();
 	const changed = useTaskChanged();
+	/** As typed: an address, a handle or an id. */
 	const [assignee, setAssignee] = useState("");
+	const resolving = useResolved(assignee);
 	const current = task.assignee?.id ?? null;
+	const to = resolving.found?.principal.id;
 	const assign = useMutation({
-		mutationFn: () => connection.request({ op: "task.assign", id: task.id, assignee }),
+		mutationFn: (id: string) => connection.request({ op: "task.assign", id: task.id, assignee: id }),
 		onSuccess: assigned => {
 			changed(assigned);
 			onDone();
@@ -259,20 +263,22 @@ function AssignForm({ task, directory, onDone }: { task: Task; directory: Readon
 			className="tasks-form"
 			onSubmit={event => {
 				event.preventDefault();
-				if (assignee !== "") assign.mutate();
+				if (to !== undefined && to !== current) assign.mutate(to);
 			}}
 		>
+			<AddressField
+				label={current === null ? "Assign to" : "Reassign to"}
+				value={assignee}
+				onChange={setAssignee}
+				resolving={resolving}
+				offered={[...directory.values()].filter(principal => principal.id !== current)}
+				autoFocus
+			/>
 			<div className="tasks-buttons">
-				<PrincipalSelect
-					value={assignee}
-					onChange={setAssignee}
-					known={[...directory.values()].filter(principal => principal.id !== current)}
-					none="Choose a principal"
-					label={current === null ? "Assign to" : "Reassign to"}
-				/>
-				<button type="submit" disabled={assignee === "" || assign.isPending}>
+				<button type="submit" disabled={to === undefined || to === current || assign.isPending}>
 					{current === null ? "Assign" : "Reassign"}
 				</button>
+				{to !== undefined && to === current && <span className="hint">It is assigned to them already.</span>}
 			</div>
 			<p className="hint">
 				An assignee of this instance must be in the task's scope. One of a linked instance needs that instance's leave to be

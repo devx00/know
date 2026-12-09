@@ -2,20 +2,21 @@
  * The filters every data view shares (scope, user, agent, project, search): their URL form, their
  * request form and their controls, and the multi-select that every filter with several values is picked with.
  */
+import { isUuid, type PrincipalInfo } from "@know/protocol";
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useGroups, usePrincipals, useScopes } from "./data.ts";
 import { count, splitTags } from "./format.ts";
 import type { Params } from "./route.ts";
 import { selectorsProblem } from "./scope.tsx";
-import { homeName } from "./ui.tsx";
+import { homeName, refersTo } from "./ui.tsx";
 
 /** The filters every data view shares. An empty list or text is "not set"; several values in a list are alternatives. */
 export interface Who {
-	/** Scope selectors: `*`, `<project>/*`, `<project>/<name>` or `@<group>`. */
+	/** Scope selectors: `*`, `<project>/*`, `<project>`, `<project>/<name>` or `@<group>`. */
 	scope: string[];
-	/** People's names (without `user/`): them and the agents that work for them. */
+	/** People by principal id: them and the agents that work for them. */
 	owner: string[];
-	/** Principals by handle, which is what a link is read and written with; an id from elsewhere works as well. */
+	/** Principals by id, which a rename leaves alone: a link keeps meaning who it meant. */
 	agent: string[];
 	project: string[];
 	/** Search text. */
@@ -57,7 +58,7 @@ export function whoParams(who: Who): Params {
 	return { scope: who.scope.join(","), owner: who.owner.join(","), agent: who.agent.join(","), project: who.project.join(","), q: who.q.trim() };
 }
 
-/** The request fields the protocol shares: `by` from `agent`, `owner`, `project`; unset ones left out. knowd resolves the handles and names. */
+/** The request fields the protocol shares: `by` from `agent`, `owner`, `project`; unset ones left out. */
 export function whoRequest(who: Who): { by?: string[]; owner?: string[]; project?: string[] } {
 	const req: { by?: string[]; owner?: string[]; project?: string[] } = {};
 	if (who.agent.length > 0) req.by = who.agent;
@@ -325,8 +326,7 @@ function useChoices(): Record<ListField, Choice[]> {
 		owner: people.map((person): Choice => {
 			const home = homeName(person);
 			return {
-				// A bare name is a person of this instance; one of a linked instance goes by the whole handle.
-				value: home === null ? person.name : person.handle,
+				value: person.id,
 				label: home === null ? person.name : `${person.name}@${home}`,
 				hint: count(principals.filter(principal => principal.owner === person.id).length, "agent"),
 			};
@@ -335,13 +335,26 @@ function useChoices(): Record<ListField, Choice[]> {
 			.map((principal): Choice & { rank: number } => {
 				const home = homeName(principal);
 				return home === null
-					? { value: principal.handle, group: principal.project ?? "People", rank: principal.project === null ? 1 : 0 }
-					: { value: principal.handle, group: `On ${home}`, rank: 2 };
+					? { value: principal.id, label: principal.handle, group: principal.project ?? "People", rank: principal.project === null ? 1 : 0 }
+					: { value: principal.id, label: principal.handle, group: `On ${home}`, rank: 2 };
 			})
 			// Projects in order, people after them, then each linked instance's principals.
-			.sort((a, b) => a.rank - b.rank || (a.group ?? "").localeCompare(b.group ?? "") || a.value.localeCompare(b.value)),
+			.sort((a, b) => a.rank - b.rank || (a.group ?? "").localeCompare(b.group ?? "") || (a.label ?? "").localeCompare(b.label ?? "")),
 		project: projects.map((project): Choice => ({ value: project, hint: count(local.filter(principal => principal.project === project).length, "agent") })),
 	};
+}
+
+/**
+ * The id of whoever a link written before ids names: a principal by its handle (`<project>/main`
+ * read as `<project>`), or with `person` a person of this instance by bare name. Null when the
+ * directory has nobody of that handle, as after a rename.
+ */
+function idOf(ref: string, directory: readonly PrincipalInfo[], person: boolean): string | null {
+	if (isUuid(ref)) return ref;
+	const named = directory.find(
+		principal => refersTo(ref, principal) || (person && principal.kind === "user" && principal.home === null && principal.name === ref),
+	);
+	return named?.id ?? null;
 }
 
 /**
@@ -379,9 +392,19 @@ export function FilterBar({
 	}
 	const typed = draft.trim();
 	const problem = typed.length > SEARCH_MAX ? `Search for at most ${SEARCH_MAX} characters.` : null;
-	const latest = useRef({ value, onChange });
+	// A link written before ids names principals by handle and people by name, which knowd still
+	// resolves. The controls show who that is, and the next change writes the ids. The link is not
+	// rewritten by itself: between a navigation and its `hashchange` a bar can render with the
+	// parameters of the view that is about to replace its own, and would write them into its own link.
+	const directory = usePrincipals("").data ?? [];
+	const shown: Who = {
+		...value,
+		agent: value.agent.map(ref => idOf(ref, directory, false) ?? ref),
+		owner: value.owner.map(ref => idOf(ref, directory, true) ?? ref),
+	};
+	const latest = useRef({ value: shown, onChange });
 	useEffect(() => {
-		latest.current = { value, onChange };
+		latest.current = { value: shown, onChange };
 	});
 	/** Asks for the filters with `change` applied, and with what is typed in the search box if it can be sent. */
 	const apply = (change: Partial<Who>) => {
@@ -424,7 +447,7 @@ export function FilterBar({
 						key={field}
 						{...SELECTS[field]}
 						choices={choices[field]}
-						value={value[field]}
+						value={shown[field]}
 						onChange={next => apply({ [field]: next })}
 						free={field === "scope" ? selector => selectorsProblem([selector], undefined) : undefined}
 					/>

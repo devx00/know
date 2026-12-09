@@ -5,10 +5,13 @@ import { ACCESS } from "./access.ts";
 import { ACTIVITY } from "./activity.ts";
 import { BRANCHES } from "./branches.ts";
 import { CURATE } from "./curate.ts";
+import { FINDING } from "./finding.ts";
+import { HOST } from "./host.ts";
 import { KNOWLEDGE } from "./knowledge.ts";
 import { LINKING } from "./linking.ts";
 import { MESSAGES } from "./messages.ts";
 import { NOTES } from "./notes.ts";
+import { PEOPLE } from "./people.ts";
 import { PROPOSALS } from "./proposals.ts";
 import { CONFIG_KEYS_HELP, PROJECT } from "./project.ts";
 import { TASKS } from "./tasks.ts";
@@ -64,7 +67,9 @@ const SECTIONS: readonly { title: string; commands: readonly Command[] }[] = [
 	{ title: "Notes and curation", commands: [...NOTES, ...CURATE] },
 	{ title: "Scopes and access", commands: ACCESS },
 	{ title: "Agents and messages", commands: MESSAGES },
-	{ title: "Linked instances", commands: LINKING },
+	{ title: "People, inbox and blocks", commands: PEOPLE },
+	{ title: "Notifications and hand-off (run on your machine)", commands: HOST },
+	{ title: "Linked instances", commands: [...LINKING, ...FINDING] },
 	{ title: "Tasks", commands: TASKS },
 	{ title: "Activity", commands: ACTIVITY },
 	{ title: "Branches", commands: BRANCHES },

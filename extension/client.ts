@@ -67,7 +67,11 @@ export function readers(scope: readonly string[]): string {
 
 /** The selector forms of a scope, for tool parameter descriptions. */
 export const SCOPE_SELECTORS =
-	"`*` (everyone), `<project>/*` (every agent of a project, e.g. `accounts/*`), `<project>/<name>` (one agent, by the handle know_agents shows, e.g. `accounts/main`), `@<group>` (a named group; know_access op=groups lists them)";
+	"`*` (everyone), `<project>/*` (every agent of a project, its main one included, e.g. `accounts/*`), `<project>` (the project's main agent alone, e.g. `accounts`), `<project>/<name>` (one other agent, by the handle know_agents shows, e.g. `accounts/review`), `@<group>` (a named group; know_access op=groups lists them)";
+
+/** The ways a tool parameter may name a principal, for parameter descriptions. */
+export const PRINCIPAL_FORMS =
+	"its handle as know_agents shows it (`accounts` is the main agent of the project accounts, `accounts/review` another agent of it, `user/sam` a person), an address (`@sam`: the person sam wherever they are, or the main agent of a project of that name; `@sam:laptop`: sam at the linked instance laptop; `@sam:laptop/accounts` or `@sam:laptop/accounts/review`: an agent working for sam there; `@accounts/review`: an agent here; `@<uuid>`: anyone by id), or its id (a UUID), which still names it after a rename";
 
 interface Pending {
 	resolve(result: unknown): void;
@@ -102,6 +106,23 @@ interface Bound {
 
 /** An agent's identity: the only kind an omp session declares. */
 export type AgentIdentity = Extract<Identity, { kind: "agent" }>;
+
+/** `MAIN_AGENT` of @know/protocol: the name of a project's main agent, which its handle leaves out. */
+export const MAIN_AGENT = "main";
+
+/**
+ * `principalHandle` of @know/protocol for an agent, restated because that package is imported
+ * for types only (omp loads these files with no dependencies): `<project>` for the main agent,
+ * `<project>/<name>` for any other.
+ */
+export function agentHandle(identity: AgentIdentity): string {
+	return identity.name === MAIN_AGENT ? identity.project : `${identity.project}/${identity.name}`;
+}
+
+/** A handle as sessions recorded it before the main agent's lost its `/main`, read as the handle it is now. */
+export function currentHandle(handle: string): string {
+	return handle.endsWith(`/${MAIN_AGENT}`) ? handle.slice(0, -MAIN_AGENT.length - 1) : handle;
+}
 
 /** The identity knowd gave a session in place of the one it asked for. */
 export interface Assignment {
@@ -508,11 +529,12 @@ export class Client {
 		const self = this.#self;
 		// The handle is how a principal is found the first time; from then on the session is the one
 		// it was given, which may have been renamed since.
-		const kept = self !== null && self.declared === `${asked.identity.project}/${asked.identity.name}` ? self.id : undefined;
+		const kept = self !== null && self.declared === agentHandle(asked.identity) ? self.id : undefined;
 		const hello = await this.#send({
 			op: "hello",
 			session: session.id,
-			identity: asked.identity,
+			// The main agent declares no name: it is the project's agent, addressed by the project alone.
+			identity: asked.identity.name === MAIN_AGENT ? { kind: "agent", project: asked.identity.project } : asked.identity,
 			principal: kept,
 			exclusive: asked.exclusive,
 			cwd: session.cwd,
@@ -543,7 +565,7 @@ export class Client {
 		}
 		// What the session declares from here on, an assignment just made included.
 		const next = (await this.#declare(session)).identity;
-		const now: Self = { id: principal.id, declared: `${next.project}/${next.name}` };
+		const now: Self = { id: principal.id, declared: agentHandle(next) };
 		if (self?.id !== now.id || self.declared !== now.declared) {
 			this.#self = now;
 			const ctx = this.#ctx;
@@ -644,18 +666,24 @@ export class Client {
 		return this.#handles.get(id) ?? null;
 	}
 
-	/** The principal that `ref` names, by handle or by id; throws when the directory has none. */
+	/**
+	 * The principal that `ref` names: a handle, an address (`@sam`, `@sam:laptop/accounts`) or an id.
+	 * knowd resolves it, so that every form it takes anywhere is taken here, and refuses what names
+	 * nobody or several; throws as well when the directory does not list whom it resolved to.
+	 */
 	async find(ref: string): Promise<PrincipalInfo> {
-		// A handle always has a `/` and an id never does; only handles are matched by `text`.
-		const byHandle = ref.includes("/");
-		const listed = await this.directory(byHandle ? ref : undefined);
-		const found = listed.find(candidate => (byHandle ? candidate.handle : candidate.id) === ref);
+		const { principal } = await this.request({ op: "address.resolve", address: ref });
+		const listed = await this.directory();
+		const found = listed.find(candidate => candidate.id === principal.id);
 		if (found === undefined) {
-			throw new Error(
-				`unknown principal ${ref}: ${byHandle ? "nobody has that handle (one that was renamed is found by its new handle or its id)" : "no principal has that id"}; /know agents lists who exists`,
-			);
+			throw new Error(`${ref} names ${principal.handle}, which the directory does not list; /know agents lists who does`);
 		}
 		return found;
+	}
+
+	/** The id of the bound session as `hello` gives it; null before a session is bound. */
+	get sessionId(): string | null {
+		return this.#session?.id ?? null;
 	}
 
 	/**

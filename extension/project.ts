@@ -13,6 +13,7 @@ import {
 	ConfigError,
 	type ConfigProblem,
 	DEFAULT_CURATION,
+	DEFAULT_HANDOFF,
 	DEFAULT_DAEMON_URL,
 	DEFAULT_INFERENCE,
 	DEFAULT_SUGGEST,
@@ -51,6 +52,8 @@ const UNCONFIGURED: Config = {
 	suggest: { ...DEFAULT_SUGGEST, enabled: false },
 	inference: { ...DEFAULT_INFERENCE, url: null, model: null, key_file: null },
 	curation: { ...DEFAULT_CURATION, enabled: false },
+	notify: { backend: "none", command: null },
+	handoff: { ...DEFAULT_HANDOFF },
 	routines: {},
 };
 

@@ -1,7 +1,20 @@
 /** One WebSocket to knowd for the length of a command: handshake, requests and pushes, as the web UI does it. */
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
-import type { NoteStatus, NotesPush, RequestInput, Results, ServerFrame, ServerPush } from "@know/protocol";
+import {
+	type Handoff,
+	type HandoffPush,
+	MAIN_AGENT,
+	type NoteStatus,
+	type NotesPush,
+	type Notification,
+	type NotifyPush,
+	principalHandle,
+	type RequestInput,
+	type Results,
+	type ServerFrame,
+	type ServerPush,
+} from "@know/protocol";
 
 const CONNECT_TIMEOUT_MS = 5_000;
 /** Generous: a bulk write of a thousand entries is one request. */
@@ -63,10 +76,11 @@ export interface ConnectOptions {
 	user: string;
 	cwd: string;
 	/**
-	 * Act as this agent of the person instead of as the person. `principal` is the id an earlier
-	 * connection was given for it, so that a reconnect stays that principal whatever it is called by then.
+	 * Act as this agent of the person instead of as the person. Without `name` it is the project's
+	 * main agent. `principal` is the id an earlier connection was given for it, so that a reconnect
+	 * stays that principal whatever it is called by then.
 	 */
-	agent?: { project: string; name: string; title: string; principal?: string };
+	agent?: { project: string; name?: string; title: string; principal?: string };
 }
 
 export class Client {
@@ -75,6 +89,8 @@ export class Client {
 	readonly #pending = new Map<number, Pending>();
 	#pushListener: ((push: ServerPush) => void) | null = null;
 	#notesListener: ((status: NoteStatus) => void) | null = null;
+	#notifyListener: ((notification: Notification) => void) | null = null;
+	#handoffListener: ((handoff: Handoff) => void) | null = null;
 	readonly #ended = Promise.withResolvers<string>();
 	#nextId = 1;
 	#hello: Results["hello"] | null = null;
@@ -84,7 +100,7 @@ export class Client {
 		this.#ws = ws;
 		ws.onmessage = event => {
 			// knowd is the trusted peer; its frames follow @know/protocol.
-			this.#onFrame(JSON.parse(String(event.data)) as ServerFrame | NotesPush);
+			this.#onFrame(JSON.parse(String(event.data)) as ServerFrame | NotesPush | NotifyPush | HandoffPush);
 		};
 		ws.onclose = () => {
 			const lost = unreachable(url, "the connection was lost");
@@ -102,14 +118,16 @@ export class Client {
 		const { agent, user } = options;
 		const client = new Client(options.url, await open(options.url));
 		const cwd = options.cwd.slice(0, 1000);
+		const handle = agent === undefined ? `user/${user}` : principalHandle({ kind: "agent", project: agent.project, name: agent.name ?? MAIN_AGENT });
 		try {
 			client.#hello = await client.request(
 				agent === undefined
 					? { op: "hello", session: sessionId(user), identity: { kind: "user", name: user }, cwd }
 					: {
 							op: "hello",
-							session: sessionId(user, `${agent.project}/${agent.name}`),
-							identity: { kind: "agent", project: agent.project, name: agent.name },
+							session: sessionId(user, handle),
+							// A project's main agent declares no name: its handle is the project alone.
+							identity: agent.name === undefined || agent.name === MAIN_AGENT ? { kind: "agent", project: agent.project } : { kind: "agent", project: agent.project, name: agent.name },
 							principal: agent.principal,
 							owner: user,
 							title: agent.title,
@@ -119,7 +137,7 @@ export class Client {
 		} catch (err) {
 			client.close();
 			if (err instanceof Unreachable) throw err;
-			const who = agent === undefined ? `user/${user}` : `${agent.project}/${agent.name} (working for user/${user})`;
+			const who = agent === undefined ? handle : `${handle} (working for user/${user})`;
 			throw new Error(
 				`knowd at ${options.url} did not accept ${who}: ${err instanceof Error ? err.message : String(err)}. Check \`user.name\` (\`know config get user.name\`).`,
 			);
@@ -135,7 +153,12 @@ export class Client {
 
 	request<R extends RequestInput>(req: R): Promise<Results[R["op"]]> {
 		// The daemon answers each request with that op's result type (see @know/protocol Results).
-		const { promise, resolve, reject } = Promise.withResolvers<Results[R["op"]]>();
+		return this.send(req) as Promise<Results[R["op"]]>;
+	}
+
+	/** A request as it goes on the wire, for the caller to say what answers it: see `planned.ts`. */
+	send(req: { op: string }): Promise<unknown> {
+		const { promise, resolve, reject } = Promise.withResolvers<unknown>();
 		if (this.#ws.readyState !== WebSocket.OPEN) {
 			reject(unreachable(this.url, "the connection was lost"));
 			return promise;
@@ -145,7 +168,7 @@ export class Client {
 			this.#pending.delete(id);
 			reject(new Error(`knowd did not answer ${req.op} within ${REQUEST_TIMEOUT_MS / 1000}s. It may still be working on it; check before repeating a write.`));
 		}, REQUEST_TIMEOUT_MS);
-		this.#pending.set(id, { resolve: resolve as (result: unknown) => void, reject, timer });
+		this.#pending.set(id, { resolve, reject, timer });
 		this.#ws.send(JSON.stringify({ id, req }));
 		return promise;
 	}
@@ -160,6 +183,16 @@ export class Client {
 		this.#notesListener = listener;
 	}
 
+	/** What `notify.watch` pushes from now on: each thing the person should be told of. */
+	onNotify(listener: (notification: Notification) => void): void {
+		this.#notifyListener = listener;
+	}
+
+	/** What `handoff.watch` pushes from now on: each new hand-off to start a session for. */
+	onHandoff(listener: (handoff: Handoff) => void): void {
+		this.#handoffListener = listener;
+	}
+
 	/** Settles, with the reason, when the connection ends for any cause. */
 	get ended(): Promise<string> {
 		return this.#ended.promise;
@@ -169,9 +202,11 @@ export class Client {
 		this.#ws.close();
 	}
 
-	#onFrame(frame: ServerFrame | NotesPush): void {
+	#onFrame(frame: ServerFrame | NotesPush | NotifyPush | HandoffPush): void {
 		if ("push" in frame) {
 			if (frame.push === "notes") this.#notesListener?.({ pending: frame.pending, oldest: frame.oldest });
+			else if (frame.push === "notify") this.#notifyListener?.(frame.notification);
+			else if (frame.push === "handoff") this.#handoffListener?.(frame.handoff);
 			else this.#pushListener?.(frame);
 			return;
 		}

@@ -6,6 +6,7 @@ import { usePrincipals } from "../../data.ts";
 import { count } from "../../format.ts";
 import { nameProblem, SLUG_MAX } from "../../identity.ts";
 import { useKnowd } from "../../knowd.tsx";
+import type { Confirmable } from "../../planned.ts";
 import { Problem, QueryNote, Time, useNow } from "../../ui.tsx";
 import { Expiry, GrantedSummary, NO_POLICY, PolicyFields, PolicySummary, policyDraft, policyProblem, policyRequest } from "./grant.tsx";
 import { Confirmed, durationWords, MessageButton, shortId } from "./parts.tsx";
@@ -79,16 +80,20 @@ function Contacts() {
 	);
 }
 
-function ContactCard({ request }: { request: ContactRequest }) {
+function ContactCard({ request }: { request: Confirmable<ContactRequest> }) {
 	const { connection } = useKnowd();
 	const changed = useInstancesChanged();
 	/** Seconds the contact lasts, as the select has them; empty for no limit. */
 	const [lasts, setLasts] = useState("");
+	/** The digits the requester read out, as typed. */
+	const [heard, setHeard] = useState("");
+	const digits = heard.replace(/\D/g, "");
 	const resolve = useMutation({
-		mutationFn: (accept: boolean) => {
+		mutationFn: async (accept: boolean): Promise<void> => {
 			const req: ResolveRequest = { op: "contact.resolve", id: request.id, accept };
 			if (accept && lasts !== "") req.expires_in = Number(lasts);
-			return connection.request(req);
+			if (accept && digits !== "") await connection.planned({ ...req, accept: true, confirmation: digits });
+			else await connection.request(req);
 		},
 		// Accepting can link the instance, and its principals become known here with it.
 		onSuccess: () => changed(true),
@@ -113,6 +118,29 @@ function ContactCard({ request }: { request: ContactRequest }) {
 				<span className={`status ${request.status}`}>{request.status === "denied" ? "declined" : request.status}</span>
 			</div>
 			{request.note !== null && <p className="prose">{request.note}</p>}
+			{request.status === "pending" && typeof request.confirmation === "string" && (
+				<div className="instances-form">
+					<p>
+						Confirmation code <span className="pairing-code mono">{request.confirmation}</span>
+					</p>
+					<label>
+						Ask the requester, by phone or in person, to read you the code on their screen, and type what they say
+						<input
+							className="mono instances-narrow"
+							value={heard}
+							onChange={event => setHeard(event.target.value)}
+							inputMode="numeric"
+							maxLength={7}
+							placeholder="123 456"
+							autoComplete="off"
+						/>
+					</label>
+					<p className="hint">
+						The two match only if the request comes from the instance it names. Where this instance requires the code (Config,
+						Pairing), accepting without it is refused.
+					</p>
+				</div>
+			)}
 			{request.status === "pending" ? (
 				<div className="actions">
 					{to !== null && (
@@ -295,6 +323,28 @@ function PeerCard({ peer }: { peer: PeerInfo }) {
 					{shortId(peer.id)}
 				</span>
 				<span className={peer.tier === "mine" ? "pill working" : "pill"}>{peer.tier === "mine" ? "my own instance" : "peer"}</span>
+				{peer.person !== null ? (
+					<span className="pill online" title="It showed a certificate signed with this person's key, which this instance checked">
+						proved to be {peer.person.name}'s
+					</span>
+				) : (
+					// `proven` says a certificate of one of this instance's people stands behind it, so its owner is not in doubt.
+					!peer.proven && (
+						<span className="pill" title="It showed no certificate of a person key: whose it is rests on what you were told">
+							owner not proven
+						</span>
+					)
+				)}
+				{peer.tier === "mine" &&
+					(peer.proven ? (
+						<span className="status granted" title="A certificate of your own person key says this instance is yours">
+							yours by your person key
+						</span>
+					) : (
+						<span className="status denied" title="It is trusted with everything because a person here said it is theirs. Certify it under Config, Identity to prove it">
+							yours on your word alone
+						</span>
+					))}
 				{peer.status === "pending" && <span className="status">asked to be linked; not accepted yet</span>}
 				{peer.status === "requested" && <span className="status">asked; waiting for its owner to accept</span>}
 				{peer.status === "accepted" && (

@@ -2,7 +2,7 @@
  * Agents and channels. Messaging is channels only: a topic channel has a name and a purpose, and a
  * direct channel is simply the one between some principals (and the people their agents work for).
  */
-import type { ChannelSummary } from "@know/protocol";
+import { type ChannelSummary, isUuid } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
@@ -12,10 +12,10 @@ import { given, limitFlag, PRINCIPAL_FORMS, SELECTORS, scopeFlag, seeing, shared
 const KINDS = ["direct", "topic"] as const;
 
 const PRINCIPALS =
-	"one or several principals separated by commas, each by handle or id (a UUID), e.g. accounts/main or accounts/main,ops/main (`know agents --ids` lists both)";
+	"one or several principals separated by commas, each by address, handle or id, e.g. `@sam`, `@accounts` or `@sam,@ops/review` (`know resolve` shows whom one names)";
 const CHANNEL_OR_PRINCIPALS = {
 	name: "channel",
-	description: `A channel's name, or for the direct channel with them: ${PRINCIPALS}.`,
+	description: `A channel's name, or for the direct channel with them: ${PRINCIPALS}. A bare word is a channel's name here: write a project's main agent as \`@accounts\`.`,
 } as const;
 const BEFORE = { name: "before", kind: "integer", value: "seq", description: "The messages before this one (its `#` number) instead of the latest." } as const;
 const SHARING =
@@ -63,12 +63,13 @@ async function agentsRename(ctx: Context, input: Input): Promise<void> {
 	});
 }
 
-// Not `isUuid` of the protocol: the CLI takes only types from it. knowd has the last word on what the value names.
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-
-/** A handle has a `/`, which a channel name cannot; an id is a UUID. Several are separated by commas. */
+/**
+ * Whether a reference that could be a channel's name names principals instead: an address starts
+ * with `@`, a handle of several parts has a `/` or an `@`, none of which a channel name can; an id
+ * is a UUID. Several are separated by commas. A bare word is a channel.
+ */
 function namesPrincipals(reference: string): boolean {
-	return reference.split(",").some(part => part.includes("/") || UUID.test(part.trim()));
+	return reference.includes(",") || reference.includes("/") || reference.includes("@") || isUuid(reference.trim());
 }
 
 /** The direct channel between the caller and the principals `to` names, made if there is none yet. */
@@ -138,12 +139,12 @@ function bodyOf(input: Input, entry: string | undefined): string {
 	return body;
 }
 
-/** Posts as the caller in the channel `reference` stands for: a topic channel by name, or the direct channel with the principals it lists. */
-async function post(ctx: Context, reference: string, body: string, entry: string | undefined): Promise<void> {
+/** Posts as the caller: in the topic channel `reference` names, or with `direct` in the direct channel with the principals it lists. */
+async function post(ctx: Context, reference: string, direct: boolean, body: string, entry: string | undefined): Promise<void> {
 	const knowd = await ctx.knowd();
 	const me = knowd.hello.principal;
 	const sharing = entry === undefined ? "" : `, sharing entry ${entry}`;
-	if (!namesPrincipals(reference)) {
+	if (!direct) {
 		const posted = await knowd.request({ op: "channel.post", channel: reference, body, entry });
 		ctx.show(posted, () => `Posted in ${reference} as ${me.handle} (#${posted.seq})${sharing}`);
 		return;
@@ -168,11 +169,12 @@ async function channelsPost(ctx: Context, input: Input): Promise<void> {
 		throw new UsageError(`\`${channel}\` names principals, not a channel. To message them directly: know message ${channel} <text>`);
 	}
 	const entry = input.text("entry");
-	await post(ctx, channel, bodyOf(input, entry), entry);
+	await post(ctx, channel, false, bodyOf(input, entry), entry);
 }
 
 async function share(ctx: Context, input: Input): Promise<void> {
-	await post(ctx, input.arg("channel"), input.optionalArg("text") ?? "", input.arg("entry"));
+	const channel = input.arg("channel");
+	await post(ctx, channel, namesPrincipals(channel), input.optionalArg("text") ?? "", input.arg("entry"));
 }
 
 async function channelsRescope(ctx: Context, input: Input): Promise<void> {
@@ -182,14 +184,9 @@ async function channelsRescope(ctx: Context, input: Input): Promise<void> {
 }
 
 async function message(ctx: Context, input: Input): Promise<void> {
-	const to = input.arg("to");
-	if (!namesPrincipals(to)) {
-		throw new UsageError(
-			`\`${to}\` does not name a principal: give a handle (<project>/<name>, e.g. accounts/main) or an id (a UUID). To post in a channel by name: know channels post ${to} <text>`,
-		);
-	}
 	const entry = input.text("entry");
-	await post(ctx, to, bodyOf(input, entry), entry);
+	// Whatever is given here names principals: a bare word is a project's main agent or a person, never a channel.
+	await post(ctx, input.arg("to"), true, bodyOf(input, entry), entry);
 }
 
 export const MESSAGES: readonly Command[] = [
@@ -197,7 +194,7 @@ export const MESSAGES: readonly Command[] = [
 		path: ["agents"],
 		summary: "List the agents and people knowd has seen: who is online, and for each connected session what it is doing and for how long.",
 		details:
-			"A session is `working` (a turn is running), `waiting` (it cannot go on until something happens: an answer, a reply, a task) or `idle`, with what it is working on or waiting for when its client says. Also shown: whom an agent works for, and which sessions run a work queue.\n\nA principal is listed by its handle, which can be renamed (`know agents rename`). Its id is a UUID that never changes; --ids shows it, and every command that takes a principal takes either.\n\nThe agents and people of linked instances that are known here are listed too, as `<handle>@<instance>`, with when this instance last heard of them. `know peers agents <instance>` asks a linked instance who it lets you see and what they are doing now.",
+			"A session is `working` (a turn is running), `waiting` (it cannot go on until something happens: an answer, a reply, a task) or `idle`, with what it is working on or waiting for when its client says. Also shown: whom an agent works for, and which sessions run a work queue.\n\nA principal is listed by its handle: `<project>` for a project's main agent, `<project>/<name>` for its other agents, `user/<name>` for people. A handle can be renamed (`know agents rename`). Its id is a UUID that never changes; --ids shows it, and every command that takes a principal takes either, or an address (`know resolve`).\n\nThe agents and people of linked instances that are known here are listed too, with `@<instance>` after the handle, and when this instance last heard of them. `know peers agents <instance>` asks a linked instance who it lets you see and what they are doing now.",
 		args: [{ name: "filter", description: "Only those whose handle, or what one of their sessions was working on, contains this.", optional: true }],
 		flags: [{ name: "ids", kind: "boolean", description: "Show each principal's id (a UUID) under its handle." }],
 		run: agents,
@@ -206,10 +203,10 @@ export const MESSAGES: readonly Command[] = [
 		path: ["agents", "rename"],
 		summary: "Give a principal another handle; its id, and with it everything it wrote, takes part in or was granted, stays.",
 		details:
-			"You may rename anyone. A person stays `user/<name>`; both parts of an agent's `<project>/<name>` may change, and with another project it is that project's `<project>/*` selectors that admit it from then on. Scopes, groups and grants that name exactly the old handle are rewritten to the new one. Refused when another principal has the handle.\n\nSessions still say who they are by project and name, so one that declares the old handle afterwards becomes a new principal: the configuration of whatever connects as it (for you, `user.name`) has to follow the rename.",
+			"You may rename anyone. A person stays `user/<name>`; an agent may get another project, another name within it, or both (`<project>` alone makes it that project's main agent), and with another project it is that project's `<project>/*` selectors that admit it from then on. Scopes, groups and grants that name exactly the old handle are rewritten to the new one. Refused when another principal has the handle, or when the name is taken: people's names and project names share one namespace.\n\nSessions still say who they are by project and name, so one that declares the old handle afterwards becomes a new principal: the configuration of whatever connects as it (for you, `user.name`) has to follow the rename.",
 		args: [
 			{ name: "principal", description: `Who to rename: ${PRINCIPAL_FORMS}.` },
-			{ name: "handle", description: "The new handle: `<project>/<name>` for an agent, `user/<name>` for a person." },
+			{ name: "handle", description: "The new handle: `<project>` or `<project>/<name>` for an agent, `user/<name>` for a person." },
 		],
 		run: agentsRename,
 	},
@@ -217,7 +214,7 @@ export const MESSAGES: readonly Command[] = [
 		path: ["message"],
 		summary: "Message principals directly, as yourself.",
 		details:
-			`The message goes to the direct channel between you and them, which is made if there is none yet. The people their agents work for take part in it too, so they can read along. Recipients see it as written by you (\`user/<user.name>\`), not by an agent.\n\nWith --entry the message shares a knowledge entry. ${SHARING}`,
+			`The message goes to the direct channel between you and them, which is made if there is none yet. The people their agents work for take part in it too, so they can read along. Recipients see it as written by you (\`user/<user.name>\`), not by an agent.\n\nA message to a person (\`@sam\`) is one conversation wherever they are: it is delivered to every linked instance known for them, what they read on one is read on all, and an answer from any of them is theirs. It waits in their inbox there (\`know inbox\` shows yours). \`@sam:laptop\` names the same person when they have a person key (\`know person\`). An address that fits several people is refused with the list to choose from.\n\nWith --entry the message shares a knowledge entry. ${SHARING}\n\nE.g. \`know message @sam "Lunch?"\`, \`know message @accounts "The staging database moved."\`, \`know message @sam:laptop/accounts,@ops/review "Release is on hold."\`.`,
 		args: [
 			{ name: "to", description: `Who to: ${PRINCIPALS}.` },
 			{ name: "text", description: "The message; may be left out with --entry.", optional: true, text: true },
@@ -228,7 +225,7 @@ export const MESSAGES: readonly Command[] = [
 	{
 		path: ["share"],
 		summary: "Share a knowledge entry in a channel or with principals directly, as yourself.",
-		details: `The same as \`know channels post --entry\` and \`know message --entry\`, whichever the second argument calls for. ${SHARING}\n\nE.g. \`know share <id> deploys\`, or \`know share <id> accounts/main,ops/main "this is why the job fails"\`.`,
+		details: `The same as \`know channels post --entry\` and \`know message --entry\`, whichever the second argument calls for. ${SHARING}\n\nE.g. \`know share <id> deploys\`, or \`know share <id> @accounts,@ops/review "this is why the job fails"\`.`,
 		args: [
 			{ name: "entry", description: "The entry's id (`know search` finds it). It must be one you may read." },
 			CHANNEL_OR_PRINCIPALS,

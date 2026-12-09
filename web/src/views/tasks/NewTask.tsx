@@ -1,11 +1,11 @@
 import type { PrincipalInfo, RequestInput, Task } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
+import { AddressField, useResolved } from "../../address.tsx";
 import { useGroups, useTaskChanged } from "../../data.ts";
 import { useKnowd } from "../../knowd.tsx";
 import { ScopeField, scopeProblem, splitLines } from "../../scope.tsx";
 import { Problem } from "../../ui.tsx";
-import { PrincipalSelect } from "./people.tsx";
 
 type CreateRequest = Extract<RequestInput, { op: "task.create" }>;
 
@@ -20,16 +20,19 @@ export function NewTask({ directory, onCreated }: { directory: ReadonlyMap<strin
 	const [description, setDescription] = useState("");
 	// What the daemon would default to for a person, shown so that it is a choice rather than a surprise.
 	const [scopeText, setScopeText] = useState("*");
+	/** As typed: an address, a handle or an id; empty for nobody. */
 	const [assignee, setAssignee] = useState("");
+	const assigned = useResolved(assignee);
 	const scope = splitLines(scopeText);
 	const problem =
 		(title.trim() === "" ? "Give the task a title." : null) ??
 		(description.trim() === "" ? "Describe what has to be done and how to tell it is done." : null) ??
-		scopeProblem(scope, groups.data);
+		scopeProblem(scope, groups.data) ??
+		(assigned.text !== "" && assigned.found === null ? "The assignee is not someone knowd knows yet: see under the field." : null);
 	const create = useMutation({
 		mutationFn: () => {
 			const req: CreateRequest = { op: "task.create", title: title.trim(), description: description.trim(), scope };
-			if (assignee !== "") req.assignee = assignee;
+			if (assigned.found !== null) req.assignee = assigned.found.principal.id;
 			return connection.request(req);
 		},
 		onSuccess: task => {
@@ -72,15 +75,13 @@ export function NewTask({ directory, onCreated }: { directory: ReadonlyMap<strin
 					everyone unless you narrow it here.
 				</p>
 				<ScopeField text={scopeText} onChange={setScopeText} groups={groups.data} />
-				<label>
-					Assignee
-					<PrincipalSelect
-						value={assignee}
-						onChange={setAssignee}
-						known={[...directory.values()]}
-						none="Nobody: open for anyone in scope to claim"
-					/>
-				</label>
+				<AddressField
+					label="Assignee (leave empty for nobody: open for anyone in scope to claim)"
+					value={assignee}
+					onChange={setAssignee}
+					resolving={assigned}
+					offered={[...directory.values()]}
+				/>
 				<p className="hint">
 					An assignee of this instance must be in the scope. One of a linked instance needs that instance's leave to be given
 					tasks, and then works on a copy there. Either is told by direct message.

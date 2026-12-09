@@ -245,7 +245,17 @@ When `know curate --watch` starts a pass, and who curation acts as. Global confi
 | `curation.enabled` | `true` or `false` | `true` | `KNOW_CURATION_ENABLED` | Whether `know curate --watch` starts passes by itself. `know curate` by hand runs one either way. |
 | `curation.min_notes` | a whole number from 1 to 200 | `5` | `KNOW_CURATION_MIN_NOTES` | A pass starts once this many notes are pending. |
 | `curation.max_wait` | duration | `6h` | `KNOW_CURATION_MAX_WAIT` | A pass starts once the oldest pending note has waited this long, however few there are. |
-| `curation.agent` | `<project>/<name>` | `know/curator` | `KNOW_CURATION_AGENT` | The agent curation acts as. It works for you (`user.name`). |
+| `curation.agent` | `<project>` or `<project>/<name>` | `know/curator` | `KNOW_CURATION_AGENT` | The agent curation acts as. It works for you (`user.name`). |
+
+### `notify.*` and `handoff.*`
+
+What runs on your machine beside knowd: how `know notify` tells you that something arrived, and what `know handoff --watch` starts an agent session with ([cli.md](cli.md#notifications-and-hand-off)). Global configuration only: a repository must not choose a program that runs on your machine.
+
+| Key | Type | Default | Environment | Meaning |
+| --- | --- | --- | --- | --- |
+| `notify.backend` | `auto`, `terminal-notifier`, `osascript`, `command` or `none` | `auto` | `KNOW_NOTIFY_BACKEND` | `auto`: `notify.command` when set, else `terminal-notifier` when installed, else `osascript`; when one fails the next is tried. A named one: that one only. `none`: nothing is shown; the inbox still holds what arrived. |
+| `notify.command` | a command | none | `KNOW_NOTIFY_COMMAND` | Run through `sh -c` for each notification, with `KNOW_NOTIFY_TITLE`, `KNOW_NOTIFY_BODY`, `KNOW_NOTIFY_KIND`, `KNOW_NOTIFY_FROM` and `KNOW_NOTIFY_ID` in its environment and the whole notification as JSON on standard input. A non-zero exit counts as not delivered. |
+| `handoff.command` | a command | `omp` | `KNOW_HANDOFF_COMMAND` | Run through `sh -c` with the brief appended as one argument, in the directory the hand-off names: `omp "<brief>"`. It gets `KNOW_HANDOFF_ID`, `KNOW_HANDOFF_BRIEF`, `KNOW_HANDOFF_CWD` and `KNOW_HANDOFF_PROJECT`. Under launchd, name the harness by its path, and wrap it in something that opens a terminal when it needs one. |
 
 ### `routines.<name>`
 
@@ -283,6 +293,7 @@ See [Routines](#routines).
 | `KNOW_INFERENCE_PROVIDER`, `KNOW_INFERENCE_COMMAND`, `KNOW_INFERENCE_URL`, `KNOW_INFERENCE_MODEL`, `KNOW_INFERENCE_KEY_FILE` | the `inference.*` key of that name | CLI |
 | `KNOW_INFERENCE_KEY` | the key of an `openai` inference service, unless `inference.key_env` names another variable | CLI |
 | `KNOW_CURATION_ENABLED`, `KNOW_CURATION_MIN_NOTES`, `KNOW_CURATION_MAX_WAIT`, `KNOW_CURATION_AGENT` | the `curation.*` key of that name | CLI |
+| `KNOW_NOTIFY_BACKEND`, `KNOW_NOTIFY_COMMAND`, `KNOW_HANDOFF_COMMAND` | the `notify.*` or `handoff.*` key of that name | CLI |
 | `VISUAL`, `EDITOR` | the editor `know config edit` and `know guide edit` open | CLI |
 | `NO_COLOR` | turns off coloured CLI output | CLI |
 

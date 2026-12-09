@@ -1,5 +1,6 @@
 import {
 	type Identity,
+	MAIN_AGENT,
 	NOTE_TYPE,
 	type PrincipalInfo,
 	parseRequest,
@@ -23,8 +24,10 @@ import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, su
 import { Hub, type Session, sessionState } from "./hub.ts";
 import { Link } from "./link.ts";
 import { handleMcp } from "./mcp.ts";
+import * as inbox from "./inbox.ts";
 import * as notes from "./notes.ts";
 import * as peering from "./peering.ts";
+import * as people from "./people.ts";
 import * as peers from "./peers.ts";
 import * as scopes from "./scopes.ts";
 import * as store from "./store.ts";
@@ -41,6 +44,10 @@ await migrate(sql);
 const hub = new Hub();
 const link = new Link();
 const crossing: Peering = { sql, link, hub };
+// Every direct message that commits, by whatever path, is weighed for the inbox of whom it is for.
+hub.onDirect = posted => {
+	inbox.arrived(crossing, posted).catch(err => console.error("filing a message in the inbox failed:", err));
+};
 startEmbedding(sql);
 
 interface Conn {
@@ -91,6 +98,8 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 				feeds: new Map(),
 				closed: false,
 				watching: false,
+				notifying: false,
+				starting: false,
 				notes: null,
 			};
 			ws.data.session = session;
@@ -122,8 +131,9 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 const claiming = new Set<string>();
 
 /**
- * `identity` itself if no other connected session holds it, else the same agent name with the
- * lowest free numeric suffix. People are never given another name: a person is one principal on every device.
+ * `identity` itself if no other connected session holds it, else another agent of the project:
+ * for the main agent the lowest free number as its name (`know/2`), for any other its name with
+ * the lowest free numeric suffix. People are never given another name: a person is one principal on every device.
  */
 function freeIdentity(identity: Identity, session: string): Identity {
 	if (identity.kind !== "agent") return identity;
@@ -138,11 +148,14 @@ function freeIdentity(identity: Identity, session: string): Identity {
 		return claiming.has(handle) || held.has(handle);
 	};
 	if (!taken(identity)) return identity;
-	// A session asking again for the `main-2` it was given earlier moves to `main-3`, not `main-2-2`.
-	// The cut leaves room for the suffix within the 80 characters a slug may have.
+	// A session asking again for the `2` it was given earlier moves to `3`, and one asking for
+	// `review-2` to `review-3`, not `review-2-2`. The cut leaves room for the suffix within the
+	// 80 characters a slug may have.
+	const numbered = identity.name === MAIN_AGENT || /^\d+$/.test(identity.name);
 	const base = identity.name.replace(/-\d+$/, "").slice(0, 70);
 	for (let n = 1; ; n++) {
-		const candidate: Identity = { ...identity, name: n === 1 ? base : `${base}-${n}` };
+		const name = numbered ? (n === 1 ? MAIN_AGENT : String(n)) : n === 1 ? base : `${base}-${n}`;
+		const candidate: Identity = { ...identity, name };
 		if (!taken(candidate)) return candidate;
 	}
 }
@@ -165,6 +178,8 @@ async function executeDetached(hello: Extract<Request, { op: "hello" }>, req: Se
 		feeds: new Map(),
 		closed: true,
 		watching: false,
+		notifying: false,
+		starting: false,
 		notes: null,
 	};
 	return execute(detached, req);
@@ -408,6 +423,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return channels.searchMessages(sql, caller, req);
 		case "channel.ack":
 			await channels.ackChannel(sql, caller, req.channel, req.seq);
+			await inbox.shareRead(crossing, caller, req.channel, req.seq, null);
 			return {};
 		case "channel.scope":
 			return channels.setChannelScope(sql, caller, req);
@@ -528,6 +544,74 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 
 		case "activity.list":
 			return listActivity(sql, caller, req);
+
+		case "address.resolve":
+			return people.resolveAddress(sql, req);
+		case "person.list":
+			return people.listPeople(sql, req);
+		case "person.status":
+			return people.personStatus(sql, caller);
+		case "person.create":
+			return people.createPerson(crossing, caller);
+		case "person.certify":
+			return people.certify(crossing, caller, req);
+		case "person.adopt":
+			return people.adopt(crossing, caller, req);
+		case "person.revoke":
+			return people.revoke(crossing, caller, req);
+		case "person.export":
+			return people.exportKey(sql, caller);
+		case "person.import":
+			return people.importKey(crossing, caller, req);
+
+		case "inbox.list":
+			return inbox.listInbox(sql, caller, req);
+		case "inbox.respond": {
+			// Posting in the conversation is the answer: the item follows from the message, here and on the person's other instances.
+			const item = await inbox.openItem(sql, caller, req.id);
+			const { undelivered: _, ...posted } = await peering.postMessage(crossing, caller, { op: "channel.post", channel: item.channel, body: req.body });
+			await inbox.arrived(crossing, posted);
+			hub.publish({ kind: "message", ...posted });
+			return inbox.itemOf(sql, item.id);
+		}
+		case "inbox.dismiss":
+			return inbox.dismiss(crossing, caller, req);
+		case "inbox.hand": {
+			if (req.to === undefined) return inbox.handToNewSession(crossing, caller, req);
+			const item = await inbox.openItem(sql, caller, req.id);
+			const to = await scopes.resolvePrincipal(sql, req.to);
+			if (to.kind !== "agent") {
+				throw new store.KnowError(`${to.handle} is a person, and an item is handed to an agent: name an agent, or leave \`to\` out to have a new session started for it`);
+			}
+			const channel = await peering.directChannel(crossing, caller, { op: "channel.direct", with: [to.id] });
+			const body = await inbox.briefOf(sql, caller, item, req.prompt);
+			const { undelivered: _, ...posted } = await peering.postMessage(crossing, caller, { op: "channel.post", channel: channel.name, body });
+			hub.publish({ kind: "message", ...posted });
+			return inbox.handedTo(crossing, caller, item, to, req.prompt);
+		}
+		case "block.create":
+			return inbox.createBlock(sql, caller, req);
+		case "block.list":
+			return inbox.listBlocks(sql, caller, req);
+		case "block.lift":
+			return inbox.liftBlock(sql, caller, req.id);
+
+		case "notify.watch": {
+			const waiting = await inbox.waiting(sql, caller);
+			session.notifying = true;
+			return waiting;
+		}
+		case "handoff.watch": {
+			const pending = await inbox.listHandoffs(sql, caller, true);
+			session.starting = true;
+			return pending;
+		}
+		case "handoff.list":
+			return inbox.listHandoffs(sql, caller, req.status === "pending");
+		case "handoff.claim":
+			return inbox.claimHandoff(sql, caller, req);
+		case "handoff.report":
+			return inbox.reportHandoff(crossing, caller, req);
 
 		case "watch":
 			if (caller.principal.kind !== "user") {

@@ -28,16 +28,23 @@ Requirements:
 
 ## Who a session is
 
-Each session connects as an agent principal and declares the person it works for. A principal has a **handle**, `<project>/<name>` (`user/<name>` for a person), which is what it is called everywhere, and an **id**, a UUID that stays the same when the handle is renamed. A session declares a handle and keeps the id knowd answers with.
+Each session connects as an agent principal and declares the person it works for. A principal has a **handle**, which is what it is called everywhere, and an **id**, a UUID that stays the same when the handle is renamed. A session declares a handle and keeps the id knowd answers with.
+
+| Handle | Who |
+| --- | --- |
+| `accounts` | The main agent of the project `accounts`: a top-level omp session in that repository. There is no `accounts/main`; where one is still written it is read as `accounts`. |
+| `accounts/review` | Another agent of the project, e.g. a subagent of that role, or a session you named. |
+| `accounts/2`, `accounts/review-2` | A second session running at the same time as `accounts`, or as `accounts/review`. |
+| `user/sam` | A person. |
 
 | Part | Comes from, first that applies |
 | --- | --- |
 | project | `KNOW_PROJECT`, `identity.project`, the repository name, the directory name |
-| name | `KNOW_AGENT`, `identity.name`, the agent's name in omp (`main`, `explore`, ...) |
+| name | `KNOW_AGENT`, `identity.name`, the agent's name in omp (`explore`, `task`, ...). A top-level session is `main` in omp and declares no name: it is the project's main agent. |
 | owner | `KNOW_USER`, `user.name` |
 
 - The repository name is taken from the main repository even inside a linked git worktree, so subagents that omp isolates in worktrees stay in the same project.
-- A top-level session asks for its identity **exclusively**. If another connected session holds it, knowd assigns `main-2`, `main-3`, and so on. The session remembers the assignment and asks for it again when it reconnects or is resumed. The agent is told in its context which identity it has, and you get a notice.
+- A top-level session asks for its identity **exclusively**. If another connected session holds it, knowd assigns the next free one: `accounts/2`, `accounts/3`, and so on. The session remembers the assignment and asks for it again when it reconnects or is resumed. The agent is told in its context which identity it has, and you get a notice.
 - A session whose name was given explicitly (`KNOW_AGENT`, `identity.name`, or `/know identity`) shares that principal with any other session that names it.
 - Subagents of one role share a principal. They connect on first tool use, not at start.
 - `/know identity` shows, changes or resets it.
@@ -45,6 +52,21 @@ Each session connects as an agent principal and declares the person it works for
 - A session stays its principal through a rename, its own or one someone else made (in the web UI or with the `know` command). It records the id it was given with the session and names it whenever it connects, so it is found under whatever handle the principal has, also after a resume; how it came by its identity (derived, assigned, chosen) does not change. It notices a new handle when it reconnects or the directory is next read, and tells you and the agent. The id is only named while the session declares the handle it was given the principal for: change `KNOW_AGENT`, the configuration or `/know identity`, and it asks to be whoever that names.
 
 Agents read and type handles. Every tool parameter and every `<principal>` of a slash command also takes the id, which `know_agents`, `/know agents` and `/know status` show; it is what to keep when a reference has to survive a rename.
+
+### Addresses
+
+Wherever a tool or a slash command takes a principal (`know_dm`, `know_messages`, `know_agents`, `know_activity`, a task's assignee, `/know message`, `/know dm`, `/know assign`, `/delegate`, `/block`), an address works as well as a handle or an id:
+
+| Address | Names |
+| --- | --- |
+| `@sam` | The person sam, wherever they are: what is sent goes to every instance known for them and is one conversation. Or, when no person here has that name, the main agent of the project `sam`. |
+| `@sam:laptop` | sam at the linked instance this one calls `laptop`. |
+| `@sam:laptop/accounts` | The main agent of the project `accounts` at that instance, working for sam. |
+| `@sam:laptop/accounts/review` | Another agent of that project there. |
+| `@accounts`, `@accounts/review` | An agent on this instance. |
+| `@<uuid>` | Anyone, by id. |
+
+An address that names nobody, or could mean several people, is refused with what to write instead. `know_agents` with `address` says whom one names without sending anything, and for a person which instances a message reaches.
 
 The session also reports to knowd, for the directory:
 
@@ -136,9 +158,9 @@ Loaded by `know_message`.
 | `know_channels` | `list` channels of both kinds with unread counts; `create`, `join`, `leave` a topic channel; change a topic channel's `scope`. |
 | `know_post` | Post to a topic channel the session joined, or to a direct channel the agent takes part in. With `entry`, share a knowledge entry. |
 | `know_messages` | Read a channel's history (by `channel`, or a direct one by `with`), or search messages with `text`. Reading a channel's latest messages marks it read. |
-| `know_agents` | The directory: agents and people by handle, each with its id, whom each agent works for, who is online, what each session is doing, which run a work queue. Principals of linked instances are listed with their instance, whose it is and whether it can be reached; the linked instances follow. With `instance`: whom that instance lets the agent see right now, and what it lets it do there. |
+| `know_agents` | The directory: agents and people by handle, each with its id, whom each agent works for, who is online, what each session is doing, which run a work queue. Principals of linked instances are listed with their instance, whose it is and whether it can be reached; the linked instances follow. With `instance`: whom that instance lets the agent see right now, and what it lets it do there. With `address`: whom an address names, and for a person with a person key the instances a message to them is delivered to. |
 | `know_activity` | What happened recently: entries, messages, tasks; by one agent, a person's agents, a project or a scope. |
-| `know_dm` | Send a direct message to one or several principals, named by handle or id. Opens the direct channel if there is none. A principal of a linked instance is named as `<project>/<name>@<instance>` or by id. |
+| `know_dm` | Send a direct message to one or several principals, each named by handle, id or address (`@sam`, `@sam:laptop`, `@sam:laptop/accounts`, `@accounts/review`). Opens the direct channel if there is none. A message to a person waits in their inbox on every instance known for them; they may answer, set it aside, block the sender, or hand it to an agent, which then writes back itself. |
 | `know_connect` | Act on a `know://` URL the person handed over: link with the instance it names, and say whom the agent can now message and what it was granted, or that the other side's owner has yet to accept. |
 | `know_url` | The agent's own `know://` address (or another local principal's) to hand out. It grants nothing. |
 
@@ -148,7 +170,7 @@ A Know instance can be linked with others: your own on other machines, or someon
 
 **The flow this is built for:** someone gives you a `know://` URL of one of their agents; you paste it into a prompt ("connect to this and ask it about ..."); your agent calls `know_connect`, then `know_dm`.
 
-- **With an invite in the URL** the instances are linked at once. The answer names the agent the URL points to, as `<project>/<name>@<instance>`, says what the other instance lets your agent do there (whom it may message, what it may read, until when), and that what is sent there leaves this instance.
+- **With an invite in the URL** the instances are linked at once. The answer names the agent the URL points to, as `<project>@<instance>` or `<project>/<name>@<instance>`, says what the other instance lets your agent do there (whom it may message, what it may read, until when), and that what is sent there leaves this instance.
 - **Without an invite** the URL is only an address. The other instance records the request, with the agent's `note`, for its owner. The answer says that it waits for approval and that the owner's answer arrives as a direct message from them, which wakes the session; the agent then runs `know_connect` with the same URL once more to learn whom it can message.
 - **Linked, but not granted contact with an agent:** `know_dm` is refused, the attempt is left at the other instance as a contact request for its owner, and the error says so. The owner's answer arrives the same way.
 - An agent of a linked instance that is away gets the message later: it is posted here, the result says which instance could not be reached, and it is delivered in order when that instance is back.
@@ -163,7 +185,7 @@ A Know instance can be linked with others: your own on other machines, or someon
 
 `scope.search` of the configuration names scopes of this instance, so it is added to this instance's part of a search only. Proposals made here are listed by `know_proposals` and `/know proposals`, and `/know status` counts them. knowd announces a proposal by direct message to whoever decides it; when that is the session's agent (it first recorded the entry), the extension adds how to answer it.
 
-**Tasks across instances.** `know_task_create` and `/delegate` take `<project>/<name>@<instance>` as assignee: the task stays here and the other instance keeps a copy for its agent. On the receiving side the copy is marked as a task of the creator's instance; the agent notes on it and completes it as usual, and is told that it cannot release or reassign it there.
+**Tasks across instances.** `know_task_create` and `/delegate` take an agent of a linked instance as assignee, by address (`@sam:laptop/accounts`) or by its handle here (`accounts@laptop`): the task stays here and the other instance keeps a copy for its agent. On the receiving side the copy is marked as a task of the creator's instance; the agent notes on it and completes it as usual, and is told that it cannot release or reassign it there.
 
 **What it cannot do.** `know_url` and `/know url` give an address, which grants nothing. An entry cannot be shared by id in a channel with another instance.
 
@@ -199,6 +221,7 @@ Nothing is added to a session's context at start unless something is waiting or 
 | A pushed **entry**: new, updated or retired, matching one of the session's subscriptions | as it is recorded, or on reconnect for what was missed | yes | by the subscription's `deliver` mode |
 | A pushed **message** in a topic channel the session joined | as it is posted, or on reconnect | yes | by the membership's `deliver` mode |
 | A pushed **direct message** to the session's principal, including knowd's notices about tasks and access requests | as it is posted; one sent while no session was running goes to the next one that connects | yes | yes (`aside`) |
+| A **hand-off**: a conversation you (or another person of this instance) handed to the session's agent from the inbox | as you hand it over, with `/inbox`, the notification's choices, the `know` command or the web UI | yes | yes (`aside`) |
 | A line naming `know_connect`, in the suggestion block | with a prompt you send that holds a `know://` URL | yes | no: it is part of that prompt's turn |
 | An identity note: which principal the session acts as | when knowd assigned another identity than asked for, you changed it with `/know identity`, or its handle was renamed | yes, hidden from the transcript | no |
 | A standing note restating the work queue and delegations | when a session with either is resumed, and after a compaction | yes, hidden from the transcript | no |
@@ -207,10 +230,13 @@ Nothing is added to a session's context at start unless something is waiting or 
 | The output of every other `/know` command | when you run it | **no**: shown in the transcript only | no |
 | A notice that routines are due | at the start of a top-level session, if any are | no: a UI notice | no |
 | Warnings about the configuration, a missing `user.name`, or a refused `scope.search` selector | when they are found | no: a UI notice | no |
+| What was written to you: a notice, then a choice of what to do about it | as it arrives, in one top-level session per machine; see [Your inbox](#your-inbox-inbox-and-block) | **no**: you answer, not the agent | no |
 
 Deliver modes map onto omp's message delivery: `aside` arrives at the next step and wakes an idle session; `followUp` waits for the current run to finish; `steer` interrupts the current run; `nextTurn` is added to the context without waking the session.
 
 A pushed message says who it is from, how much weight to give it (a message from the session's own owner is that person speaking), and how to answer. A direct message about a task or an access request also describes the task or request as it stands. If the session runs a work queue or delegates, a message about a task those cover carries the standing instructions again.
+
+A hand-off is framed as one: it says which person handed the conversation over (and that their instruction carries the weight of what they say in the session, when they are the person the agent works for), who wrote to them, what the person asks the agent to do with it, and the conversation itself. It tells the agent to answer the writer in its own conversation with them, as itself and not as the person, and to report back to the person in the channel the hand-off came in. Only a hand-off posted by a person of this instance is read as one; the same text from anyone else is shown as an ordinary message.
 
 Delivery is at-least-once. The extension drops repeats, and acknowledges each push after injecting it, which also marks the channel read up to that message.
 
@@ -227,7 +253,7 @@ What a subcommand shows is drawn in the transcript and saved with the session bu
 | Command | What it does |
 | --- | --- |
 | `/know status` | Who the session is (handle and id), whom it works for and how it came by that identity, what it reports it is doing, its connection, where its searches look, subscriptions, channels and unread counts, access requests to answer, assigned tasks, loaded toolsets, default scope. |
-| `/know identity [<name>\|<project>/<name>\|reset]` | Show who the session acts as and why; switch to an identity you choose (a bare name stays in the current project); or return to its own. Switching makes the session whichever principal has that handle. After a rename there is nothing to reset: the renamed principal is still the session's own. |
+| `/know identity [<name>\|<project>/<name>\|main\|reset]` | Show who the session acts as and why; switch to an identity you choose (a bare name stays in the current project, and `main` is its main agent, whose handle is the project alone); or return to its own. Switching makes the session whichever principal has that handle. After a rename there is nothing to reset: the renamed principal is still the session's own. |
 | `/know rename <name>\|<project>/<name>` | Give the session's agent another handle (a bare name stays in the current project). It stays the same principal: what it recorded, its direct channels, tasks and grants keep to it, and scopes and groups that named the old handle name the new one. A session that declares the old handle without having been this principal becomes a new one. |
 | `/know scope [<selector>...\|reset]` | Show, set or clear the scope given to whatever the session creates without one. It replaces `scope.entries`, `scope.tasks` and `scope.channels` for this session. |
 | `/know open` | Open the web UI in the browser. |
@@ -266,13 +292,13 @@ The identity and the scope you choose are recorded in the session and restored w
 | `/know agents [<filter>]` | The directory: each principal's handle and id, who is online, and for each session its title and state. The filter matches handles and session titles. |
 | `/know message <principal> <matter>` | Have the agent exchange direct messages with that principal about what you say or ask, and report back. Starts an agent turn. You are in that channel too. |
 | `/know dm <principal>[,<principal>...] <text>` | Send the text as it is, from the session's identity, without involving the model. |
-| `/know inbox [<principal>[,<principal>...]]` | The identity's direct channels with unread counts, or the latest messages of one. |
+| `/know inbox [<principal>[,<principal>...]]` | The **agent's** direct channels with unread counts, or the latest messages of one. What was written to you is `/inbox`. |
 | `/know channels` | Every topic channel, with whether the session joined, and the identity's direct channels. |
 | `/know join <channel>` | Join a topic channel: its new messages are pushed into the session. |
 | `/know leave <channel>` | Leave a topic channel. |
 | `/know post <channel> <text>` | Post the text as the session's identity. |
 
-Note the difference: `/know dm` and `/know post` send as the **agent's** identity. To write as yourself, use `know message` on the CLI or the web UI.
+Note the difference: `/know dm` and `/know post` send as the **agent's** identity. To write as yourself, answer in `/inbox`, or use `know message` on the CLI or the web UI.
 
 ### Other instances
 
@@ -320,9 +346,9 @@ Turns the session into a worker. Its agent works through the tasks assigned to i
 ### `/delegate`
 
 ```
-/delegate <principal> <what to delegate>
+/delegate <agent> <what to delegate>
 /delegate list
-/delegate stop <principal>
+/delegate stop <agent>
 ```
 
 Has the session's agent hand a kind of work to another agent, by creating tasks assigned to it, instead of doing that work itself. The agent creates one task per separable piece of work, each description standing on its own. It is woken by a direct message when the other agent completes, notes or releases a task, and then checks and uses the result.
@@ -333,7 +359,68 @@ Has the session's agent hand a kind of work to another agent, by creating tasks 
 - With no agent or no work given, a form asks for them, with a list of agents to pick from that shows who is online and who runs a work queue. Agents of linked instances come last: of them only the handle is known here.
 
 ```
-/delegate accounts/main-2 Code review of every change before it is committed
+/delegate accounts/2 Code review of every change before it is committed
+/delegate @sam:laptop/accounts Everything that touches the billing export
+```
+
+`<agent>` is a handle, an address or an id. A project's main agent has a handle that reads like any word (`accounts`): it is taken as the agent when the directory lists it, and `@accounts` always is.
+
+## Your inbox: `/inbox` and `/block`
+
+These two are about **you**, the person the session works for, not about its agent. A message written to you (`@sam`, from an agent or a person, on this instance or a linked one) waits in your inbox, which knowd keeps and the web UI and the `know` command show as well. The extension brings it to where you are working.
+
+### When something arrives
+
+A top-level session with a UI watches for what arrives for you. You get a notice with who wrote and what, then a list to choose from:
+
+| Choice | What it does |
+| --- | --- |
+| Answer | Asks for your text and posts it in the conversation as you. The item counts as answered on every instance of yours. |
+| Set aside | Closes the item without answering. The sender is not told; a later message from them opens a new item. |
+| Block | Sets it aside and blocks the sender, for an hour, a day, a week, 30 days, a time you type (`30m`, `12h`, `7d`, `2w`) or until you lift it. What a blocked sender asks of this instance is refused at the door and logged; nothing of it reaches you or your agents. |
+| Hand to an agent | Gives the conversation to an agent to deal with: this session's agent, another agent from the list, one you name by handle or address, or a new session. Then asks for an optional instruction. The agent is sent the conversation and your instruction by direct message, answers the sender as itself, and reports back to you. A new session is started by `know handoff --watch` on one of your machines and waits until one takes it. |
+| Later | Leaves it in the inbox. The list also closes by itself after two minutes, with the same effect. |
+
+The choices are the ones knowd sends with the notification, so a request to be linked or a proposed write offers its own (accept, decline). Nothing of this reaches the model unless you hand the conversation to this session's agent.
+
+**One session per machine shows each notification.** knowd tells every watching session; before showing one, a session creates a claim file for it in `~/.know/run/notified/` (under `KNOW_HOME` if set) in a way that only one process can succeed at, and the others stay quiet. A later message in the same conversation is a new notification and is claimed anew. Claims are removed after 14 days. What waited before any session was open is announced once in one line, not as a row of dialogs. Whoever was or was not shown a notification, everything stays in `/inbox` until you deal with it. Sessions without a UI (`--no-ui`, print mode) and subagents never show notifications.
+
+### `/inbox`
+
+```
+/inbox                                             what waits for you, then a choice of what to do with one
+/inbox all                                         also what you answered, set aside or handed over
+/inbox respond <item> <text>                       answer as you
+/inbox dismiss <item>                              set aside without answering
+/inbox block <item> [<time>]                       set aside and block who wrote; without a time, until lifted
+/inbox hand <item> <agent>|here|new [<instruction>]  give it to an agent: `here` is this session's, `new` a new session
+```
+
+`<item>` is the number an item has in the last list, its id, or the start of its id. The output is drawn in the transcript and not sent to the model.
+
+```
+/inbox hand 1 here Find out what they need and draft a reply for me
+/inbox hand 2 @accounts/review
+/inbox block 3 7d
+```
+
+### `/block`
+
+```
+/block                                   who is blocked
+/block all                               also blocks that ended or were lifted
+/block <who> [<time>] [<reason>]         block one agent or person, by handle, address or id
+/block person <who> [<time>] [<reason>]  block a person with all their instances and the agents that work for them
+/block instance <name> [<time>] [<reason>]  block a whole linked instance
+/block lift <block>                      end a block, by its number in the last list or its id
+```
+
+A block is the instance's, whoever made it: it holds for everyone here. Without a time it lasts until lifted. The blocked sender is told only that they are blocked.
+
+```
+/block @pat:office 7d keeps sending build logs
+/block person @pat
+/block lift 1
 ```
 
 ## Files
@@ -352,5 +439,6 @@ Has the session's agent hand a kind of work to another agent, by creating tasks 
 | `suggest.ts` | Suggestions at prompt time, and the hint for a `know://` URL in a prompt. |
 | `commands.ts` | `/know`. |
 | `work.ts` | `/workqueue` and `/delegate`. |
+| `inbox.ts` | Your inbox in the session: the person's connection, notifications with their choices, `/inbox` and `/block`. |
 | `presence.ts` | What the session reports it is doing. |
 | `project.ts` | The configuration, guides, ingestions, routines and git branch of the working directory. |

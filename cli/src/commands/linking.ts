@@ -7,12 +7,13 @@
  * `peer`: someone else's, which may do what it is granted and nothing more.
  */
 import { durationMs } from "@know/config";
-import type { ContactRequest, DiscoveryCard, Grant, Granted, InstanceInfo, InviteInfo, PeerInfo, PeerLogEntry, Policy, RemoteCard } from "@know/protocol";
+import { type DiscoveryCard, type Grant, type Granted, type InstanceInfo, type InviteInfo, isUuid, type PeerInfo, type PeerLogEntry, type Policy, type RemoteCard } from "@know/protocol";
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
 import { bold, count, dim, indent, listing, when } from "../format.ts";
-import { choice, limitFlag, PRINCIPAL_FORMS, type RequestOf, SELECTORS } from "./shared.ts";
+import { acceptPeer, type ConfirmedRequest, type Connected, connectPeer, createInvite, listContacts, resolveContact } from "../planned.ts";
+import { choice, instanceOf, limitFlag, PRINCIPAL_FORMS, type RequestOf, SELECTORS } from "./shared.ts";
 
 const TIERS = ["mine", "peer"] as const;
 const WRITE_MODES = ["proposed", "direct"] as const;
@@ -34,9 +35,9 @@ const GRANT_NOTE = [
 /** The policy fields of a request, as `--agent`, `--read`, `--write`, `--tasks` and `--expires` give them. */
 type PolicyInput = Pick<RequestOf<"peer.grant">, "contact" | "agents" | "read" | "write" | "write_mode" | "tasks" | "expires" | "expires_in">;
 
-function policyFlags(expiry: string): FlagDef[] {
+export function policyFlags(expiry: string): FlagDef[] {
 	return [
-		{ name: "agent", kind: "string", value: "principal|all", many: true, description: "An agent here it may reach, by handle or id; `all` for every one." },
+		{ name: "agent", kind: "string", value: "principal|all", many: true, description: "An agent here it may reach, by address, handle or id; `all` for every one." },
 		{
 			name: "no-contact",
 			kind: "boolean",
@@ -84,7 +85,7 @@ function allOr(input: Input, flag: string): "all" | string[] | undefined {
 	return "all";
 }
 
-function policyOf(input: Input): PolicyInput {
+export function policyOf(input: Input): PolicyInput {
 	const agents = allOr(input, "agent");
 	const write = allOr(input, "write");
 	const mode = choice(WRITE_MODES, input.text("write-mode"));
@@ -121,7 +122,7 @@ function span(seconds: number): string {
 }
 
 /** What one policy allows a peer here, one line per thing, each completing "it may ...". Empty when it allows nothing. */
-function allowances(policy: Policy): string[] {
+export function allowances(policy: Policy): string[] {
 	const lines: string[] = [];
 	const agents = policy.agents === "all" ? "every agent here" : policy.agents.map(agent => agent.handle).join(", ");
 	if (agents !== "") {
@@ -227,6 +228,8 @@ function linkState(peer: PeerInfo): string {
 function peerBlock(peer: PeerInfo): string {
 	const lines = [`${bold(peer.name)}  ${peer.tier === "mine" ? "mine" : "someone else's"} · ${linkState(peer)}`];
 	lines.push(`  ${dim(`${peer.id}${peer.given_name === peer.name ? "" : ` · calls itself ${peer.given_name}`}${peer.last_seen === null ? "" : ` · last heard from ${when(peer.last_seen)}`}`)}`);
+	if (peer.person !== null) lines.push(`  an instance of @${peer.person.name}, shown by a certificate of their person key${peer.proven ? ": yours by that, not by your word alone" : ""}`);
+	else if (peer.tier === "mine") lines.push(`  ${dim("yours by your word alone: it showed no certificate of your person key (`know person certify` makes one)")}`);
 	if (peer.status === "accepted" || peer.tier === "mine") {
 		const live = peer.grants.filter(grant => grant.live);
 		if (peer.tier === "mine") lines.push(`  may do ${EVERYTHING}`);
@@ -235,7 +238,7 @@ function peerBlock(peer: PeerInfo): string {
 	}
 	// An instance first met through a bare address is called by the start of its id until someone names it.
 	if (peer.id.startsWith(peer.name)) {
-		lines.push(`  it has no name here yet${peer.given_name === peer.name ? "" : ` (it calls itself ${peer.given_name})`}: \`know peers rename ${peer.name} <name>\` gives it one, and its agents are then \`<handle>@<name>\``);
+		lines.push(`  it has no name here yet${peer.given_name === peer.name ? "" : ` (it calls itself ${peer.given_name})`}: \`know peers rename ${peer.name} <name>\` gives it one, and its people and agents are then named with it (\`@<user>:<name>\`, \`<project>@<name>\`)`);
 	}
 	if (peer.undelivered > 0) lines.push(`  ${count(peer.undelivered, "message")} of yours ${peer.undelivered === 1 ? "waits" : "wait"} to be delivered to it`);
 	return lines.join("\n");
@@ -274,12 +277,23 @@ function inviteBlock(invite: InviteInfo): string {
 	return lines.join("\n");
 }
 
-function contactBlock(request: ContactRequest): string {
+/** What a person types of a confirmation code, as it is sent: the digits. */
+function digits(code: string | undefined): string | undefined {
+	return code?.replace(/\D/g, "");
+}
+
+function contactBlock(request: ConfirmedRequest): string {
 	const who = request.from === null ? `the instance ${request.peer.name}` : request.from.handle;
 	const wants = request.to === null ? "asks to be linked with this instance" : `asks to reach ${request.to.handle}`;
 	const answered = request.resolved_by === null || request.resolved_at === null ? "" : ` by ${request.resolved_by.handle}, ${when(request.resolved_at)}`;
 	const lines = [`${bold(who)} ${wants}`, `  ${request.id}  ${request.status}${answered} · asked ${when(request.created_at)} · instance ${request.peer.name} (${shortId(request.peer.id)})`];
 	if (request.note !== null) lines.push(indent(request.note, "  "));
+	const confirmation = request.confirmation ?? null;
+	if (request.status === "pending" && confirmation !== null) {
+		lines.push(
+			`  confirmation code ${bold(confirmation)}: have whoever asked read you theirs, over a call or in person. Accept only when the two are the same, by entering it: know contacts accept ${request.id} --confirmation <their code>`,
+		);
+	}
 	return lines.join("\n");
 }
 
@@ -383,14 +397,20 @@ async function peersShow(ctx: Context, input: Input): Promise<void> {
 
 async function peersAccept(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const peer = await knowd.request({ op: "peer.accept", peer: input.arg("peer"), tier: input.on("mine") ? "mine" : undefined, name: input.text("name") });
+	const peer = await acceptPeer(knowd, {
+		op: "peer.accept",
+		peer: input.arg("peer"),
+		tier: input.on("mine") ? "mine" : undefined,
+		name: input.text("name"),
+		confirmation: digits(input.text("confirmation")),
+	});
 	ctx.show(peer, () => `Accepted.\n${peerBlock(peer)}`);
 }
 
 async function peersRename(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
 	const peer = await knowd.request({ op: "peer.set", peer: input.arg("peer"), name: input.arg("name") });
-	ctx.show(peer, () => `It is called ${peer.name} here now, and its principals \`<handle>@${peer.name}\`.\n${peerBlock(peer)}`);
+	ctx.show(peer, () => `It is called ${peer.name} here now, and its people and agents are named with it (\`@<user>:${peer.name}\`, \`<project>@${peer.name}\`).\n${peerBlock(peer)}`);
 }
 
 async function peersTier(ctx: Context, input: Input): Promise<void> {
@@ -460,7 +480,8 @@ async function invite(ctx: Context, input: Input): Promise<void> {
 	// A URL that names one agent takes whoever opens it straight to that agent.
 	const one = policy.contact && Array.isArray(policy.agents) && policy.agents.length === 1 ? policy.agents[0] : undefined;
 	const knowd = await ctx.knowd();
-	const made = await knowd.request({
+	const short = input.on("short");
+	const made = await createInvite(knowd, {
 		op: "invite.create",
 		tier: mine ? "mine" : "peer",
 		principal: one,
@@ -469,13 +490,28 @@ async function invite(ctx: Context, input: Input): Promise<void> {
 		uses: input.number("uses"),
 		valid_for: redeemableFor(input.text("valid-for")),
 		note: input.text("note"),
+		...(short ? { short: true as const } : {}),
 	});
 	ctx.show(made, () => {
 		const issued = made.invite;
 		const tail = `It is ${redeemable(issued)}. This is the only copy of the URL: it cannot be shown again. \`know invites revoke ${issued.id}\` takes it back.`;
+		const code = issued.code ?? null;
+		const head = [
+			made.url,
+			...(code === null
+				? short
+					? ["", "This knowd made no pairing code for it: only the URL links."]
+					: []
+				: [
+						"",
+						`Pairing code: ${bold(code)}`,
+						"It stands for the URL, short enough to read out or type. On the other instance: know connect --code <code> --instance <this instance's id> (`know instance` here shows the id; `know discovery found` there lists the instances it can see).",
+						"The code works for ten minutes at most, whatever the URL allows, and a few wrong tries end the invite. Whoever has the code and can find this instance is in: say it only to whom it is for.",
+					]),
+		];
 		if (issued.tier === "mine") {
 			return [
-				made.url,
+				...head,
 				"",
 				"For another instance of your own. On that instance, run:",
 				"  know connect '<the URL above>' --mine",
@@ -485,7 +521,7 @@ async function invite(ctx: Context, input: Input): Promise<void> {
 		}
 		const may = allowances(issued);
 		return [
-			made.url,
+			...head,
 			"",
 			`For someone else's instance${issued.principal === null ? "" : `, to reach ${issued.principal.handle}`}. They, or an agent of theirs they hand it to, open it with:`,
 			"  know connect '<the URL above>'",
@@ -526,7 +562,24 @@ async function invitesRevoke(ctx: Context, input: Input): Promise<void> {
 
 async function connect(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	let result = await knowd.request({ op: "peer.connect", url: input.arg("url"), tier: input.on("mine") ? "mine" : undefined, note: input.text("note") });
+	const url = input.optionalArg("url");
+	const code = input.text("code");
+	const at = input.text("instance");
+	const rest = { tier: input.on("mine") ? ("mine" as const) : undefined, note: input.text("note") };
+	let result: Connected;
+	if (code === undefined) {
+		if (url === undefined) throw new UsageError("Give the URL you were handed, or a pairing code with the instance it is for: know connect --code ABCD-EFGH --instance <instance id>.");
+		if (at !== undefined) throw new UsageError("--instance says which instance a pairing code is for: give it with --code. A URL names its instance itself.");
+		result = await connectPeer(knowd, { op: "peer.connect", url, ...rest });
+	} else {
+		if (url !== undefined) throw new UsageError("Give the URL or --code, not both: each is an invite of its own.");
+		if (at === undefined) {
+			throw new UsageError("A pairing code names no instance: say which one it is for with --instance <instance id>. `know discovery found` lists the instances this one can see; the code's owner reads the id from `know instance`.");
+		}
+		const typed = code.replace(/[^0-9a-z]/gi, "").toUpperCase();
+		if (typed.length !== 8) throw new UsageError(`A pairing code has eight characters, shown as ABCD-EFGH; got \`${code}\`.`);
+		result = await connectPeer(knowd, { op: "peer.connect", code: `${typed.slice(0, 4)}-${typed.slice(4)}`, instance: at, ...rest });
+	}
 	const name = input.text("name");
 	if (name !== undefined && name !== result.peer.name) {
 		const peer = await knowd.request({ op: "peer.set", peer: result.peer.id, name });
@@ -541,9 +594,16 @@ async function connect(ctx: Context, input: Input): Promise<void> {
 		const lines: string[] = [];
 		if (!result.accepted) {
 			lines.push(
-				`Asked ${bold(peer.name)}${principal === null ? " to be linked" : ` to reach ${principal.handle}`}. The URL carries no invite, so its owner has to accept first; nothing can be sent until then.`,
+				`Asked ${bold(peer.name)}${principal === null ? " to be linked" : ` to reach ${principal.handle}`}. The request carries no invite, so its owner has to accept first; nothing can be sent until then.`,
 				`\`know peers\` shows when it is linked.${principal === null ? "" : ` Then: know message ${principal.handle} <text>`}`,
 			);
+			const confirmation = result.confirmation ?? null;
+			if (confirmation !== null) {
+				lines.push(
+					`Confirmation code: ${bold(confirmation)}`,
+					"Its owner sees the same digits beside your request when it really came from this instance. If they ask, read yours to them over a call or in person: they accept by entering it.",
+				);
+			}
 		} else {
 			lines.push(`Linked with ${bold(peer.name)}.`);
 			if (principal !== null) lines.push(`${principal.handle} is known here now: know message ${principal.handle} <text>`);
@@ -556,7 +616,7 @@ async function connect(ctx: Context, input: Input): Promise<void> {
 				: `Here, ${peer.name} is someone else's: it may do nothing on this instance until you grant it something (\`know grants add ${peer.name} ...\`). If it is an instance of your own: know peers tier ${peer.name} mine`,
 			dim(
 				peer.id.startsWith(peer.name)
-					? `It has no name here yet, since an address does not carry one: \`know peers rename ${peer.name} <name>\` gives it one (or --name with this command), and its agents are then \`<handle>@<name>\`.`
+					? `It has no name here yet, since an address does not carry one: \`know peers rename ${peer.name} <name>\` gives it one (or --name with this command), and its people and agents are then named with it (\`@<user>:<name>\`, \`<project>@<name>\`).`
 					: `It is called ${peer.name} here; \`know peers rename ${peer.name} <name>\` changes that.`,
 			),
 		);
@@ -566,15 +626,14 @@ async function connect(ctx: Context, input: Input): Promise<void> {
 
 /** Who `know grants add` is for: a peer, or one remote principal with the peer it belongs to. */
 async function grantee(knowd: Client, whom: string): Promise<{ peer: string; principal: string | undefined }> {
-	const isId = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(whom);
-	if (!whom.includes("/") && !isId) return { peer: whom, principal: undefined };
-	// A remote principal's handle ends in the name its instance has here.
-	const at = whom.lastIndexOf("@");
-	if (!isId && at !== -1) return { peer: whom.slice(at + 1), principal: whom };
-	const found = (await knowd.request({ op: "principal.list" })).find(principal => principal.id === whom || principal.handle === whom);
-	if (found === undefined) throw new UsageError(`No principal \`${whom}\` is known here. One of a linked instance is written \`<handle>@<instance>\`; \`know peers agents <instance>\` shows them.`);
+	const isId = isUuid(whom);
+	if (!isId && !/[/@]/.test(whom)) return { peer: whom, principal: undefined };
+	// A principal of a linked instance names that instance: `billing@acme`, `@dana:acme/billing`.
+	const instance = isId ? null : instanceOf(whom);
+	if (instance !== null) return { peer: instance, principal: whom };
+	const found = (await knowd.request({ op: "address.resolve", address: whom })).principal;
 	if (found.home === null) {
-		throw new UsageError(`${found.handle} is a principal of this instance. A grant is for a linked instance or one of its principals (\`<handle>@<instance>\`); what a local agent may read is a matter of scopes (\`know scopes grant\`).`);
+		throw new UsageError(`${found.handle} is a principal of this instance. A grant is for a linked instance or one of its principals (\`billing@acme\`, \`@dana:acme/billing\`); what a local agent may read is a matter of scopes (\`know scopes grant\`).`);
 	}
 	return { peer: found.home, principal: found.id };
 }
@@ -620,13 +679,13 @@ async function grantsRevoke(ctx: Context, input: Input): Promise<void> {
 
 async function contactsList(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const requests = await knowd.request({ op: "contact.list", status: input.on("all") ? "all" : "pending" });
+	const requests = await listContacts(knowd, { op: "contact.list", status: input.on("all") ? "all" : "pending" });
 	ctx.show(requests, () => listing(requests.map(contactBlock), input.on("all") ? "No instance has asked for anything yet." : "No requests are waiting for an answer.", "\n"));
 }
 
 async function contactsAccept(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const request = await knowd.request({ op: "contact.resolve", id: input.arg("id"), accept: true, ...lifetime(input.text("expires")) });
+	const request = await resolveContact(knowd, { op: "contact.resolve", id: input.arg("id"), accept: true, confirmation: digits(input.text("confirmation")), ...lifetime(input.text("expires")) });
 	ctx.show(request, () => {
 		const what =
 			request.from === null || request.to === null
@@ -680,6 +739,12 @@ async function discoveryDefault(ctx: Context, input: Input): Promise<void> {
 
 const ID_FLAG = { name: "ids", kind: "boolean", description: "Show each principal's id (a UUID) under its handle." } as const;
 const ALL_GRANTS = { name: "all", kind: "boolean", description: "Grants that were revoked or have expired too." } as const;
+const CONFIRMATION = {
+	name: "confirmation",
+	kind: "string",
+	value: "code",
+	description: "The six-digit confirmation code as whoever asked reads it to you. Needed when this instance asks for one (`know pairing`); it has to match the one shown here beside the request.",
+} as const;
 
 export const LINKING: readonly Command[] = [
 	{
@@ -720,6 +785,7 @@ export const LINKING: readonly Command[] = [
 		flags: [
 			{ name: "mine", kind: "boolean", description: `It is another instance of your own: it may do ${EVERYTHING}.` },
 			{ name: "name", kind: "string", value: "name", description: "What to call it here, instead of a name made from what it calls itself." },
+			CONFIRMATION,
 		],
 		run: peersAccept,
 	},
@@ -747,7 +813,7 @@ export const LINKING: readonly Command[] = [
 		path: ["peers", "agents"],
 		summary: "Ask a linked instance which of its agents and people it lets you see, with what each is for and is doing.",
 		details:
-			"Those it has published, and those a grant of its lets this instance reach. Each one shown becomes known here as `<handle>@<instance>` and can be named wherever a principal is: `know message accounts/main@laptop <text>`.",
+			"Those it has published, and those a grant of its lets this instance reach. Each one shown becomes known here and can be named wherever a principal is, by address or by the handle shown: `know message @dana:laptop/accounts <text>`, `know message accounts@laptop <text>`.",
 		args: [PEER, { name: "filter", description: "Only those whose handle or description contains this.", optional: true }],
 		flags: [ID_FLAG],
 		run: peersAgents,
@@ -766,7 +832,7 @@ export const LINKING: readonly Command[] = [
 		details: [
 			"Two cases.",
 			"Another instance of your own: `know invite --mine`, and on that instance `know connect '<url>' --mine`. The two then trust each other with everything, and the agents on each reach those on the other.",
-			"Someone else's instance: say what it may do, and for how long. `know invite --agent accounts/main --expires 8h` lets whoever opens the URL talk to that one agent for eight hours and nothing else. They can hand the URL to an agent of theirs, which opens it the same way. With no grant flags the URL links the instances and grants nothing.",
+			"Someone else's instance: say what it may do, and for how long. `know invite --agent accounts --expires 8h` lets whoever opens the URL talk to that one agent (the main agent of the project accounts) for eight hours and nothing else. They can hand the URL to an agent of theirs, which opens it the same way. With no grant flags the URL links the instances and grants nothing.",
 			GRANT_NOTE,
 			"The URL is printed once, alone on the first line, and is the only copy: knowd keeps a hash of its token. Anyone who has it can redeem it while it is redeemable (--uses, --valid-for), so send it the way you would send a password. `know invites` lists the invites; `know invites revoke` stops one being redeemed.",
 			"To give out an address that grants nothing, so that whoever uses it has to ask: `know instance url`.",
@@ -784,6 +850,11 @@ export const LINKING: readonly Command[] = [
 			{ name: "uses", kind: "integer", value: "n", description: "How many times it can be redeemed, 1 to 1000; once when not given." },
 			{ name: "valid-for", kind: "string", value: "duration|forever", description: "How long the URL can be redeemed: 30m, 12h, 7d, or `forever` for until revoked. A day when not given." },
 			{ name: "note", kind: "text", value: "text", description: "What it is for or whom it went to; shown in `know invites`." },
+			{
+				name: "short",
+				kind: "boolean",
+				description: "Also make a pairing code (ABCD-EFGH) that stands for the URL, to read out or type: `know connect --code`. It works for ten minutes at most.",
+			},
 		],
 		run: invite,
 	},
@@ -804,12 +875,14 @@ export const LINKING: readonly Command[] = [
 		path: ["connect"],
 		summary: "Open a `know://` URL someone handed you: link this instance with the one it names, and get to the agent it names.",
 		details:
-			"With an invite in the URL the instances are linked at once. Without one, the other instance records the request and its owner decides; `know peers` shows when it is linked. When the URL names an agent or person, that principal is known here afterwards as `<handle>@<instance>`: `know message` writes to it.\n\nLinking says nothing about what the other instance may do here: that is nothing, until you grant it something (`know grants add`) or say it is your own (--mine).",
-		args: [{ name: "url", description: "The URL, quoted: it contains `?` and `&`." }],
+			"With an invite in the URL the instances are linked at once. Without one, the other instance records the request and its owner decides; `know peers` shows when it is linked. When the URL names an agent or person, that principal is known here afterwards (`accounts@laptop`, `@dana:laptop`): `know message` writes to it.\n\nA pairing code (`know invite --short` on the other instance) is an invite short enough to read out or type: `know connect --code ABCD-EFGH --instance <id>`. It names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it.\n\nWithout an invite or a code, a six-digit confirmation code is printed. It depends on the two instances and nothing else, and the other side sees the same digits beside your request. When its owner asks, read yours to them over a call or in person: that is how they know the request came from you and not from someone else who has the address.\n\nLinking says nothing about what the other instance may do here: that is nothing, until you grant it something (`know grants add`) or say it is your own (--mine).",
+		args: [{ name: "url", description: "The URL, quoted: it contains `?` and `&`. Left out with --code.", optional: true }],
 		flags: [
 			{ name: "mine", kind: "boolean", description: `The other instance is your own: it may do ${EVERYTHING}.` },
 			{ name: "name", kind: "string", value: "name", description: "What to call the instance here, and so the `@<name>` of its agents' handles. Otherwise a name made from what it calls itself, or the start of its id when the URL is a bare address." },
 			{ name: "note", kind: "text", value: "text", description: "For a URL without an invite: what the other instance's owner is shown with your request." },
+			{ name: "code", kind: "string", value: "code", description: "A pairing code in place of the URL, as `know invite --short` printed it there: ABCD-EFGH. With --instance." },
+			{ name: "instance", kind: "string", value: "id", description: "With --code: the id of the instance the code is for (64 hex characters)." },
 		],
 		run: connect,
 	},
@@ -824,11 +897,11 @@ export const LINKING: readonly Command[] = [
 	{
 		path: ["grants", "add"],
 		summary: "Grant a linked instance, or one agent or person of it, something here.",
-		details: `E.g. \`know grants add acme --agent accounts/main --expires 8h\`: everyone on acme may talk to accounts/main for eight hours. \`know grants add billing/main@acme --read 'accounts/*'\`: that one agent may read the accounts entries until revoked.\n\n${GRANT_NOTE}`,
+		details: `E.g. \`know grants add acme --agent accounts --expires 8h\`: everyone on acme may talk to accounts for eight hours. \`know grants add billing@acme --read 'accounts/*'\`: that one agent may read the accounts entries until revoked.\n\n${GRANT_NOTE}`,
 		args: [
 			{
 				name: "whom",
-				description: "A linked instance (its name here, its id or the start of it), for all of its principals; or one of its principals, `<handle>@<instance>` or its id, for that one alone.",
+				description: "A linked instance (its name here, its id or the start of it), for all of its principals; or one of its principals, by address (`@dana:acme/billing`), handle (`billing@acme`) or id, for that one alone.",
 			},
 		],
 		flags: policyFlags("How long it lasts from now (30m, 8h, 7d, 2w), or the date or time it ends (2026-12-24, 2026-12-24T18:00). Until revoked when not given."),
@@ -854,7 +927,7 @@ export const LINKING: readonly Command[] = [
 		summary: "Accept a request: the instance is linked if it was not, and whoever asked may start conversations with the agent asked for.",
 		details: "That is all it grants: contact with that one principal, for the one that asked. `know grants add` grants more.",
 		args: [{ name: "id", description: "The request's id (`know contacts`)." }],
-		flags: [{ name: "expires", kind: "string", value: "time", description: "How long the contact lasts from now (30m, 8h, 7d), or the date or time it ends. Until revoked when not given." }],
+		flags: [{ name: "expires", kind: "string", value: "time", description: "How long the contact lasts from now (30m, 8h, 7d), or the date or time it ends. Until revoked when not given." }, CONFIRMATION],
 		run: contactsAccept,
 	},
 	{ path: ["contacts", "decline"], summary: "Decline a request: nothing is granted.", args: [{ name: "id", description: "The request's id (`know contacts`)." }], run: contactsDecline },

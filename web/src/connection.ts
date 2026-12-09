@@ -1,9 +1,17 @@
 /** The page's one WebSocket to knowd: handshake, requests, reconnects, and activity and notes pushes. */
 import type { ActivityPush, NotesPush, Principal, RequestInput, Results, ServerFrame } from "@know/protocol";
+import type { PlannedInput, PlannedOutput } from "./planned.ts";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 10_000;
+
+/**
+ * How a knowd refuses a request whose `op` it does not have: the start of a message that goes on
+ * to list every op it does. That happens with a page newer than its daemon, and with the requests
+ * of discovery and pairing until they are built.
+ */
+const UNKNOWN_OP = "Invalid discriminator value";
 
 export interface ConnectionState {
 	/** `connecting`: the first attempt for an identity. `offline`: an attempt failed and retries are running. */
@@ -22,6 +30,7 @@ interface Login {
 }
 
 interface Pending {
+	op: string;
 	resolve(result: unknown): void;
 	reject(err: Error): void;
 	timer: number;
@@ -75,17 +84,30 @@ export class Connection {
 		return this.#send(req);
 	}
 
+	/**
+	 * A request of discovery or pairing while knowd is building them ({@link PlannedInput}). A
+	 * daemon without the op refuses it; the caller shows that in place of the setting.
+	 */
+	planned<R extends PlannedInput>(req: R): Promise<PlannedOutput[R["op"]]> {
+		if (this.#state.status !== "online") return Promise.reject(new Error("not connected to knowd"));
+		return this.#post(req);
+	}
+
 	#send<R extends RequestInput>(req: R): Promise<Results[R["op"]]> {
+		return this.#post(req);
+	}
+
+	#post<T>(req: { op: string }): Promise<T> {
 		const ws = this.#ws;
 		if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("not connected to knowd"));
 		const id = this.#nextId++;
 		// The daemon answers each request with that op's result type (see @know/protocol Results).
-		const { promise, resolve, reject } = Promise.withResolvers<Results[R["op"]]>();
+		const { promise, resolve, reject } = Promise.withResolvers<T>();
 		const timer = window.setTimeout(() => {
 			this.#pending.delete(id);
 			reject(new Error(`knowd did not answer ${req.op} within ${REQUEST_TIMEOUT_MS / 1000}s`));
 		}, REQUEST_TIMEOUT_MS);
-		this.#pending.set(id, { resolve: resolve as (result: unknown) => void, reject, timer });
+		this.#pending.set(id, { op: req.op, resolve: resolve as (result: unknown) => void, reject, timer });
 		ws.send(JSON.stringify({ id, req }));
 		return promise;
 	}
@@ -166,6 +188,7 @@ export class Connection {
 		this.#pending.delete(frame.id);
 		window.clearTimeout(pending.timer);
 		if (frame.ok) pending.resolve(frame.result);
+		else if (frame.error.includes(UNKNOWN_OP)) pending.reject(new Error(`This knowd does not answer \`${pending.op}\`: it does not have that request (yet).`));
 		else pending.reject(new Error(frame.error));
 	}
 

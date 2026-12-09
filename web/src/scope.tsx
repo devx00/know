@@ -1,15 +1,10 @@
 /** Who may read an entry or a channel, or see a task: how a scope is shown, checked and edited. */
-import type { Group } from "@know/protocol";
+import { type Group, GroupMember, ScopeSelector } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useGroups } from "./data.ts";
 import { Problem } from "./ui.tsx";
 
-// `ScopeSelector`, `GroupMember` and their limits from @know/protocol, restated: importing the
-// schemas themselves would pull zod into the bundle.
-const SELECTOR = /^(\*|@[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*\/(\*|[a-z0-9][a-z0-9._-]*))$/;
-const MEMBER = /^[a-z0-9][a-z0-9._-]*\/(\*|[a-z0-9][a-z0-9._-]*)$/;
-const SELECTOR_MAX = 170;
 const SCOPE_MAX = 20;
 const MEMBERS_MAX = 200;
 
@@ -26,8 +21,8 @@ export function splitLines(text: string): string[] {
 export function selectorsProblem(selectors: string[], groups: Group[] | undefined): string | null {
 	if (selectors.length > SCOPE_MAX) return `At most ${SCOPE_MAX} selectors.`;
 	for (const selector of selectors) {
-		if (selector.length > SELECTOR_MAX || !SELECTOR.test(selector)) {
-			return `\`${selector}\` is not a selector. Use \`*\`, \`<project>/*\`, \`<project>/<name>\` or \`@<group>\`, in lowercase.`;
+		if (!ScopeSelector.safeParse(selector).success) {
+			return `\`${selector}\` is not a selector. Use \`*\`, \`<project>/*\`, \`<project>\`, \`<project>/<name>\` or \`@<group>\`, in lowercase.`;
 		}
 		if (selector.startsWith("@") && groups && !groups.some(group => `@${group.name}` === selector)) {
 			return `There is no group ${selector}. Create it under Groups first.`;
@@ -53,8 +48,8 @@ export function restrictableProblem(selector: string, groups: Group[] | undefine
 export function membersProblem(members: string[]): string | null {
 	if (members.length > MEMBERS_MAX) return `A group holds at most ${MEMBERS_MAX} members.`;
 	for (const member of members) {
-		if (member.length > SELECTOR_MAX || !MEMBER.test(member)) {
-			return `\`${member}\` is not a member. Use \`<project>/*\` or \`<project>/<name>\`, in lowercase; groups do not nest.`;
+		if (!GroupMember.safeParse(member).success) {
+			return `\`${member}\` is not a member. Use \`<project>/*\`, \`<project>\` or \`<project>/<name>\`, in lowercase; groups do not nest.`;
 		}
 	}
 	return null;
@@ -123,7 +118,8 @@ export function ScopeField({
 			<p className="hint">
 				{hint ?? (
 					<>
-						<code>*</code> everyone, <code>project/*</code> every agent of a project, <code>project/name</code> one principal,{" "}
+						<code>*</code> everyone, <code>project/*</code> every agent of a project, <code>project</code> its main agent,{" "}
+						<code>project/name</code> another of its agents,{" "}
 						<code>@group</code> the members of a group. The creator and people can always read it. A scope that contains{" "}
 						<code>*</code> is stored as just <code>*</code>.
 					</>

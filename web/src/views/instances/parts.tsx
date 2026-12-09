@@ -160,3 +160,15 @@ export function Confirmed({
 		</span>
 	);
 }
+
+/**
+ * Stands where settings would be that knowd refused to give. Discovery methods and pairing
+ * settings are answered only by a knowd that has them.
+ */
+export function Unanswered({ what, error }: { what: string; error: Error }) {
+	return (
+		<p className="instances-warning" role="status">
+			knowd did not answer for {what}, so they cannot be shown or changed here. {error.message}
+		</p>
+	);
+}

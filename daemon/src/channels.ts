@@ -248,7 +248,11 @@ interface NamedRow {
 
 const listed = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
 
-/** The direct channel between exactly the principals with these ids, if there is one. */
+/**
+ * The direct channel between the principals with these ids, if there is one. A person with a
+ * key is one party whichever of their instances' principals is given (`know_parties`), so the
+ * channel may hold other principals of the same people than those asked for.
+ */
 export async function findDirect(sql: SQL, participants: string[]): Promise<DirectRow | undefined> {
 	const ids = sql.array([...new Set(participants)], "TEXT");
 	const rows: DirectRow[] = await sql`
@@ -256,36 +260,79 @@ export async function findDirect(sql: SQL, participants: string[]): Promise<Dire
 			array(
 				select cp.principal_id from channel_participants cp where cp.channel = c.name order by cp.principal_id
 			) as participants
-		from channels c where c.name = know_direct_name(${ids}::text[]::uuid[]) and c.kind = 'direct'`;
+		from channels c
+		where c.name = know_direct_name(know_parties(${ids}::text[]::uuid[])) and c.kind = 'direct'`;
 	return rows[0];
 }
 
 /**
- * The direct channel between exactly the principals with these ids, made in the name of
- * `creator` if there is none yet. Its name is derived from the ids alone, so two instances that
- * agree on who takes part hold a channel of the same name.
+ * The direct channel between the principals with these ids, made in the name of `creator` if
+ * there is none yet. Its name is derived from its parties alone, so every instance that agrees
+ * on who takes part holds a channel of the same name. Principals given that an existing channel
+ * lacks are added: another instance of a person who already takes part.
  */
 export async function ensureDirect(sql: SQL, creator: string, participants: string[]): Promise<DirectRow> {
-	const existing = await findDirect(sql, participants);
-	if (existing) return existing;
 	const ids = sql.array([...new Set(participants)], "TEXT");
 	await sql.begin(async tx => {
 		// Readers get a description generated from the participants (see `selectChannels`).
-		const created: unknown[] = await tx`
+		await tx`
 			insert into channels (name, kind, description, created_by, scope)
-			values (know_direct_name(${ids}::text[]::uuid[]), 'direct', 'Direct channel.', ${creator}::uuid, '{}')
-			on conflict (name) do nothing
-			returning name`;
-		// Someone else made it between the lookup above and here: theirs stands, participants included.
-		if (created.length === 0) return;
+			values (know_direct_name(know_parties(${ids}::text[]::uuid[])), 'direct', 'Direct channel.', ${creator}::uuid, '{}')
+			on conflict (name) do nothing`;
 		await tx`
 			insert into channel_participants (channel, principal_id)
-			select know_direct_name(${ids}::text[]::uuid[]), p.id
-			from unnest(${ids}::text[]::uuid[]) as p (id)`;
+			select know_direct_name(know_parties(${ids}::text[]::uuid[])), p.id
+			from unnest(${ids}::text[]::uuid[]) as p (id)
+			on conflict do nothing`;
 	});
 	const channel = await findDirect(sql, participants);
 	if (!channel) throw new Error(`direct channel between ${participants.join(", ")} was not read back`);
 	return channel;
+}
+
+/**
+ * Gives the direct channels these principals take part in the names their parties now make:
+ * called when a principal proved to be a person with a key, or stopped being one. Two channels
+ * that become the same conversation are joined into one.
+ */
+export async function rekeyDirect(tx: SQL, principals: string[]): Promise<void> {
+	if (principals.length === 0) return;
+	const moved: { was: string; now: string }[] = await tx`
+		select c.name as was,
+			know_direct_name(know_parties(array(
+				select cp.principal_id from channel_participants cp where cp.channel = c.name))) as now
+		from channels c
+		where c.kind = 'direct' and exists (
+			select 1 from channel_participants cp
+			where cp.channel = c.name and cp.principal_id = any(${tx.array(principals, "TEXT")}::text[]::uuid[]))`;
+	for (const { was, now } of moved) {
+		if (was === now) continue;
+		const taken: unknown[] = await tx`select 1 from channels where name = ${now}`;
+		if (taken.length === 0) {
+			await tx`update channels set name = ${now} where name = ${was}`;
+			continue;
+		}
+		await tx`
+			insert into channel_participants (channel, principal_id)
+			select ${now}, principal_id from channel_participants where channel = ${was}
+			on conflict do nothing`;
+		await tx`
+			insert into channel_reads (channel, principal_id, read_seq)
+			select ${now}, principal_id, read_seq from channel_reads where channel = ${was}
+			on conflict (channel, principal_id) do update set read_seq = greatest(channel_reads.read_seq, excluded.read_seq)`;
+		await tx`update messages set channel = ${now} where channel = ${was}`;
+		// One open item per person and conversation: the older conversation's gives way.
+		await tx`
+			update inbox_items set state = 'dismissed', updated_at = now()
+			where channel = ${was} and state = 'new' and exists (
+				select 1 from inbox_items o
+				where o.channel = ${now} and o.state = 'new' and o.principal_id = inbox_items.principal_id)`;
+		await tx`update inbox_items set channel = ${now} where channel = ${was}`;
+		await tx`update handoffs set channel = ${now} where channel = ${was}`;
+		await tx`delete from channel_reads where channel = ${was}`;
+		await tx`delete from channel_participants where channel = ${was}`;
+		await tx`delete from channels where name = ${was}`;
+	}
 }
 
 /**

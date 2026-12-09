@@ -1,4 +1,15 @@
-import { isUuid, type Group, type Principal, type PrincipalInfo, type Request, type ScopeInfo, Slug } from "@know/protocol";
+import {
+	addressOf,
+	isUuid,
+	type Group,
+	MAIN_AGENT,
+	parseAddress,
+	type Principal,
+	type PrincipalInfo,
+	type Request,
+	type ScopeInfo,
+	Slug,
+} from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { alternatives, KnowError, type PrincipalColumns, toPrincipal } from "./store.ts";
@@ -170,44 +181,167 @@ export async function listPrincipals(sql: SQL, q: PrincipalSelection): Promise<D
 	}));
 }
 
-/** A handle always has a `/`; an id, being a UUID, never does. */
-function isHandle(ref: string): boolean {
-	return ref.includes("/");
+/** A name as an instance is called by others: a slug, from whatever it calls itself. */
+export function slugged(given: string): string {
+	const slug = given
+		.toLowerCase()
+		.replace(/[^a-z0-9._-]+/g, "-")
+		.replace(/^[^a-z0-9]+/, "")
+		.replace(/-+$/, "")
+		.slice(0, 60);
+	return slug === "" ? "instance" : slug;
+}
+
+const PRINCIPAL_COLUMNS = `p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+	p.home as principal_home, p.project as principal_project, p.name as principal_name, p.owner as principal_owner`;
+
+/** What narrows the lookup in {@link findPrincipals}; conditions left out do not narrow. */
+interface PrincipalMatch {
+	id?: string;
+	handle?: string;
+	kind?: Principal["kind"];
+	project?: string;
+	name?: string;
+	/** The instance it belongs to; null: this one. */
+	home?: string | null;
+	/** Only principals of linked instances. */
+	linked?: boolean;
+}
+
+async function findPrincipals(sql: SQL, m: PrincipalMatch): Promise<(Principal & { person: string | null })[]> {
+	const anyHome = m.home === undefined;
+	const rows: (PrincipalColumns & { person: string | null })[] = await sql`
+		select ${sql.unsafe(PRINCIPAL_COLUMNS)}, p.person
+		from principals p left join peers pe on pe.id = p.home
+		where (${m.id ?? null}::uuid is null or p.id = ${m.id ?? null}::uuid)
+			and (${m.handle ?? null}::text is null or p.handle = ${m.handle ?? null})
+			and (${m.kind ?? null}::text is null or p.kind = ${m.kind ?? null})
+			and (${m.project ?? null}::text is null or p.project = ${m.project ?? null})
+			and (${m.name ?? null}::text is null or p.name = ${m.name ?? null})
+			and (${anyHome}::boolean or p.home is not distinct from ${m.home ?? null}::text)
+			and (not ${m.linked ?? false}::boolean or pe.status = 'accepted')
+		order by p.handle`;
+	return rows.map(row => ({ ...toPrincipal(row), person: row.person }));
+}
+
+function unknownPrincipal(ref: string, hint = ""): KnowError {
+	return new KnowError(
+		`unknown principal ${ref}${hint}; list principals (principal.list, with \`text\` to narrow) to find the right handle or id. A principal exists once it has connected, and one that was renamed answers to its new handle and to its id, not to the old handle`,
+	);
+}
+
+/** `@<name>`: a person or the main agent of a project of this instance, else the one person of that name on linked instances. */
+async function resolveName(sql: SQL, name: string, ref: string): Promise<Principal> {
+	// The two share a namespace, so at most one exists; where both do from before they did, the person.
+	const [person] = await findPrincipals(sql, { handle: `user/${name}` });
+	if (person) return person;
+	const [agent] = await findPrincipals(sql, { handle: name });
+	if (agent) return agent;
+	const elsewhere = await findPrincipals(sql, { kind: "user", name, linked: true });
+	// A person with a key is one person, on however many instances they were seen.
+	const people = new Map<string, Principal>();
+	for (const candidate of elsewhere) {
+		const who = candidate.person ?? candidate.id;
+		if (!people.has(who)) people.set(who, candidate);
+	}
+	const [only, ...more] = [...people.values()];
+	if (!only) {
+		throw unknownPrincipal(ref, `: there is no person and no project ${name} on this instance, and no person of that name on a linked one`);
+	}
+	if (more.length > 0) {
+		const candidates = [only, ...more].map(candidate => `@${name}:${candidate.handle.slice(candidate.handle.lastIndexOf("@") + 1)}`);
+		throw new KnowError(
+			`${ref} is ambiguous: several people of linked instances are called ${name}, and nothing says they are one person. Name the one you mean with their instance: ${candidates.join(", ")}`,
+		);
+	}
+	return only;
 }
 
 /**
- * The principals a request names, in the order it names them: each by id or by handle
+ * The instance an address names: a linked instance by the name this one has for it, else this
+ * instance by its own name (null). A peer that happens to carry this instance's name wins: this
+ * instance's principals need no instance to be named.
+ */
+async function resolveInstance(sql: SQL, name: string, ref: string): Promise<string | null> {
+	const peers: { id: string }[] = await sql`select id from peers where name = ${name} and status <> 'removed'`;
+	if (peers[0]) return peers[0].id;
+	const own: { name: string | null }[] = await sql`select name from instance`;
+	if (own[0]?.name && slugged(own[0].name) === name) return null;
+	throw new KnowError(
+		`${ref} names the instance ${name}, and this instance knows none by that name; the linked instances are listed with the names to use (peer.list)`,
+	);
+}
+
+async function resolveAddress(sql: SQL, ref: string): Promise<Principal> {
+	const parsed = parseAddress(ref);
+	if (parsed === null) throw unknownPrincipal(ref, ", which is not an address (@<name>, @<project>/<name>, @<user>:<instance>, @<user>:<instance>/<project>[/<name>], @<uuid>)");
+	if (parsed.kind === "id") {
+		const [found] = await findPrincipals(sql, { id: parsed.id });
+		if (!found) throw unknownPrincipal(ref);
+		return found;
+	}
+	if (parsed.kind === "name") return resolveName(sql, parsed.name, ref);
+	if (parsed.kind === "agent") {
+		const [found] = await findPrincipals(sql, { kind: "agent", project: parsed.project, name: parsed.name, home: null });
+		if (!found) throw unknownPrincipal(ref);
+		return found;
+	}
+	const home = await resolveInstance(sql, parsed.instance, ref);
+	const at = home === null ? "this instance" : parsed.instance;
+	const seen = home === null ? "" : `; a principal of another instance can be named once this one has seen it (peer.directory with \`peer: "${parsed.instance}"\` makes those it shows known)`;
+	if (parsed.kind === "person_at") {
+		const [found] = await findPrincipals(sql, { kind: "user", name: parsed.user, home });
+		if (!found) throw unknownPrincipal(ref, `: no person ${parsed.user} is known on ${at}${seen}`);
+		return found;
+	}
+	const [found] = await findPrincipals(sql, { kind: "agent", project: parsed.project, name: parsed.name, home });
+	if (!found) throw unknownPrincipal(ref, `: no such agent is known on ${at}${seen}`);
+	if (found.owner !== null) {
+		const [owner] = await findPrincipals(sql, { id: found.owner });
+		if (owner && owner.name !== parsed.user) {
+			throw new KnowError(
+				`${ref} names an agent of ${parsed.user}, but ${found.handle} works for ${owner.name}: write ${addressOf(found, owner.name)}, or name it by its handle or id`,
+			);
+		}
+	}
+	return found;
+}
+
+/** `<project>/main`, as handles were written, is the project's main agent: `<project>`. */
+function withoutMain(handle: string): string {
+	const [local = "", at] = handle.split("@");
+	const name = local.endsWith(`/${MAIN_AGENT}`) ? local.slice(0, -MAIN_AGENT.length - 1) : local;
+	return at === undefined ? name : `${name}@${at}`;
+}
+
+async function resolveOne(sql: SQL, ref: string): Promise<Principal> {
+	// Postgres writes a UUID in lowercase, whatever case it was given in.
+	if (isUuid(ref)) {
+		const [found] = await findPrincipals(sql, { id: ref.toLowerCase() });
+		if (!found) throw unknownPrincipal(ref);
+		return found;
+	}
+	if (ref.startsWith("@")) return resolveAddress(sql, ref);
+	const handle = withoutMain(ref);
+	const [found] = await findPrincipals(sql, { handle });
+	if (found) return found;
+	// A bare name is a handle first (the main agent of that project), then whatever `@name` is.
+	if (!handle.includes("/") && !handle.includes("@")) return resolveName(sql, handle, ref);
+	throw unknownPrincipal(ref);
+}
+
+/**
+ * The principals a request names, in the order it names them: each by id, handle or address
  * (`PrincipalRef` in the protocol). Throws for a name no principal answers to, so that every
  * caller works with ids of principals that exist.
  */
 export async function resolvePrincipals(sql: SQL, refs: string[]): Promise<Principal[]> {
-	if (refs.length === 0) return [];
-	// Postgres writes a UUID in lowercase, whatever case it was given in.
-	const wanted = refs.map(ref => (isHandle(ref) ? ref : ref.toLowerCase()));
-	const ids = sql.array(wanted.filter(ref => !isHandle(ref)), "TEXT");
-	const handles = sql.array(wanted.filter(isHandle), "TEXT");
-	const rows: PrincipalColumns[] = await sql`
-		select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
-			p.home as principal_home,
-			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
-		from principals p
-		where p.id = any(${ids}::text[]::uuid[]) or p.handle = any(${handles}::text[])`;
-	const known = new Map<string, Principal>();
-	for (const row of rows) {
-		const principal = toPrincipal(row);
-		known.set(principal.id, principal);
-		known.set(principal.handle, principal);
+	const found: Principal[] = [];
+	for (const ref of refs) {
+		const { id, handle, kind, project, name, owner, home } = await resolveOne(sql, ref);
+		found.push({ id, handle, kind, project, name, owner, home });
 	}
-	const missing = wanted.filter(ref => !known.has(ref));
-	if (missing.length > 0) {
-		throw new KnowError(
-			`unknown principal ${[...new Set(missing)].join(", ")}; list principals (principal.list, with \`text\` to narrow) to find the right handle or id. A principal exists once it has connected, and one that was renamed answers to its new handle and to its id, not to the old handle`,
-		);
-	}
-	return wanted.flatMap(ref => {
-		const principal = known.get(ref);
-		return principal ? [principal] : [];
-	});
+	return found;
 }
 
 /** The one principal a request names; see {@link resolvePrincipals}. */
@@ -218,13 +352,14 @@ export async function resolvePrincipal(sql: SQL, ref: string): Promise<Principal
 }
 
 /**
- * The people a filter names, each by id, handle or bare name (`PersonRef` in the protocol).
+ * The people a filter names, each by id, handle, address or bare name (`PersonRef` in the
+ * protocol): where a person is asked for, a bare name is the person, never a project.
  * Throws for one that is unknown or is an agent: `field` is the request field, for the error.
  */
 async function resolvePeople(sql: SQL, refs: string[], field: string): Promise<Principal[]> {
 	const people = await resolvePrincipals(
 		sql,
-		refs.map(ref => (isUuid(ref) || isHandle(ref) ? ref : `user/${ref}`)),
+		refs.map(ref => (isUuid(ref) || /[/@]/.test(ref) ? ref : `user/${ref}`)),
 	);
 	const agent = people.find(principal => principal.kind !== "user");
 	if (agent) {
@@ -233,6 +368,30 @@ async function resolvePeople(sql: SQL, refs: string[], field: string): Promise<P
 		);
 	}
 	return people;
+}
+
+/**
+ * People's names and project names are one namespace on an instance, so that `@<name>` names
+ * one thing. Throws when a new project would be named like a person here, or a new person like a
+ * project. A name both already have, from before the rule, is left to them.
+ */
+export async function requireFreeName(sql: SQL, wanted: { project: string } | { person: string }): Promise<void> {
+	const name = "project" in wanted ? wanted.project : wanted.person;
+	const rows: { person: boolean; project: boolean }[] = await sql`
+		select exists (select 1 from principals p where p.home is null and p.kind = 'user' and p.name = ${name}) as person,
+			exists (select 1 from principals p where p.home is null and p.project = ${name}) as project`;
+	const [taken] = rows;
+	if (!taken) return;
+	if ("project" in wanted && taken.person && !taken.project) {
+		throw new KnowError(
+			`a project cannot be called ${name}: that is the name of a person of this instance (user/${name}), and \`@${name}\` has to name one of the two. Use another project name: clients take it from \`project\` in the directory's Know config (\`know config set project <name>\`) or the KNOW_PROJECT environment variable, and otherwise from the directory name`,
+		);
+	}
+	if ("person" in wanted && taken.project && !taken.person) {
+		throw new KnowError(
+			`a person cannot be called ${name}: that is the name of a project of this instance, whose main agent is \`@${name}\`, and the name has to mean one of the two. Use another name for the person (\`know config set --global user.name <name>\`, or the KNOW_USER environment variable), or rename the project's agents first (principal.rename)`,
+		);
+	}
 }
 
 /**
@@ -302,26 +461,28 @@ export async function renamePrincipal(sql: SQL, caller: Caller, req: Req<"princi
 			`only a person, or ${target.handle} itself, can rename ${target.handle}; you are ${caller.principal.handle}. Send a person a direct message to ask`,
 		);
 	}
-	const [first = "", name = ""] = req.handle.split("/");
+	const [first = "", second] = withoutMain(req.handle).split("/");
+	const name = second ?? (target.kind === "agent" ? MAIN_AGENT : "");
 	if (!Slug.safeParse(first).success || !Slug.safeParse(name).success) {
 		throw new KnowError(
-			`${req.handle} cannot be a handle: each of its two parts is at most 80 characters of lowercase letters, digits, \`.\`, \`_\` or \`-\``,
+			`${req.handle} cannot be a handle: an agent's is <project> or <project>/<name>, a person's user/<name>, each part at most 80 characters of lowercase letters, digits, \`.\`, \`_\` or \`-\``,
 		);
 	}
-	if (target.kind === "user" && first !== "user") {
+	if (target.kind === "user" && (first !== "user" || second === undefined)) {
 		throw new KnowError(
 			`${target.handle} is a person, and a person's handle is user/<name>: rename to user/<new name>, not ${req.handle}`,
 		);
 	}
 	if (target.kind === "agent" && first === "user") {
 		throw new KnowError(
-			`${target.handle} is an agent, and \`user/\` is for people: rename to <project>/<name> with the project the agent works in`,
+			`${target.handle} is an agent, and \`user/\` is for people: rename to <project> or <project>/<name> with the project the agent works in`,
 		);
 	}
-	if (req.handle === target.handle) return target;
 	const project = target.kind === "agent" ? first : null;
 	const was = target.handle;
-	const now = req.handle;
+	const now = project === null ? `user/${name}` : name === MAIN_AGENT ? project : `${project}/${name}`;
+	if (now === was) return target;
+	await requireFreeName(sql, target.kind === "agent" ? { project: first } : { person: name });
 	return sql.begin(async tx => {
 		const rows: PrincipalColumns[] = await tx`
 			update principals p set project = ${project}, name = ${name}

@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+	Runs `know handoff --watch` for the logged-in user, from login until logout: when you hand a
+	message from your Know inbox to a new agent session (`know inbox hand`, the web UI), this
+	machine starts that session with `handoff.command` and reports whether it started.
+
+	Install this only on a machine where you want agent sessions started for you: each one runs as
+	you, with everything your harness lets an agent do, on a message someone else wrote.
+
+	Install (from the repository root, with `know` built and on your PATH as docs/cli.md describes):
+
+		know config set --global handoff.command "$(command -v omp)"
+		cp cli/macos/dev.know.handoff.plist ~/Library/LaunchAgents/
+		launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.know.handoff.plist
+
+	Stop and remove:
+
+		launchctl bootout gui/$(id -u)/dev.know.handoff
+		rm ~/Library/LaunchAgents/dev.know.handoff.plist
+
+	launchd expands neither `~` nor variables in a plist, so the command goes through `sh`, which
+	has HOME from launchd; `exec` leaves know as the process launchd signals. The binary is where
+	docs/cli.md links it; change the path if yours is elsewhere. Log: ~/Library/Logs/know-handoff.log
+	(what each hand-off became, and the output of the sessions' command).
+
+	A launchd job has neither your shell's PATH nor a terminal. So `handoff.command` names the
+	harness by its path, as above, and when the harness is interactive it is wrapped in something
+	that opens a terminal for it: the command gets the brief as its one argument and the directory
+	in KNOW_HANDOFF_CWD (it is also started there).
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.know.handoff</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>exec "$HOME/.local/bin/know" handoff --watch >>"$HOME/Library/Logs/know-handoff.log" 2>&amp;1</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+</dict>
+</plist>

@@ -1,3 +1,4 @@
+import { principalHandle } from "@know/protocol";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useAccessRequests, useChannels } from "./data.ts";
 import { count } from "./format.ts";
@@ -8,6 +9,8 @@ import { Activity } from "./views/Activity.tsx";
 import { Agents } from "./views/Agents.tsx";
 import { Channels } from "./views/Channels.tsx";
 import { Config } from "./views/Config.tsx";
+import { Inbox } from "./views/Inbox.tsx";
+import { useInboxWaiting } from "./views/inbox/queries.ts";
 import { usePendingContacts } from "./views/instances/queries.ts";
 import { Knowledge } from "./views/Knowledge.tsx";
 import { usePendingProposals } from "./views/proposals/queries.ts";
@@ -21,6 +24,7 @@ const VIEWS: { view: View; label: string; icon: ReactNode }[] = [
 		icon: <path d="M8 4.5C6.6 3.5 4.7 3.1 2.5 3.2v8.6c2.2-.1 4.1.3 5.5 1.3 1.4-1 3.3-1.4 5.5-1.3V3.2c-2.2-.1-4.1.3-5.5 1.3zm0 0v8.6" />,
 	},
 	{ view: "channels", label: "Channels", icon: <path d="M2.5 3.5h11v7.5H7.6l-3.1 2.5V11h-2z" /> },
+	{ view: "inbox", label: "Inbox", icon: <path d="M2.5 9.5l1.8-6h7.4l1.8 6v3.5h-11zM2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2" /> },
 	{ view: "tasks", label: "Tasks", icon: <path d="M2.5 2.5h3v11h-3zM6.5 2.5h3v6.5h-3zM10.5 2.5h3v9h-3z" /> },
 	{ view: "activity", label: "Activity", icon: <path d="M1.5 8.5h3l1.7-5 3.1 9 1.7-4h3.5" /> },
 	{
@@ -94,6 +98,8 @@ function CurrentView({ view }: { view: View }) {
 			return <Tasks />;
 		case "activity":
 			return <Activity />;
+		case "inbox":
+			return <Inbox />;
 		case "agents":
 			return <Agents />;
 		case "config":
@@ -108,14 +114,16 @@ function Sidebar({ name, view }: { name: string; view: View }) {
 	const requests = useAccessRequests("pending").data?.length ?? 0;
 	const contacts = usePendingContacts();
 	const proposals = usePendingProposals();
+	const waiting = useInboxWaiting();
 	const badges: Partial<Record<View, { count: number; title: string }>> = {
 		channels: { count: unread, title: `${unread} with unread messages` },
+		inbox: { count: waiting, title: `${count(waiting, "conversation")} in which someone wrote to you and you have not answered` },
 		config: {
 			count: requests + proposals + contacts,
 			title: `Waiting for an answer: ${count(requests, "access request")}, ${count(proposals, "proposal")}, ${count(contacts, "request", "requests")} from other instances`,
 		},
 	};
-	const handle = principal?.handle ?? `user/${name}`;
+	const handle = principal?.handle ?? principalHandle({ kind: "user", name });
 	const link = status === "online" ? "Live" : status === "connecting" ? "Connecting" : `Offline, retrying: ${error ?? "knowd is unreachable"}`;
 	return (
 		<aside className="sidebar">
@@ -215,7 +223,9 @@ function NameForm({
 					{problem}
 				</p>
 			) : (
-				<p className="hint">{name === "" ? "Lowercase letters, digits, `.`, `_` and `-`." : `You will act as user/${name}.`}</p>
+				<p className="hint">
+					{name === "" ? "Lowercase letters, digits, `.`, `_` and `-`." : `You will act as ${principalHandle({ kind: "user", name })}.`}
+				</p>
 			)}
 			<div className="actions">
 				<button type="submit" disabled={problem !== null}>
