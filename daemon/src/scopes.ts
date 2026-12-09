@@ -12,6 +12,7 @@ import {
 } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
+import { isDeskAgent } from "./desk.ts";
 import { alternatives, KnowError, type PrincipalColumns, toPrincipal } from "./store.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
@@ -477,6 +478,9 @@ export async function renamePrincipal(sql: SQL, caller: Caller, req: Req<"princi
 		throw new KnowError(
 			`${target.handle} is an agent, and \`user/\` is for people: rename to <project> or <project>/<name> with the project the agent works in`,
 		);
+	}
+	if (isDeskAgent({ kind: target.kind, project: first, name })) {
+		throw new KnowError(`${req.handle} is the desk's own agent, which no other principal can be; choose another handle`);
 	}
 	const project = target.kind === "agent" ? first : null;
 	const was = target.handle;

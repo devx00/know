@@ -5,6 +5,7 @@ import { ACCESS } from "./access.ts";
 import { ACTIVITY } from "./activity.ts";
 import { BRANCHES } from "./branches.ts";
 import { CURATE } from "./curate.ts";
+import { DESK } from "./desk.ts";
 import { FINDING } from "./finding.ts";
 import { HOST } from "./host.ts";
 import { KNOWLEDGE } from "./knowledge.ts";
@@ -83,6 +84,7 @@ const SECTIONS: readonly { title: string; commands: readonly Command[] }[] = [
 	{ title: "People, inbox and blocks", commands: PEOPLE },
 	{ title: "Notifications and hand-off (run on your machine)", commands: HOST },
 	{ title: "Linked instances", commands: [...LINKING, ...FINDING] },
+	{ title: "The desk: reports without linking", commands: DESK },
 	{ title: "Tasks", commands: TASKS },
 	{ title: "Activity", commands: ACTIVITY },
 	{ title: "Branches", commands: BRANCHES },

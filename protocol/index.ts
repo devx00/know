@@ -486,6 +486,15 @@ export type Tier = z.infer<typeof Tier>;
 /** An address an endpoint can be dialled at: `host:port`, or a relay URL. */
 const NetAddress = z.string().min(1).max(300);
 
+/** What a desk takes: a report of an issue, or a request for help. */
+export const DeskKind = z.enum(["issue", "help"]);
+export type DeskKind = z.infer<typeof DeskKind>;
+const DeskSubject = z.string().min(1).max(200).regex(/^[^\r\n]+$/, "one line");
+/** Short enough that the task it becomes, with the frame knowd puts before it, stays within a task's description. */
+const DeskBody = z.string().min(1).max(6000);
+/** What the reporter shows to ask after its report: 32 random bytes in hex, made by the reporter. */
+const DeskToken = z.string().regex(/^[0-9a-f]{64}$/, "expected a token: 64 hex characters");
+
 /**
  * ─── Discovery and pairing ──────────────────────────────────────────────────────────────────
  *
@@ -553,6 +562,8 @@ export interface InstanceCard {
 	pairing: Pick<PairingSettings, "requests" | "confirm">;
 	hints: string[];
 	relays: string[];
+	/** Its desk, when it has one and it is on: an agent that takes a report from an instance that is not linked. Left out by builds without one. */
+	desk?: DeskCard | null;
 }
 
 export interface PersonCard {
@@ -597,6 +608,8 @@ export interface Found {
  * percent-encoded. `n`: the instance's name. `u`: its owner's name. `k`: the first 16 hex
  * characters of the owner's person key (to recognise one's own instances; proves nothing).
  * `q`: how it takes requests: `i` invite, `a` ask, `c` ask with confirmation code, `o` auto.
+ * `d`: present while the instance's desk is on, one letter per kind of report it takes: `i`
+ * issue, `h` help. A build that does not know a key ignores it.
  * Everything else about the instance is asked of it over `know/pair/1` (`peer.cards`).
  */
 export interface LanCard {
@@ -604,6 +617,8 @@ export interface LanCard {
 	owner: string | null;
 	key: string | null;
 	pairing: "i" | "a" | "c" | "o";
+	/** The kinds its desk takes, as announced (`ih`); null: no desk, or none announced. */
+	desk?: string | null;
 }
 
 
@@ -1683,6 +1698,89 @@ export const Request = z.discriminatedUnion("op", [
 		failed: z.string().min(1).max(1000).optional(),
 	}),
 
+	// ── The desk: reports from and to instances that are not linked (docs/desk.md) ───────────────
+	/** This instance's desk and what agents here may report to. */
+	z.object({ op: z.literal("desk.settings") }),
+	/**
+	 * Changes this instance's desk; what is left out stays. `on` needs an `agent`, a local one,
+	 * and is refused while the link endpoint is reached beyond the local network unless
+	 * `beyond_local` is true. People only: the desk lets an instance nobody accepted put a task
+	 * before that agent.
+	 */
+	z.object({
+		op: z.literal("desk.configure"),
+		on: z.boolean().optional(),
+		agent: PrincipalRef.optional(),
+		kinds: z.array(DeskKind).min(1).max(2).optional(),
+		description: z.string().max(300).nullable().optional(),
+		per_instance_hour: z.number().int().min(1).max(1000).optional(),
+		total_hour: z.number().int().min(1).max(10_000).optional(),
+		open_max: z.number().int().min(1).max(10_000).optional(),
+		beyond_local: z.boolean().optional(),
+	}),
+	/** The reports taken here, newest first; `all` includes those whose task is finished. People only. */
+	z.object({ op: z.literal("desk.reports"), all: z.boolean().default(false), limit: z.number().int().min(1).max(200).default(50) }),
+	/**
+	 * Refuses an instance at the desk from now on, for `for_seconds` or until lifted. `instance` is
+	 * its id, or the start of the id of one that reported. People only.
+	 */
+	z.object({
+		op: z.literal("desk.block"),
+		instance: z.string().regex(/^[0-9a-f]{8,64}$/, "expected an instance id or the start of one: at least 8 hex characters"),
+		for_seconds: z.number().int().min(60).max(10 * 366 * 86400).optional(),
+		reason: z.string().max(500).optional(),
+	}),
+	z.object({ op: z.literal("desk.unblock"), instance: z.string().regex(/^[0-9a-f]{8,64}$/, "expected an instance id or the start of one: at least 8 hex characters") }),
+	/**
+	 * Says whose reports reach the desk's agent, and lets through what was held of them. Exactly one
+	 * of `instance` (its id, or the start of the id of one that reported) and `person` (a person's
+	 * key, or the start of the key of one whose instance reported): an instance is admitted by
+	 * itself, a person with every instance that shows a valid certificate of their key. `remove`
+	 * takes one out again; what it reports from then on is held. A report from anyone not admitted
+	 * is kept and given to nobody. The instances of this instance's own person are always admitted.
+	 * People only.
+	 */
+	z.object({
+		op: z.literal("desk.admit"),
+		instance: z.string().regex(/^[0-9a-f]{8,64}$/, "expected an instance id or the start of one: at least 8 hex characters").optional(),
+		person: z.string().regex(/^[0-9a-f]{8,64}$/, "expected a person key or the start of one: at least 8 hex characters").optional(),
+		remove: z.boolean().default(false),
+	}),
+	/** The desks among the instances this one found (`discovery.found`), each with whether agents here may report to it. */
+	z.object({ op: z.literal("desk.found") }),
+	/**
+	 * Which desks agents of this instance may report to. `any` (how it is from the start) lets them
+	 * report to every desk found; with it false they are held to the listed instance ids, since a
+	 * name on the network is a claim and an id is a key. With `any`, whoever announces a desk can
+	 * be sent what an agent knows. People only; a person reports wherever they like.
+	 */
+	z.object({
+		op: z.literal("desk.trust"),
+		add: z.array(InstanceId).max(50).default([]),
+		remove: z.array(InstanceId).max(50).default([]),
+		any: z.boolean().optional(),
+	}),
+	/**
+	 * Files a report at another instance's desk, without the instances being linked, and keeps the
+	 * ticket. `desk`: the instance's id, the start of it, or the name it was found under. `hints`:
+	 * where to dial an instance that was not found. An agent that is held to a list of desks
+	 * (`desk.trust`) is refused for one that is not on it. What comes back arrives as a direct message to the caller.
+	 */
+	z.object({
+		op: z.literal("desk.send"),
+		desk: z.string().min(1).max(200),
+		kind: DeskKind,
+		subject: DeskSubject,
+		body: DeskBody,
+		hints: z.array(NetAddress).max(16).default([]),
+	}),
+	/** Adds to a report this instance filed that is still open. Whoever filed it, or a person. */
+	z.object({ op: z.literal("desk.follow"), ticket: z.uuid(), body: DeskBody }),
+	/** The reports this instance filed, newest first; `all` includes the finished ones. An agent sees its own. */
+	z.object({ op: z.literal("desk.sent"), all: z.boolean().default(false), limit: z.number().int().min(1).max(200).default(50) }),
+	/** Asks the desk for the state of one report now. Whoever filed it, or a person. */
+	z.object({ op: z.literal("desk.check"), ticket: z.uuid() }),
+
 	/**
 	 * Pushes every entry, channel message (direct ones included) and task change committed from now on,
 	 * and every change of who is connected and what their sessions are doing, to this connection,
@@ -2373,6 +2471,110 @@ export interface Block {
 	active: boolean;
 }
 
+/** An agent that takes a report from an instance that is not linked: what an instance's card says of its desk. */
+export interface DeskCard {
+	agent: { project: string; name: string };
+	description: string | null;
+	kinds: DeskKind[];
+}
+
+/** This instance's desk, and what agents here may report to. See `desk.configure` and `desk.trust`. */
+export interface DeskSettings {
+	on: boolean;
+	agent: Principal | null;
+	kinds: DeskKind[];
+	description: string | null;
+	per_instance_hour: number;
+	total_hour: number;
+	open_max: number;
+	beyond_local: boolean;
+	/**
+	 * From where a report can come: `none` while no link endpoint is attached, `local` while the
+	 * endpoint keeps to the networks its machine is on, `beyond` once it reports a relay.
+	 */
+	reach: "none" | "local" | "beyond";
+	/** Whether the desk is announced on the local network: it is on, and so is the `mdns` method. */
+	announced: boolean;
+	/** Reports whose task is not finished, and reports that are held because nobody admitted who filed them. */
+	open: number;
+	held: number;
+	/**
+	 * Whose reports reach the desk's agent: `mine` is this instance's own person, whose instances
+	 * need no admitting (null while they have no person key); then the people and instances a person
+	 * here admitted. A report from anyone else is held.
+	 */
+	admitted: {
+		mine: { key: string; name: string } | null;
+		persons: { key: string; name: string | null }[];
+		instances: { id: InstanceId; name: string | null }[];
+	};
+	trust: { any: boolean; instances: { id: InstanceId; name: string | null }[] };
+}
+
+/** `held`: the desk has the report and its agent does not, until the desk's owner admits who filed it. */
+export type DeskStatus = TaskStatus | "held";
+
+/** A report taken at this instance's desk. `instance` is checked, and so is `person` when set; the rest is the reporter's word. */
+export interface DeskReport {
+	ticket: string;
+	instance: InstanceId;
+	name: string;
+	filed_as: string | null;
+	kind: DeskKind;
+	subject: string;
+	/** The person the reporting instance showed a valid certificate of, with what that certificate calls them. */
+	person: { key: string; name: string | null } | null;
+	/** The task it became; null while it is held. */
+	task: string | null;
+	status: DeskStatus;
+	created_at: string;
+	/** Whether the reporting instance is blocked at the desk now. */
+	blocked: boolean;
+}
+
+/** An instance as the desk knows it: one that reported, or was blocked. */
+export interface DeskReporter {
+	instance: InstanceId;
+	name: string | null;
+	first_seen: string;
+	last_seen: string;
+	blocked: boolean;
+	blocked_until: string | null;
+	reason: string | null;
+}
+
+/** A desk this instance found. Nothing but `instance.id` is more than that instance's word. */
+export interface DeskFound {
+	instance: { id: InstanceId; name: string };
+	desk: DeskCard;
+	via: DiscoveryMethod;
+	linked: boolean;
+	/** Agents of this instance may report to it. */
+	trusted: boolean;
+	seen_at: string;
+}
+
+/** What a desk says of one report: its state and what the desk agent wrote on it. */
+export interface DeskState {
+	status: DeskStatus;
+	notes: { at: string; body: string }[];
+	/** Set once done. */
+	result: string | null;
+}
+
+/** A report this instance filed at another instance's desk, with what the desk last said of it. */
+export interface DeskSent extends DeskState {
+	ticket: string;
+	desk: { id: InstanceId; name: string };
+	kind: DeskKind;
+	subject: string;
+	body: string;
+	filed_by: Principal;
+	created_at: string;
+	/** When the desk was last asked; null: not yet. */
+	asked_at: string | null;
+}
+
 /** Something a notifier may let the person do about a {@link Notification}: one request, with what the person has to supply. */
 export interface NotifyAction {
 	id: "respond" | "dismiss" | "block" | "hand" | "accept" | "decline" | "open" | "confirm";
@@ -2694,6 +2896,18 @@ export interface Results {
 	"block.create": Block;
 	"block.list": Block[];
 	"block.lift": Block;
+	"desk.settings": DeskSettings;
+	"desk.configure": DeskSettings;
+	"desk.reports": DeskReport[];
+	"desk.block": DeskReporter;
+	"desk.unblock": DeskReporter;
+	"desk.admit": DeskSettings;
+	"desk.found": DeskFound[];
+	"desk.trust": DeskSettings["trust"];
+	"desk.send": DeskSent;
+	"desk.follow": DeskSent;
+	"desk.sent": DeskSent[];
+	"desk.check": DeskSent;
 	"notify.watch": Notification[];
 	"handoff.watch": Handoff[];
 	"handoff.list": Handoff[];
@@ -3239,6 +3453,36 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		item: z.enum(["dismissed", "handed"]).nullable(),
 		...acting,
 	}),
+	/**
+	 * On `know/pair/1`, from anyone, when the receiver has a desk and it is on: a report for its
+	 * desk agent, from an instance that is not linked and does not become so. From an instance its
+	 * owner admitted, or one that shows with `certificate` (its own, of its person's key) that it
+	 * belongs to a person they admitted, it becomes a task of the receiver, assigned to that agent.
+	 * From anyone else it is held: kept for seven days at most, given to nobody, and answered with `held: true`. `ticket`
+	 * and `token` are made by the sender: the ticket names the report from then on, and the token
+	 * (of which the receiver keeps a hash) has to be shown to ask after it, so sending the same
+	 * report again changes nothing. `name` and `filed_as` (the handle of who filed it there) are the
+	 * sender's word. Refused with `refused` when there is no desk or the kind is not taken,
+	 * `blocked` for a blocked instance, `busy` when a limit is reached.
+	 */
+	z.object({
+		op: z.literal("desk.report"),
+		ticket: z.uuid(),
+		token: DeskToken,
+		kind: DeskKind,
+		subject: DeskSubject,
+		body: DeskBody,
+		name: z.string().min(1).max(200),
+		filed_as: z.string().min(1).max(200).nullable(),
+		certificate: Certificate.nullable().default(null),
+	}),
+	/** On `know/pair/1`, from the instance that filed the report: adds to it while it is open. Counts as a report against the limits. */
+	z.object({ op: z.literal("desk.follow"), ticket: z.uuid(), token: DeskToken, body: DeskBody }),
+	/**
+	 * On `know/pair/1`, from the instance that filed the report: its state. A ticket that is not
+	 * that instance's, or a wrong token, is `unknown_report`, as is one that does not exist.
+	 */
+	z.object({ op: z.literal("desk.status"), ticket: z.uuid(), token: DeskToken }),
 ]);
 export type PeerRequest = z.infer<typeof PeerRequest>;
 
@@ -3305,6 +3549,10 @@ export interface PeerResults {
 	"peer.identity": { people: PeerIdentity[] };
 	"peer.certificate": Record<string, never>;
 	"peer.read": Record<string, never>;
+	/** `desk`: the agent the report is for. `held`: it waits for the desk's owner to admit the sender. `poll_s`: how often asking after it is welcome. */
+	"desk.report": { ticket: string; desk: { project: string; name: string }; held: boolean; poll_s: number };
+	"desk.follow": { ticket: string };
+	"desk.status": DeskState;
 }
 
 /** A message stored on the answering instance in the asker's name; see `PeerResults["peer.entry"]`. */
@@ -3320,7 +3568,9 @@ export interface PeerNotice {
  * `contact_pending`, `approval_pending`: the request was recorded for the receiver's owner to
  * accept; nothing else happened. `invite_*`: why the token does not pair. `refused`: the request
  * was allowed, and the receiver's own rules turn it down as they would for a local client.
- * `blocked`: the receiver blocks the sender, its person or its instance.
+ * `blocked`: the receiver blocks the sender, its person or its instance. `busy`: the receiver's
+ * desk has taken as many reports as it takes for now. `unknown_report`: no report of the sender
+ * has that ticket and token.
  */
 export type PeerCode =
 	| "not_accepted"
@@ -3342,6 +3592,8 @@ export type PeerCode =
 	/** The request that asked for a code is closed (too many wrong digits, or it is held no longer): nothing there waits for one. */
 	| "code_closed"
 	| "blocked"
+	| "busy"
+	| "unknown_report"
 	| "bad_request"
 	| "unsupported"
 	| "internal";

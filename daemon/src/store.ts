@@ -33,6 +33,7 @@ import addFormats from "ajv-formats";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { ENTRY_LOCK } from "./db.ts";
+import { isDeskAgent } from "./desk.ts";
 import { EmbeddingUnavailable, embeddingProblem, embedQuery, nudgeEmbedding } from "./embed.ts";
 import { checkKey, dataLinks, describeKey, sameKey, schemaRefs } from "./refs.ts";
 import { type Content, type Draft, type Outcome, type Recorded, record } from "./recording.ts";
@@ -122,6 +123,9 @@ export async function heldPrincipal(sql: SQL, req: Req<"hello">): Promise<Princi
  */
 export async function identify(sql: SQL, req: Req<"hello">, held: string | null): Promise<Caller> {
 	const { identity } = req;
+	if (isDeskAgent(identity)) {
+		throw new KnowError("`know/desk` is the desk's own agent: it creates the tasks reports become, and no session connects as it. Connect under another name");
+	}
 	const worksFor = identity.kind === "agent" ? req.owner : undefined;
 	if (identity.kind === "agent" && worksFor === undefined) {
 		throw new KnowError(
@@ -165,6 +169,10 @@ export async function identify(sql: SQL, req: Req<"hello">, held: string | null)
 						project as principal_project, name as principal_name, owner as principal_owner`;
 		const [declared] = principals;
 		if (!declared) throw new Error(`principal ${held ?? principalHandle(identity)} was not read back`);
+		// The same for a session that says it kept the desk's principal: nothing on this machine speaks as the desk.
+		if (isDeskAgent({ kind: declared.principal_kind, project: declared.principal_project, name: declared.principal_name })) {
+			throw new KnowError("`know/desk` is the desk's own agent, and no session connects as it");
+		}
 		await tx`
 			insert into sessions (id, principal_id, cwd)
 			values (${req.session}, ${declared.principal_id}, ${req.cwd ?? null})

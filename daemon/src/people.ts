@@ -130,6 +130,22 @@ function readRevocation(text: string): Revoked | null {
 	return { v: 1, t: "know-revoke", person: said.person as string, instance, at };
 }
 
+/**
+ * The person a certificate shows `instance` to be an instance of, as far as this instance can
+ * tell: signed by the key it names, for that instance, not run out, and not revoked by a
+ * revocation that has reached here. Null otherwise. Nothing is kept of it: the desk asks this of
+ * an instance that is not linked, whose person is none of this instance's business beyond that.
+ */
+export async function certifiedOwner(sql: SQL, certificate: string, instance: string): Promise<{ key: string; name: string } | null> {
+	const said = readCertificate(certificate);
+	if (said === null || said.instance !== instance) return null;
+	if (said.expires !== null && Date.parse(said.expires) <= Date.now()) return null;
+	const revoked: unknown[] = await sql`
+		select 1 from person_revocations
+		where person = ${personId(said.person)}::uuid and instance = ${instance} and at >= ${new Date(said.issued)}`;
+	return revoked.length > 0 ? null : { key: said.person, name: said.name };
+}
+
 // ─── What is known ──────────────────────────────────────────────────────────────────────────
 
 /** Row shape of `persons`. */
