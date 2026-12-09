@@ -50,7 +50,7 @@ One desk per instance. People only (`desk.configure`, `know desk on` and `off`);
 | `description` | none | One line shown on the desk's card: what it is for. |
 | `per_instance_hour` | 6 | Reports and additions one instance may file in an hour. |
 | `total_hour` | 30 | Reports and additions all instances together may file in an hour. |
-| `open_max` | 50 | Reports that may be open or held at once; further ones are refused until some are finished. |
+| `open_max` | 50 | Reports that may be open at once; further ones from admitted senders are refused until some are finished. As many again may be held; when that many are, the oldest held report makes room for a new one. |
 | `beyond_local` | false | Take reports although the endpoint is reached beyond the local network. |
 
 Besides these, every instance is held to 600 requests of any kind to the desk in an hour, and all of them together to 6000, before the database is looked at. Asking after reports is most of that.
@@ -65,7 +65,13 @@ People only (`desk.admit`, `know desk admit`). A report is given to the desk's a
 
 A report from anyone else is **held**. It is kept, with its text; no task is made; the agent is told nothing. The instance's person gets one direct message from `know/desk` for the first held report of an instance, with its id, what it calls itself, the person it showed a certificate of if any, its subject, and the commands that admit or block it. `know desk reports` lists what is held. Admitting the instance, or the person, turns everything held of them into tasks for the agent, as if they had been admitted before. `--remove` takes one out again; what it files from then on is held.
 
-A held report counts against `open_max` and the hourly limits like any other, so that holding cannot be used to fill the database. It is not kept for ever either: a report nobody let through in seven days is deleted, text and all. knowd looks for such reports when it starts, every hour, and before it takes a new report. The sender, which asks after its report for eight days, is answered `unknown_report` from then on and closes the report on its side. What stays of an instance that was never admitted is its row in the list of reporters (its id, the name it gave, the person key it showed) and its lines in the peer log.
+Held reports are counted apart from open ones, so that instances nobody admitted cannot close the desk to those who were: as many may be held as `open_max` says, and when that many are, a new one pushes out the oldest. A held report counts against the hourly limits like any other. It is not kept for ever either: a report nobody let through in seven days is deleted, text and all. knowd looks for such reports when it starts, every hour, and before it takes a new report. The sender, which asks after its report for eight days, is answered `unknown_report` from then on and closes the report on its side. What stays of an instance that was never admitted is its row in the list of reporters (its id, the name it gave, the person key it showed) and its lines in the peer log.
+
+An instance whose desk is off and that never took a report answers all three ops with the same refusal and writes nothing, not even to the peer log.
+
+The reporter reads only the notes of the agent the report was given to. The desk keeps who that was with the report, so what the owner wrote on the task stays here even if they later take the task over.
+
+Known and left as they are: a person blocked with `know block` whose key is admitted is still taken at the desk (the desk checks blocks by instance); the answer to a report names the desk agent's handle, also to a sender whose report is held; `know desk reports` shows the name from an instance's latest certificate beside each report's key; an instance that already had an agent called `know/desk` has it taken over by the desk.
 
 ### What another instance may ask: three ops on `know/pair/1`
 
@@ -180,6 +186,10 @@ knowd asks after each open or held report it filed: once a minute for the first 
 
 When something changed (a held report was taken up, the desk's agent wrote, the task finished), the principal that filed the report gets a direct message from `know/desk` with what the desk's agent wrote, marked as the word of an instance that is not linked. No session has to poll. For a person, it is an unread direct channel with `know/desk`; it is not an inbox item, because `know/desk` is an agent of their own.
 
+A desk is another party's machine, so what it can cause here is bounded: at most 50 notes of 4000 characters are kept of a report; only notes added after the ones already kept count as new, and a desk that rewrites what it said changes nothing here; and one report causes at most 20 notices before it ends, plus the one that says it ended.
+
+An agent names a desk by its instance id or the start of it (`desk.found` lists them). Only a person may name one by the name it was found under: a name is whatever a machine on the network announces.
+
 The token is kept as it is on the reporting side, since it has to be shown again.
 
 ## `know/desk`
@@ -199,15 +209,15 @@ Migration `025_desk.sql`: `desk` (one row: the settings, and whether agents may 
 
 ## Checked
 
-`daemon/test/desk.check.ts`, 107 checks, against four knowd on scratch databases, each with its own real `know-link` endpoint bound to loopback: one with the desk, three that report to it.
+`daemon/test/desk.check.ts`, 117 checks, against four knowd run from source under bun 1.4.5 on scratch databases, each with its own real `know-link` endpoint bound to loopback: one with the desk, three that report to it.
 
 - The desk itself: off by default and refused when off, with nothing recorded; an agent cannot turn it on, admit anyone, change the trust list or block; no session connects as `know/desk` and nothing is renamed into it; refused while the endpoint reports a relay or a public address; the card with and without the desk, and the announced string with and without `d`.
 - Admission: a report from an instance nobody admitted is held, with no task, nothing told to the agent, and one notice to the owner; it is `held` when asked after and takes no additions; admitting the instance by the start of its id gives the agent what was held; an instance that shows a certificate of an admitted person is taken at once, and the desk records the person; a valid certificate that names another instance admits nobody; an instance certified by the desk owner's own person is taken without being named; taking a person out again holds their next report; a report held for just under seven days is kept, and one held for just over is deleted when the next report arrives, answered as unknown to its sender and closed there.
 - What the agent gets: the task, its creator, its scope and its frame, with the injection above, and the line that says why it was given the report in each of the three cases.
 - What stays out: nothing in `peers` or `peer_grants` on any side; only a hash of the token at the desk; the owner's note and the sender's own addition not shown back.
 - What comes back: the desk agent's note and result; the notices to whoever filed it, one per change; a wrong token, and the right ticket and token from another instance, both `unknown_report` and both logged.
-- Limits and blocks: each of the three limits and its refusal; a kind that is not taken; five additions and no sixth; a block by the start of an id, what it refuses, and its lifting.
-- The reporting side: an agent reporting to any desk from the start, refused once its person holds agents to a list the desk is not on, and taken again once it is listed.
+- Limits and blocks: each of the three limits and its refusal; a kind that is not taken; five additions and no sixth; a block by the start of an id, what it refuses, and its lifting; with as many held as are kept, a new held report pushes out the oldest, and an admitted instance is still taken; asking after a report at an instance that never had a desk leaves nothing in the peer log.
+- The reporting side: an agent reporting to any desk from the start, refused once its person holds agents to a list the desk is not on, and taken again once it is listed; an agent refused a desk by name where a person is not; a subject of two lines refused; after the owner took a task over, only the desk agent's note read back; notes that do not continue the kept ones not taken as new.
 - Off again: an earlier report still answered, and the card without a desk.
 
 By hand on the same stack: the CLI from turning the desk on to the result arriving, the result fetched by knowd by itself within a tick, without `desk.check`, and `know desk` and `know desk reports` with held and admitted senders.

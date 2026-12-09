@@ -75,6 +75,8 @@ create table desk_reports (
 	subject text not null,
 	task uuid references tasks (id),
 	body text,
+	-- The agent the report was given to, which is whose notes its reporter may read; null while held.
+	agent uuid references principals (id),
 	-- The key of the person the reporting instance showed a valid certificate of with this report.
 	person_key text check (person_key ~ '^[0-9a-f]{64}$'),
 	check ((task is null) = (body is not null)),
@@ -123,6 +125,8 @@ create table desk_sent (
 	asked_at timestamptz,
 	changed_at timestamptz,
 	-- How often in a row the desk did not answer; it is asked after less often the longer that lasts.
-	failures int not null default 0
+	failures int not null default 0,
+	-- Notices this report caused here; a desk can cause only so many before the report ends.
+	told int not null default 0
 );
 create index desk_sent_open_idx on desk_sent (asked_at nulls first) where status in ('held', 'open', 'claimed');

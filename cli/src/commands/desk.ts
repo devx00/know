@@ -55,7 +55,7 @@ function settingsText(desk: DeskSettings): string {
 				...(desk.description === null ? [] : [`  it says of itself: ${desk.description}`]),
 				`  ${reach}`,
 				`  ${desk.announced ? "It is announced on the local network." : "It is not announced: the `mdns` method is off (`know discovery method mdns --on`). It is reached by this instance's address or id."}`,
-				`  limits: ${desk.per_instance_hour} an hour from one instance, ${desk.total_hour} an hour in all, ${desk.open_max} open or held at once; ${desk.open} open and ${desk.held} held now (\`know desk reports\`).`,
+				`  limits: ${desk.per_instance_hour} an hour from one instance, ${desk.total_hour} an hour in all, ${desk.open_max} open at once and as many held; ${desk.open} open and ${desk.held} held now (\`know desk reports\`).`,
 				...admittedLines(desk),
 			]
 			: [

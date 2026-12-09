@@ -489,7 +489,7 @@ const NetAddress = z.string().min(1).max(300);
 /** What a desk takes: a report of an issue, or a request for help. */
 export const DeskKind = z.enum(["issue", "help"]);
 export type DeskKind = z.infer<typeof DeskKind>;
-const DeskSubject = z.string().min(1).max(200);
+const DeskSubject = z.string().min(1).max(200).regex(/^[^\r\n]+$/, "one line");
 /** Short enough that the task it becomes, with the frame knowd puts before it, stays within a task's description. */
 const DeskBody = z.string().min(1).max(6000);
 /** What the reporter shows to ask after its report: 32 random bytes in hex, made by the reporter. */

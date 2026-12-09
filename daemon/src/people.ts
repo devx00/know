@@ -142,7 +142,7 @@ export async function certifiedOwner(sql: SQL, certificate: string, instance: st
 	if (said.expires !== null && Date.parse(said.expires) <= Date.now()) return null;
 	const revoked: unknown[] = await sql`
 		select 1 from person_revocations
-		where person = ${personId(said.person)}::uuid and instance = ${instance} and at >= ${said.issued}::timestamptz`;
+		where person = ${personId(said.person)}::uuid and instance = ${instance} and at >= ${new Date(said.issued)}`;
 	return revoked.length > 0 ? null : { key: said.person, name: said.name };
 }
 
