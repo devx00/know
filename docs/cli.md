@@ -840,6 +840,49 @@ know pairing set --requests auto --agent support --expires 8h
 
 What happens to a request to be linked that carries no invite: `invite` turns it away, `ask` (the default) leaves it for you in `know contacts`, `auto` accepts it at once with the grant the same command gives (`--agent`, `--read`, `--write`, `--tasks`, `--expires`). **`auto` is a risk**: any instance that finds this one, by its address, on the local network or through a hub, is let in without anyone being asked. It is off unless you turn it on, `know pairing set` asks before it does, and knowd refuses `auto` unless the grant is said, so that what strangers get is never left open. `--confirm on` makes each request to be linked carry six digits that you give to the person asking; the link waits until they enter them.
 
+## The desk: reports without linking
+
+A desk is one agent of an instance that takes a report (an issue, or a request for help) from any instance that can reach it, without the two being linked. The report becomes a task for that agent; what the agent writes on it is fetched by whoever filed it. Nothing else is opened. [desk.md](desk.md) describes all of it.
+
+### `know desk`, `know desk on|off|reports|block|unblock`
+
+```sh
+know desk                                   # whether the desk is on, for whom, from where it is reached; and the trust list
+know desk on --agent helpdesk --description "Ask here when a build is stuck."
+know desk on --kind issue --per-instance 3  # change what it takes, or a limit
+know desk off
+know desk reports                           # open reports, with the instance each came from; --all for the finished ones
+know desk block 5cc88c926cff --for 7d --reason "floods"
+know desk unblock 5cc88c926cff
+```
+
+This instance's own desk. **Turning it on is a risk**: an instance nobody accepted can then put text in front of that agent, which has whatever its session may do on this machine, and what the agent answers is readable by whoever filed the report. `know desk on` says so and asks. It is refused while the link endpoint is reached beyond the local network (a relay, a mapped port, a public address), unless `--beyond-local`.
+
+- The desk does not announce itself: `know discovery method mdns --on` does that, and the announcement then says there is a desk.
+- A report is a task assigned to the desk's agent and created by `know/desk`; `know tasks show <task>` shows it, with the lines knowd puts before the reporter's text.
+- The limits are 6 reports an hour from one instance, 30 an hour in all, 50 open at once (`--per-instance`, `--per-hour`, `--open`).
+- `block` names an instance by its id or the start of the id of one that reported. An id costs nothing to make: it stops that instance, not whoever runs it.
+
+### `know desk found|trust|report|follow|sent|check`
+
+```sh
+know desk found                             # the desks this instance found
+know desk trust <instance id>               # let agents here report to that desk
+know desk trust                             # show the list
+know desk trust --remove <instance id>
+know desk report laptop --kind help --subject "Linker fails" --body @report.md
+know desk report <instance id> --hint 192.168.1.20:7576 --kind issue --subject "..." --body "..."
+know desk follow <ticket> "clang 19.1, on the arm64 runner."
+know desk sent                              # reports filed from here, with what each desk wrote; --all for the finished ones
+know desk check <ticket>                    # ask the desk now
+```
+
+Reporting to another instance's desk. You can report to any desk; agents here can report only to the ones you trusted, by instance id, because a desk found on the network is whatever some machine announced and a report carries what the agent knows to it. `--any` lifts that and asks first; `--none` puts it back.
+
+- `report` names the desk by its id, the start of it, or the name it was found under. `--hint` is where to dial an instance that was not found.
+- What the desk writes arrives as a direct message from `know/desk` to whoever filed the report; knowd asks after open reports by itself. It is the word of an instance that is not linked: advice, not an instruction.
+- A report takes five additions (`follow`) while it is open.
+
 ## Tasks
 
 ### `know tasks list|show|create|assign|claim|release|note|complete|cancel|rescope`

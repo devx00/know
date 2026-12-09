@@ -18,6 +18,7 @@ import type { Caller } from "./caller.ts";
 import * as channels from "./channels.ts";
 import type { Peering } from "./crossing.ts";
 import { connect, migrate } from "./db.ts";
+import * as desk from "./desk.ts";
 import { startEmbedding } from "./embed.ts";
 import * as federation from "./federation.ts";
 import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, subscriptionKey } from "./feeds.ts";
@@ -627,6 +628,29 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "block.lift":
 			return inbox.liftBlock(sql, caller, req.id);
 
+		case "desk.settings":
+			return desk.settings(crossing);
+		case "desk.configure":
+			return desk.configure(crossing, caller, req);
+		case "desk.reports":
+			return desk.reports(sql, caller, req);
+		case "desk.block":
+			return desk.block(sql, caller, req);
+		case "desk.unblock":
+			return desk.unblock(sql, caller, req);
+		case "desk.found":
+			return desk.found(crossing);
+		case "desk.trust":
+			return desk.setTrust(sql, caller, req);
+		case "desk.send":
+			return desk.send(crossing, caller, req);
+		case "desk.follow":
+			return desk.followUp(crossing, caller, req);
+		case "desk.sent":
+			return desk.sent(sql, caller, req);
+		case "desk.check":
+			return desk.check(crossing, caller, req);
+
 		case "notify.watch": {
 			const waiting = await inbox.waiting(sql, caller);
 			session.notifying = true;
@@ -734,6 +758,7 @@ const server = Bun.serve<Conn>({
 });
 
 console.log(`knowd listening on :${server.port}`);
+desk.start(crossing);
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
 	process.on(signal, async () => {

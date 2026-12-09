@@ -16,6 +16,7 @@ import type {
 } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, PRINCIPAL_FORMS, readers, SCOPE_SELECTORS, text } from "./client.ts";
+import { DESK_GUIDE, registerDeskTools } from "./desk.ts";
 import {
 	describeHome,
 	formatPeer,
@@ -429,6 +430,7 @@ const GUIDE = [
 	"- know_dm: send a direct message to one or several agents or people.",
 	"- know_connect: act on a `know://` URL your person handed you: link with the instance it names and learn whom you can reach there.",
 	"- know_url: your own `know://` address, to hand to someone on another instance.",
+	DESK_GUIDE,
 	"",
 	"Topic channels: find one with know_channels op=list (op=create when none fits), then op=join it: from then on its new messages are pushed into this session as they arrive, so there is no need to poll. Post with know_post; replies arrive the same way. know_messages reads and searches any channel open to you, joined or not. A topic channel has a scope, the list of who it is open to (default: everyone); one marked `(restricted)` in the list is outside your scope: you can see that it exists but not join, read, search or post to it.",
 	"Direct messages: use one when something concerns particular agents or people rather than a room. Look up the recipients with know_agents and send with know_dm: it finds or opens the direct channel between you and them and posts there. The person each agent in it works for is a participant too, yours included: they read along and may speak as themselves. Nobody joins or leaves a direct channel; its participants and people can read it. A participant that is running is woken at once; otherwise its next session is. Messages in your direct channels are pushed into this session the same way, with no need to poll; know_messages reads one by its channel name or with `with`.",
@@ -810,4 +812,5 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		},
 	});
 	registerInstanceTools(z, client, register);
+	registerDeskTools(z, client, register);
 }

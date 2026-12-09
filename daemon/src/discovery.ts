@@ -34,6 +34,7 @@ import {
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { explain, type Peering } from "./crossing.ts";
+import * as desk from "./desk.ts";
 import type { Session } from "./hub.ts";
 import { LinkFailure, PeerRefusal } from "./link.ts";
 import * as peers from "./peers.ts";
@@ -187,6 +188,7 @@ export async function ownCards(ctx: Peering, method: DiscoveryMethod): Promise<P
 		pairing: { requests: here.pairing_requests, confirm: here.pairing_confirm },
 		hints: own.hints,
 		relays: own.relays,
+		desk: shown.instance ? await desk.card(sql) : null,
 	};
 	const people: PersonRow[] = shown.people
 		? await sql`
@@ -261,12 +263,12 @@ export async function autoAccepts(sql: SQL, ids: string[]): Promise<Set<string>>
 
 /** `know1;n=…;u=…;k=…;q=…`: what the endpoint announces, at most 245 bytes, readable by anyone there. */
 export function lanString(card: LanCard): string {
-	const part = (key: string, value: string | null): string => (value === null || value === "" ? "" : `;${key}=${encodeURIComponent(value)}`);
-	let text = `know1${part("n", card.name)}${part("u", card.owner)}${part("k", card.key)};q=${card.pairing}`;
+	const part = (key: string, value: string | null | undefined): string => (value === null || value === undefined || value === "" ? "" : `;${key}=${encodeURIComponent(value)}`);
+	let text = `know1${part("n", card.name)}${part("u", card.owner)}${part("k", card.key)};q=${card.pairing}${part("d", card.desk)}`;
 	// The name is the only part worth shortening: the rest is short or says what the instance is.
 	while (Buffer.byteLength(text) > 245 && card.name.length > 1) {
 		card = { ...card, name: card.name.slice(0, -1) };
-		text = `know1${part("n", card.name)}${part("u", card.owner)}${part("k", card.key)};q=${card.pairing}`;
+		text = `know1${part("n", card.name)}${part("u", card.owner)}${part("k", card.key)};q=${card.pairing}${part("d", card.desk)}`;
 	}
 	return text;
 }
@@ -287,6 +289,7 @@ export function readLan(data: string | null): LanCard | null {
 		owner: fields.get("u") ?? null,
 		key: fields.get("k") ?? null,
 		pairing: pairing === "i" || pairing === "a" || pairing === "c" || pairing === "o" ? pairing : "a",
+		desk: fields.get("d") ?? null,
 	};
 }
 
@@ -302,7 +305,7 @@ async function lanCard(sql: SQL): Promise<string | null> {
 	const owner = owners[0] ?? null;
 	const pairing: LanCard["pairing"] =
 		here.pairing_requests === "invite" ? "i" : here.pairing_requests === "auto" ? "o" : here.pairing_confirm ? "c" : "a";
-	return lanString({ name: own.name, owner: owner?.name ?? null, key: owner?.key.slice(0, 16) ?? null, pairing });
+	return lanString({ name: own.name, owner: owner?.name ?? null, key: owner?.key.slice(0, 16) ?? null, pairing, desk: await desk.lanLetters(sql) });
 }
 
 /** What the endpoint is to do on the local network now; also the answer to `link.hello`. */
