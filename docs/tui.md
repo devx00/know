@@ -1,0 +1,208 @@
+# The terminal UI
+
+`know tui` is the web UI in a terminal: the same pages, the same live data, from the keyboard. It
+is part of the `know` command, so it shares its configuration, its connection and its formatting.
+
+```sh
+know tui                 # start on Knowledge
+know tui --view tasks    # start on another page
+know tui --mouse         # take the mouse as well (see "The mouse")
+```
+
+It connects to `daemon.url` as the person `user/<user.name>` (`know config get user.name`), the
+same principal the rest of the command line acts as, and asks knowd to `watch`: everything that is
+recorded, posted or changed, and everyone who connects, appears without asking for it.
+
+## The screen
+
+```
+ Know  1 Knowledge  2 Inbox ●1  3 Channels ●3  4 Tasks  5 Activity  6 Agents  7 Config ●2   ● live  user/sam
+  Entries                         │▶ Entry · fact
+ 11 entries, newest first         │ Invoices are generated on the 1st at 02:00 UTC
+ ...                              │ ...
+ 3 notes wait for review · n shows notes
+ u upvote  U retract  a assess  c send to channel  n note  ? help  q quit
+```
+
+- **The top line** is the pages, with what waits in them, and on the right the connection
+  (`● live`, `◌ connecting`, `✕ offline`) and who you are. As the terminal narrows, your name, the
+  program's name and the word for the connection give way in that order, and then the labels of the
+  pages you are not on; their numbers stay, so every page can still be reached.
+- **The panes** are the view's columns, as many of them side by side as fit: the one with the keys
+  always, then what it leads to, then what led to it. `‹` and `›` on a pane's title say that there
+  is another pane that way. The pane with the keys is marked `▶`.
+- **The line above the keys** says what narrows the view, or what has just happened, or why the
+  connection is down.
+- **The bottom line** is the keys of the pane and the view. `?` lists every key, including those
+  the line has no room for.
+
+It needs 60 by 14 and says so when it has less; it uses whatever more it is given.
+
+## Keys
+
+Keyboard first, and the same everywhere:
+
+| Key | What it does |
+| --- | --- |
+| `1` … `7` | Go to that page. |
+| `Tab`, `Shift-Tab` | The next pane, the previous one (`→`/`l` and `←`/`h` too). |
+| `↑` `↓` `j` `k` | Move by a line; `PgUp`/`PgDn`, `Space`, `Ctrl-F`/`Ctrl-B` by a screen; `g`/`G` to the start and the end. |
+| `Enter` | Open what is selected, or follow a line marked `›`. |
+| `Esc` | Close what is open, innermost first; then back a pane. |
+| `/` | The search text of the view. |
+| `f` | Its filters; `X` clears them. |
+| `R` | Ask knowd again for everything on screen, and reconnect now if the connection is down. |
+| `?` | Every key of this pane, this view, and everywhere. |
+| `q`, `Ctrl-C` | Leave. |
+| `Ctrl-L` | Draw the screen again. `Ctrl-Z` suspends to the shell; `fg` returns. |
+
+In a form: `Tab` moves between fields, `Ctrl-S` sends it, `Esc` cancels. In a text box `Enter`
+sends and `Ctrl-J` (or `Alt-Enter`) starts a new line; `Ctrl-A`/`Ctrl-E` go to the start and end of
+the line, `Ctrl-U`, `Ctrl-K` and `Ctrl-W` delete to the start, to the end and a word. A list to
+choose from is narrowed by typing; `Tab` ticks when several may be chosen.
+
+Lists of things to pick (channels, principals, entries, scopes) search as you type; principals can
+also be named by address wherever a form says so: `@pat`, `@pat:laptop`, `@pat:laptop/accounts`,
+`accounts/review` ([addressing](collaboration.md)).
+
+## The pages
+
+### Knowledge
+
+The knowledge base four ways under one set of filters, as in the web UI; `v` switches.
+
+| Mode | What it shows |
+| --- | --- |
+| **List** | The matching entries, and the selected one beside them. With linked instances it can search them too. |
+| **Tree** | The topic tree with counts, the entries of the open topic, the entry. |
+| **Wiki** | Reading: a topic is an index of what is below it, an entry is a page, `Backspace` is the way back. |
+| **References** | What the web UI draws as a graph, in rows: every matching entry with `←n` (how many of the shown entries refer to it, the size of its node), `→n` (how many it refers to), and `░▒▓█` for its weight (upvotes and confidence, the node's solidity); gathered by type or by topic (`c`), as the drawing colours them. Beside it, what the selected entry refers to and what refers to it, each line moving to that entry: that is how the graph is walked. `+` shows the newest 100, 200 or 500. |
+
+Filters (`f`): scope, user, agent, project and search text, and topic, type, tags, minimum
+confidence, order, result size, retired entries, notes, and — with linked instances — where to
+search. `m` switches between matching the words of the search text and searching by meaning, which
+says how much of the knowledge base it covers and refuses to show everything when it cannot search
+that way. `n` steps through notes hidden, shown, only; while they are hidden a line says how many
+also match. `N` leaves a note about nothing in particular.
+
+An entry shows its data laid out by its type's schema (references are lines you can follow), what
+is known about it, its confidence with every assessment, the entries that reference it, where it
+was shared, the notes it came from and those about it, and its history, each revision readable.
+What you can do: upvote (`u`) or retract (`U`), assess (`a`), retire (`x`), replace its scope (`s`)
+or its pointers to related scopes (`p`), send it to a channel (`c`), leave a note about it (`n`),
+copy its id (`y`). An entry of a linked instance is read there each time, can be imported (`i`),
+and an imported copy can be brought up to date; one outside your scope shows its stub and a form to
+ask for access.
+
+### Inbox
+
+What arrived for you and waits: one item per conversation in which someone wrote to you and you
+have not answered since. `r` answers in the conversation, `d` sets it aside — and can block the
+sender, the person they are or work for, or their whole instance, for a time or until lifted —
+and `h` hands it to an agent: an existing one, which is sent the conversation and your instruction,
+or a new session, which the host starts. `t` shows what was answered, set aside or handed on.
+
+### Channels
+
+Conversations on the left with their previews and what is unread, the open one on the right. `i`
+writes (`Enter` sends), `e` attaches a knowledge entry, which is shown as a card, `s` searches the
+messages of this conversation or of every one, `n` starts a direct conversation (with principals or
+addresses) or creates a topic channel, `S` replaces a topic channel's scope. Opening a conversation
+marks it read; a message that is not delivered to a linked instance yet says so.
+
+### Tasks
+
+A board with one column per status. `>` and `<` move the selected task to the next or previous
+column, `m` moves it to one you choose: claimed claims it, open releases it, done and cancelled ask
+for the result or the reason. `a` assigns, `o` adds a note, `s` replaces the scope, `n` creates a
+task, `z` folds the finished columns. The task beside the board has its description, scope, history
+and everything that can be done to it.
+
+### Activity
+
+Everything committed, newest first, with what happens appearing at the top as it happens. `Enter`
+opens the entry, the conversation at that message, or the task; `o` loads the page before; `f`
+filters by the shared filters and by kind.
+
+### Agents
+
+Every agent and person knowd has seen, live: whether each is connected and what its sessions are
+doing, whom an agent works for, its id, its work queue. `m` messages it, `r` renames it, `c` makes
+an agent a curator or ends that, `d`, `t` and `v` show its conversations, its tasks and its
+activity. `/` narrows by handle, id, session title or state (`@<instance>` lists one linked
+instance's principals); `f` by user, project and status.
+
+### Config
+
+Sections on the left, the section beside them:
+
+| Section | What it is for |
+| --- | --- |
+| **Access requests** | Requests to read an entry or a scope: `a` grants, `d` denies. |
+| **Proposals** | Writes from linked instances held for acceptance, field by field against the current entry; accept or reject with a reason. `t` switches received and sent. |
+| **Groups**, **Scopes** | The named sets scopes refer to, and which scopes are open, with who was granted access. |
+| **You** | Your person key: make one, certify another instance as yours, adopt a certificate offered to this one, revoke an instance, export or import the secret. With a key you are one person across your instances. |
+| **Blocks** | Who is refused at the door, why and until when; `n` blocks, `v` lifts. |
+| **Linked**, **Invites**, **Discoverable**, **Request log** | The other instances this one is linked with and what each may do here, the invite links to hand out, which agents linked instances may see, and everything they asked. |
+| **How it is found**, **What it found**, **Pairing** | Which discovery methods are on and what each shows, whether this instance looks on the local network or serves as a directory, which linked instances are its hubs; the instances it has seen, with what each shows and a request to be linked; and how requests from strangers are taken, whether a confirmation code is required, and what an automatically accepted instance is granted. |
+| **Branches**, **Types** | Unmerged branches with knowledge still marked, and the entry types (read only). |
+
+## The mouse
+
+Off unless `know tui --mouse` is given, because taking it means the terminal's own selection and
+copying need `Shift` (or `Option`). With it: click a tab, a pane or a row, click a selected row
+again to open it, and scroll with the wheel.
+
+## Colour and the terminal
+
+Colour is used only where a glyph, a word or an attribute already says the same thing, so
+`NO_COLOR=1` (and `TERM=dumb`) loses nothing. The alternate screen is left and the terminal is put
+back on any exit: `q`, `Ctrl-C`, a signal, or a crash, which prints what happened on standard
+error. `Ctrl-Z` gives the terminal back and `fg` takes it again.
+
+Copying (an id, an invite link, a secret) is offered through OSC 52, which terminals may refuse; the
+text is also shown so that it can be selected.
+
+## What it does not do
+
+As the web UI, it does not record or revise entries, define types or edit configuration files: use
+`know put`, `know types define`, `know config`, or an agent. Beyond that:
+
+| Of the web UI | In the TUI |
+| --- | --- |
+| The graph as a drawing: nodes and edges, pan, zoom, drag | **References** says the same in rows: incoming and outgoing counts, weight as a glyph, grouped by type or topic, each reference walkable. No picture. |
+| Dragging a task card between columns | `>`, `<` and `m` move it; with `--mouse` a card is selected by clicking, not dragged. |
+| A place in the URL: bookmarks, Back and Forward, pasting a link | Not there. Where you are is not addressable, and nothing is kept between runs. |
+| Acting as another person by typing a name | Not there: it acts as `user.name`. Rename yourself under Agents, or set `user.name`. |
+| Opening a link into the browser's own history | Lines marked `›` go where a link would, within the program. |
+| **Instances**: a `code=` invite URL | Not there, and not in the daemon: a pairing code is entered with the instance's id (Connect, “by a pairing code”). |
+| Hub introductions (`hub.introduce`) | Not there: `know hub introduce`. Which linked instances are hubs is set under *How it is found*. |
+| The people a linked instance knows (`person.list`) | Only your own standing is shown, under *You*. |
+| Hand-offs waiting for a host to start them | The Inbox hands an item to a new session; the list of waiting hand-offs is `know handoff`. |
+| Notifications | A host-side matter (`know notify`); the Inbox is what they point at. |
+
+## How it is built
+
+`cli/src/tui/`, with no dependency beyond what `know` already has: a Bun-compiled single binary
+(`bun build --compile`) cannot carry a widget library that loads its own files at run time, which
+is what `blessed` and `terminal-kit` do (both compile and then fail to find their modules), and
+`ink` and `@opentui/core` pull in React or a native module for little that this needs. So the
+terminal is driven directly: a cell grid that writes only what changed, one decoder for keys, paste
+and the mouse, and a few widgets.
+
+| File | What it holds |
+| --- | --- |
+| `term/screen.ts` | The cell grid, styles, and the escape sequences from one frame to the next. |
+| `term/input.ts` | Keys, bracketed paste and the mouse, out of what the terminal sends. |
+| `term/text.ts` | Widths, wrapping and cutting, for text that is not plain ASCII. |
+| `term/terminal.ts` | The alternate screen, raw mode, resize, suspend, and giving the terminal back on any exit. |
+| `conn.ts` | One connection that keeps itself up, with the state the top line shows. |
+| `store.ts` | What each view asks knowd for, by key: answered from what is held while it is fetched, marked stale by pushes, refetched when on screen. |
+| `feed.ts` | Lists that grow at both ends: a conversation, the activity stream, the request log. |
+| `ui.ts`, `forms.ts` | The widgets: lists, documents, text fields, forms, pickers, readers. |
+| `app.ts` | The pages, which pane has the keys, what a key does, and the frame. |
+| `views/` | One file per page; `views/index.ts` is the table of them. |
+
+A new page is one more entry in `views/index.ts` (a `ViewDef`, with a badge if something waits in
+it); a new Config section is one more `Section` in `views/config.ts` or in the file of its group.
+That is where the plan's next phases go.
