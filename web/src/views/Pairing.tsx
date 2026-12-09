@@ -113,12 +113,13 @@ function Settings({ settings }: { settings: PairingSettings }) {
 			</ul>
 			<label className="choice">
 				<input type="checkbox" checked={settings.confirm} disabled={busy} onChange={event => configure.mutate({ confirm: event.target.checked })} />
-				Require the confirmation code to accept a request
+				The person asking must enter the digits you give them
 			</label>
 			<p className="hint">
-				Both instances show the same six digits, worked out from their two ids. With this on, whoever accepts a request here
-				has to type the digits the requester reads to them, by phone or in person. It proves the request comes from the
-				instance you think it does, not from one that only uses its name.
+				With this on, a request to be linked that carries no invite and no pairing code comes with six digits, shown to you on
+				the request. Give them to the person asking by a way you know reaches them, and only if you want them linked; they
+				enter them on their own instance. The link takes effect once you have accepted and the digits have arrived, in either
+				order, so that an instance using someone else's name gets nowhere. Five wrong tries close the request.
 			</p>
 			{/* Shown whether or not requests are accepted automatically: the grant has to be set before they can be. */}
 			<h4 className="instances-direction">What an automatically accepted instance is granted</h4>
@@ -285,14 +286,12 @@ function RedeemCode() {
 							</>
 						)}
 					</p>
-					{answer.confirmation !== null && (
-						<>
-							<p className="pairing-code mono">{answer.confirmation}</p>
-							<p className="hint">
-								The confirmation code. If the other person is asked for it, read them these digits by phone or in person; their
-								screen shows the same ones.
-							</p>
-						</>
+					{answer.confirm && (
+						<p className="hint">
+							It also wants digits: its owner has six digits for you. Ask them for the digits by a way you know reaches them, and
+							enter them on its card under <a href={placeHref("config", ["instances"])}>Instances</a>. Nothing is granted there
+							until they have accepted and the digits have arrived.
+						</p>
 					)}
 					{answer.accepted && <GrantedSummary granted={answer.granted} now={now} />}
 					<div className="actions">

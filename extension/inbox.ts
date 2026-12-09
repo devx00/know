@@ -374,9 +374,20 @@ function outcome(action: NotifyAction, result: unknown): string {
 		const request = result as ContactRequest;
 		const who = request.from?.handle ?? request.peer.name;
 		if (request.status === "accepted") {
-			return `Accepted: ${request.peer.name} is linked with this instance, and ${who} can reach what you grant it. Being linked grants nothing by itself; grants are made with the know command or the web UI.`;
+			const granted = `Being linked grants nothing by itself; grants are made with the know command or the web UI.`;
+			// A code is asked for: the link waits until the person who asked enters the digits this
+			// instance made for them, which only they can be given, and only by their person.
+			return request.confirmation !== null && !request.confirmed
+				? `Accepted, and waiting for the code: give ${request.confirmation} to whoever asked, by some other channel and only if you want them linked. ${request.peer.name} is linked once they enter it; nothing reaches them before that. ${granted}`
+				: `Accepted: ${request.peer.name} is linked with this instance, and ${who} can reach what you grant it. ${granted}`;
 		}
 		if (request.status === "denied") return `Declined: nothing of ${request.peer.name} reaches this instance, and ${who} is told no more than that.`;
+	}
+	if (action.id === "confirm" && typeof result === "object" && result !== null && "linked" in result && "peer" in result) {
+		const { peer, linked } = result as Results["peer.confirm"];
+		return linked
+			? `The code was right: ${peer.name} is linked now, and what its owner granted is in force. /know peers shows what this instance may do there.`
+			: `The code was right. ${peer.name} is not linked yet: its owner has still to accept the request. You are told when they do.`;
 	}
 	return `Done: ${action.label}.`;
 }
@@ -509,17 +520,13 @@ export function registerInbox(pi: ExtensionAPI, client: Client): void {
 	};
 
 	/**
-	 * The digits this instance computed for a pairing, when the notification is about one: they are
-	 * shown wherever it is, because accepting means comparing them with what the other side reads out.
+	 * What the notice says: knowd's title and body. The body carries what the person has to act on,
+	 * the digits to give the other side among it; nothing is added here, and no digits are ever
+	 * shown beside a field that asks for them.
 	 */
-	const digits = (notification: Notification): string => {
-		const code = notification.request?.confirmation;
-		return code === null || code === undefined ? "" : `\nConfirmation code here: ${code}. Compare it with what the other side reads out before you accept.`;
-	};
-
 	const headline = (notification: Notification): string => {
 		const body = oneLine(notification.body, 600);
-		return `know: ${notification.title}${body === "" ? "" : `\n${body}`}${digits(notification)}`;
+		return `know: ${notification.title}${body === "" ? "" : `\n${body}`}`;
 	};
 
 	/**
@@ -554,8 +561,15 @@ export function registerInbox(pi: ExtensionAPI, client: Client): void {
 				.then(async () => {
 					// Replaced while it waited its turn: the later one is in the queue, or another session shows it.
 					if (latest.get(notification.id) !== notification) return;
-					// The title carries the digits too: the choice may be on screen without the notice beside it.
-					await choose(dialogs, `${notification.title}: what do you want to do?${digits(notification)}`, notification.actions, PROMPT_TIMEOUT_MS);
+					// The body goes into the choice as well: what it says (the digits to hand over, say) is
+					// what the person decides on, and the notice beside it may already have scrolled away.
+					const said = oneLine(notification.body, 300);
+					await choose(
+						dialogs,
+						`${notification.title}: what do you want to do?${said === "" ? "" : `\n${said}`}`,
+						notification.actions,
+						PROMPT_TIMEOUT_MS,
+					);
 				})
 				.catch(err => warn(`know: a notification could not be shown: ${errorText(err)}`));
 		},

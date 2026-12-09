@@ -706,4 +706,33 @@ describe("--check", () => {
 		const findings = SECTIONS.find(section => section.id === "services")?.check(await probe(box.host)) ?? [];
 		expect(findings.find(finding => finding.level === "problem")?.text).toContain("passes `--no-relay`, `--no-lookup`, which the installed `know-link` does not have");
 	});
+
+	test("the notifier is reported as the login service would find it, not as your shell does", async () => {
+		const notifications = SECTIONS.find(section => section.id === "notifications");
+		const lines = async (where: Machine["terminalNotifier"]): Promise<string[]> => {
+			const box = sandbox({ terminalNotifier: where }, { ".know/config.yaml": "user:\n  name: sam\n" });
+			return (notifications?.check(await probe(box.host)) ?? []).map(finding => `${finding.level} ${finding.text}`);
+		};
+		// Where Homebrew puts it: that is what launchd starts, so it is what is reported.
+		expect((await lines("homebrew"))[0]).toBe("ok A notification is shown by terminal-notifier (/opt/homebrew/bin/terminal-notifier).");
+		// Only on your shell's PATH: a login service would not find it, and `--check` says which one it falls to.
+		const shell = (await lines("elsewhere"))[0] ?? "";
+		expect(shell).toContain("A notification is shown by macOS itself (/usr/bin/osascript)");
+		expect(shell).toContain("which a login service would not find");
+		expect((await lines("none"))[0]).toBe("ok A notification is shown by macOS itself (/usr/bin/osascript); terminal-notifier is not where `know notify` looks.");
+	});
+
+	test("the confirmation code is six digits you give the person asking", async () => {
+		const box = sandbox({}, { ".know/config.yaml": "user:\n  name: sam\n" });
+		const pairing = SECTIONS.find(section => section.id === "pairing");
+		const off = pairing?.check(await probe(box.host)) ?? [];
+		expect(off[1]?.level).toBe("off");
+		expect(off[1]?.text).toContain("asks the other side for nothing");
+		await apply(box.host, await probe(box.host), buildPlan(await probe(box.host), { pairing_confirm: true }, {}, ALL), STAMP, () => {});
+		const on = pairing?.check(await probe(box.host)) ?? [];
+		expect(on[1]?.text).toContain("six digits that only you are shown");
+		expect(on[1]?.text).toContain("the digits you gave them by another channel");
+		// Never the old meaning: nothing is compared, and nobody reads digits to you.
+		expect(on.map(finding => finding.text).join(" ")).not.toContain("compare");
+	});
 });

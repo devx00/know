@@ -62,12 +62,17 @@ export function useContacts(status: "pending" | "all", enabled = true) {
 	});
 }
 
-/** How many requests from other instances wait for a person's answer; 0 while the instance has no link or that is not known. */
+/**
+ * How many requests from other instances wait for a person here: those unanswered, and those
+ * accepted whose digits the person still has to give the asker. 0 while the instance has no link
+ * or that is not known.
+ */
 export function usePendingContacts(): number {
 	const instance = useInstance();
 	// An instance without an id cannot have been asked anything.
-	const contacts = useContacts("pending", instance.data !== undefined && instance.data.id !== null);
-	return contacts.error ? 0 : (contacts.data?.length ?? 0);
+	const contacts = useContacts("all", instance.data !== undefined && instance.data.id !== null);
+	if (contacts.error) return 0;
+	return (contacts.data ?? []).filter(request => request.status === "pending" || (request.confirmation !== null && !request.confirmed)).length;
 }
 
 /** Every invite, newest first. */

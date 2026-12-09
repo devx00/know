@@ -27,10 +27,11 @@ export interface Machine {
 	/** The directory the Know plugin of omp is linked from; null when there is none. */
 	plugin: string | null;
 	composeUp: boolean;
-	/** Whether cargo, omp and terminal-notifier are on PATH. */
+	/** Whether cargo and omp are on PATH. */
 	cargo: boolean;
 	omp: boolean;
-	terminalNotifier: boolean;
+	/** Where terminal-notifier is: nowhere, where Homebrew puts it, or only somewhere your shell has on PATH. */
+	terminalNotifier: "none" | "homebrew" | "elsewhere";
 	/** Which of the commands that came later the `know` on PATH has. */
 	knowCommands: string[];
 	/** What knowd asked the endpoint to do on the local network, whatever it was started with. */
@@ -45,7 +46,7 @@ export const FRESH: Machine = {
 	composeUp: true,
 	cargo: true,
 	omp: true,
-	terminalNotifier: false,
+	terminalNotifier: "none",
 	knowCommands: ["notify", "handoff"],
 	knowdMdns: "off",
 };
@@ -126,7 +127,9 @@ export function fakeHost(options: FakeOptions): Fake {
 			launchctl: "/bin/launchctl",
 			docker: join(bin, "docker"),
 			osascript: "/usr/bin/osascript",
-			...(machine.terminalNotifier ? { "terminal-notifier": join(bin, "terminal-notifier") } : {}),
+			...(machine.terminalNotifier === "none"
+				? {}
+				: { "terminal-notifier": machine.terminalNotifier === "homebrew" ? "/opt/homebrew/bin/terminal-notifier" : join(home, "bin", "terminal-notifier") }),
 			...(machine.cargo ? { cargo: join(bin, "cargo") } : {}),
 			...(machine.omp ? { omp: join(bin, "omp") } : {}),
 			...(machine.linkHelp === null ? {} : { "know-link": linkBinary }),
@@ -256,9 +259,11 @@ export function fakeHost(options: FakeOptions): Fake {
 			}
 		},
 		mode: path => {
-			const program = Object.values(programs()).includes(path);
+			if (Object.values(programs()).includes(path)) return 0o755;
+			// Only the machine's own files are there: nothing of this one is looked at.
+			if (resolve(path) !== root && !resolve(path).startsWith(`${root}/`)) return null;
 			try {
-				return program ? 0o755 : statSync(path).mode & 0o777;
+				return statSync(path).mode & 0o777;
 			} catch {
 				return null;
 			}

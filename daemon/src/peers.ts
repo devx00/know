@@ -19,7 +19,6 @@ import {
 	type PeerInfo,
 	type PeerLogEntry,
 	type PeerPrincipal,
-	PAIRING_CONFIRM,
 	type Policy,
 	type Principal,
 	type Request,
@@ -111,6 +110,8 @@ export interface PeerRow extends Whereabouts {
 	accepted_at: Date | null;
 	last_seen: Date | null;
 	connected: boolean | null;
+	/** That instance wants the digits its person gave this one's person before anything is in effect there. */
+	wants_code: boolean;
 	/** `mine` by a certificate of a key that a person of this instance holds too. */
 	proven: boolean;
 }
@@ -211,7 +212,10 @@ interface Sighting {
 	tier?: Tier;
 	where?: Whereabouts;
 	/** The instance itself said it does not hold this one as a peer: a link recorded here is no more. */
+	/** The instance itself said it does not hold this one as a peer: a link recorded here is no more. */
 	unlinked?: boolean;
+	/** It wants the digits its person gave this one's person before anything it granted is in effect. */
+	wantsCode?: boolean;
 }
 
 /**
@@ -222,8 +226,9 @@ export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
 	const before: PeerRow[] = await tx`select * from peers where id = ${seen.id} for update`;
 	const [known] = before;
 	let status = seen.status;
+	// A link is never inferred for an instance that is only known to have asked, when `unlinked` says so.
 	if (known?.status === "accepted") status = seen.unlinked ? seen.status : "accepted";
-	else if (known && known.status !== "removed" && known.status !== seen.status) status = "accepted";
+	else if (known && !seen.unlinked && known.status !== "removed" && known.status !== seen.status) status = "accepted";
 	const tier: Tier = seen.tier === "mine" || known?.tier === "mine" ? "mine" : "peer";
 	const given = seen.givenName ?? known?.given_name ?? seen.id.slice(0, 12);
 	// A name made from the id only stood in until the instance said what it calls itself; a name a
@@ -233,14 +238,17 @@ export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
 	const hints = seen.where && seen.where.hints.length > 0 ? tx.array(seen.where.hints, "TEXT") : null;
 	const relays = seen.where && seen.where.relays.length > 0 ? tx.array(seen.where.relays, "TEXT") : null;
 	const rows: PeerRow[] = await tx`
-		insert into peers (id, name, given_name, tier, status, hints, relays, accepted_at, last_seen)
+		insert into peers (id, name, given_name, tier, status, hints, relays, accepted_at, last_seen, wants_code)
 		values (${seen.id}, ${name}, ${given}, ${tier}, ${status}, coalesce(${hints}::text[], '{}'),
-			coalesce(${relays}::text[], '{}'), case when ${status} = 'accepted' then now() end, now())
+			coalesce(${relays}::text[], '{}'), case when ${status} = 'accepted' then now() end, now(),
+			coalesce(${seen.wantsCode ?? null}::boolean, false))
 		on conflict (id) do update
 			set name = excluded.name, given_name = excluded.given_name, tier = excluded.tier, status = excluded.status,
 				hints = coalesce(${hints}::text[], peers.hints), relays = coalesce(${relays}::text[], peers.relays),
 				accepted_at = case when excluded.status = 'accepted' then coalesce(peers.accepted_at, now()) end,
-				last_seen = now()
+				last_seen = now(),
+				-- What this instance owes the other in digits is only ever settled by sending them.
+				wants_code = coalesce(${seen.wantsCode ?? null}::boolean, peers.wants_code)
 		returning *`;
 	const [row] = rows;
 	if (!row) throw new Error(`peer ${seen.id} was not read back`);
@@ -653,6 +661,7 @@ async function toPeerInfo(sql: SQL, peer: PeerRow): Promise<PeerInfo> {
 		accepted_at: peer.accepted_at?.toISOString() ?? null,
 		last_seen: peer.last_seen?.toISOString() ?? null,
 		connected: peer.connected,
+		wants_code: peer.wants_code,
 		grants: await selectGrants(sql, { peer: peer.id }),
 		undelivered: owed[0]?.undelivered ?? 0,
 		person: people[0] ?? null,
@@ -695,7 +704,14 @@ export async function acceptPeer(
 			);
 		}
 		const waited = known?.status === "pending";
-		let peer = await recordPeer(tx, { id, status: "accepted", tier: req.tier, givenName: known ? undefined : req.name });
+		// A request that waits for its code is not linked by accepting it: the digits still have to arrive.
+		const coded: { id: string }[] = await tx`
+			select id from contact_requests
+			where peer = ${id} and status in ('pending', 'accepted') and confirmation is not null and confirmed_at is null`;
+		const waitingCode = coded.length > 0 && known?.status !== "accepted";
+		let peer = waitingCode
+			? await recordPeer(tx, { id, status: known?.status === "requested" ? "requested" : "pending", tier: req.tier, givenName: known ? undefined : req.name, unlinked: true })
+			: await recordPeer(tx, { id, status: "accepted", tier: req.tier, givenName: known ? undefined : req.name });
 		if (req.tier === "peer" && peer.tier === "mine") peer = await retier(tx, peer, "peer");
 		if (req.name !== undefined && req.name !== peer.name) peer = await renamePeer(tx, peer, req.name);
 		// Its request to be accepted is hereby answered; requests to contact someone stay for their own answer.
@@ -999,14 +1015,19 @@ export async function grantOfInvite(tx: SQL, invite: RedeemedInvite, peer: strin
 	});
 }
 
-/** Records that a remote principal (or an instance) waits for a person's answer; asking again is the same request. Returns the request's id. */
+/**
+ * Records that a remote principal (or an instance) waits for a person's answer; asking again is
+ * the same request. `confirmation`: digits this instance's person is to hand over before the
+ * link takes effect, set when the request is made and kept as it was when it is asked again.
+ * Returns the request's id.
+ */
 export async function recordContactRequest(
 	sql: SQL,
-	asked: { peer: string; from: string | null; to: string | null; note: string | null },
+	asked: { peer: string; from: string | null; to: string | null; note: string | null; confirmation?: string | null },
 ): Promise<string> {
 	const rows: { id: string }[] = await sql`
-		insert into contact_requests (peer, from_principal, to_principal, note)
-		values (${asked.peer}, ${asked.from}::uuid, ${asked.to}::uuid, ${asked.note})
+		insert into contact_requests (peer, from_principal, to_principal, note, confirmation)
+		values (${asked.peer}, ${asked.from}::uuid, ${asked.to}::uuid, ${asked.note}, ${asked.confirmation ?? null})
 		on conflict (peer, coalesce(from_principal, '00000000-0000-0000-0000-000000000000'),
 			coalesce(to_principal, '00000000-0000-0000-0000-000000000000')) where status = 'pending'
 		do update set note = coalesce(excluded.note, contact_requests.note)
@@ -1049,6 +1070,9 @@ interface ContactRow {
 	status: ContactRequest["status"];
 	created_at: Date;
 	resolved_at: Date | null;
+	confirmation: string | null;
+	confirmed_at: Date | null;
+	wrong_tries: number;
 	from: Principal | null;
 	to: Principal | null;
 	resolved_by: Principal | null;
@@ -1059,7 +1083,7 @@ export async function contactRequests(sql: SQL, q: { id?: string; pendingOnly: b
 	const id = q.id ?? null;
 	const rows: ContactRow[] = await sql`
 		select c.id, p.id as peer_id, p.name as peer_name, p.status as peer_status, c.note, c.status, c.created_at,
-			c.resolved_at,
+			c.resolved_at, c.confirmation, c.confirmed_at, c.wrong_tries,
 			case when f.id is not null then know_principal(f) end as "from",
 			case when t.id is not null then know_principal(t) end as "to",
 			case when v.id is not null then know_principal(v) end as resolved_by
@@ -1070,13 +1094,14 @@ export async function contactRequests(sql: SQL, q: { id?: string; pendingOnly: b
 			left join principals v on v.id = c.resolved_by
 		where (${id}::uuid is null or c.id = ${id}::uuid) and (not ${q.pendingOnly}::boolean or c.status = 'pending')
 		order by c.created_at desc, c.id`;
-	const own = await getInstance(sql);
 	return rows.map(r => ({
 		id: r.id,
 		// A removed peer has no pending requests left, and an answered one reads as it was answered.
 		peer: { id: r.peer_id, name: r.peer_name, status: r.peer_status === "removed" ? "pending" : r.peer_status },
 		from: r.from,
-		confirmation: own.id === null ? null : confirmation(own.id, r.peer_id),
+		confirmation: r.confirmation,
+		confirmed: r.confirmed_at !== null,
+		wrong_tries: r.wrong_tries,
 		to: r.to,
 		note: r.note,
 		status: r.status,
@@ -1121,7 +1146,10 @@ export async function resolveContact(sql: SQL, caller: Caller, req: Req<"contact
 			returning id`;
 		if (updated.length === 0 || !req.accept) return null;
 		const before = await peerById(tx, asked.peer.id);
-		const peer = await recordPeer(tx, { id: asked.peer.id, status: "accepted" });
+		// With a code asked for, accepting is only half of it: the link waits until the digits arrive.
+		const waiting = asked.confirmation !== null && !asked.confirmed;
+		const peer = waiting ? before : await recordPeer(tx, { id: asked.peer.id, status: "accepted" });
+		if (!peer) throw new Error(`peer ${asked.peer.id} vanished while its request was answered`);
 		if (asked.to !== null) {
 			const expiresAt =
 				req.expires !== undefined ? new Date(req.expires) : req.expires_in !== undefined ? new Date(Date.now() + req.expires_in * 1000) : null;
@@ -1142,12 +1170,43 @@ export async function resolveContact(sql: SQL, caller: Caller, req: Req<"contact
 				createdBy: me,
 			});
 		}
-		return before?.status === "accepted" ? null : peer;
+		return peer.status === "accepted" && before?.status !== "accepted" ? peer : null;
 	});
 	const [request] = await contactRequests(sql, { id: req.id, pendingOnly: false });
 	if (!request) throw new Error(`contact request ${req.id} was not read back`);
 	return { request, accepted };
 }
+/**
+ * Counts a wrong code against a request and returns how many tries are left. At none the
+ * request is closed as declined and its digits are gone: asking again makes a new request.
+ */
+export async function countWrongCode(sql: SQL, request: string): Promise<number> {
+	const rows: { wrong_tries: number }[] = await sql`
+		update contact_requests set wrong_tries = wrong_tries + 1 where id = ${request}::uuid returning wrong_tries`;
+	const wrong = rows[0]?.wrong_tries ?? WRONG_TRIES;
+	if (wrong < WRONG_TRIES) return WRONG_TRIES - wrong;
+	await sql`
+		update contact_requests set status = 'denied', confirmation = null, resolved_at = coalesce(resolved_at, now())
+		where id = ${request}::uuid`;
+	return 0;
+}
+
+/**
+ * The right digits arrived for a request. Returns the peer when the link is now in effect (a
+ * person had accepted the request), and null when it still waits for that person.
+ */
+export async function confirmRequest(sql: SQL, request: string): Promise<PeerRow | null> {
+	return sql.begin(async tx => {
+		const rows: { peer: string; status: ContactRequest["status"] }[] = await tx`
+			update contact_requests set confirmed_at = coalesce(confirmed_at, now()) where id = ${request}::uuid
+			returning peer, status`;
+		const [row] = rows;
+		if (!row) throw new Error(`contact request ${request} was not read back`);
+		if (row.status !== "accepted") return null;
+		return recordPeer(tx, { id: row.peer, status: "accepted" });
+	});
+}
+
 
 /** Row shape of the select list in {@link discovery}. */
 interface CardRow {
@@ -1302,25 +1361,27 @@ export async function principalsById(sql: SQL, ids: string[]): Promise<Principal
 	return rows.map(toPrincipal);
 }
 
-// ─── Pairing codes and confirmation ─────────────────────────────────────────────────────────
+// ─── Pairing codes and the confirmation code ────────────────────────────────────────────────
 
 /**
- * The six digits two instances both compute from their ids alone: the first 32 bits of SHA-256
- * over `know-pairing-v1`, the smaller id and the greater, taken modulo a million. Each side can
- * show them without asking the other, so reading them out catches an instance in between.
+ * Six random digits for one request to be linked. They are kept with the request on this
+ * instance; its person gives them to the person who asked, by whatever channel the two already
+ * have, and that person's instance sends them back. Nothing about them can be computed from the
+ * two instances' ids, so nobody who merely knows the ids can produce them.
  */
-export function confirmation(one: string, other: string): string {
-	const [first, second] = one < other ? [one, other] : [other, one];
-	const digits = createHash("sha256").update(`${PAIRING_CONFIRM}${first}${second}`).digest().readUInt32BE(0) % 1_000_000;
-	const text = digits.toString().padStart(6, "0");
+export function newDigits(): string {
+	const text = (randomBytes(4).readUInt32BE(0) % 1_000_000).toString().padStart(6, "0");
 	return `${text.slice(0, 3)} ${text.slice(3)}`;
 }
 
-/** True when `given` is these two instances' confirmation code, however it was typed. */
-export function confirms(given: string, one: string, other: string): boolean {
+/** True when `given` is `kept`, however it was typed (spaces, dashes). */
+export function sameDigits(given: string, kept: string): boolean {
 	const bare = (text: string): string => text.replace(/\D/g, "");
-	return bare(given).length === 6 && bare(given) === bare(confirmation(one, other));
+	return bare(given).length >= 4 && bare(given) === bare(kept);
 }
+
+/** How many wrong codes close a request to be linked. */
+export const WRONG_TRIES = 5;
 
 /** Without I, O, 0 and 1: a pairing code is read out and typed in by people. */
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";

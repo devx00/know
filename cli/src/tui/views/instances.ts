@@ -140,8 +140,8 @@ function linkedSection(app: App): Section {
 					tier: values.text("tier") === "mine" ? "mine" : "peer",
 					...(note === "" ? {} : { note }),
 				});
-				const digits = linked.confirmation === null ? "" : ` Read these digits to whoever accepts it there: ${linked.confirmation}.`;
-				return changed(linked.accepted ? `Linked with ${linked.peer.name}.${digits}` : `${linked.peer.name} recorded the request; its owner has yet to accept it.${digits}`, true);
+				const wants = linked.confirm ? " It wants a confirmation code: ask its owner for the digits, then enter them here with K on its card." : "";
+				return changed(linked.accepted ? `Linked with ${linked.peer.name}.${wants}` : `${linked.peer.name} recorded the request; its owner has yet to accept it.${wants}`, true);
 			},
 		});
 
@@ -196,21 +196,16 @@ function linkedSection(app: App): Section {
 			app.act(app.request({ op: "contact.resolve", id: request.id, accept: false }).then(() => changed(`${who} was declined.`)));
 			return;
 		}
-		const wantsCode = app.use("settings|pairing", () => app.request({ op: "pairing.settings" })).data?.confirm === true;
+		const digits = request.confirmation;
 		app.form({
 			title: `Accept ${who}`,
-			intro: `Accepting accepts ${request.peer.name} as a linked instance if it was not one${request.from === null || request.to === null ? "" : `, and grants ${request.from.handle} contact with ${request.to.handle}`}.${wantsCode ? " The six digits have to match what whoever asked reads out to you." : ""}`,
-			fields: [
-				...(wantsCode ? [{ kind: "text" as const, id: "confirmation", label: "Their digits", hint: `This instance reads ${request.confirmation ?? "nothing yet"}: accept only when they read out the same.` }] : []),
-				{ kind: "choice", id: "lasts", label: "For", options: LASTS, hint: "How long the contact is granted." },
-			],
+			intro: `Accepting accepts ${request.peer.name} as a linked instance if it was not one${request.from === null || request.to === null ? "" : `, and grants ${request.from.handle} contact with ${request.to.handle}`}.${digits === null ? "" : request.confirmed ? " The digits you gave them have arrived, so the link takes effect at once." : ` It takes effect once they have entered the digits you give them: ${digits}.`}`,
+			fields: [{ kind: "choice", id: "lasts", label: "For", options: LASTS, hint: "How long the contact is granted." }],
 			submit: "Accept",
-			check: values => (wantsCode && values.text("confirmation").replace(/\D/g, "").length !== 6 ? "Six digits, as they read them out." : null),
 			run: async values => {
 				const lasts = Number(values.text("lasts"));
-				const confirmation = values.text("confirmation");
-				await app.request({ op: "contact.resolve", id: request.id, accept: true, ...(confirmation === "" ? {} : { confirmation }), ...(lasts > 0 ? { expires_in: lasts } : {}) });
-				return changed(`${who} was accepted.`, true);
+				await app.request({ op: "contact.resolve", id: request.id, accept: true, ...(lasts > 0 ? { expires_in: lasts } : {}) });
+				return changed(digits === null || request.confirmed ? `${who} was accepted.` : `${who} was accepted, and waits for the digits you give them: ${digits}.`, true);
 			},
 		});
 	};
@@ -255,13 +250,25 @@ function linkedSection(app: App): Section {
 			if ("heading" in row) return [[seg(row.heading, st.accent | st.bold)], ""];
 			if ("contact" in row) {
 				const { contact } = row;
+				const waiting = contact.confirmation === null ? "" : contact.confirmed ? " · they entered your digits" : contact.status === "accepted" ? " · accepted, waiting for your digits" : ` · give them ${contact.confirmation}`;
 				return [
 					[seg(contact.from?.handle ?? contact.peer.name, st.who | st.bold), seg(contact.to === null ? " asks to be linked" : ` asks to contact ${contact.to.handle}`)],
-					[seg(`  ${elapsed(contact.created_at)} ago${contact.note === null ? "" : ` · ${oneLine(contact.note)}`}`, st.warn)],
+					[seg(`  ${elapsed(contact.created_at)} ago${contact.note === null ? "" : ` · ${oneLine(contact.note)}`}${waiting}${contact.wrong_tries > 0 ? ` · ${count(contact.wrong_tries, "wrong try", "wrong tries")}` : ""}`, st.warn)],
 				];
 			}
 			const { peer } = row;
-			const link = peer.status !== "accepted" ? (peer.status === "pending" ? "asked to be linked" : "asked, awaiting its owner") : peer.connected === true ? "connected" : peer.connected === false ? "not connected" : "linked";
+			const link =
+				peer.status !== "accepted"
+					? peer.status === "pending"
+						? "asked to be linked"
+						: peer.wants_code
+							? "asked; it wants your digits (K)"
+							: "asked, awaiting its owner"
+					: peer.connected === true
+						? "connected"
+						: peer.connected === false
+							? "not connected"
+							: "linked";
 			return [
 				[seg(peer.name, st.bold), seg(`  ${peer.tier === "mine" ? "yours" : "a peer"}`, st.dim), seg(`  ${link}`, peer.connected === true ? st.good : st.warn)],
 				[seg(`  ${peer.last_seen === null ? "never heard from" : `heard from ${elapsed(peer.last_seen)} ago`}${peer.undelivered > 0 ? ` · ${count(peer.undelivered, "message")} waiting to be delivered` : ""}`, st.dim)],
@@ -277,8 +284,16 @@ function linkedSection(app: App): Section {
 				doc.field("Instance", `${contact.peer.name} (${contact.peer.status === "accepted" ? "linked" : "not linked yet"})`);
 				if (contact.note !== null) doc.field("Note", contact.note);
 				doc.field("Asked", when(contact.created_at));
-				if (contact.confirmation !== null) doc.field("Digits", `${contact.confirmation} — accept only when whoever asked reads out the same`, st.warn);
-				doc.blank().note("a accepts, optionally for a limited time; d declines. Being discoverable granted it nothing: this is the decision.");
+				if (contact.confirmation !== null) {
+					doc.blank();
+					doc.field("Digits to give", contact.confirmation, st.warn);
+					doc.text("Give these to the person asking, by some other channel, only if you want them linked. They are never sent to their instance; they enter them there, and the link takes effect once you have accepted and they have entered them, in either order.", st.dim, 2);
+					doc.field("Entered", contact.confirmed ? "yes: the right digits arrived" : "not yet");
+					if (contact.status === "accepted" && !contact.confirmed) doc.field("State", "accepted, and waiting for them to enter the digits", st.warn);
+					if (contact.status === "pending" && contact.confirmed) doc.field("State", "confirmed, and waiting for you: accepting links at once", st.good);
+					if (contact.wrong_tries > 0) doc.field("Wrong tries", `${contact.wrong_tries} of 5; at five the request is declined and they have to ask again`, st.bad);
+				}
+				doc.blank().note(contact.confirmation === null ? "a accepts, optionally for a limited time; d declines. Being discoverable granted it nothing: this is the decision." : "a accepts, optionally for a limited time; d declines. Accepting asks for no digits: give yours to the person asking, and they enter them there.");
 				return;
 			}
 			const { peer } = row;
@@ -344,22 +359,29 @@ function linkedSection(app: App): Section {
 				actions.push({
 					key: "a",
 					label: "accept",
-					help: "Accept the instance as a peer, granted nothing yet; with a confirmation code, the digits the other side reads out.",
-					run: () => {
-						const wantsCode = app.use("settings|pairing", () => app.request({ op: "pairing.settings" })).data?.confirm === true;
+					help: "Accept the instance as a peer, granted nothing yet.",
+					run: () =>
+						app.confirm(`Accept ${peer.name}`, `${peer.name} becomes a peer, granted nothing until you grant it something.`, "Accept", async () => changed(`${(await app.request({ op: "peer.accept", peer: peer.id })).name} is linked.`, true)),
+				});
+			}
+			if (peer.status === "requested" && peer.wants_code) {
+				actions.push({
+					key: "K",
+					label: "enter their digits",
+					help: "That instance wants a confirmation code: its owner gives the digits to you, and you enter them here. Nothing is granted there until they arrive.",
+					run: () =>
 						app.form({
-							title: `Accept ${peer.name}`,
-							intro: `${peer.name} becomes a peer, granted nothing until you grant it something.${wantsCode ? " The six digits have to match what whoever asked reads out to you." : ""}`,
-							fields: wantsCode ? [{ kind: "text", id: "confirmation", label: "Their digits" }] : [],
-							submit: "Accept",
-							check: values => (wantsCode && values.text("confirmation").replace(/\D/g, "").length !== 6 ? "Six digits, as they read them out." : null),
+							title: `Enter the digits ${peer.name} asks for`,
+							intro: `Whoever owns ${peer.name} gives you the digits by some other channel — never through an agent, and never over this link. Five wrong tries close the request and it has to be made again.`,
+							fields: [{ kind: "text", id: "code", label: "Their digits" }],
+							submit: "Send them",
+							check: values => (values.text("code").trim().length < 4 ? "Enter the digits you were given." : null),
 							run: async values => {
-								const confirmation = values.text("confirmation");
-								const now = await app.request({ op: "peer.accept", peer: peer.id, ...(confirmation === "" ? {} : { confirmation }) });
-								return changed(`${now.name} is linked.`, true);
+								const now = await app.request({ op: "peer.confirm", peer: peer.id, code: values.text("code").trim() });
+								changed("", true);
+								return now.linked ? `${now.peer.name} is linked.` : `The digits were right; ${now.peer.name} is linked once its owner accepts the request.`;
 							},
-						});
-					},
+						}),
 				});
 			}
 			actions.push(

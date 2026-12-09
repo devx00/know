@@ -191,12 +191,14 @@ An invite or a short pairing code (`know invite`) links an instance straight awa
 
 `auto` accepts whoever asks, without anyone being told. Every client that offers it says so, and this one makes it a `FAIL` line in `--check`; it has to say what such an instance gets, which is `pairing_auto_grant`: `nothing` (a peer that may do nothing until a grant of yours says otherwise, the safest of them), `contact` (its principals may start conversations with yours), `contact-and-tasks`, or `cleared` for no automatic grant at all, which `auto` cannot be turned on without.
 
-`pairing_confirm` has accepting a request ask for the confirmation digits, which the two people compare out of band: that is what proves the request comes from the instance you were told about. It is off from the start and worth turning on.
+`pairing_confirm` has a request to be linked confirmed with a code. knowd makes six digits for each request and shows them to you alone (`know contacts`); you give them to the person asking by another channel, their instance is linked once they have entered them, and until then it has no access. The digits are never sent to the requesting instance, so entering them is what proves the request comes from the person you were talking to. It is off from the start and worth turning on. Nothing is confirmed for an invite, a pairing code, or `auto`.
 
 
 ### `notifications`: notifications and hand-off
 
-How a notification is shown when something arrives for you (`notify.backend`: `auto`, `terminal-notifier`, `osascript`, `command`, `none`; `notify.command` for a command of your own), and what starts an agent session for a message handed to a new one (`handoff.command`). The section says which program `auto` comes down to on this machine. Both are carried out by `know notify` and `know handoff --watch`, which have to be running: see `services`. It says so when the `know` on PATH is a build without those commands.
+How a notification is shown when something arrives for you (`notify.backend`: `auto`, `terminal-notifier`, `osascript`, `command`, `none`; `notify.command` for a command of your own), and what starts an agent session for a message handed to a new one (`handoff.command`). Both are carried out by `know notify` and `know handoff --watch`, which have to be running: see `services`. It says so when the `know` on PATH is a build without those commands.
+
+The section names the program `auto` comes down to, found as `know notify` finds it: in what launchd gives a job (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) and where Homebrew installs one (`/opt/homebrew/bin`, `/usr/local/bin`). That is the point: the notifier runs from a login service, which has neither your PATH nor your shell's, so `--check` reports what the service will use. When your shell has a `terminal-notifier` somewhere the service would not find, it says so instead of reporting it as the one in use.
 
 Answers: `notify_backend`, `notify_command`, `handoff_command`.
 

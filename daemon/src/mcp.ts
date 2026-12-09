@@ -44,6 +44,7 @@ const EXCLUDED = [
 	"handoff.list",
 	"handoff.claim",
 	"handoff.report",
+	"peer.confirm",
 ] as const satisfies readonly Op[];
 
 type ToolOp = Exclude<Op, (typeof EXCLUDED)[number]>;

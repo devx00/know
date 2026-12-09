@@ -604,11 +604,13 @@ Tells you of each message that opens or adds to an inbox item, each request from
 
 | Backend | How |
 | --- | --- |
-| `auto` (default) | `notify.command` when set, else `terminal-notifier` when installed, else `osascript`. When one fails the next is tried. |
+| `auto` (default) | `notify.command` when set, else `terminal-notifier` when it is there, else `osascript`. When one fails the next is tried. |
 | `terminal-notifier` | Notification Center through that program (`brew install terminal-notifier`); a click opens the web UI. |
 | `osascript` | macOS's own `display notification`. Nothing to install. |
 | `command` | `notify.command`, through `sh -c`, with `KNOW_NOTIFY_TITLE`, `KNOW_NOTIFY_BODY`, `KNOW_NOTIFY_KIND`, `KNOW_NOTIFY_FROM`, `KNOW_NOTIFY_ID` and the whole notification as JSON on standard input (its `actions` say which request each choice sends). A non-zero exit counts as not delivered. |
 | `none` | Nothing is shown. |
+
+Each program is looked for on `PATH` first and then in `/opt/homebrew/bin` and `/usr/local/bin`, because a launchd service has neither your shell's `PATH` nor Homebrew's. The start line and `know notify --test` name the binary they use (`telling by terminal-notifier (/opt/homebrew/bin/terminal-notifier), then osascript (/usr/bin/osascript)`), so you can see which one a login service actually runs.
 
 A system notification only tells: you act with `know inbox`, `know contacts`, `know proposals`, the web UI or `know tui`. In an omp session the Know extension tells you there itself; a notification is shown once per machine, by whichever of the two gets to it first, and not again after a restart.
 
@@ -719,7 +721,7 @@ know connect 'know://9843…/1481…?name=ops' --note "Dana from Acme: release s
 - Without one, the other instance records the request (with `--note`) and its owner decides. `know peers` shows the instance as asked until then.
 - When the URL names an agent or person, it is known here afterwards (`accounts@laptop`, `@dana:laptop`).
 - `--code ABCD-EFGH --instance <id>` redeems a pairing code (`know invite --short` on the other instance) in place of a URL. A code names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it; `--hint <address>` says where to dial it when this instance has not found it on the network. A code works for ten minutes at most, and a few wrong tries end the invite it belongs to.
-- Without an invite or a code, a six-digit **confirmation code** is printed. It depends on the two instances and nothing else, and the other side sees the same digits beside your request. When its owner asks, read yours to them over a call or in person: that is how they know the request came from you and not from someone else who has the address. Entering different digits is refused with the ones this instance has.
+- Without an invite or a code, the other instance may ask for a **confirmation code**: six digits its owner has for you. `know connect` says so, and the digits come from them, over a call or in person, never through either instance. Enter them with [`know peers confirm <instance> <digits>`](#know-peers-confirm-instance-digits). The link takes effect once their owner has accepted the request and your digits have arrived, in either order; five wrong tries close the request, and you ask again with `know connect`.
 - `--name` says what to call the instance here. Without it the name is made from what the instance calls itself; a bare address does not carry that, so an instance first met through one is called by the start of its id until you name it (`know peers rename`).
 
 Linking does not decide what the *other* instance may do *here*: nothing, until you grant it something or say it is yours (`--mine`, or later `know peers tier <peer> mine`). An agent handed a URL opens it the same way, through its own tools; it cannot say `--mine`.
@@ -742,10 +744,20 @@ A peer is named by the name it has here, by its id, or by the start of its id. T
 - `show` asks the peer what it lets *you* do there, so it reflects grants made, revoked or expired since you linked. `--all` includes grants that ended.
 - `agents` lists those the peer published and those a grant of its lets you reach, and says which is which. Each becomes known here. `know message @dana:<peer>/accounts` (or `accounts@<peer>`) does this lookup by itself when the principal is not known yet.
 - A peer that showed a certificate of a [person key](#know-person) is listed with whose it is; one that is `mine` without it is yours "by your word alone".
-- `accept --confirmation <code>` enters the confirmation code when this instance requires one (`know pairing`).
+- `know peers` marks a request of yours that still waits for digits; `know peers confirm` enters them.
 - `log` has every use of a grant and every refusal with its reason: `--before <#>` pages back.
 - `remove` ends the link: the peer's grants end, nothing it sends is acted on, nothing is sent to it. Its principals and what they wrote here stay. It asks first; `--yes` skips that.
 
+
+### `know peers confirm <instance> <digits>`
+
+```sh
+know peers confirm laptop "418 902"
+```
+
+For a request of yours (`know connect` without an invite) that the other instance answered by asking for a confirmation code. Its owner has six digits for you and gives them to you themselves; your instance sends them to theirs, which checks them. Wrong digits are refused without saying what is right, and at five wrong tries the request is closed there.
+
+Only you can do this, never an agent: the digits are given to you, and no agent is shown or asked for them.
 ### `know grants`, `know grants add <whom> …`, `know grants revoke <id>`
 
 ```sh
@@ -766,13 +778,12 @@ Requests from other instances that wait for you. One arrives when someone opens 
 ```sh
 know contacts                       # waiting; --all for answered ones too
 know contacts accept <id> --expires 7d
-know contacts accept <id> --confirmation "123 456"   # when this instance requires the code
 know contacts decline <id>
 ```
 
 Accepting links the instance if it was not linked, and lets the principal that asked start conversations with the one it asked for, until `--expires` if given. That is all it grants; `know grants add` grants more. `know status` says when requests wait.
 
-Each waiting request shows its **confirmation code**: six digits made from the two instances' ids. Whoever sent the request sees the same digits (`know connect` printed them). Have them read theirs to you over a call or in person and accept only when the two match; when `know pairing` requires the code, you accept by entering it with `--confirmation`.
+When this instance asks for a confirmation code (`know pairing set --confirm on`), a request to be linked carries six digits of its own, shown with it as **digits to give**. Give them to the person who asked, over a call or in person, if you want them linked: they enter them on their instance (`know peers confirm`), and nothing here ever sends them. The link takes effect once you have accepted and their digits have arrived, in either order; each request says which of the two is still missing, and how many wrong tries have been made (at five it is declined and they have to ask again).
 
 ### `know discovery`, `know discovery publish|hide|reset|default`
 
@@ -823,7 +834,7 @@ know pairing set --requests ask --confirm on
 know pairing set --requests auto --agent support --expires 8h
 ```
 
-What happens to a request to be linked that carries no invite: `invite` turns it away, `ask` (the default) leaves it for you in `know contacts`, `auto` accepts it at once with the grant the same command gives (`--agent`, `--read`, `--write`, `--tasks`, `--expires`). **`auto` is a risk**: any instance that finds this one, by its address, on the local network or through a hub, is let in without anyone being asked. It is off unless you turn it on, `know pairing set` asks before it does, and knowd refuses `auto` unless the grant is said, so that what strangers get is never left open. `--confirm on` makes accepting a request conditional on entering the confirmation code its sender reads to you.
+What happens to a request to be linked that carries no invite: `invite` turns it away, `ask` (the default) leaves it for you in `know contacts`, `auto` accepts it at once with the grant the same command gives (`--agent`, `--read`, `--write`, `--tasks`, `--expires`). **`auto` is a risk**: any instance that finds this one, by its address, on the local network or through a hub, is let in without anyone being asked. It is off unless you turn it on, `know pairing set` asks before it does, and knowd refuses `auto` unless the grant is said, so that what strangers get is never left open. `--confirm on` makes each request to be linked carry six digits that you give to the person asking; the link waits until they enter them.
 
 ## Tasks
 

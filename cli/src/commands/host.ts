@@ -71,6 +71,12 @@ interface Telling {
 /** What the person can do about it from a terminal: a notification of the system itself offers no actions. */
 function nextStep(notification: Notification): string {
 	if (notification.kind === "message" && notification.item !== null) return `know inbox respond ${notification.item.id.slice(0, 8)} <text> · know inbox`;
+	if (notification.kind === "code") {
+		// The digits are the other instance's owner's to give; the action says which peer they are for.
+		const confirm = notification.actions.find(action => action.id === "confirm");
+		const peer = confirm?.params.peer;
+		return `know peers confirm ${typeof peer === "string" ? peer : "<instance>"} <digits>`;
+	}
 	return notification.kind === "request" ? "know contacts" : notification.kind === "proposal" ? "know proposals" : "know inbox";
 }
 
@@ -85,23 +91,56 @@ function telling(notification: Notification): Telling {
 	};
 }
 
-/** The means to try, in order, for the configured backend. Empty for `none`. */
-function meansFor(backend: NotifyBackend, command: string | null): Means[] {
+/** Where a launchd job's PATH does not reach: a service has neither your shell's PATH nor Homebrew's. */
+const ALSO_IN = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+/** The program to run for a name: the one on PATH, else the one in a place PATH may be missing. */
+function programPath(name: string): string | null {
+	const onPath = Bun.which(name);
+	if (onPath !== null) return onPath;
+	for (const dir of ALSO_IN) {
+		const path = join(dir, name);
+		try {
+			if (statSync(path).isFile()) return path;
+		} catch {
+			// Not there; try the next place.
+		}
+	}
+	return null;
+}
+
+/** One way of telling the person, with the program it runs: `command` runs the person's own through `sh`. */
+interface Teller {
+	means: Means;
+	program: string;
+}
+
+function tellerLabel(teller: Teller, command: string | null): string {
+	return teller.means === "command" ? `your command (\`${command}\`)` : `${teller.means} (${teller.program})`;
+}
+
+/** The ways to try, in order, for the configured backend. Empty for `none`. */
+function meansFor(backend: NotifyBackend, command: string | null): Teller[] {
 	if (backend === "none") return [];
 	if (backend === "command") {
 		if (command === null) throw new UsageError("`notify.backend` is `command`, and no command is set: know config set --global notify.command '<command>' (or --command).");
-		return ["command"];
+		return [{ means: "command", program: "sh" }];
 	}
 	if (backend !== "auto") {
-		if (Bun.which(backend) === null) throw new UsageError(`\`notify.backend\` is \`${backend}\`, which is not installed or not on PATH here. \`auto\` uses what there is.`);
-		return [backend];
+		const program = programPath(backend);
+		if (program === null) {
+			throw new UsageError(`\`notify.backend\` is \`${backend}\`, which is not installed, not on PATH and not in ${ALSO_IN.join(" or ")}. \`auto\` uses what there is.`);
+		}
+		return [{ means: backend, program }];
 	}
-	const means: Means[] = command === null ? [] : ["command"];
-	if (Bun.which("terminal-notifier") !== null) means.push("terminal-notifier");
-	if (Bun.which("osascript") !== null) means.push("osascript");
+	const means: Teller[] = command === null ? [] : [{ means: "command", program: "sh" }];
+	for (const name of ["terminal-notifier", "osascript"] as const) {
+		const program = programPath(name);
+		if (program !== null) means.push({ means: name, program });
+	}
 	if (means.length === 0) {
 		throw new UsageError(
-			"There is nothing to notify with on this machine: neither `terminal-notifier` nor `osascript` is on PATH, and `notify.command` is not set. Set one (know config set --global notify.command '<command>'), or `notify.backend none` to say that none is wanted.",
+			`There is nothing to notify with on this machine: neither \`terminal-notifier\` nor \`osascript\` is on PATH or in ${ALSO_IN.join(" or ")}, and \`notify.command\` is not set. Set one (know config set --global notify.command '<command>'), or \`notify.backend none\` to say that none is wanted.`,
 		);
 	}
 	return means;
@@ -120,31 +159,31 @@ async function run(argv: string[], options: { env?: Record<string, string>; stdi
 	if (code !== 0) throw new Error(`\`${argv[0]}\` ${child.signalCode === null ? `exited with code ${code}` : `did not finish within ${DELIVER_TIMEOUT_MS / 1000}s`}${stderr.trim() === "" ? "" : `: ${oneLine(stderr.trim(), 200)}`}`);
 }
 
-function deliverBy(means: Means, told: Telling, command: string | null, open: string): Promise<void> {
-	switch (means) {
+function deliverBy(teller: Teller, told: Telling, command: string | null, open: string): Promise<void> {
+	switch (teller.means) {
 		case "command":
-			return run(["sh", "-c", command ?? ""], {
+			return run([teller.program, "-c", command ?? ""], {
 				env: { KNOW_NOTIFY_ID: told.id, KNOW_NOTIFY_KIND: told.kind, KNOW_NOTIFY_FROM: told.from ?? "", KNOW_NOTIFY_TITLE: told.title, KNOW_NOTIFY_BODY: told.body },
 				stdin: JSON.stringify(told.whole),
 			});
 		case "terminal-notifier":
 			// `-group`: a later notification about the same thing replaces the earlier one. A click opens the web UI.
-			return run(["terminal-notifier", "-title", "Know", "-subtitle", told.title, "-message", told.body, "-group", `know-${told.id}`, "-open", open], {});
+			return run([teller.program, "-title", "Know", "-subtitle", told.title, "-message", told.body, "-group", `know-${told.id}`, "-open", open], {});
 		case "osascript":
 			// The texts are arguments, not part of the script, so nothing in a message is run as AppleScript.
-			return run(["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title \"Know\" subtitle (item 1 of argv)", "-e", "end run", told.title, told.body], {});
+			return run([teller.program, "-e", "on run argv", "-e", 'display notification (item 2 of argv) with title "Know" subtitle (item 1 of argv)', "-e", "end run", told.title, told.body], {});
 	}
 }
 
 /** Tells the person by the first of `means` that works. Returns it and what the ones before it failed with; null when none did. */
-async function deliver(means: readonly Means[], told: Telling, command: string | null, open: string): Promise<{ by: Means | null; failures: string[] }> {
+async function deliver(means: readonly Teller[], told: Telling, command: string | null, open: string): Promise<{ by: Teller | null; failures: string[] }> {
 	const failures: string[] = [];
 	for (const candidate of means) {
 		try {
 			await deliverBy(candidate, told, command, open);
 			return { by: candidate, failures };
 		} catch (err) {
-			failures.push(`${candidate}: ${errorLine(err)}`);
+			failures.push(`${candidate.means}: ${errorLine(err)}`);
 		}
 	}
 	return { by: null, failures };
@@ -190,7 +229,7 @@ async function notify(ctx: Context, input: Input): Promise<void> {
 					? "`notify.backend` is `none`: nothing is shown. What arrives still waits in `know inbox`."
 					: result.by === null
 						? "The test notification could NOT be delivered."
-						: `Delivered the test notification by ${result.by === "command" ? `your command (\`${command}\`)` : result.by}.${result.by === "command" ? "" : " If nothing appeared, allow notifications for it in System Settings > Notifications."}`,
+						: `Delivered the test notification by ${tellerLabel(result.by, command)}.${result.by.means === "command" ? "" : " If nothing appeared, allow notifications for it in System Settings > Notifications."}`,
 				...result.failures.map(failure => `  failed: ${failure}`),
 			].join("\n"),
 		);
@@ -238,7 +277,7 @@ async function notify(ctx: Context, input: Input): Promise<void> {
 		const result = await deliver(means, telling(notification), command, open);
 		const what = `${notification.kind}${notification.from === null ? "" : ` from ${notification.from.handle}`}: ${oneLine(notification.title, 100)}`;
 		for (const failure of result.failures) ctx.note(`${stamp()} ${failure}`);
-		ctx.print(`${stamp()} ${what} · ${result.by === null ? "NOT DELIVERED" : `told by ${result.by}`}`);
+		ctx.print(`${stamp()} ${what} · ${result.by === null ? "NOT DELIVERED" : `told by ${result.by.means}`}`);
 	};
 	// One at a time and in order, so that a slow notifier delays the next instead of overlapping it.
 	let last: Promise<void> = Promise.resolve();
@@ -253,7 +292,7 @@ async function notify(ctx: Context, input: Input): Promise<void> {
 		const all = await knowd.request({ op: "notify.watch" });
 		const waiting = all.filter(mine);
 		ctx.print(
-			`${stamp()} watching for ${knowd.hello.principal.handle} at ${knowd.url} · ${means.length === 0 ? "showing nothing (notify.backend none)" : `telling by ${means.join(", then ")}`} · ${count(all.length, "thing")} waiting, ${waiting.length} not shown on this machine before`,
+			`${stamp()} watching for ${knowd.hello.principal.handle} at ${knowd.url} · ${means.length === 0 ? "showing nothing (notify.backend none)" : `telling by ${means.map(teller => tellerLabel(teller, command)).join(", then ")}`} · ${count(all.length, "thing")} waiting, ${waiting.length} not shown on this machine before`,
 		);
 		if (waiting.length <= SUMMARISE_ABOVE) {
 			for (const notification of waiting) queue(notification);
@@ -272,7 +311,7 @@ async function notify(ctx: Context, input: Input): Promise<void> {
 		};
 		last = last.then(async () => {
 			const result = await deliver(means, summary, command, open);
-			ctx.print(`${stamp()} ${summary.title} · ${result.by === null ? "not delivered" : `told by ${result.by}`}`);
+			ctx.print(`${stamp()} ${summary.title} · ${result.by === null ? "not delivered" : `told by ${result.by.means}`}`);
 		});
 	});
 }

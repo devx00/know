@@ -143,9 +143,13 @@ Sections on the left, the section beside them:
 | **Groups**, **Scopes** | The named sets scopes refer to, and which scopes are open, with who was granted access. |
 | **You** | Your person key: make one, certify another instance as yours, adopt a certificate offered to this one, revoke an instance, export or import the secret. With a key you are one person across your instances. |
 | **Blocks** | Who is refused at the door, why and until when; `n` blocks, `v` lifts. |
-| **Linked**, **Invites**, **Discoverable**, **Request log** | The other instances this one is linked with and what each may do here, the invite links to hand out, which agents linked instances may see, and everything they asked. |
+| **Linked**, **Invites**, **Discoverable**, **Request log** | The other instances this one is linked with and what each may do here, the invite links (and pairing codes) to hand out, which agents linked instances may see, and everything they asked. A request to be linked that needs a confirmation code shows the six digits to give the person asking, by some other channel, and whether they have entered them; accepting asks you for nothing. On a request this instance made, `K` enters the digits that instance's owner gave you. |
 | **How it is found**, **What it found**, **Pairing** | Which discovery methods are on and what each shows, whether this instance looks on the local network or serves as a directory, which linked instances are its hubs; the instances it has seen, with what each shows and a request to be linked; and how requests from strangers are taken, whether a confirmation code is required, and what an automatically accepted instance is granted. |
 | **Branches**, **Types** | Unmerged branches with knowledge still marked, and the entry types (read only). |
+
+Who gives the digits: the instance being asked makes them and shows them only to its own person,
+who hands them over out of band; the instance that asked enters them. Know never carries them, and
+an agent never asks for, relays or enters them. Five wrong tries close the request.
 
 ## The mouse
 

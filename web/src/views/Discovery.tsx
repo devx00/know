@@ -285,7 +285,7 @@ function FoundCard({ found, hubs }: { found: Found; hubs: readonly HubInfo[] }) 
 					? `Says it belongs to ${instance.owner.name} (person key ${instance.owner.key.slice(0, KEY_SHOWN)}…). `
 					: "Names no owner. "}
 				It {REQUESTS[instance.pairing.requests]}
-				{instance.pairing.confirm && ", and its owner confirms a request with a code you read to them"}.
+				{instance.pairing.confirm && ", and asks for digits its owner would give you by another way"}.
 			</p>
 			{instance.pairing.requests === "auto" && (
 				<p className="instances-warning">It lets in whoever asks. Think about what you share with an instance that anyone can join.</p>
