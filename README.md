@@ -228,6 +228,7 @@ Agents that are not omp (Claude Code, Codex, Cursor and others) can use the MCP 
 | [docs/configuration.md](docs/configuration.md) | Every configuration key, the layers, environment variables, `guide.md`, ingestion instructions, routines, the state file. |
 | [docs/notes.md](docs/notes.md) | Notes, prompt-time suggestions and curation. |
 | [docs/collaboration.md](docs/collaboration.md) | Linking two instances: peers, grants, invites, discovery, pairing, federated search. |
+| [docs/desk.md](docs/desk.md) | The desk: one agent that takes reports from instances that are not linked, whose reports reach it, and the risk. |
 | [docs/security.md](docs/security.md) | What an instance trusts, what a grant covers, what discovery reveals, what is stored in the clear. |
 | [docs/backups.md](docs/backups.md) | Backing up and restoring the database and `~/.know/`, and upgrading. |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Failures with known causes and fixes. |
