@@ -97,6 +97,8 @@ function runsQueue(principal: PrincipalInfo): boolean {
 
 /** One option of the agent picker: who, whether it is reachable now, whether it takes work, what it is doing. */
 function pickerLabel(principal: PrincipalInfo): string {
+	// Of an agent of a linked instance this one knows its handle, which names the instance, and nothing of its sessions.
+	if (principal.home !== null) return `${principal.handle} · on a linked instance: what it is doing, and whether it runs a work queue, is not known here`;
 	const parts = [principal.handle, principal.online ? "online" : `offline, last seen ${principal.last_seen}`];
 	const queues = principal.sessions.flatMap(session => session.workqueue ?? []);
 	parts.push(queues[0] === undefined ? "no work queue" : `work queue: ${clip(queues[0])}`);
@@ -133,13 +135,18 @@ function queuePrompt(me: string, instructions: string, replaced: boolean): strin
 function delegationPrompt(target: PrincipalInfo, what: string, replaced: boolean): string {
 	const to = target.handle;
 	const queues = target.sessions.flatMap(session => session.workqueue ?? []);
-	const presence = target.online
-		? `${to} is online now.`
-		: `${to} is offline (last seen ${target.last_seen}); a task assigned to it waits and wakes its next session.`;
+	const presence =
+		target.home !== null
+			? `${to} is an agent of another Know instance: a task assigned to it stays here, and its instance keeps a copy for it and wakes it. That instance has to let you assign tasks to it; if it refuses, or cannot be reached, nothing is created and the error says why, which you then tell me.`
+			: target.online
+				? `${to} is online now.`
+				: `${to} is offline (last seen ${target.last_seen}); a task assigned to it waits and wakes its next session.`;
 	const guidance =
-		queues[0] === undefined
-			? `${to} does not run a work queue: it has no standing guidance, so each task has to say everything, and it is worked on when ${to} gets to it.`
-			: `${to} runs a work queue: it works on the tasks assigned to it as they arrive. What it says it takes:\n${indent(queues[0])}`;
+		target.home !== null
+			? `Whether ${to} runs a work queue is not known here, and it sees nothing of this instance, neither its entries nor its files: each task has to say everything.`
+			: queues[0] === undefined
+				? `${to} does not run a work queue: it has no standing guidance, so each task has to say everything, and it is worked on when ${to} gets to it.`
+				: `${to} runs a work queue: it works on the tasks assigned to it as they arrive. What it says it takes:\n${indent(queues[0])}`;
 	return [
 		`From now on, delegate this work to the Know agent ${to} instead of doing it yourself${replaced ? " (this replaces what I delegated to it before)" : ""}:`,
 		"",
@@ -345,7 +352,8 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 	const agentOptions = async (me: string): Promise<string> => {
 		const candidates = (await directory(me)).filter(principal => principal.kind === "agent" && principal.id !== me);
 		if (candidates.length === 0) throw new Error("No other agent has connected to knowd yet: there is nobody to delegate to.");
-		const rank = (principal: PrincipalInfo): number => (runsQueue(principal) ? 0 : principal.online ? 1 : 2);
+		// Those known to take work first; the agents of linked instances last, of which nothing of the kind is known.
+		const rank = (principal: PrincipalInfo): number => (principal.home !== null ? 3 : runsQueue(principal) ? 0 : principal.online ? 1 : 2);
 		candidates.sort((a, b) => rank(a) - rank(b) || b.last_seen.localeCompare(a.last_seen));
 		return candidates
 			.map(principal => `<option value="${Bun.escapeHTML(principal.id)}">${Bun.escapeHTML(pickerLabel(principal))}</option>`)
@@ -392,9 +400,11 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 				`Delegating to ${to}:\n${indent(what)}`,
 				...(before === undefined ? [] : [`This replaces what was delegated to it before:\n${indent(before.what)}`]),
 				...row,
-				runsQueue(target)
-					? `${to} runs a work queue: it works on tasks as they arrive, under the instructions shown above.`
-					: `${to} does not run a work queue: it gets no standing guidance beyond the text of each task, and takes a task up when it gets to it${target.online ? "" : " (it is offline: a task wakes its next session)"}.`,
+				target.home !== null
+					? `${to} belongs to another instance: each task is carried there if that instance lets this agent assign tasks to it, and it gets no guidance beyond the text of each task.`
+					: runsQueue(target)
+						? `${to} runs a work queue: it works on tasks as they arrive, under the instructions shown above.`
+						: `${to} does not run a work queue: it gets no standing guidance beyond the text of each task, and takes a task up when it gets to it${target.online ? "" : " (it is offline: a task wakes its next session)"}.`,
 				`The agent has been told to create tasks for this work. /delegate list shows the delegations, /delegate stop ${to} ends this one.`,
 			].join("\n"),
 		);

@@ -6,6 +6,7 @@ import { useTaskChanged } from "../../data.ts";
 import { useKnowd } from "../../knowd.tsx";
 import { go } from "../../route.ts";
 import { ScopeChips } from "../../scope.tsx";
+import { instanceLabel, usePeerNames } from "../instances/queries.ts";
 import { Ago, Person, Presence } from "./people.tsx";
 import type { Links } from "./place.ts";
 import { type BoardColumn, type BoardData, COLUMN_LIMIT } from "./queries.ts";
@@ -29,6 +30,10 @@ type Drop =
 
 function dropOn(task: Task, target: TaskStatus): Drop {
 	if (task.status === target) return { kind: "refuse", hint: null };
+	// The copy of a task that lives on a linked instance: only its home releases or cancels it.
+	if (task.home !== null && (target === "open" || target === "cancelled")) {
+		return { kind: "refuse", hint: `Only the instance it lives on ${target === "open" ? "releases" : "cancels"} it` };
+	}
 	switch (target) {
 		case "open":
 			return { kind: "release", hint: "Drop to release it: open for anyone in scope to claim" };
@@ -268,6 +273,7 @@ function Card({
 	onPut(): void;
 }) {
 	const link = useRef<HTMLAnchorElement>(null);
+	const names = usePeerNames();
 	// A task opened by link is brought into sight in its column.
 	useEffect(() => {
 		if (selected) link.current?.scrollIntoView({ block: "nearest" });
@@ -290,6 +296,13 @@ function Card({
 			onDragEnd={onPut}
 		>
 			<span className="tasks-card-title">{task.title}</span>
+			{task.home !== null && (
+				<span className="tasks-card-line">
+					<span className="pill remote" title="The copy of a task that lives on that linked instance, assigned to a principal of this one">
+						from {instanceLabel(task.home, names)}
+					</span>
+				</span>
+			)}
 			<span className="tasks-card-text">{task.description.slice(0, EXCERPT_CHARS)}</span>
 			<span className="tasks-card-people">
 				<span className="tasks-card-line">

@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useAccessRequests, useChannels } from "./data.ts";
+import { count } from "./format.ts";
 import { nameProblem, SLUG_MAX, sessionId, storedName, storeName, subscribeName } from "./identity.ts";
 import { useConnectionState, useKnowd } from "./knowd.tsx";
 import { go, placeHref, usePlace, type View } from "./route.ts";
@@ -7,7 +8,9 @@ import { Activity } from "./views/Activity.tsx";
 import { Agents } from "./views/Agents.tsx";
 import { Channels } from "./views/Channels.tsx";
 import { Config } from "./views/Config.tsx";
+import { usePendingContacts } from "./views/instances/queries.ts";
 import { Knowledge } from "./views/Knowledge.tsx";
+import { usePendingProposals } from "./views/proposals/queries.ts";
 import { Tasks } from "./views/Tasks.tsx";
 
 /** `icon`: the shapes of a 16 by 16 line drawing, which stands for the view where the sidebar has no room for words. */
@@ -102,10 +105,15 @@ function Sidebar({ name, view }: { name: string; view: View }) {
 	const { status, principal, error } = useConnectionState();
 	const [renaming, setRenaming] = useState(false);
 	const unread = useChannels().data?.filter(channel => channel.unread > 0).length ?? 0;
-	const pending = useAccessRequests("pending").data?.length ?? 0;
+	const requests = useAccessRequests("pending").data?.length ?? 0;
+	const contacts = usePendingContacts();
+	const proposals = usePendingProposals();
 	const badges: Partial<Record<View, { count: number; title: string }>> = {
 		channels: { count: unread, title: `${unread} with unread messages` },
-		config: { count: pending, title: `${pending} access requests waiting for an answer` },
+		config: {
+			count: requests + proposals + contacts,
+			title: `Waiting for an answer: ${count(requests, "access request")}, ${count(proposals, "proposal")}, ${count(contacts, "request", "requests")} from other instances`,
+		},
 	};
 	const handle = principal?.handle ?? `user/${name}`;
 	const link = status === "online" ? "Live" : status === "connecting" ? "Connecting" : `Offline, retrying: ${error ?? "knowd is unreachable"}`;

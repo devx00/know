@@ -1,5 +1,5 @@
-/** The page's one WebSocket to knowd: handshake, requests, reconnects and activity pushes. */
-import type { ActivityPush, Principal, RequestInput, Results, ServerFrame } from "@know/protocol";
+/** The page's one WebSocket to knowd: handshake, requests, reconnects, and activity and notes pushes. */
+import type { ActivityPush, NotesPush, Principal, RequestInput, Results, ServerFrame } from "@know/protocol";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const RECONNECT_MIN_MS = 500;
@@ -39,6 +39,7 @@ export class Connection {
 	#retryTimer: number | null = null;
 	readonly #stateListeners = new Set<() => void>();
 	readonly #activityListeners = new Set<(push: ActivityPush) => void>();
+	readonly #notesListeners = new Set<() => void>();
 
 	readonly subscribe = (listener: () => void): (() => void) => {
 		this.#stateListeners.add(listener);
@@ -51,6 +52,12 @@ export class Connection {
 	onActivity(listener: (push: ActivityPush) => void): () => void {
 		this.#activityListeners.add(listener);
 		return () => this.#activityListeners.delete(listener);
+	}
+
+	/** A note the page may read was left or resolved: notes are not part of the activity, so this is how the page learns of one. */
+	onNotes(listener: () => void): () => void {
+		this.#notesListeners.add(listener);
+		return () => this.#notesListeners.delete(listener);
 	}
 
 	/** Connects as `user/<name>`, replacing any connection under another identity, and keeps reconnecting. */
@@ -94,7 +101,7 @@ export class Connection {
 		};
 		ws.onmessage = event => {
 			// knowd is the trusted peer; its frames follow @know/protocol.
-			if (this.#ws === ws) this.#onFrame(JSON.parse(String(event.data)) as ServerFrame);
+			if (this.#ws === ws) this.#onFrame(JSON.parse(String(event.data)) as ServerFrame | NotesPush);
 		};
 		ws.onclose = () => {
 			// A socket replaced by `identify` is no longer ours to react to.
@@ -110,7 +117,7 @@ export class Connection {
 		};
 	}
 
-	/** `hello`, then `watch`: only after both is the page told it is online. */
+	/** `hello`, then `watch` and `note.watch`: only after all of them is the page told it is online. */
 	async #handshake(ws: WebSocket, login: Login): Promise<void> {
 		try {
 			const hello = await this.#send({
@@ -119,6 +126,7 @@ export class Connection {
 				identity: { kind: "user", name: login.name },
 			});
 			await this.#send({ op: "watch" });
+			await this.#send({ op: "note.watch" });
 			if (this.#ws !== ws) return;
 			this.#retryMs = RECONNECT_MIN_MS;
 			this.#setState({ status: "online", principal: hello.principal, error: null, epoch: this.#state.epoch + 1 });
@@ -144,11 +152,13 @@ export class Connection {
 		ws?.close();
 	}
 
-	#onFrame(frame: ServerFrame): void {
+	#onFrame(frame: ServerFrame | NotesPush): void {
 		if ("push" in frame) {
 			// The page has no subscriptions and joins no channel, and people are not sent `message`
-			// pushes: everything live reaches it as activity. What is read is said by the view that shows it.
+			// pushes: everything live reaches it as activity, except notes, which it asks to be told of.
+			// What is read is said by the view that shows it.
 			if (frame.push === "activity") for (const listener of this.#activityListeners) listener(frame);
+			else if (frame.push === "notes") for (const listener of this.#notesListeners) listener();
 			return;
 		}
 		const pending = this.#pending.get(frame.id);

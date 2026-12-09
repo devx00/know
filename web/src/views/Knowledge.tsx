@@ -2,17 +2,20 @@
 import "./knowledge/knowledge.css";
 import { type InputHTMLAttributes, useEffect, useMemo, useRef, useState } from "react";
 import { useTypes } from "../data.ts";
-import { FilterBar, MultiSelect } from "../filters.tsx";
+import { type Choice, FilterBar, MultiSelect } from "../filters.tsx";
 import { count } from "../format.ts";
 import { go, usePlace } from "../route.ts";
-import { Problem } from "../ui.tsx";
+import { isNote, Problem } from "../ui.tsx";
+import { usePeers } from "./instances/queries.ts";
 import { GraphMode } from "./knowledge/graph.tsx";
 import { ListMode, TreeMode } from "./knowledge/lists.tsx";
 import { MeaningStatus } from "./knowledge/meaning.tsx";
+import { NotesLine } from "./knowledge/notes.tsx";
 import {
 	CLOSENESS,
 	CLOSENESS_LABELS,
 	CLOSENESS_LEVELS,
+	DEFAULT_INSTANCES,
 	type Find,
 	GRAPH_LIMITS,
 	LIMITS,
@@ -24,7 +27,7 @@ import {
 	readSpot,
 	useNav,
 } from "./knowledge/place.ts";
-import { meaningText, useTags } from "./knowledge/queries.ts";
+import { meaningText, useNoteStatus, useTags } from "./knowledge/queries.ts";
 import { WikiMode } from "./knowledge/wiki.tsx";
 
 /** How long after the last keystroke what is typed in a filter is applied. */
@@ -69,9 +72,31 @@ function Toolbar() {
 	const { find, mode } = spot;
 	const types = useTypes();
 	const tags = useTags(find.retired);
+	const waiting = useNoteStatus().data?.pending ?? 0;
+	const linked = (usePeers().data ?? []).filter(peer => peer.status === "accepted");
+	const mine = linked.filter(peer => peer.tier === "mine");
 	// Applying a filter replaces the address instead of adding to the history: back leaves the page, not one keystroke.
 	const narrow = (change: Partial<Find>) => go(narrowed(change), { replace: true });
-	const own = find.topic !== "" || find.type.length > 0 || find.tags.length > 0 || find.min !== "" || find.retired || find.meaning;
+	const elsewhere = find.instances.length !== DEFAULT_INSTANCES.length || !DEFAULT_INSTANCES.every(where => find.instances.includes(where));
+	const own =
+		find.topic !== "" ||
+		find.type.length > 0 ||
+		find.tags.length > 0 ||
+		find.min !== "" ||
+		find.retired ||
+		find.meaning ||
+		find.notes !== "exclude" ||
+		elsewhere;
+	const instances: Choice[] = [
+		{ value: "here", label: "This instance" },
+		{
+			value: "mine",
+			label: "My other instances",
+			hint: mine.length === 0 ? "none is linked" : mine.map(peer => peer.name).join(", "),
+		},
+		{ value: "all", label: "Every linked instance", hint: "each answers as far as it lets you read" },
+		...linked.map((peer): Choice => ({ value: peer.name, group: "One instance", hint: peer.tier === "mine" ? "my own" : undefined })),
+	];
 	return (
 		<header className="knowledge-bar">
 			<div className="toolbar">
@@ -109,6 +134,24 @@ function Toolbar() {
 			</div>
 			{find.meaning && <MeaningStatus />}
 			<div className="knowledge-own" role="group" aria-label="More filters">
+				{linked.length > 0 &&
+					(mode === "list" ? (
+						<MultiSelect
+							label="Instances"
+							none="This instance"
+							noun="places"
+							choices={instances}
+							value={find.instances}
+							// Nothing ticked would search nowhere.
+							onChange={next => narrow({ instances: next.length === 0 ? ["here"] : next })}
+							note="Each instance answers from what it holds, as far as it lets you read."
+							title="Where the list searches: this instance, and the linked instances ticked"
+						/>
+					) : (
+						<span className="hint knowledge-here" title="Topic counts and the graph are worked out by one instance; only a result list can be put together from several">
+							This instance only. <a href={to({ mode: "list" })}>The list</a> also searches linked instances.
+						</span>
+					))}
 				<TextFilter
 					label="Topic"
 					value={find.topic}
@@ -121,7 +164,8 @@ function Toolbar() {
 					label="Type"
 					none="Any type"
 					noun="types"
-					choices={types.data?.map(type => ({ value: type.name })) ?? []}
+					// Notes are asked for with the switch beside this, not as a type: without it the daemon refuses the type.
+					choices={types.data?.filter(type => !isNote({ type: type.name })).map(type => ({ value: type.name })) ?? []}
 					value={find.type}
 					onChange={type => narrow({ type })}
 					title="Entries of any of the types ticked"
@@ -201,12 +245,45 @@ function Toolbar() {
 					<input type="checkbox" checked={find.retired} onChange={event => narrow({ retired: event.target.checked })} />
 					Retired too
 				</label>
+				<label title="Notes are what someone thought worth knowing, in their own words, before anyone reviewed it. They are left out unless asked for.">
+					<span>
+						Notes{" "}
+						{waiting > 0 && (
+							<span className="badge" title={`${count(waiting, "note waits", "notes wait")} for review`}>
+								{waiting}
+							</span>
+						)}
+					</span>
+					<select
+						value={find.notes}
+						onChange={event => narrow({ notes: event.target.value === "include" || event.target.value === "only" ? event.target.value : "exclude" })}
+					>
+						<option value="exclude">Hidden</option>
+						<option value="include">With notes</option>
+						<option value="only">Only notes</option>
+					</select>
+				</label>
 				{own && (
-					<a href={narrowed({ topic: "", type: [], tags: [], min: "", retired: false, meaning: false, closeness: "normal" })}>Clear these</a>
+					<a
+						href={narrowed({
+							topic: "",
+							type: [],
+							tags: [],
+							min: "",
+							retired: false,
+							meaning: false,
+							closeness: "normal",
+							notes: "exclude",
+							instances: [...DEFAULT_INSTANCES],
+						})}
+					>
+						Clear these
+					</a>
 				)}
 				<Problem error={types.error} />
 				<Problem error={tags.error} />
 			</div>
+			<NotesLine />
 		</header>
 	);
 }

@@ -2,26 +2,32 @@
 import type { ChannelSummary, Principal } from "@know/protocol";
 import { useHandles } from "../../data.ts";
 import { agentHref } from "../../route.ts";
-import { principalInitials } from "../../ui.tsx";
+import { homeName, principalInitials } from "../../ui.tsx";
 
 const USER_PREFIX = "user/";
 
-/** A person by name, an agent by its handle `<project>/<name>`. */
+/** A person by name, an agent by its handle `<project>/<name>`; one of a linked instance with `@` and that instance's name. */
 export function principalLabel(principal: Principal): string {
-	return principal.kind === "user" ? principal.name : principal.handle;
+	if (principal.kind !== "user") return principal.handle;
+	const home = homeName(principal);
+	return home === null ? principal.name : `${principal.name}@${home}`;
 }
 
 /**
  * What a principal is to the person using the page, whose principal id is `me`: a person, or whose
- * agent. The owner is an id, named from the directory; an agent is only "agent" until that is here.
+ * agent, and for one of a linked instance where it is. The owner is an id, named from the
+ * directory; an agent is only "agent" until that is here.
  */
 export function Role({ principal, me }: { principal: Principal; me: string | null }) {
 	const handles = useHandles();
-	if (principal.kind === "user") return principal.id === me ? "you" : "person";
-	if (principal.owner === null) return "agent";
+	const home = homeName(principal);
+	const where = home === null ? "" : ` on ${home}`;
+	if (principal.kind === "user") return principal.id === me ? "you" : `person${where}`;
+	if (principal.owner === null) return `agent${where}`;
 	if (principal.owner === me) return "your agent";
 	const owner = handles[principal.owner];
-	if (owner === undefined) return "agent";
+	if (owner === undefined) return `agent${where}`;
+	// A remote owner's handle names the instance already.
 	return `agent of ${owner.startsWith(USER_PREFIX) ? owner.slice(USER_PREFIX.length) : owner}`;
 }
 
@@ -29,6 +35,16 @@ export function Role({ principal, me }: { principal: Principal; me: string | nul
 export function counterparts(summary: ChannelSummary, me: string | null): Principal[] {
 	const others = summary.participants.filter(principal => principal.id !== me);
 	return others.length > 0 ? others : summary.participants;
+}
+
+/** The linked instances a conversation reaches into: the name this instance has for each, by instance id. */
+export function conversationHomes(summary: ChannelSummary): Map<string, string> {
+	const homes = new Map<string, string>();
+	for (const principal of summary.participants) {
+		const name = homeName(principal);
+		if (principal.home !== null && name !== null) homes.set(principal.home, name);
+	}
+	return homes;
 }
 
 /** What a conversation is called: `#name`, or the people and agents it is with. */

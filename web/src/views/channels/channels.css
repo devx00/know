@@ -510,9 +510,13 @@
 	padding: 6px 10px;
 }
 
-.channels-compose .problem {
+.channels-compose :is(.problem, .channels-compose-note) {
 	grid-column: 1 / -1;
 	margin: 0;
+}
+
+.channels-head-remote {
+	flex-wrap: nowrap;
 }
 
 /* Search */

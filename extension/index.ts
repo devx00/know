@@ -23,6 +23,12 @@
  * - Turns pushed entries and channel messages, direct ones included, into session messages via
  *   `pi.sendMessage`, which can wake an idle agent or steer a running one, depending on the feed's
  *   `deliver` mode. The toolsets needed to act on a push are loaded before the push is injected.
+ * - Lets the agent use a `know://` address its person was handed, talk to agents of linked
+ *   instances and give out its own address (`instances.ts`), and says of everything that comes
+ *   from another instance whose instance that is. It grants nothing: that is for people.
+ * - Searches the person's other instances along with this one, marks what is held elsewhere
+ *   wherever it is shown, and remembers where each entry was shown from, so that the tools that
+ *   take an entry's id reach it there (`federation.ts`).
  * - Gives the person driving the session the `/know` command (`commands.ts`) to steer all of this
  *   without asking the agent: who the session acts as, the scope of what it creates, what it
  *   follows, reading, messaging and tasks, and the project's ingestions, routines and branches. It
@@ -48,6 +54,8 @@ import { registerWork, type Work } from "./work.ts";
 // omp runs this factory once per session, subagent sessions included, all in one process: what a
 // session has connected to or loaded lives in this closure, never at module level.
 export default function know(pi: ExtensionAPI): void {
+	/** The proposals whose notice this session's agent was told the meaning of. */
+	const explainedProposals = new Set<string>();
 	const client: Client = new Client(pi, {
 		// A subscription, a membership or a direct channel can outlive the tools that were loaded with
 		// it (resume, tree navigation), and an agent woken by a push needs them to act on it.
@@ -61,7 +69,7 @@ export default function know(pi: ExtensionAPI): void {
 		},
 		event: describeEvent,
 		// A message about a task this session's work queue or delegations cover carries what they say.
-		message: async push => work.annotate(push, await describeMessage(client, push)),
+		message: async push => work.annotate(push, await describeMessage(client, push, explainedProposals)),
 	});
 	// Created first: its handlers run before the others', so the state a session is in is known by
 	// the time it connects.
@@ -80,7 +88,7 @@ export default function know(pi: ExtensionAPI): void {
 	const work: Work = registerWork(pi, { client, toolsets, tasks, presence });
 	registerCommands(pi, { client, toolsets, knowledge, messaging, work });
 	registerNote(pi, client);
-	registerSuggestions(pi, { client, toolsets, knowledge });
+	registerSuggestions(pi, { client, toolsets, knowledge, messaging });
 
 	const attach = (_event: unknown, ctx: ExtensionContext): void => {
 		client.bind(ctx);

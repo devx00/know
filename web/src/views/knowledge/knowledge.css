@@ -823,3 +823,83 @@
 	list-style: none;
 	overflow-wrap: anywhere;
 }
+
+/* Notes: the line under the filters, and a note's own page. */
+
+.knowledge-notes {
+	padding: 0 12px;
+	border-bottom: 1px solid var(--line);
+}
+
+.knowledge-notes-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 14px;
+	margin: 0;
+	padding: 5px 0;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.knowledge-notes-line strong {
+	color: var(--warn);
+}
+
+.knowledge-notes .knowledge-form {
+	margin: 0 0 10px;
+	padding-top: 8px;
+}
+
+.knowledge-note-text {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.knowledge-banner > :is(p, ul) {
+	margin: 0;
+}
+
+.knowledge-note-entries {
+	display: grid;
+	gap: 3px;
+	margin: 4px 0;
+	padding-left: 18px;
+	overflow-wrap: anywhere;
+}
+
+.knowledge-note-named {
+	display: grid;
+	justify-items: start;
+	gap: 6px;
+}
+
+/* Other instances: what each answered above the results, and copying an entry here. */
+
+.knowledge-answers {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 12px;
+	margin: 0;
+	padding: 6px 12px;
+	border-bottom: 1px solid var(--line);
+	color: var(--muted);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+
+.knowledge-unanswered {
+	color: var(--warn);
+}
+
+.knowledge-here {
+	align-self: center;
+	max-width: 24ch;
+}
+
+.knowledge-import {
+	display: grid;
+	gap: 6px;
+	margin-top: 6px;
+}

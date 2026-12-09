@@ -2,13 +2,16 @@
  * What the Knowledge view asks the daemon for besides single entries. Every key starts with
  * `"entries"`, the prefix the cache refetches whenever an entry is pushed or changed.
  */
-import type { EntryResult, EntryScore, RequestInput } from "@know/protocol";
+import type { EntryResult, EntryScore, PeerInfo, RequestInput } from "@know/protocol";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { whoRequest } from "../../filters.tsx";
 import { useConnectionState, useKnowd } from "../../knowd.tsx";
 import { CLOSENESS, type Find } from "./place.ts";
 
 type QueryRequest = Extract<RequestInput, { op: "entry.query" }>;
+type SearchRequest = Extract<RequestInput, { op: "entry.search" }>;
+type MatchingRequest = Extract<RequestInput, { op: "note.matching" }>;
+type NotesRequest = Extract<RequestInput, { op: "note.list" }>;
 type TopicsRequest = Extract<RequestInput, { op: "entry.topics" }>;
 type TagsRequest = Extract<RequestInput, { op: "entry.tags" }>;
 type GraphRequest = Extract<RequestInput, { op: "entry.graph" }>;
@@ -37,6 +40,7 @@ function narrowing(find: Find, topic: boolean): Narrowing {
 	if (find.tags.length > 0) req.tags = find.tags.slice(0, TAGS_MAX);
 	if (min >= 0 && min <= 1) req.min_confidence = min;
 	if (find.retired) req.include_retired = true;
+	if (find.notes !== "exclude") req.notes = find.notes;
 	return req;
 }
 
@@ -50,8 +54,11 @@ export function meaningText(find: Find): string | null {
 	return find.meaning && text !== "" ? text.slice(0, SEMANTIC_MAX) : null;
 }
 
-/** The entries the filters match: by meaning the close ones, closest first, else in the order asked for. */
-export function useEntryList(find: Find, limit: number = find.limit) {
+/**
+ * The entries the filters match: by meaning the close ones, closest first, else in the order asked
+ * for. This instance's own; `enabled` false while the list is asked of other instances as well.
+ */
+export function useEntryList(find: Find, limit: number = find.limit, enabled = true) {
 	const { connection } = useKnowd();
 	const req: QueryRequest = { op: "entry.query", ...narrowing(find, true), limit };
 	const semantic = meaningText(find);
@@ -62,11 +69,59 @@ export function useEntryList(find: Find, limit: number = find.limit) {
 	} else if (find.order !== "default") {
 		req.order = find.order;
 	}
+	const online = useOnline();
 	return useQuery({
 		queryKey: ["entries", "query", req],
 		queryFn: () => connection.request(req),
-		enabled: useOnline(),
+		enabled: online && enabled,
 		// Changing a filter keeps the old list on screen until the new one arrives.
+		placeholderData: keepPreviousData,
+	});
+}
+
+/** Which instances a search asks: whether this one, and which linked ones. */
+export interface Where {
+	local: boolean;
+	instances: "mine" | "all" | string[];
+}
+
+/**
+ * Where the filters send a search besides this instance, or null when it stays here: nothing but
+ * `here` is ticked, or no instance is linked. `peers`: the linked instances, which say which are the person's own.
+ */
+export function searchWhere(find: Find, peers: readonly PeerInfo[]): Where | null {
+	const linked = peers.filter(peer => peer.status === "accepted");
+	if (linked.length === 0) return null;
+	const local = find.instances.includes("here");
+	if (find.instances.includes("all")) return { local, instances: "all" };
+	const named = find.instances.filter(where => where !== "here" && where !== "mine");
+	const mine = find.instances.includes("mine");
+	if (named.length === 0) return mine && (!local || linked.some(peer => peer.tier === "mine")) ? { local, instances: "mine" } : null;
+	// A list replaces "mine" in the request, so the person's own instances are named with the rest.
+	const own = mine ? linked.filter(peer => peer.tier === "mine").map(peer => peer.name) : [];
+	return { local, instances: [...new Set([...own, ...named])] };
+}
+
+/**
+ * The same search asked of this instance and of linked ones at once (`entry.search`): the merged
+ * entries, each saying where it is from, and what each instance asked did. Idle while `where` is null.
+ */
+export function useEntrySearch(find: Find, where: Where | null) {
+	const { connection } = useKnowd();
+	const req: SearchRequest = { op: "entry.search", ...narrowing(find, true), limit: find.limit, ...(where ?? { local: true, instances: [] }) };
+	const semantic = meaningText(find);
+	if (semantic !== null) {
+		req.semantic = semantic;
+		req.min_similarity = CLOSENESS[find.closeness];
+	} else if (find.order !== "default") {
+		req.order = find.order;
+	}
+	const online = useOnline();
+	return useQuery({
+		// Not under "query": those lists are arrays that are patched in place.
+		queryKey: ["entries", "search", req],
+		queryFn: () => connection.request(req),
+		enabled: online && where !== null,
 		placeholderData: keepPreviousData,
 	});
 }
@@ -108,12 +163,68 @@ export function useTags(retired: boolean) {
 	});
 }
 
-/** The entries an entry's current revision refers to: what names the references in its data. */
-export function useOutLinks(id: string) {
+/**
+ * The entries an entry's current revision refers to: what names the references in its data.
+ * `instance`: the linked instance that holds the entry, null for one of this instance.
+ */
+export function useOutLinks(id: string, instance: string | null = null) {
 	const { connection } = useKnowd();
 	return useQuery({
-		queryKey: ["entries", "links", id],
-		queryFn: () => connection.request({ op: "entry.links", id, direction: "out", limit: LINKS_MAX }),
+		queryKey: ["entries", "links", id, instance],
+		queryFn: () =>
+			connection.request({ op: "entry.links", id, direction: "out", limit: LINKS_MAX, ...(instance === null ? {} : { instance }) }),
+		enabled: useOnline(),
+	});
+}
+
+/**
+ * How many pending notes the filters also match while notes are left out: `note.matching` takes
+ * the query as it is. Idle while notes are shown, since then nothing is hidden.
+ */
+export function useNotesMatching(find: Find) {
+	const { connection } = useKnowd();
+	const req: MatchingRequest = { op: "note.matching", ...narrowing(find, true) };
+	const semantic = meaningText(find);
+	if (semantic !== null) {
+		req.semantic = semantic;
+		req.min_similarity = CLOSENESS[find.closeness];
+	}
+	const online = useOnline();
+	return useQuery({
+		queryKey: ["entries", "notes", "matching", req],
+		queryFn: () => connection.request(req),
+		enabled: online && find.notes === "exclude",
+		placeholderData: keepPreviousData,
+	});
+}
+
+/** How many notes wait for review, and since when the oldest has. */
+export function useNoteStatus() {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: ["entries", "notes", "status"],
+		queryFn: () => connection.request({ op: "note.status" }),
+		enabled: useOnline(),
+	});
+}
+
+/** Notes by what they are about, what they led to or who wrote them; see `note.list`. */
+export function useNotes(filter: Omit<NotesRequest, "op">) {
+	const { connection } = useKnowd();
+	const req: NotesRequest = { op: "note.list", ...filter };
+	return useQuery({
+		queryKey: ["entries", "notes", "list", req],
+		queryFn: () => connection.request(req),
+		enabled: useOnline(),
+	});
+}
+
+/** One note in the shape notes are worked with: what a resolved one became is only there. */
+export function useNote(id: string) {
+	const { connection } = useKnowd();
+	return useQuery({
+		queryKey: ["entries", "notes", "one", id],
+		queryFn: () => connection.request({ op: "note.get", id }),
 		enabled: useOnline(),
 	});
 }

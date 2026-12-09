@@ -3,7 +3,7 @@ import type { Principal, PrincipalInfo } from "@know/protocol";
 import { useEffect, useState } from "react";
 import { useHandles } from "../../data.ts";
 import { fullTime, shortTime } from "../../format.ts";
-import { principalInitials } from "../../ui.tsx";
+import { homeName, principalInitials } from "../../ui.tsx";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -41,15 +41,17 @@ export function Ago({ at, now }: { at: string; now: number }) {
 /** A principal, told apart as a person or as an agent with the person it works for. */
 export function Person({ principal }: { principal: Principal }) {
 	const handles = useHandles();
+	const home = homeName(principal);
+	const where = home === null ? "" : ` on ${home}`;
 	// The owner is an id; the directory says who that is.
 	const owner = principal.owner === null ? undefined : handles[principal.owner];
-	const role = principal.kind === "user" ? "person" : owner === undefined ? "agent" : `agent of ${owner.replace(/^user\//, "")}`;
+	const role = principal.kind === "user" ? `person${where}` : owner === undefined ? `agent${where}` : `agent of ${owner.replace(/^user\//, "")}`;
 	return (
 		<span className="tasks-person" title={`${principal.handle}: ${role}`}>
 			<span className={`avatar ${principal.kind === "user" ? "user" : "agent"}`} aria-hidden="true">
 				{principalInitials(principal)}
 			</span>
-			<span className="who">{principal.kind === "user" ? principal.name : principal.handle}</span>
+			<span className="who">{principal.kind !== "user" ? principal.handle : home === null ? principal.name : `${principal.name}@${home}`}</span>
 			<span className="tasks-role">{role}</span>
 		</span>
 	);
@@ -57,10 +59,20 @@ export function Person({ principal }: { principal: Principal }) {
 
 /**
  * Whether a task's assignee is connected, and what its session says if that session is about this
- * task. Nothing while the directory is not known.
+ * task. Nothing while the directory is not known. An assignee of a linked instance works there:
+ * this instance does not see its sessions.
  */
 export function Presence({ info, task, now }: { info: PrincipalInfo | undefined; task: string; now: number }) {
 	if (!info) return null;
+	const home = homeName(info);
+	if (home !== null) {
+		return (
+			<span className="tasks-presence" title="It works on a copy of the task there. Its notes and the result come back here">
+				<span className="pill remote">on {home}</span>
+				<span>works on its copy there</span>
+			</span>
+		);
+	}
 	if (!info.online) {
 		return (
 			<span className="tasks-presence">
@@ -95,7 +107,7 @@ export function Presence({ info, task, now }: { info: PrincipalInfo | undefined;
 	);
 }
 
-/** The directory as choices, by handle. */
+/** The directory as choices, by handle: this instance's principals, then those of each linked instance. */
 export function PrincipalSelect({
 	value,
 	onChange,
@@ -113,13 +125,20 @@ export function PrincipalSelect({
 	label?: string;
 }) {
 	const choices = [...known].sort((a, b) => a.handle.localeCompare(b.handle));
+	const homes = [...new Set(choices.flatMap(principal => homeName(principal) ?? []))].sort();
+	const option = (principal: PrincipalInfo) => (
+		<option key={principal.id} value={principal.id}>
+			{principal.handle}
+		</option>
+	);
 	return (
 		<select value={value} onChange={event => onChange(event.target.value)} aria-label={label}>
 			<option value="">{none}</option>
-			{choices.map(principal => (
-				<option key={principal.id} value={principal.id}>
-					{principal.handle}
-				</option>
+			{choices.filter(principal => principal.home === null).map(option)}
+			{homes.map(home => (
+				<optgroup key={home} label={`On ${home}`}>
+					{choices.filter(principal => homeName(principal) === home).map(option)}
+				</optgroup>
 			))}
 		</select>
 	);

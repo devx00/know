@@ -7,7 +7,7 @@ import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
 import { channelBlock, listing, messageLine, principalBlock } from "../format.ts";
-import { given, limitFlag, PRINCIPAL_FORMS, SELECTORS, scopeFlag, sharedEntries } from "./shared.ts";
+import { given, limitFlag, PRINCIPAL_FORMS, SELECTORS, scopeFlag, seeing, sharedEntries } from "./shared.ts";
 
 const KINDS = ["direct", "topic"] as const;
 
@@ -39,7 +39,11 @@ async function agents(ctx: Context, input: Input): Promise<void> {
 	const ids = input.on("ids");
 	ctx.show(principals, () =>
 		listing(
-			principals.map(principal => principalBlock(principal, principal.owner === null ? null : (handles.get(principal.owner) ?? principal.owner), ids)),
+			principals.map(principal => {
+				// The person a remote agent works for is known here only if that instance showed them too.
+				const owner = principal.owner === null ? null : (handles.get(principal.owner) ?? (principal.home === null ? principal.owner : null));
+				return principalBlock(principal, owner, ids);
+			}),
 			"Nobody matches.",
 			"\n",
 		),
@@ -73,7 +77,7 @@ function directWith(knowd: Client, to: string): Promise<ChannelSummary> {
 		.split(",")
 		.map(id => id.trim())
 		.filter(id => id !== "");
-	return knowd.request({ op: "channel.direct", with: ids });
+	return seeing(knowd, ids, () => knowd.request({ op: "channel.direct", with: ids }));
 }
 
 /** The name of the channel a reference stands for: itself, or the direct channel with the principals it lists. */
@@ -146,9 +150,15 @@ async function post(ctx: Context, reference: string, body: string, entry: string
 	}
 	const channel = await directWith(knowd, reference);
 	const posted = await knowd.request({ op: "channel.post", channel: channel.name, body, entry });
+	// A linked instance that could not be reached gets the message when it is back.
+	const waiting = posted.undelivered ?? [];
+	const peers = waiting.length === 0 ? [] : await knowd.request({ op: "peer.list" });
 	ctx.show({ channel, ...posted }, () => {
 		const others = channel.participants.filter(participant => participant.id !== me.id).map(participant => participant.handle);
-		return `Sent as ${me.handle} to ${others.join(", ")} (#${posted.seq} in ${channel.name})${sharing}`;
+		const sent = `Sent as ${me.handle} to ${others.join(", ")} (#${posted.seq} in ${channel.name})${sharing}`;
+		if (waiting.length === 0) return sent;
+		const names = waiting.map(id => peers.find(peer => peer.id === id)?.name ?? id);
+		return `${sent}\nNot delivered yet: ${names.join(", ")} could not be reached. The message is posted here and goes out when ${names.length === 1 ? "that instance is" : "those instances are"} back (\`know peers\` shows what waits).`;
 	});
 }
 
@@ -187,7 +197,7 @@ export const MESSAGES: readonly Command[] = [
 		path: ["agents"],
 		summary: "List the agents and people knowd has seen: who is online, and for each connected session what it is doing and for how long.",
 		details:
-			"A session is `working` (a turn is running), `waiting` (it cannot go on until something happens: an answer, a reply, a task) or `idle`, with what it is working on or waiting for when its client says. Also shown: whom an agent works for, and which sessions run a work queue.\n\nA principal is listed by its handle, which can be renamed (`know agents rename`). Its id is a UUID that never changes; --ids shows it, and every command that takes a principal takes either.",
+			"A session is `working` (a turn is running), `waiting` (it cannot go on until something happens: an answer, a reply, a task) or `idle`, with what it is working on or waiting for when its client says. Also shown: whom an agent works for, and which sessions run a work queue.\n\nA principal is listed by its handle, which can be renamed (`know agents rename`). Its id is a UUID that never changes; --ids shows it, and every command that takes a principal takes either.\n\nThe agents and people of linked instances that are known here are listed too, as `<handle>@<instance>`, with when this instance last heard of them. `know peers agents <instance>` asks a linked instance who it lets you see and what they are doing now.",
 		args: [{ name: "filter", description: "Only those whose handle, or what one of their sessions was working on, contains this.", optional: true }],
 		flags: [{ name: "ids", kind: "boolean", description: "Show each principal's id (a UUID) under its handle." }],
 		run: agents,

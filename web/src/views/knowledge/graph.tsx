@@ -146,8 +146,8 @@ export function GraphMode() {
 						<a className="knowledge-close" href={nav.to({ entry: null, revision: null })}>
 							Close
 						</a>
-						{graph.data && model && <Connections graph={graph.data} model={model} id={spot.entry} />}
-						<EntryPane key={spot.entry} id={spot.entry} revision={spot.revision} />
+						{graph.data && model && spot.at === null && <Connections graph={graph.data} model={model} id={spot.entry} />}
+						<EntryPane key={`${spot.at ?? ""} ${spot.entry}`} id={spot.entry} revision={spot.revision} at={spot.at} />
 					</>
 				)}
 			</aside>

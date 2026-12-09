@@ -12,8 +12,9 @@ export type RequestOf<O extends RequestInput["op"]> = Extract<RequestInput, { op
 
 export const SELECTORS = "`*` (everyone), `<project>/*`, `<project>/<name>` or `@<group>`";
 
-/** How an argument or flag may name a principal; knowd resolves either form. */
-export const PRINCIPAL_FORMS = "a handle, e.g. accounts/main or user/sam, or an id (a UUID; `know agents --ids` lists both)";
+/** How an argument or flag may name a principal; knowd resolves each form. */
+export const PRINCIPAL_FORMS =
+	"a handle, e.g. accounts/main or user/sam (`<handle>@<instance>` for one of a linked instance, e.g. accounts/main@laptop), or an id (a UUID; `know agents --ids` lists both)";
 
 export function scopeFlag(description: string): FlagDef {
 	return { name: "scope", kind: "string", value: "selector", many: true, description: `${description} A selector is ${SELECTORS}.` };
@@ -21,6 +22,55 @@ export function scopeFlag(description: string): FlagDef {
 
 export function limitFlag(max: number, fallback: number): FlagDef {
 	return { name: "limit", kind: "integer", value: "n", description: `How many to return, 1 to ${max}; ${fallback} when not given.` };
+}
+
+/** How an argument or flag names a linked instance. */
+export const INSTANCE_FORMS = "the name it has here, its id, or the start of its id (`know peers` lists them)";
+
+/**
+ * An entry as the command line names it: its id, with `@<instance>` appended when it is held by a
+ * linked instance (as results print it), or with that instance given by `--instance` (`flag`).
+ */
+export function entryRef(value: string, flag: string | undefined): { id: string; instance: string | undefined } {
+	const at = value.indexOf("@");
+	if (at === -1) return { id: value, instance: flag };
+	const instance = value.slice(at + 1);
+	if (instance === "") throw new UsageError(`\`${value}\` names no instance after the \`@\`: write <id>@<instance>, or the id alone for an entry of this instance.`);
+	if (flag !== undefined && flag !== instance) throw new UsageError(`\`${value}\` says the entry is on ${instance} and --instance says ${flag}: give one of them.`);
+	return { id: value.slice(0, at), instance };
+}
+
+/** The name each of these linked instances has here, by id; asked of knowd only when there are any. */
+export async function instanceNames(knowd: Client, ids: readonly (string | null | undefined)[]): Promise<Map<string, string>> {
+	const wanted = new Set(ids.filter(id => id !== null && id !== undefined));
+	if (wanted.size === 0) return new Map();
+	const peers = await knowd.request({ op: "peer.list" });
+	return new Map(peers.filter(peer => wanted.has(peer.id)).map(peer => [peer.id, peer.name]));
+}
+
+/**
+ * Runs a request that names principals. A principal of a linked instance (`<handle>@<instance>`)
+ * is known here only once that instance has shown it, so when knowd does not know one, the
+ * instances named are asked for their directories and the request is made once more.
+ */
+export async function seeing<T>(knowd: Client, refs: readonly string[], run: () => Promise<T>): Promise<T> {
+	try {
+		return await run();
+	} catch (err) {
+		const instances = [...new Set(refs.filter(ref => ref.includes("@")).map(ref => ref.slice(ref.lastIndexOf("@") + 1)))];
+		if (instances.length === 0 || !(err instanceof Error) || !/^unknown principal/.test(err.message)) throw err;
+		const asked = await Promise.allSettled(instances.map(peer => knowd.request({ op: "peer.directory", peer })));
+		const failed = asked.find((result): result is PromiseRejectedResult => result.status === "rejected");
+		return await run().catch((again: unknown) => {
+			if (!(again instanceof Error) || !/^unknown principal/.test(again.message)) throw again;
+			const reason: unknown = failed?.reason;
+			const why =
+				failed === undefined
+					? "it is not among the principals that instance lets you see"
+					: `the instance could not be asked (${(reason instanceof Error ? reason.message : String(reason)).split(/[;\n]/)[0]})`;
+			throw new Error(`${again.message.split(";")[0]}: ${why}. \`know peers agents ${instances[0]}\` lists those it does; \`know peers\` lists the linked instances.`);
+		});
+	}
 }
 
 /**

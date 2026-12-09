@@ -12,7 +12,7 @@ export function ListMode() {
 	return (
 		<div className={spot.entry === null ? "knowledge-body knowledge-two" : "knowledge-body knowledge-two knowledge-selected"}>
 			<section className="knowledge-pane knowledge-side" aria-label="Entries">
-				<Results find={spot.find} />
+				<Results find={spot.find} federated />
 			</section>
 			<EntrySide />
 		</div>

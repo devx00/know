@@ -81,12 +81,12 @@ const keys = {
 	entry: (id: string) => ["entry", id],
 	/** Prefix of one entry's `entry.get` results, one per revision asked for. */
 	entryRevisions: (id: string) => ["entry", id, "revision"],
-	/** `revision` null: the current one. */
-	entryRevision: (id: string, revision: number | null) => ["entry", id, "revision", revision],
+	/** `revision` null: the current one. `instance` null: this instance's entry of that id. */
+	entryRevision: (id: string, revision: number | null, instance: string | null) => ["entry", id, "revision", revision, instance],
 	entryHistory: (id: string) => ["entry", id, "history"],
 	/** Prefix of every incoming `entry.links` result. */
 	referrers: ["referrers"],
-	referrersOf: (id: string) => ["referrers", id],
+	referrersOf: (id: string, instance: string | null) => ["referrers", id, instance],
 	/** Under the entry's prefix, so whatever changes the entry asks again. */
 	entryShared: (id: string) => ["entry", id, "shared"],
 	/** The channel list, and the prefix of the views' own channel lists. */
@@ -134,12 +134,21 @@ export function useType(name: string, version: number | null) {
 	});
 }
 
-/** `revision` null: the current one. */
-export function useEntry(id: string, revision: number | null) {
+/**
+ * `revision` null: the current one. `instance`: the linked instance that holds the entry (its id,
+ * or the name this instance has for it), which is then asked; null for an entry of this instance.
+ */
+export function useEntry(id: string, revision: number | null, instance: string | null = null) {
 	const { connection } = useKnowd();
 	return useQuery({
-		queryKey: keys.entryRevision(id, revision),
-		queryFn: () => connection.request(revision === null ? { op: "entry.get", id } : { op: "entry.get", id, revision }),
+		queryKey: keys.entryRevision(id, revision, instance),
+		queryFn: () =>
+			connection.request({
+				op: "entry.get",
+				id,
+				...(revision === null ? {} : { revision }),
+				...(instance === null ? {} : { instance }),
+			}),
 		enabled: useOnline(),
 	});
 }
@@ -154,12 +163,13 @@ export function useEntryHistory(id: string) {
 	});
 }
 
-/** The entries that reference an entry, as many as `entry.links` returns at once. */
-export function useReferrers(id: string) {
+/** The entries that reference an entry, as many as `entry.links` returns at once. `instance`: as for `useEntry`. */
+export function useReferrers(id: string, instance: string | null = null) {
 	const { connection } = useKnowd();
 	return useQuery({
-		queryKey: keys.referrersOf(id),
-		queryFn: () => connection.request({ op: "entry.links", id, direction: "in", limit: REFERRERS_LIMIT }),
+		queryKey: keys.referrersOf(id, instance),
+		queryFn: () =>
+			connection.request({ op: "entry.links", id, direction: "in", limit: REFERRERS_LIMIT, ...(instance === null ? {} : { instance }) }),
 		enabled: useOnline(),
 	});
 }
@@ -268,6 +278,12 @@ export function useHandles(): Readonly<Record<string, string>> {
 export function usePrincipalRenamed(): () => void {
 	const queryClient = useQueryClient();
 	return useCallback(() => void queryClient.invalidateQueries(), [queryClient]);
+}
+
+/** Reports a directory row as the daemon now has it: the answer to the user's own change to a principal (`note.curator`). */
+export function usePrincipalChanged(): (principal: PrincipalInfo) => void {
+	const queryClient = useQueryClient();
+	return useCallback((principal: PrincipalInfo) => presenceChanged(queryClient, principal), [queryClient]);
 }
 
 export function useGroups() {
@@ -382,13 +398,15 @@ export function useEntryChanged(): (id: string) => void {
 /**
  * Reports an entry's score after the user's own upvote or assessment: patched in at once wherever
  * the entry's current revision is cached, then refetched, because the change can also move it
- * within a result list and adds to its assessments and history.
+ * within a result list and adds to its assessments and history. `home`: the instance that holds
+ * the entry (`EntryHead.home`); an imported copy has the id of its original, and only one of the
+ * two was rated.
  */
-export function useScored(): (id: string, score: EntryScore) => void {
+export function useScored(): (id: string, score: EntryScore, home?: string | null) => void {
 	const queryClient = useQueryClient();
 	return useCallback(
-		(id: string, score: EntryScore) => {
-			const rescore = <E extends EntryHead>(entry: E): E => (entry.id === id ? { ...entry, ...score } : entry);
+		(id: string, score: EntryScore, home: string | null = null) => {
+			const rescore = <E extends EntryHead>(entry: E): E => (entry.id === id && entry.home === home ? { ...entry, ...score } : entry);
 			queryClient.setQueriesData<EntryResult[]>({ queryKey: keys.entryLists }, list => list?.map(rescore));
 			// The score is the current revision's; an earlier revision on screen keeps its own until refetched.
 			queryClient.setQueriesData<EntryDetail | EntryStub>({ queryKey: keys.entryRevisions(id) }, detail =>
@@ -406,7 +424,8 @@ export function useEntryRescoped(): (entry: Entry) => void {
 	const queryClient = useQueryClient();
 	return useCallback(
 		({ id, scope }: Entry) => {
-			const rescope = <E extends EntryHead>(entry: E): E => (entry.id === id ? { ...entry, scope } : entry);
+			// A copy of the entry on a linked instance has the same id and a scope of its own.
+			const rescope = <E extends EntryHead>(entry: E): E => (entry.id === id && entry.home === null ? { ...entry, scope } : entry);
 			queryClient.setQueriesData<EntryResult[]>({ queryKey: keys.entryLists }, list => list?.map(rescope));
 			// The scope is the entry's, whichever of its revisions is shown.
 			queryClient.setQueriesData<EntryDetail | EntryStub>({ queryKey: keys.entryRevisions(id) }, detail => detail && rescope(detail));
@@ -423,7 +442,7 @@ export function useEntryRelated(): (entry: Entry) => void {
 	const queryClient = useQueryClient();
 	return useCallback(
 		({ id, related_scopes }: Entry) => {
-			const relate = <E extends EntryHead>(entry: E): E => (entry.id === id ? { ...entry, related_scopes } : entry);
+			const relate = <E extends EntryHead>(entry: E): E => (entry.id === id && entry.home === null ? { ...entry, related_scopes } : entry);
 			queryClient.setQueriesData<EntryResult[]>({ queryKey: keys.entryLists }, list => list?.map(relate));
 			// The pointers are the entry's, whichever of its revisions is shown.
 			queryClient.setQueriesData<EntryDetail | EntryStub>({ queryKey: keys.entryRevisions(id) }, detail => detail && relate(detail));
@@ -589,6 +608,12 @@ export function followDaemon(connection: Connection, live: LiveFeed, queryClient
 		epoch = next;
 		// Whatever was pushed while the page was offline is gone, so everything is fetched again.
 		void queryClient.invalidateQueries();
+	});
+	// A note is an entry that is not announced as activity: the counts of notes, the lists of them
+	// and every result list that includes notes are asked for again.
+	connection.onNotes(() => {
+		void queryClient.invalidateQueries({ queryKey: keys.entries });
+		void queryClient.invalidateQueries({ queryKey: keys.entryDetails });
 	});
 	connection.onActivity(push => {
 		if (push.kind === "presence") {

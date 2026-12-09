@@ -5,7 +5,7 @@ import { type Command, type Input, UsageError } from "../args.ts";
 import { Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
 import { activityBlock, bold, count, dim, listing, stateText, when } from "../format.ts";
-import { given, limitFlag, ownerFlags, ownerOf, PRINCIPAL_FORMS, type RequestOf, SELECTORS, sharedEntries } from "./shared.ts";
+import { given, instanceNames, limitFlag, ownerFlags, ownerOf, PRINCIPAL_FORMS, type RequestOf, SELECTORS, sharedEntries } from "./shared.ts";
 
 const KINDS = ["entry", "message", "task"] as const;
 /** What `activity.list` returns when no limit is given. */
@@ -47,11 +47,15 @@ async function activity(ctx: Context, input: Input): Promise<void> {
 		knowd,
 		items.flatMap(item => (item.kind === "message" ? [item.message] : [])),
 	);
+	const names = await instanceNames(
+		knowd,
+		items.map(item => (item.kind === "task" ? item.task.home : item.kind === "entry" ? item.entry.imported?.instance : null)),
+	);
 	ctx.show(items, () => {
 		const oldest = items.at(-1);
 		// A full page may have more behind it; a short one is the end.
 		const older = oldest !== undefined && items.length >= limit ? ` Older: --before ${oldest.at}` : "";
-		return [listing(items.map(item => activityBlock(item, shared)), "Nothing matches.", "\n"), dim(`${count(items.length, "item")}, newest first.${older}`)].join("\n\n");
+		return [listing(items.map(item => activityBlock(item, shared, names)), "Nothing matches.", "\n"), dim(`${count(items.length, "item")}, newest first.${older}`)].join("\n\n");
 	});
 }
 

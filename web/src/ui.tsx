@@ -29,6 +29,35 @@ export function BranchMark({ branch }: { branch: Origin }) {
 	);
 }
 
+// `NOTE_TYPE` from @know/protocol, restated: importing the value would pull zod into the bundle.
+const NOTE_TYPE = "note";
+
+/** Whether an entry is a note: free text someone left, which nobody has reviewed. */
+export function isNote(entry: { type: string }): boolean {
+	return entry.type === NOTE_TYPE;
+}
+
+/** Stands where an entry's type would, wherever a note is shown: a note is not established knowledge. `resolved`: it was reviewed and retired. */
+export function NoteMark({ resolved = false }: { resolved?: boolean }) {
+	return resolved ? (
+		<span className="note-mark resolved" title="A note that was reviewed: it was turned into entries, merged into one, or discarded">
+			note, resolved
+		</span>
+	) : (
+		<span className="note-mark" title="A note: what someone thought worth knowing, in their own words. Nobody has reviewed it yet.">
+			note, unreviewed
+		</span>
+	);
+}
+
+/**
+ * What this instance calls the instance a principal belongs to: the part of its handle after the
+ * `@`. Null for a principal of this instance.
+ */
+export function homeName(principal: Principal): string | null {
+	return principal.home === null ? null : principal.handle.slice(principal.handle.lastIndexOf("@") + 1);
+}
+
 /** Whether a principal reference (an id, or a handle from a link) names `principal`. */
 export function refersTo(ref: string, principal: Principal): boolean {
 	return ref === principal.id || ref === principal.handle;
@@ -46,13 +75,17 @@ export function worksFor(principal: Principal, person: string, handles: Readonly
 }
 
 /**
- * What a principal is: a person, or an agent and the person it works for. `handles`: the
- * directory's handles by id (`useHandles`); the owner goes unnamed until it is among them.
+ * What a principal is: a person, or an agent and the person it works for; for one of another
+ * instance, which. `handles`: the directory's handles by id (`useHandles`); the owner goes unnamed
+ * until it is among them.
  */
 export function principalRole(principal: Principal, handles: Readonly<Record<string, string>>): string {
-	if (principal.kind === "user") return "person";
+	const home = homeName(principal);
+	const where = home === null ? "" : ` on ${home}`;
+	if (principal.kind === "user") return `person${where}`;
 	const owner = principal.owner === null ? undefined : handles[principal.owner];
-	return owner === undefined ? "agent" : `agent of ${owner}`;
+	// A remote owner's handle names the instance already.
+	return owner === undefined ? `agent${where}` : `agent of ${owner}`;
 }
 
 /**

@@ -1,7 +1,7 @@
 /** One entry: what it says, who may read it, what others made of it, and what the user can do about it. */
 import type { Assessment, EntryDetail, EntryHead, EntryResult, EntryStub, Verdict } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
-import { Fragment, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
 	useEntry,
 	useEntryChanged,
@@ -16,10 +16,13 @@ import { count, fullTime } from "../../format.ts";
 import { useConnectionState, useKnowd } from "../../knowd.tsx";
 import { accessHref, branchesHref, typeHref } from "../../route.ts";
 import { ScopeChips, ScopeEditor, ScopeField, selectorsProblem, splitLines } from "../../scope.tsx";
-import { BranchMark, Confidence, Problem, QueryNote, Score, Time } from "../../ui.tsx";
+import { BranchMark, Confidence, isNote, Problem, QueryNote, Score, Time } from "../../ui.tsx";
 import { EntryData, RawData } from "./data.tsx";
 import { SendToChannel, SharedCount, SharedIn } from "../channels/share.tsx";
-import { useNav } from "./place.ts";
+import { instanceLabel, usePeerNames } from "../instances/queries.ts";
+import { HomeBanner, ImportedBanner } from "./elsewhere.tsx";
+import { EntryNotes, NoteBody } from "./notes.tsx";
+import { NavContext, navFrom, useNav } from "./place.ts";
 import { entryLabel, LINKS_MAX, useOutLinks } from "./queries.ts";
 
 const EVIDENCE_MIN = 20;
@@ -29,14 +32,29 @@ const REASON_MAX = 1000;
 const ACCESS_REASON_MIN = 10;
 const VERDICTS: Verdict[] = ["verified", "refuted"];
 
-/** An entry beside a list or a graph. `revision` null: the current one. */
-export function EntryPane({ id, revision }: { id: string; revision: number | null }) {
-	const detail = useEntry(id, revision);
+/**
+ * An entry beside a list or a graph. `revision` null: the current one. `at`: the linked instance
+ * that holds it, by the name this instance has for it; it is then read there.
+ */
+export function EntryPane({ id, revision, at = null }: { id: string; revision: number | null; at?: string | null }) {
+	const nav = useNav();
+	const detail = useEntry(id, revision, at);
+	// What an entry of another instance refers to is on that instance too, so its links stay there.
+	const within = useMemo(() => (at === null ? nav : navFrom(nav.spot, at)), [nav, at]);
 	return (
-		<article className="knowledge-entry">
-			<QueryNote query={detail} />
-			{detail.data && (detail.data.restricted ? <StubBody entry={detail.data} /> : <EntryBody entry={detail.data} />)}
-		</article>
+		<NavContext.Provider value={within}>
+			<article className="knowledge-entry">
+				<QueryNote query={detail} />
+				{detail.data &&
+					(detail.data.restricted ? (
+						<StubBody entry={detail.data} />
+					) : isNote(detail.data) && detail.data.home === null ? (
+						<NoteBody entry={detail.data} heading={title => <h2>{title}</h2>} />
+					) : (
+						<EntryBody entry={detail.data} />
+					))}
+			</article>
+		</NavContext.Provider>
 	);
 }
 
@@ -47,24 +65,34 @@ function StubBody({ entry }: { entry: EntryStub }) {
 			<BranchBanner entry={entry} />
 			{entry.summary !== null && <p className="prose knowledge-summary">{entry.summary}</p>}
 			<EntryFacts entry={entry} />
-			<AccessRequest id={entry.id} />
+			{entry.home === null ? (
+				<AccessRequest id={entry.id} />
+			) : (
+				<p className="note">
+					It is outside your scope on the instance that holds it. Access to it is asked for there, not from here.
+				</p>
+			)}
 		</>
 	);
 }
 
 function EntryBody({ entry }: { entry: EntryDetail }) {
 	const current = entry.revision === entry.latest_revision;
+	const { home } = entry;
 	return (
 		<>
 			<h2>{entry.title}</h2>
+			{home !== null && <HomeBanner entry={entry} home={home} />}
+			<ImportedBanner entry={entry} />
 			<RevisionBanner entry={entry} />
 			<BranchBanner entry={entry} />
 			{entry.summary !== null && <p className="prose knowledge-summary">{entry.summary}</p>}
 			<EntryFacts entry={entry} />
 			<div className="knowledge-standing">
 				<Score score={entry} />
-				<Vote id={entry.id} />
-				<SendToChannel key={entry.id} entry={entry.id} />
+				<Vote id={entry.id} home={home} />
+				{/* A message shares an entry by id, which names an entry of this instance. */}
+				{home === null && <SendToChannel key={entry.id} entry={entry.id} />}
 			</div>
 
 			<h3>Data</h3>
@@ -74,19 +102,34 @@ function EntryBody({ entry }: { entry: EntryDetail }) {
 			<h3>Refers to</h3>
 			<Outgoing entry={entry} />
 			<h3>Referred to by</h3>
-			<Referrers id={entry.id} />
-			<h3>
-				Shared in channels <SharedCount id={entry.id} />
-			</h3>
-			<SharedIn id={entry.id} />
+			<Referrers id={entry.id} home={home} />
+			{home === null && (
+				<>
+					<h3>Notes</h3>
+					<EntryNotes entry={entry} />
+					<h3>
+						Shared in channels <SharedCount id={entry.id} />
+					</h3>
+					<SharedIn id={entry.id} />
+				</>
+			)}
 
 			<h3>{current ? "Assessments" : `Assessments of revision ${entry.revision}`}</h3>
 			<Assessments entry={entry} />
 
-			<h3>History</h3>
-			<RevisionHistory entry={entry} />
-
-			{current && !entry.retired && <Retire id={entry.id} />}
+			{home === null ? (
+				<>
+					<h3>History</h3>
+					<RevisionHistory entry={entry} />
+					{current && !entry.retired && <Retire id={entry.id} />}
+				</>
+			) : (
+				<p className="hint">
+					Its history, the notes about it and where it was shared are that instance's and are not shown here. This is
+					revision {entry.revision}
+					{!current && ` of ${entry.latest_revision}`}.
+				</p>
+			)}
 		</>
 	);
 }
@@ -128,18 +171,33 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 	const { connection } = useKnowd();
 	const rescoped = useEntryRescoped();
 	const related = useEntryRelated();
+	const names = usePeerNames();
+	// On another instance its topic, type and tags are that instance's: the links here would narrow this one.
+	const remote = entry.home !== null;
 	return (
 		<>
 			<dl className="knowledge-facts">
+				{entry.home !== null && (
+					<>
+						<dt>Instance</dt>
+						<dd>
+							<span className="pill remote">{instanceLabel(entry.home, names)}</span>
+						</dd>
+					</>
+				)}
 				<dt>Topic</dt>
 				<dd>
-					<a className="mono" href={nav.narrowed({ topic: entry.topic })}>
-						{entry.topic}
-					</a>
+					{remote ? (
+						<span className="mono">{entry.topic}</span>
+					) : (
+						<a className="mono" href={nav.narrowed({ topic: entry.topic })}>
+							{entry.topic}
+						</a>
+					)}
 				</dd>
 				<dt>Type</dt>
 				<dd>
-					<a href={typeHref(entry.type, entry.version)}>{entry.type}</a> v{entry.version}
+					{remote ? entry.type : <a href={typeHref(entry.type, entry.version)}>{entry.type}</a>} v{entry.version}
 				</dd>
 				<dt>Tags</dt>
 				<dd className="tags">
@@ -169,7 +227,7 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 				<dd>{entry.revised_by.handle}</dd>
 				<dt>Revision made</dt>
 				<dd>{fullTime(entry.revised_at)}</dd>
-				<dt>Scope</dt>
+				<dt>{remote ? "Scope there" : "Scope"}</dt>
 				<dd>
 					<ScopeChips scope={entry.scope} />
 				</dd>
@@ -181,26 +239,34 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 						</dd>
 					</>
 				)}
-				<dt>Related scopes</dt>
-				<dd>
-					<RelatedScopes scopes={entry.related_scopes} />
-				</dd>
+				{!remote && (
+					<>
+						<dt>Related scopes</dt>
+						<dd>
+							<RelatedScopes scopes={entry.related_scopes} />
+						</dd>
+					</>
+				)}
 				<dt>Id</dt>
 				<dd className="mono">{entry.id}</dd>
 			</dl>
-			<ScopeEditor
-				scope={entry.scope}
-				save={async scope => rescoped(await connection.request({ op: "entry.scope", id: entry.id, scope }))}
-			/>
-			<details className="scope-edit">
-				<summary>Change related scopes</summary>
-				{/* Keyed by the stored list, so the form starts from it again once a change is saved. */}
-				<RelatedForm
-					key={entry.related_scopes.join("\n")}
-					scopes={entry.related_scopes}
-					save={async scopes => related(await connection.request({ op: "entry.relate", id: entry.id, scopes }))}
-				/>
-			</details>
+			{!remote && (
+				<>
+					<ScopeEditor
+						scope={entry.scope}
+						save={async scope => rescoped(await connection.request({ op: "entry.scope", id: entry.id, scope }))}
+					/>
+					<details className="scope-edit">
+						<summary>Change related scopes</summary>
+						{/* Keyed by the stored list, so the form starts from it again once a change is saved. */}
+						<RelatedForm
+							key={entry.related_scopes.join("\n")}
+							scopes={entry.related_scopes}
+							save={async scopes => related(await connection.request({ op: "entry.relate", id: entry.id, scopes }))}
+						/>
+					</details>
+				</>
+			)}
 		</>
 	);
 }
@@ -329,7 +395,7 @@ function byField<T extends { via: string }>(items: readonly T[]): [string, T[]][
 /** What the shown revision refers to, by reference field; named once the referenced entries are known. */
 function Outgoing({ entry }: { entry: EntryDetail }) {
 	const nav = useNav();
-	const linked = useOutLinks(entry.id);
+	const linked = useOutLinks(entry.id, entry.home);
 	if (entry.links.length === 0) return <p className="note">This revision refers to no other entry.</p>;
 	const known = new Map<string, EntryResult>(linked.data?.map(({ entry: target }) => [target.id, target]));
 	return (
@@ -360,10 +426,10 @@ function Outgoing({ entry }: { entry: EntryDetail }) {
 	);
 }
 
-/** The entries that refer to this one, by the field they do it through. */
-export function Referrers({ id }: { id: string }) {
+/** The entries that refer to this one, by the field they do it through. `home`: the linked instance that holds it, which is then asked. */
+export function Referrers({ id, home = null }: { id: string; home?: string | null }) {
 	const nav = useNav();
-	const referrers = useReferrers(id);
+	const referrers = useReferrers(id, home);
 	const incoming = referrers.data ?? [];
 	return (
 		<>
@@ -433,7 +499,7 @@ export function Assessments({ entry }: { entry: EntryDetail }) {
 				<p className="hint">Assessments of an earlier revision do not count towards the entry's confidence.</p>
 			)}
 			{/* Only the current revision can be assessed. Keyed by the user's assessment of it, so the form starts from that once it is recorded. */}
-			{current && <AssessForm key={`${entry.revision} ${mine?.at ?? ""}`} id={entry.id} mine={mine} />}
+			{current && <AssessForm key={`${entry.revision} ${mine?.at ?? ""}`} id={entry.id} home={entry.home} mine={mine} />}
 		</>
 	);
 }
@@ -520,12 +586,13 @@ export function Retire({ id }: { id: string }) {
 	);
 }
 
-export function Vote({ id }: { id: string }) {
+/** `home`: the linked instance that holds the entry, where the upvote is then recorded; null for an entry of this instance. */
+export function Vote({ id, home = null }: { id: string; home?: string | null }) {
 	const { connection } = useKnowd();
 	const scored = useScored();
 	const vote = useMutation({
-		mutationFn: (retract: boolean) => connection.request({ op: "entry.upvote", id, retract }),
-		onSuccess: score => scored(id, score),
+		mutationFn: (retract: boolean) => connection.request({ op: "entry.upvote", id, retract, ...(home === null ? {} : { instance: home }) }),
+		onSuccess: score => scored(id, score, home),
 	});
 	return (
 		<div className="knowledge-vote">
@@ -543,7 +610,7 @@ export function Vote({ id }: { id: string }) {
 	);
 }
 
-function AssessForm({ id, mine }: { id: string; mine: Assessment | undefined }) {
+function AssessForm({ id, home, mine }: { id: string; home: string | null; mine: Assessment | undefined }) {
 	const { connection } = useKnowd();
 	const scored = useScored();
 	const [verdict, setVerdict] = useState<Verdict>(mine?.verdict ?? "verified");
@@ -551,8 +618,15 @@ function AssessForm({ id, mine }: { id: string; mine: Assessment | undefined }) 
 	const [evidence, setEvidence] = useState(mine?.evidence ?? "");
 	const assess = useMutation({
 		mutationFn: () =>
-			connection.request({ op: "entry.assess", id, verdict, confidence: Number(confidence), evidence: evidence.trim() }),
-		onSuccess: score => scored(id, score),
+			connection.request({
+				op: "entry.assess",
+				id,
+				verdict,
+				confidence: Number(confidence),
+				evidence: evidence.trim(),
+				...(home === null ? {} : { instance: home }),
+			}),
+		onSuccess: score => scored(id, score, home),
 	});
 	const sure = confidence.trim() === "" ? Number.NaN : Number(confidence);
 	const missing = EVIDENCE_MIN - evidence.trim().length;
