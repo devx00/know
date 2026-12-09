@@ -29,7 +29,7 @@ use tracing::{Instrument, debug, info, info_span, warn};
 use crate::{
 	frame::{ErrorBody, Frame, MAX_FRAME, Request, read_frame, response_value, write_frame},
 	knowd::{BoxFuture, Handler, Knowd},
-	net::{self, NetConfig},
+	net::{self, Bound, Exposure, LocalDiscovery, NetConfig, RelayUse, Relays},
 	proto::{ALPN_LINK, ALPN_PAIR, Alpn, Described, InstanceInfo, LinkPeer, SendParams, close, code, op},
 	reached::{Reached, format_addr},
 	state::{StateDir, clean_name},
@@ -154,10 +154,18 @@ pub struct PeerStatus {
 pub struct Status {
 	pub id: EndpointId,
 	pub name: String,
+	/// The sockets the endpoint listens on.
+	pub bound: Vec<String>,
+	/// Which ways to be found or reached from beyond the local network are on.
+	pub exposure: Exposure,
 	/// The relays other instances reach this one through, once connected to one.
 	pub relays: Vec<String>,
-	/// Addresses this endpoint may be dialled at directly, best first.
+	/// Addresses this endpoint may be dialled at directly, best first: what `knowd` puts in
+	/// the URLs it gives out.
 	pub hints: Vec<String>,
+	/// Addresses of this machine that belong to the internet at large, not to a local network.
+	/// The endpoint listens on them; they are hints only when it reaches out.
+	pub public_addrs: Vec<String>,
 	/// The peers `knowd` listed last.
 	pub peers: Vec<PeerStatus>,
 }
@@ -168,6 +176,7 @@ pub struct Link(Arc<Inner>);
 struct Inner {
 	endpoint: Endpoint,
 	config: NetConfig,
+	exposure: Exposure,
 	state: StateDir,
 	reached: Reached,
 	knowd: Knowd,
@@ -200,10 +209,12 @@ impl Link {
 	/// `knowd` has attached and listed its peers.
 	pub async fn start(state: &StateDir, config: NetConfig, knowd: Knowd) -> anyhow::Result<Self> {
 		let secret_key = state.secret_key()?;
-		let endpoint = net::bind(secret_key, &config, vec![ALPN_LINK.to_vec(), ALPN_PAIR.to_vec()]).await?;
+		let alpns = vec![ALPN_LINK.to_vec(), ALPN_PAIR.to_vec()];
+		let Bound { endpoint, exposure } = net::bind(secret_key, &config, alpns).await?;
 		let link = Self(Arc::new(Inner {
 			endpoint,
 			config,
+			exposure,
 			state: state.clone(),
 			reached: state.reached(),
 			knowd,
@@ -224,7 +235,7 @@ impl Link {
 		self.0.endpoint.id()
 	}
 
-	/// Resolves once this endpoint is connected to a relay, so that others can find it by id.
+	/// Resolves once this endpoint is connected to a relay. Never, when it uses none.
 	pub async fn online(&self) {
 		self.0.endpoint.online().await;
 	}
@@ -236,6 +247,17 @@ impl Link {
 
 	pub fn status(&self) -> Status {
 		let described = self.describe();
+		let mut public_addrs: Vec<String> = self
+			.0
+			.endpoint
+			.addr()
+			.ip_addrs()
+			.map(|addr| addr.ip())
+			.filter(|ip| !ip.is_unspecified() && !net::is_local(*ip))
+			.map(|ip| ip.to_string())
+			.collect();
+		public_addrs.sort();
+		public_addrs.dedup();
 		let conns = self.conns();
 		let mut peers: Vec<PeerStatus> = self
 			.gate()
@@ -250,8 +272,11 @@ impl Link {
 		Status {
 			id: described.id,
 			name: described.name,
+			bound: self.0.endpoint.bound_sockets().iter().map(ToString::to_string).collect(),
+			exposure: self.0.exposure.clone(),
 			relays: described.relays,
 			hints: described.hints,
+			public_addrs,
 			peers,
 		}
 	}
@@ -421,6 +446,13 @@ impl Link {
 				Err(_) => debug!(%hint, "resolving a hint took too long"),
 			}
 		}
+		// An instance at a relay is reached through it only by an instance that uses relays.
+		if self.0.config.relays == Relays::Disabled {
+			if !relays.is_empty() {
+				debug!(?relays, "leaving out relay addresses: this instance uses no relay");
+			}
+			return addrs;
+		}
 		for relay in relays {
 			match relay.parse::<RelayUrl>() {
 				Ok(url) => addrs.push(TransportAddr::Relay(url)),
@@ -563,7 +595,11 @@ impl Link {
 		let mut addrs = given;
 		addrs.extend(self.resolve(&peer.hints, &peer.relays).await);
 		match self.0.reached.get(peer.id) {
-			Ok(reached) => addrs.extend(reached),
+			// A relay it was reached through when this instance used one is no address now.
+			Ok(reached) => {
+				let relays_off = self.0.config.relays == Relays::Disabled;
+				addrs.extend(reached.into_iter().filter(|addr| !(relays_off && addr.is_relay())));
+			}
 			Err(err) => debug!(err = %format!("{err:#}"), "cannot read where the peer was reached"),
 		}
 		let conn = self
@@ -586,10 +622,15 @@ impl Link {
 			peer: label.to_owned(),
 			reason,
 		};
-		if addr.addrs.is_empty() && !self.0.config.lookup {
-			return Err(unreachable(
-				"no address is known for it and lookup by id is off (--no-lookup)".into(),
-			));
+		let finds_by_id = self.0.exposure.lookup || self.0.exposure.local_discovery == LocalDiscovery::On;
+		if addr.addrs.is_empty() && !finds_by_id {
+			let dialled = match self.0.exposure.relay {
+				RelayUse::Off => "no address is known for it that can be dialled without a relay",
+				_ => "no address is known for it",
+			};
+			return Err(unreachable(format!(
+				"{dialled}, and nothing is on that finds an instance by its id; `know-link status` says what is"
+			)));
 		}
 		let by = deadline.min(Instant::now() + DIAL_TIMEOUT);
 		match timeout_at(by, self.0.endpoint.connect(addr, alpn)).await {
@@ -829,7 +870,11 @@ impl Handler for Link {
 			.bound_sockets()
 			.into_iter()
 			.filter(|bound| !bound.ip().is_unspecified());
-		let hints = net::hints(addr.ip_addrs().copied().chain(bound), net::outbound_ip());
+		let hints = net::hints(
+			addr.ip_addrs().copied().chain(bound),
+			net::outbound_ip(),
+			self.0.config.reaches_out(),
+		);
 		Described {
 			id: self.id(),
 			name: self.name(),

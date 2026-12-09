@@ -1,12 +1,12 @@
-//! Over the real network: number 0's public relays and lookup service. Not run by default;
-//! `cargo test -- --ignored` runs them on a machine that is online.
+//! Over the real network: number 0's public relays and lookup service, and mDNS on the local
+//! one. Not run by default; `cargo test -- --ignored` runs them on a machine that is online.
 
 use std::{
 	net::{Ipv4Addr, SocketAddr},
 	time::Duration,
 };
 
-use know_link::net::{Bind, NetConfig, Relays};
+use know_link::net::{Bind, LocalDiscovery, NetConfig, Relays};
 use serde_json::{Value, json};
 
 use crate::harness::{Instance, response};
@@ -14,12 +14,50 @@ use crate::harness::{Instance, response};
 /// A newly built binary can take half a minute to reach a relay on macOS.
 const ONLINE: Duration = Duration::from_secs(90);
 
+/// What `--public-relays` (and `--lookup`) turn on.
 fn public(lookup: bool) -> NetConfig {
 	NetConfig {
-		relays: Relays::Default,
+		relays: Relays::Public,
 		lookup,
-		bind: Bind::Exactly(vec![SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))]),
+		local_discovery: false,
+		bind: any_port(),
+		..NetConfig::default()
 	}
+}
+
+fn any_port() -> Bind {
+	Bind::Exactly(vec![SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))])
+}
+
+/// The default: no relay, no lookup service, no port mapping. Each knowd knows the other
+/// instance's id and nothing else, and the endpoints find each other on the local network.
+#[tokio::test]
+#[ignore = "announces on the local network (mDNS)"]
+async fn peers_on_one_network_find_each_other_by_id_with_the_defaults() {
+	let lan_only = || NetConfig {
+		bind: any_port(),
+		..NetConfig::default()
+	};
+	let a = Instance::start_with("alpha", lan_only()).await;
+	let b = Instance::start_with("beta", lan_only()).await;
+	for instance in [&a, &b] {
+		let status = instance.status().await;
+		assert!(status.link.exposure.local_only());
+		assert_eq!(status.link.exposure.local_discovery, LocalDiscovery::On);
+		assert!(status.link.relays.is_empty());
+		println!("{}: hints {:?}", instance.name, instance.hints);
+	}
+
+	a.list_exactly(vec![json!({ "id": b.id, "name": "beta", "hints": [], "relays": [] })])
+		.await;
+	b.list_exactly(vec![json!({ "id": a.id, "name": "alpha", "hints": [], "relays": [] })])
+		.await;
+	b.echo();
+	let started = std::time::Instant::now();
+	let sent = a.send(&b, json!({ "op": "peer.directory" })).await;
+	assert_eq!(response(&sent)["result"]["echo"]["op"], "peer.directory");
+	println!("found and answered in {:?}", started.elapsed());
+	println!("ping: {:?}", a.ping("beta").await.unwrap());
 }
 
 /// The relays the endpoint told its `knowd` it is reached through, once it is at one.

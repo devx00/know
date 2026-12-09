@@ -1,6 +1,7 @@
 //! The `know-link` binary end to end: two endpoints as separate processes with separate state
 //! directories, each attached to a stand-in `knowd`, driven only through the command line.
-//! Loopback only: no relay, no lookup.
+//! The endpoints run as they do by default, bound to loopback: nothing is on that reaches
+//! further, and an endpoint on loopback alone announces nothing.
 
 use std::{
 	os::unix::fs::PermissionsExt,
@@ -29,11 +30,8 @@ impl Endpoint {
 		let home = tempfile::tempdir().unwrap();
 		assert!(cli(home.path(), &["name", name]).status.success());
 		let knowd = FakeKnowd::start(&home.path().join("knowd.secret"), Vec::new()).await;
-		let process = Command::new(BIN)
-			.arg("--home")
-			.arg(home.path())
-			.args(["run", "--knowd", &knowd.url(), "--no-relay", "--no-lookup", "--bind", "127.0.0.1:0"])
-			.env_remove("KNOW_LINK_LOG")
+		let process = command(home.path())
+			.args(["run", "--knowd", &knowd.url(), "--bind", "127.0.0.1:0"])
 			.stdout(Stdio::null())
 			.stderr(Stdio::piped())
 			.spawn()
@@ -96,16 +94,20 @@ impl Drop for Endpoint {
 	}
 }
 
+/// `know-link --home <home>`, with nothing of the caller's environment deciding how it runs.
+fn command(home: &Path) -> Command {
+	let mut command = Command::new(BIN);
+	command.arg("--home").arg(home);
+	for (name, _) in std::env::vars_os() {
+		if name.to_string_lossy().starts_with("KNOW_LINK_") {
+			command.env_remove(name);
+		}
+	}
+	command
+}
+
 fn cli(home: &Path, args: &[&str]) -> Output {
-	Command::new(BIN)
-		.arg("--home")
-		.arg(home)
-		.args(args)
-		.env_remove("KNOW_LINK_HOME")
-		.env_remove("KNOW_LINK_LOG")
-		.env_remove("KNOW_LINK_KNOWD")
-		.output()
-		.unwrap()
+	command(home).args(args).output().unwrap()
 }
 
 // The commands block this thread while the stand-in knowds answer on the others.
@@ -127,23 +129,31 @@ async fn two_processes_attach_to_their_knowds_and_ping_each_other() {
 
 	let status = alpha.ok(&["status"]);
 	assert!(
-		status.contains(&format!("id:     {}", alpha.id)) && status.contains("name:   alpha"),
+		status.contains(&format!("id:      {}", alpha.id)) && status.contains("name:    alpha"),
 		"{status}"
 	);
-	assert!(status.contains(&format!("knowd:  {} attached", alpha.knowd.url())), "{status}");
-	assert!(
-		status.contains(&format!("hints:  {}", alpha.hints[0])) && status.contains("relay:  none"),
-		"{status}"
-	);
-	assert!(status.contains("peers:  0 listed by knowd, 0 connected"), "{status}");
+	assert!(status.contains(&format!("knowd:   {} attached", alpha.knowd.url())), "{status}");
+	assert!(status.contains(&format!("hints:   {}", alpha.hints[0])), "{status}");
+	assert!(status.contains("listen:  UDP 127.0.0.1:"), "{status}");
+	// What is on, and what that means for who can find or reach the instance.
+	assert!(status.contains("reach:   local network only"), "{status}");
+	for line in [
+		"relay            off: connects to no relay.",
+		"lookup by id     off: its id is published nowhere",
+		"port mapping     off: the router is not asked to open a port",
+		"local discovery  off: announces nothing",
+	] {
+		assert!(status.contains(line), "{line}: {status}");
+	}
+	assert!(status.contains("peers:   0 listed by knowd, 0 connected"), "{status}");
 	assert!(alpha.fails(&["ping", "beta"]).contains("no peer has the id or name"));
 
 	// Who is a peer is knowd's to say; the endpoint and its commands follow.
 	alpha.list(&beta, "beta").await;
 	beta.list(&alpha, "laptop").await;
 	let status = alpha.ok(&["status"]);
-	assert!(status.contains("peers:  1 listed by knowd, 0 connected"), "{status}");
-	assert!(status.contains(&format!("        beta ({})", &beta.id[..10])), "{status}");
+	assert!(status.contains("peers:   1 listed by knowd, 0 connected"), "{status}");
+	assert!(status.contains(&format!("         beta ({})", &beta.id[..10])), "{status}");
 
 	let there = alpha.ok(&["ping", "beta", "--count", "2"]);
 	assert!(there.contains(&format!("PING beta ({})", beta.id)), "{there}");
@@ -158,9 +168,14 @@ async fn two_processes_attach_to_their_knowds_and_ping_each_other() {
 	let status: Value = serde_json::from_str(&alpha.ok(&["status", "--json"])).unwrap();
 	assert_eq!(status["knowd"], json!({ "url": alpha.knowd.url(), "state": "attached" }));
 	assert_eq!(status["peers"], json!([{ "id": beta.id, "name": "beta", "connected": true }]));
+	assert_eq!(
+		status["exposure"],
+		json!({ "relay": { "use": "off" }, "lookup": false, "port_mapping": false, "local_discovery": "off" })
+	);
+	assert_eq!(status["relays"], json!([]));
 	assert!(
 		beta.ok(&["status"])
-			.contains(&format!("        laptop ({})  connected", &alpha.id[..10]))
+			.contains(&format!("         laptop ({})  connected", &alpha.id[..10]))
 	);
 	let said = |knowd: &FakeKnowd, id: &str| knowd.seen().connected(id);
 	assert_eq!(
@@ -179,8 +194,7 @@ async fn two_processes_attach_to_their_knowds_and_ping_each_other() {
 		"run",
 		"--knowd",
 		&alpha.knowd.url(),
-		"--no-relay",
-		"--no-lookup",
+		"--no-local-discovery",
 		"--bind",
 		"127.0.0.1:0",
 	]);
@@ -234,13 +248,42 @@ fn commands_that_need_no_endpoint_and_commands_that_are_knowds_now() {
 			"one IPv4 and one IPv6",
 		),
 		(
-			&["run", "--relay", "https://relay.example.org", "--no-relay"][..],
+			&["run", "--relay", "https://relay.example.org", "--public-relays"][..],
 			"cannot be used with",
 		),
+		// Finding by id is finding the relay: without one there is nothing to publish or to dial.
+		(&["run", "--lookup"][..], "--lookup needs a relay"),
+		// The earlier defaults were on; there is nothing left to turn off by these names.
+		(&["run", "--no-relay"][..], "unexpected argument '--no-relay'"),
+		(&["run", "--no-lookup"][..], "unexpected argument '--no-lookup'"),
 		(&["--log", "loud", "id"][..], "not a log level"),
 	] {
 		let output = cli(home.path(), args);
 		let stderr = String::from_utf8_lossy(&output.stderr);
 		assert!(!output.status.success() && stderr.contains(expected), "{args:?}: {stderr}");
 	}
+
+	// The environment turns things on as the flags do, and says nothing when it says no.
+	let run_with = |name: &str, value: &str| {
+		let output = command(home.path())
+			.args(["run", "--knowd", "nowhere"])
+			.env(name, value)
+			.output()
+			.unwrap();
+		String::from_utf8_lossy(&output.stderr).into_owned()
+	};
+	assert!(run_with("KNOW_LINK_LOOKUP", "true").contains("--lookup needs a relay"));
+	assert!(run_with("KNOW_LINK_LOOKUP", "false").contains("is not a URL"));
+	assert!(run_with("KNOW_LINK_RELAY", "not a url").contains("--relay"));
+	let help = ok(&["run", "--help"]);
+	for name in [
+		"KNOW_LINK_PUBLIC_RELAYS",
+		"KNOW_LINK_RELAY",
+		"KNOW_LINK_LOOKUP",
+		"KNOW_LINK_PORT_MAPPING",
+		"KNOW_LINK_NO_LOCAL_DISCOVERY",
+	] {
+		assert!(help.contains(&format!("[env: {name}=")), "{name}: {help}");
+	}
+	assert!(help.contains("keeps to the local network"), "{help}");
 }

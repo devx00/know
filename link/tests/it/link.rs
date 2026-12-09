@@ -4,7 +4,12 @@
 use std::{net::UdpSocket, time::Instant};
 
 use iroh::SecretKey;
-use know_link::{knowd::KnowdState, node::PathKind, state::StateDir};
+use know_link::{
+	knowd::KnowdState,
+	net::{Exposure, LocalDiscovery, RelayUse},
+	node::PathKind,
+	state::StateDir,
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -426,4 +431,36 @@ async fn only_the_link_path_of_knowd_is_attached_to() {
 	let away = knowd_state(&state, |state| matches!(state, KnowdState::Disconnected { .. })).await;
 	assert!(away.to_string().contains("404"), "{away}");
 	link.stop().await;
+}
+
+#[tokio::test]
+async fn an_instance_that_uses_no_relay_dials_none() {
+	let a = Instance::start("alpha").await;
+	let status = a.status().await.link;
+	let nothing_on = Exposure {
+		relay: RelayUse::Off,
+		lookup: false,
+		port_mapping: false,
+		local_discovery: LocalDiscovery::Off,
+	};
+	assert_eq!(status.exposure, nothing_on);
+	assert_eq!(status.exposure.summary(), "local network only");
+	assert!(status.relays.is_empty());
+
+	// What a URL's `relay=` gives is no address to this instance: it says so at once, and
+	// connects to no relay to find out.
+	let ghost = SecretKey::generate().public().to_string();
+	let relays = json!(["https://use1-1.relay.n0.iroh.link./"]);
+	let request = json!({ "op": "peer.pair", "name": "alpha", "token": null });
+	let send = |alpn: &str| json!({ "op": "link.send", "to": ghost, "alpn": alpn, "req": request, "hints": [], "relays": relays, "timeout_ms": 10_000 });
+	let started = Instant::now();
+	let sent = a.knowd().command(send("pair")).await;
+	assert_eq!(failure(&sent), "unreachable");
+	assert!(sent["error"].as_str().unwrap().contains("dialled without a relay"), "{sent}");
+
+	// The same for a peer its knowd lists with a relay and nothing else.
+	a.list_exactly(vec![json!({ "id": ghost, "name": "ghost", "hints": [], "relays": relays })])
+		.await;
+	assert_eq!(failure(&a.knowd().command(send("link")).await), "unreachable");
+	assert!(started.elapsed().as_secs() < 3, "nothing was waited for: {:?}", started.elapsed());
 }
