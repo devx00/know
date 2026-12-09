@@ -58,7 +58,7 @@ const OTHER: readonly Command[] = [
 		path: ["tui"],
 		summary: "The terminal UI: everything the web UI shows and does, from the keyboard.",
 		details:
-			"Six pages, as in the web UI: Knowledge, Channels, Tasks, Activity, Agents, Config (the keys 1 to 6). Every page lists its keys on the bottom line and `?` lists all of them. It stays connected, shows what happens as it happens, and reconnects by itself. q or Ctrl-C leaves. docs/tui.md describes it.",
+			"Seven pages, as in the web UI: Knowledge, Inbox, Channels, Tasks, Activity, Agents, Config (the keys 1 to 7). Every page lists its keys on the bottom line and `?` lists all of them. It stays connected, shows what happens as it happens, and reconnects by itself. q or Ctrl-C leaves. docs/tui.md describes it.",
 		flags: [
 			{ name: "view", kind: "string", value: "name", choices: VIEW_NAMES, description: "The page to start on; knowledge when not given." },
 			{ name: "mouse", kind: "boolean", description: "Take the mouse: click tabs, panes and rows, scroll with the wheel. Off by default, because the terminal's own text selection then needs Shift (or Option)." },

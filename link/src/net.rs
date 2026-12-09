@@ -391,13 +391,13 @@ mod tests {
 
 	#[test]
 	fn the_outbound_address_leads_among_several_private_ones() {
-		let addrs = ["10.37.129.2:4000", "10.211.55.2:4000", "203.0.113.7:4000", "192.168.1.154:4000"];
+		let addrs = ["10.0.1.2:4000", "10.0.2.2:4000", "203.0.113.7:4000", "192.168.1.154:4000"];
 		assert_eq!(ordered(&addrs, Some("192.168.1.154"), true)[0], "192.168.1.154:4000");
 		assert_eq!(ordered(&addrs, Some("203.0.113.7"), true)[0], "203.0.113.7:4000");
 		// An address the endpoint is not bound to is no hint; the private ones keep a fixed order.
 		assert_eq!(
 			ordered(&addrs, Some("172.16.0.9"), true),
-			["10.37.129.2:4000", "10.211.55.2:4000", "192.168.1.154:4000", "203.0.113.7:4000"]
+			["10.0.1.2:4000", "10.0.2.2:4000", "192.168.1.154:4000", "203.0.113.7:4000"]
 		);
 	}
 

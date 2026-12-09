@@ -4,10 +4,18 @@ import type { Command, Input } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
 import { dim, listing, taskDetail, taskLine } from "../format.ts";
-import { choice, given, instanceNames, limitFlag, ownerFlags, ownerOf, PRINCIPAL_FORMS, SELECTORS, scopeFlag, seeing } from "./shared.ts";
+import { choice, given, idByPrefix, instanceNames, limitFlag, type Listed, ownerFlags, ownerOf, PRINCIPAL_FORMS, SELECTORS, scopeFlag, seeing } from "./shared.ts";
 
 const STATUSES = ["active", "open", "claimed", "done", "cancelled", "all"] as const;
-const ID = { name: "id", description: "The task's id." } as const;
+const ID = { name: "id", description: "The task's id, or the start of it (`know tasks`)." } as const;
+
+/** What a reference names among the tasks this session can see: the words for one that names none or several. */
+const WHICH: Listed<Task> = { kind: "task", lists: "`know tasks --status all`", label: task => `${task.status} · ${task.title}` };
+
+/** The whole id of a task, from a whole one or the start of one. */
+function taskId(knowd: Client, ref: string): Promise<string> {
+	return idByPrefix(ref, WHICH, () => knowd.request({ op: "task.list", status: "all", limit: 200 }));
+}
 
 const ACROSS =
 	"A task can be assigned to an agent or person of a linked instance (`@dana:laptop/accounts`, `accounts@laptop`) when that instance granted you tasks for it. Its instance then holds a copy, marked as such there: the assignee, or a person of that instance, notes on it and completes it on the copy, and both arrive here. Everything else about the task (assigning it to someone else, cancelling, its scope) is done here, where it lives.";
@@ -48,7 +56,7 @@ async function list(ctx: Context, input: Input): Promise<void> {
 
 async function show(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const task = await knowd.request({ op: "task.get", id: input.arg("id") });
+	const task = await knowd.request({ op: "task.get", id: await taskId(knowd, input.arg("id")) });
 	const names = await instanceNames(knowd, [task.home]);
 	ctx.show(task, () => taskDetail(task, names));
 }
@@ -71,32 +79,32 @@ async function create(ctx: Context, input: Input): Promise<void> {
 async function assign(ctx: Context, input: Input): Promise<void> {
 	const assignee = input.arg("principal");
 	await change(ctx, "Assigned; the assignee was told by direct message.", knowd =>
-		seeing(knowd, [assignee], () => knowd.request({ op: "task.assign", id: input.arg("id"), assignee })),
+		seeing(knowd, [assignee], async () => knowd.request({ op: "task.assign", id: await taskId(knowd, input.arg("id")), assignee })),
 	);
 }
 
 async function claim(ctx: Context, input: Input): Promise<void> {
-	await change(ctx, "Claimed: it is yours now.", knowd => knowd.request({ op: "task.claim", id: input.arg("id") }));
+	await change(ctx, "Claimed: it is yours now.", async knowd => knowd.request({ op: "task.claim", id: await taskId(knowd, input.arg("id")) }));
 }
 
 async function release(ctx: Context, input: Input): Promise<void> {
-	await change(ctx, "Released: it is open again.", knowd => knowd.request({ op: "task.release", id: input.arg("id") }));
+	await change(ctx, "Released: it is open again.", async knowd => knowd.request({ op: "task.release", id: await taskId(knowd, input.arg("id")) }));
 }
 
 async function note(ctx: Context, input: Input): Promise<void> {
-	await change(ctx, "Note added.", knowd => knowd.request({ op: "task.note", id: input.arg("id"), body: input.arg("text") }));
+	await change(ctx, "Note added.", async knowd => knowd.request({ op: "task.note", id: await taskId(knowd, input.arg("id")), body: input.arg("text") }));
 }
 
 async function complete(ctx: Context, input: Input): Promise<void> {
-	await change(ctx, "Completed.", knowd => knowd.request({ op: "task.complete", id: input.arg("id"), result: input.arg("result") }));
+	await change(ctx, "Completed.", async knowd => knowd.request({ op: "task.complete", id: await taskId(knowd, input.arg("id")), result: input.arg("result") }));
 }
 
 async function cancel(ctx: Context, input: Input): Promise<void> {
-	await change(ctx, "Cancelled.", knowd => knowd.request({ op: "task.cancel", id: input.arg("id"), reason: input.arg("reason") }));
+	await change(ctx, "Cancelled.", async knowd => knowd.request({ op: "task.cancel", id: await taskId(knowd, input.arg("id")), reason: input.arg("reason") }));
 }
 
 async function rescope(ctx: Context, input: Input): Promise<void> {
-	await change(ctx, "Scope replaced.", knowd => knowd.request({ op: "task.scope", id: input.arg("id"), scope: [...input.rest] }));
+	await change(ctx, "Scope replaced.", async knowd => knowd.request({ op: "task.scope", id: await taskId(knowd, input.arg("id")), scope: [...input.rest] }));
 }
 
 export const TASKS: readonly Command[] = [

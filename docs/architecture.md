@@ -2,7 +2,7 @@
 
 This page is for people changing Know. It describes the wire protocol, how the daemon is put together, how pushes work, and what to touch when you add an operation.
 
-There is no automated test suite. `bun run typecheck` and running the stack are the checks there are.
+What is tested automatically is narrow: `bun test cli/test` covers the CLI's argument parsing and `know setup` against a sandboxed home, and `cargo test` in `link/` covers the endpoint against a stand-in knowd (with `-- --ignored` for the tests that need a network). Everything else is checked by `bun run typecheck` and by running the stack.
 
 ## The pieces
 
@@ -12,10 +12,11 @@ There is no automated test suite. `bun run typecheck` and running the stack are 
 | `daemon/` | `knowd`. | `@know/protocol`, `ajv`, `ajv-formats`, Bun built-ins |
 | `config/` | The layered configuration library. | none: Node and Bun built-ins only |
 | `extension/` | The omp extension. | none: it imports `@know/protocol` for types only, and `../config` |
-| `cli/` | The `know` command. | `@know/config`; `@know/protocol` for types only |
+| `cli/` | The `know` command, including the terminal UI (`cli/src/tui/`). | `@know/config`; `@know/protocol` for types only |
 | `web/` | The React web UI. | built with Vite; `@know/protocol` for types only |
+| `link/` | `know-link`, the instance's link endpoint: Rust on iroh, the one native part. It holds the instance key, dials and accepts, and decides nothing. | iroh; talks to knowd over a WebSocket |
 
-Everything is TypeScript run by Bun. The root `package.json` declares the workspaces and three scripts: `typecheck`, `build:web`, `build:cli`.
+Everything but `link/` is TypeScript run by Bun. The root `package.json` declares the TypeScript workspaces and three scripts: `typecheck`, `build:web`, `build:cli`.
 
 Two constraints follow from how the clients are loaded:
 
@@ -49,19 +50,20 @@ Three things are defined in the protocol file and must stay in step:
 | --- | --- |
 | `Request` | A zod discriminated union on `op`: the parameters of every operation, with defaults and limits. |
 | `Results` | An interface mapping each `op` to its result type. |
-| `ServerPush` | `EventPush` (a subscribed entry), `MessagePush` (a channel message), `ActivityPush` (for `watch`). |
+| `ServerPush` | `EventPush` (a subscribed entry), `MessagePush` (a channel message), `ActivityPush` (for `watch`). `NotesPush` and `HandoffPush` are separate: only a connection that asked (`note.watch`, `handoff.watch`) is sent them. |
 
 `Request` is the type after defaults are applied (what the daemon sees); `RequestInput` is what a client writes.
 
-Operations by area: `hello`, `session.update`; `type.*`; `entry.*` and `search.status`; `branch.*`; `sub.*` and `ack`; `channel.*`; `principal.list` and `principal.rename`; `group.*`; `scope.*`; `access.*`; `task.*`; `activity.list`; `watch`.
+Operations by area: `hello`, `session.update`; `type.*`; `entry.*`, `search.status` and `proposal.*`; `note.*`; `branch.*`; `sub.*` and `ack`; `channel.*`; `principal.*`, `address.resolve` and `person.*`; `inbox.*`, `block.*`, `notify.watch` and `handoff.*`; `group.*`; `scope.*`; `access.*`; `task.*`; `instance.get`, `peer.*`, `invite.*`, `contact.*`, `discovery.*`, `hub.*` and `pairing.*`; `activity.list`; `watch`. The file ends with the two protocols that link instances: `LinkRequest` (knowd ↔ know-link) and `PeerRequest` (knowd ↔ knowd), which clients never use.
 
 ## The daemon
 
-`daemon/src/main.ts` is the whole server: one `Bun.serve` with four routes.
+`daemon/src/main.ts` is the whole server: one `Bun.serve` with five routes.
 
 | Path | What |
 | --- | --- |
 | `/ws` | The WebSocket protocol. |
+| `/link` | The socket `know-link` attaches on (`link.ts`, `peering.ts`). |
 | `/mcp` | The MCP endpoint (`mcp.ts`). |
 | `/healthz` | Answers `ok`. |
 | anything else | The built web UI (`web.ts`). |
@@ -90,14 +92,24 @@ At startup it connects to Postgres (`DATABASE_URL`), applies migrations, creates
 | `hub.ts` | Connected sessions and live delivery of feeds. |
 | `mcp.ts` | The MCP endpoint: one tool per op. |
 | `web.ts` | Serving `web/dist`. |
+| `notes.ts` | Notes: writing one, the state between written and resolved, what a resolution records. |
+| `people.ts` | Person keys and the certificates that make an instance someone's; addresses. |
+| `inbox.ts` | What arrives for a person: inbox items, blocks, notifications, hand-offs. |
+| `peers.ts` | What this instance keeps about others: peers, tiers, grants, invites, requests, the log, discoverability. It talks to nobody. |
+| `peering.ts` | What crosses to another instance in both directions, over `link.ts`. |
+| `link.ts` | The socket to `know-link`. |
+| `crossing.ts` | What every exchange with a peer shares: context, failures, a peer's principals, the outbox. |
+| `federation.ts` | Knowledge across instances: remote reads and writes, the federated query, import, proposals. |
+| `tasklink.ts` | Tasks across instances: the home and the assignee's copy. |
+| `discovery.ts` | Being found, and what happens when a stranger asks to be linked. |
 
 Type schemas are JSON Schema draft 2020-12, compiled and checked with Ajv.
 
 ### Identity
 
-`hello` carries a self-declared identity. `store.identify` records the principal (and, for an agent, its owner) and returns the `Caller`. With `exclusive: true`, `freeIdentity` in `main.ts` picks the same agent name with the lowest free numeric suffix if another connected session holds it. People are never given a suffix.
+`hello` carries a self-declared identity. `store.identify` records the principal (and, for an agent, its owner) and returns the `Caller`. With `exclusive: true`, `freeIdentity` in `main.ts` picks the lowest free name in the same project if another connected session holds the declared one: a main agent's second session is `<project>/2`, another agent's is `<name>-2`. People are never given a suffix.
 
-A principal's `id` is a UUID, which is what every table and every result refers to; its handle (`<project>/<name>`, `user/<name>`) is derived from its project and name and changes with `principal.rename`. Requests name a principal by either (`PrincipalRef`), and the daemon resolves it. See [collaboration.md](collaboration.md), "Phase 1 as built".
+A principal's `id` is a UUID, which is what every table and every result refers to; its handle (`<project>` for a project's main agent, `<project>/<name>` for its others, `user/<name>` for people) is derived from its project and name and changes with `principal.rename`. Requests name a principal by its id, its handle or an address (`PrincipalRef`, `Address`), and the daemon resolves it. See [collaboration.md](collaboration.md), "Phase 1 as built" and "People, addresses and the inbox as built".
 
 There is no authentication. Do not add features that assume the principal is proven.
 
@@ -135,6 +147,15 @@ Every read path calls them. Entries and channels are read by `know_can_read`. Ta
 | `013_channel_reads.sql` | Read positions per channel and principal. |
 | `014_stated_confidence.sql` | Confidence starts from what the writer stated. |
 | `015_shared_entries.sql` | Messages that share an entry. |
+| `016_principal_uuids.sql` | Principals identified by UUID; the handle becomes renameable. |
+| `017_peers.sql` | Linked instances: peers, tiers, grants, invites, requests, the log. |
+| `018_notes.sql` | Notes as entries of a built-in type, left out of reads unless asked for. |
+| `019_federation.sql` | Knowledge across instances: remote reads and writes, proposals, copies, remote task assignees. |
+| `020_people.sql` | `/main` dropped from handles; person keys and certificates; the inbox and hand-offs. |
+| `021_blocks.sql` | Blocking a person with the agents that work for them. |
+| `022_discovery.sql` | How an instance is found, and how it takes requests to be linked. |
+| `023_confirmation.sql` | The confirmation code, kept by the instance that is asked. |
+| `024_code_closed.sql` | The asking side learns that its request's code was closed. |
 
 To change the schema, add the next numbered file. Do not edit a migration that has been applied anywhere: it is tracked by name and will not run again. To start over locally, remove the `know_db` volume (see the README).
 
@@ -185,7 +206,7 @@ All three WebSocket clients do the same handshake and differ in what they keep.
 | Client | Acts as | Session id | Pushes |
 | --- | --- | --- | --- |
 | Extension (`extension/client.ts`) | An agent `<project>/<name>` with an owner | The omp session id; a subagent's is `<session id>/<agent id>` | `event` and `message`, injected into the session and acknowledged |
-| CLI (`cli/src/client.ts`) | The person `user/<user.name>` | A hash of the host name and the user, so memberships and cursors persist across runs | `activity`, only for `know watch` |
+| CLI (`cli/src/client.ts`), the TUI included | The person `user/<user.name>` | A hash of the host name and the user, so memberships and cursors persist across runs | `activity`, for `know watch` and the TUI, which watches everything |
 | Web (`web/src/connection.ts`) | The person whose name was entered | Generated once, kept in local storage | `activity`, always (`watch`) |
 
 Client-side behaviour that the daemon knows nothing about, and that a new client would have to repeat: default scopes from the configuration, marking writes with the checked-out branch, `branches.mode: isolate`, adding `scope.search` to queries, and the default similarity floor of 0.55.

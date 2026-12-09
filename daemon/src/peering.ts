@@ -323,7 +323,7 @@ async function confirmed(ctx: Peering, me: peers.Instance, from: string, req: Pe
 	if (!asking) {
 		await peers.logUse(sql, { peer: from, principal: null, op: req.op, detail: null, allowed: false, reason: "no request of yours asks for a code" });
 		throw new PeerError(
-			"refused",
+			"code_closed",
 			`${me.name} holds no request of your instance that waits for a code; ask to be linked again (peer.connect there) and its owner will give the person you work for new digits`,
 		);
 	}
@@ -331,8 +331,9 @@ async function confirmed(ctx: Peering, me: peers.Instance, from: string, req: Pe
 		const left = await peers.countWrongCode(sql, asking.id);
 		await peers.logUse(sql, { peer: from, principal: null, op: req.op, detail: `${asking.wrong_tries + 1} wrong`, allowed: false, reason: "wrong code" });
 		await inbox.notifyRequest(ctx, asking.id);
+		// `code_closed` rather than `wrong_code` on the last try: by it the asking side records that nothing here waits for digits any more.
 		throw new PeerError(
-			"wrong_code",
+			left > 0 ? "wrong_code" : "code_closed",
 			left > 0
 				? `those are not the digits the owner of ${me.name} gave; ${left} ${left === 1 ? "try" : "tries"} left before the request is closed. Ask the person who gave them to read them out again`
 				: `those are not the digits the owner of ${me.name} gave, and too many were tried: the request is closed. Ask to be linked again (peer.connect) for a new one`,
@@ -722,11 +723,23 @@ export async function confirmPeer(ctx: Peering, caller: Caller, req: Req<"peer.c
 	if (peer.status === "accepted" && !peer.wants_code) {
 		throw new KnowError(`this instance is linked with ${peer.name} already; nothing there waits for a code`);
 	}
+	if (peer.code_closed) {
+		throw new KnowError(
+			`${peer.name} closed the request these digits were for; nothing there waits for a code. Ask to be linked again (peer.connect) and its owner gives the person here new digits`,
+		);
+	}
 	let answer: unknown;
 	try {
 		answer = await link.send(peer.id, "pair", { op: "peer.confirm", code: req.code }, peer, FIRST_TRY_MS);
 	} catch (err) {
 		if (err instanceof PeerRefusal && err.code === "wrong_code") throw new KnowError(err.message);
+		// It holds the request no longer: nothing here is to go on offering a field for digits it would refuse.
+		if (err instanceof PeerRefusal && err.code === "code_closed") {
+			// The status it has here is unchanged by this: only what is owed in digits is settled.
+			const held = peer.status === "accepted" ? "accepted" : peer.status === "pending" ? "pending" : "requested";
+			await sql.begin(tx => peers.recordPeer(tx, { id: peer.id, status: held, wantsCode: false, codeClosed: true }));
+			throw new KnowError(err.message);
+		}
 		throw explain(err, peer.name, "the code you entered");
 	}
 	const result = answer as Partial<PeerResults["peer.confirm"]> | null;
@@ -835,7 +848,8 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 		// Its answer also says that it does not hold this instance as a peer, whatever was recorded here.
 		const wantsCode = err instanceof PeerRefusal && err.code === "code_pending";
 		const asked = await sql.begin(tx =>
-			peers.recordPeer(tx, { id: url.instance, status: "requested", tier: req.tier, where, unlinked: true, wantsCode }),
+			// A new request supersedes whatever an earlier one closed: what is owed in digits is what this answer says.
+			peers.recordPeer(tx, { id: url.instance, status: "requested", tier: req.tier, where, unlinked: true, wantsCode, codeClosed: false }),
 		);
 		await peers.recordAsk(sql, { peer: asked.id, principal: caller.principal.id, target: url.principal });
 		await syncGate(ctx);
@@ -868,6 +882,7 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 			tier: req.tier,
 			where,
 			unlinked: owed !== undefined,
+			codeClosed: false,
 		});
 		await learn(tx, row, vouched);
 		return row;

@@ -112,6 +112,8 @@ export interface PeerRow extends Whereabouts {
 	connected: boolean | null;
 	/** That instance wants the digits its person gave this one's person before anything is in effect there. */
 	wants_code: boolean;
+	/** That instance closed the request that asked for digits: nothing there waits for a code any more. */
+	code_closed: boolean;
 	/** `mine` by a certificate of a key that a person of this instance holds too. */
 	proven: boolean;
 }
@@ -212,10 +214,11 @@ interface Sighting {
 	tier?: Tier;
 	where?: Whereabouts;
 	/** The instance itself said it does not hold this one as a peer: a link recorded here is no more. */
-	/** The instance itself said it does not hold this one as a peer: a link recorded here is no more. */
 	unlinked?: boolean;
 	/** It wants the digits its person gave this one's person before anything it granted is in effect. */
 	wantsCode?: boolean;
+	/** It closed the request that asked for digits: nothing there waits for a code any more. */
+	codeClosed?: boolean;
 }
 
 /**
@@ -237,18 +240,21 @@ export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
 	const name = known === undefined || placeholder ? await freeName(tx, given, seen.id) : known.name;
 	const hints = seen.where && seen.where.hints.length > 0 ? tx.array(seen.where.hints, "TEXT") : null;
 	const relays = seen.where && seen.where.relays.length > 0 ? tx.array(seen.where.relays, "TEXT") : null;
+	// A fresh answer about the digits settles the matter either way: one that is wanted is not closed.
+	const codeClosed = seen.codeClosed ?? (seen.wantsCode === true ? false : null);
 	const rows: PeerRow[] = await tx`
-		insert into peers (id, name, given_name, tier, status, hints, relays, accepted_at, last_seen, wants_code)
+		insert into peers (id, name, given_name, tier, status, hints, relays, accepted_at, last_seen, wants_code, code_closed)
 		values (${seen.id}, ${name}, ${given}, ${tier}, ${status}, coalesce(${hints}::text[], '{}'),
 			coalesce(${relays}::text[], '{}'), case when ${status} = 'accepted' then now() end, now(),
-			coalesce(${seen.wantsCode ?? null}::boolean, false))
+			coalesce(${seen.wantsCode ?? null}::boolean, false), coalesce(${codeClosed}::boolean, false))
 		on conflict (id) do update
 			set name = excluded.name, given_name = excluded.given_name, tier = excluded.tier, status = excluded.status,
 				hints = coalesce(${hints}::text[], peers.hints), relays = coalesce(${relays}::text[], peers.relays),
 				accepted_at = case when excluded.status = 'accepted' then coalesce(peers.accepted_at, now()) end,
 				last_seen = now(),
 				-- What this instance owes the other in digits is only ever settled by sending them.
-				wants_code = coalesce(${seen.wantsCode ?? null}::boolean, peers.wants_code)
+				wants_code = coalesce(${seen.wantsCode ?? null}::boolean, peers.wants_code),
+				code_closed = coalesce(${codeClosed}::boolean, peers.code_closed)
 		returning *`;
 	const [row] = rows;
 	if (!row) throw new Error(`peer ${seen.id} was not read back`);
@@ -487,6 +493,17 @@ export async function grantPeer(sql: SQL, caller: Caller, req: Req<"peer.grant">
 	requirePerson(caller, "grant another instance access");
 	oneExpiry(req.expires, req.expires_in);
 	const peer = await findPeer(sql, req.peer);
+	// A grant to an instance that is not linked yet is in force the moment it is accepted, with
+	// nobody asked again: that it is meant that way has to be said.
+	if (peer.status !== "accepted" && !req.when_accepted) {
+		const state =
+			peer.status === "pending"
+				? `${peer.name} only asked to be linked and nobody here has answered: accept it first (contact.resolve on its request, or peer.accept)`
+				: `${peer.name} has not answered this instance's request to be linked, so it is not a peer yet`;
+		throw new KnowError(
+			`${state}. A grant recorded now would be in force the moment that instance is accepted, without anyone being asked again; set \`when_accepted\` to record it on those terms`,
+		);
+	}
 	const only = req.principal === undefined ? null : await resolvePrincipal(sql, req.principal);
 	if (only !== null && only.home !== peer.id) {
 		throw new KnowError(
@@ -662,6 +679,7 @@ async function toPeerInfo(sql: SQL, peer: PeerRow): Promise<PeerInfo> {
 		last_seen: peer.last_seen?.toISOString() ?? null,
 		connected: peer.connected,
 		wants_code: peer.wants_code,
+		code_closed: peer.code_closed,
 		grants: await selectGrants(sql, { peer: peer.id }),
 		undelivered: owed[0]?.undelivered ?? 0,
 		person: people[0] ?? null,

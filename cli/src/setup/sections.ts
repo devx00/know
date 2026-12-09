@@ -250,7 +250,7 @@ const DISCOVERY: Section = {
 			findings.push(warn("The local network is on, and no link endpoint is running to announce this instance there.", "`know setup link`, or `know setup services`."));
 		}
 		findings.push(
-			discovery.browse_mdns ? ok("It looks for other instances on the local network (`know found`).") : off("It does not look for other instances on the local network."),
+			discovery.browse_mdns ? ok("It looks for other instances on the local network (`know discovery found`).") : off("It does not look for other instances on the local network."),
 			discovery.serves_hub ? ok("It is a directory (a hub) for the instances linked with it.") : off("It is not a directory for the instances linked with it."),
 			discovery.hubs.length === 0 ? off("It uses no hub of its own.") : info(`hubs: ${discovery.hubs.map(hub => `${hub.peer.name}${hub.publish ? " (publishes)" : ""}${hub.query ? " (asks)" : ""}`).join(", ")}.`),
 			listedDefault

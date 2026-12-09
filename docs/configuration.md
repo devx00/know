@@ -123,7 +123,7 @@ The agent name sessions here take, instead of the one their client gives them.
 - Default: the agent's name in its client (in omp, the agent definition's name, for example `main` or `explore`).
 - Environment: `KNOW_AGENT`.
 
-Naming the agent explicitly (here or with `KNOW_AGENT`) also changes how sessions share it: a top-level omp session normally asks for an identity of its own and gets `main-2` when `main` is taken, but a session whose name was given explicitly shares that principal with any other session that names it.
+Naming the agent explicitly (here or with `KNOW_AGENT`) also changes how sessions share it: a top-level omp session normally asks for an identity of its own and gets `<project>/2` when the project's main agent is taken, but a session whose name was given explicitly shares that principal with any other session that names it.
 
 ### `scope.entries`
 
@@ -213,7 +213,7 @@ What a branch sync does with a branch that no longer exists and whose recorded c
 - `merge`: treat it as merged.
 - `retire`: treat it as abandoned and retire its entries.
 
-### `suggest.enabled`, `suggest.min_similarity`, `suggest.max`
+### `suggest.enabled`, `suggest.min_similarity`, `suggest.max`, `suggest.repeat_after`
 
 Suggestions at prompt time: when you send a prompt to an agent session, the extension looks it up by meaning and names the closest entries to the agent with that prompt, titles and ids only.
 
@@ -222,6 +222,7 @@ Suggestions at prompt time: when you send a prompt to an agent session, the exte
 | `suggest.enabled` | `true` or `false` | `true` | Whether suggestions are made. |
 | `suggest.min_similarity` | a number from 0 to 1 | `0.7` | How close in meaning to the prompt an entry has to be. Unrelated text scores around 0.45, and an ordinary search keeps what reaches 0.55. |
 | `suggest.max` | a whole number from 1 to 10 | `3` | The most entries named with one prompt. |
+| `suggest.repeat_after` | a whole number from 1 to 1000 | `20` | After how many prompts an entry that was suggested may be suggested again. Until then it is repeated only when the conversation was compacted, the entry changed, or it matches clearly better than it did. |
 
 ### `inference.*`
 
@@ -505,3 +506,6 @@ knowd reads these from its environment. In the compose stack they are set in `co
 | `EMBED_URL` | `http://127.0.0.1:11434` | The Ollama service that computes embeddings. |
 | `EMBED_MODEL` | `nomic-embed-text` | The embedding model. It must produce 768 dimensions. |
 | `WEB_DIR` | `web/dist` in the repository | The built web UI to serve. |
+| `KNOW_DB_POOL` | Bun's default (10) | How many database connections this daemon holds. Lower it where several daemons share one Postgres. |
+| `KNOW_LINK_SECRET_FILE` | none | The path to `know-link`'s `knowd.secret`, which lets the link endpoint attach. Without it (or `KNOW_LINK_SECRET`) the instance cannot be linked. |
+| `KNOW_LINK_SECRET` | none | The secret's content, instead of the file. |
