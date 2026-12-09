@@ -36,6 +36,18 @@ import * as tasks from "./tasks.ts";
 import * as tasklink from "./tasklink.ts";
 import { serveWeb } from "./web.ts";
 
+// Before 1.4, bun hands a `uuid[]` column back as the text `{a,b}` instead of an array, which
+// corrupts every row that holds one (channel participants above all). Refuse rather than run.
+const MIN_BUN = "1.4.0";
+/** Major.minor.patch as one number, so versions compare as numbers rather than as text. */
+const ordinal = (version: string): number => {
+	const [major = 0, minor = 0, patch = 0] = version.replace(/-.*$/, "").split(".").map(Number);
+	return major * 1_000_000 + minor * 1_000 + patch;
+};
+if (ordinal(Bun.version) < ordinal(MIN_BUN)) {
+	throw new Error(`knowd needs bun ${MIN_BUN} or newer; this is ${Bun.version}. Older versions read uuid[] columns wrongly, which breaks channels and the inbox.`);
+}
+
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required");
 const port = Number(process.env.PORT ?? 7575);
