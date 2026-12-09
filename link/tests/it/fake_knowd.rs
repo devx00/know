@@ -1,7 +1,7 @@
 //! A stand-in for `knowd` that speaks its side of the contract with `know-link`
 //! (`docs/collaboration.md`, "knowd ↔ know-link"): it takes `link.hello` with the shared
-//! secret, hands out a peer list, answers `link.request` as the test tells it to, and issues
-//! `link.send`.
+//! secret, hands out a peer list, answers `link.request` as the test tells it to, issues
+//! `link.send` and `link.discovery`, and keeps what the link says it sees on the local network.
 
 use std::{
 	collections::HashMap,
@@ -79,12 +79,25 @@ pub struct Seen {
 	pub peers: Vec<(String, bool)>,
 	/// `link.hello`s turned down.
 	pub refused: usize,
+	/// Each `link.seen` and `link.gone` push since the last accepted `link.hello`: `knowd`
+	/// starts from nothing seen.
+	pub sightings: Vec<Value>,
 }
 
 impl Seen {
 	/// Whether the link's last word on `peer` is that it is connected.
 	pub fn connected(&self, peer: &str) -> Option<bool> {
 		self.peers.iter().rev().find(|(id, _)| id == peer).map(|(_, connected)| *connected)
+	}
+
+	/// The link's last word on the endpoint `id` on the local network.
+	pub fn last_said(&self, id: &str) -> Option<&Value> {
+		self.sightings.iter().rev().find(|said| said["id"] == id)
+	}
+
+	/// The `link.seen` for `id`, if the link's last word on it is that it is there.
+	pub fn on_the_network(&self, id: &str) -> Option<&Value> {
+		self.last_said(id).filter(|said| said["push"] == "link.seen")
 	}
 }
 
@@ -99,6 +112,9 @@ struct State {
 	/// `link.send`s the link has not answered yet.
 	waiting: HashMap<u64, oneshot::Sender<Value>>,
 	next_id: u64,
+	/// `discovery` in the answer to `link.hello`; left out when null, as by a `knowd` from
+	/// before the question.
+	discovery: Value,
 }
 
 struct Inner {
@@ -137,6 +153,7 @@ impl FakeKnowd {
 				out: None,
 				waiting: HashMap::new(),
 				next_id: 1,
+				discovery: Value::Null,
 			}),
 			changed: Notify::new(),
 		});
@@ -171,6 +188,11 @@ impl FakeKnowd {
 		if let Some(out) = &state.out {
 			let _ = out.send(json!({ "push": "link.peers", "peers": state.peers }));
 		}
+	}
+
+	/// What to ask of the local network in the answer to each `link.hello` from now on.
+	pub fn hello_discovery(&self, discovery: Value) {
+		self.inner.state.lock().unwrap().discovery = discovery;
 	}
 
 	/// How to answer `link.request` from now on; the closure is given its `req`.
@@ -297,9 +319,14 @@ async fn attach(stream: TcpStream, inner: Arc<Inner>, cancel: CancellationToken)
 	{
 		let mut state = inner.state.lock().unwrap();
 		state.seen.hellos.push(req);
+		state.seen.sightings.clear();
 		// A later hello takes over; the earlier socket ends when its sender is dropped here.
 		state.out = Some(out.clone());
-		let _ = out.send(json!({ "id": id, "ok": true, "result": { "version": 1, "peers": state.peers } }));
+		let mut result = json!({ "version": 1, "peers": state.peers });
+		if !state.discovery.is_null() {
+			result["discovery"] = state.discovery.clone();
+		}
+		let _ = out.send(json!({ "id": id, "ok": true, "result": result }));
 	}
 	inner.changed.notify_waiters();
 
@@ -323,12 +350,19 @@ async fn attach(stream: TcpStream, inner: Arc<Inner>, cancel: CancellationToken)
 		};
 		let mut state = inner.state.lock().unwrap();
 		if frame.get("push").is_some() {
-			assert_eq!(frame["push"], "link.peer", "the only push a link sends: {frame}");
-			let peer = frame["peer"].as_str().expect("link.peer names an instance").to_owned();
-			state
-				.seen
-				.peers
-				.push((peer, frame["connected"].as_bool().expect("link.peer says whether")));
+			match frame["push"].as_str() {
+				Some("link.peer") => {
+					let peer = frame["peer"].as_str().expect("link.peer names an instance").to_owned();
+					let connected = frame["connected"].as_bool().expect("link.peer says whether");
+					state.seen.peers.push((peer, connected));
+				}
+				Some("link.seen" | "link.gone") => {
+					assert_eq!(frame["via"], "mdns", "{frame}");
+					assert!(frame["id"].is_string(), "{frame}");
+					state.seen.sightings.push(frame.clone());
+				}
+				_ => panic!("not a push a link sends: {frame}"),
+			}
 		} else if let Some(req) = frame.get("req") {
 			let id = frame["id"].as_u64().expect("a request has a positive integer id");
 			assert!(id > 0);

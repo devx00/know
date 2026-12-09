@@ -20,7 +20,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
-	sync::Semaphore,
+	sync::{Semaphore, mpsc},
 	time::{Instant, interval, sleep, timeout, timeout_at},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -29,8 +29,9 @@ use tracing::{Instrument, debug, info, info_span, warn};
 use crate::{
 	frame::{ErrorBody, Frame, MAX_FRAME, Request, read_frame, response_value, write_frame},
 	knowd::{BoxFuture, Handler, Knowd},
-	net::{self, Bound, Exposure, LocalDiscovery, NetConfig, RelayUse, Relays},
-	proto::{ALPN_LINK, ALPN_PAIR, Alpn, Described, InstanceInfo, LinkPeer, SendParams, close, code, op},
+	lan::{AskError, Lan, Sighting},
+	net::{self, Bound, Exposure, NetConfig, Relays},
+	proto::{ALPN_LINK, ALPN_PAIR, Alpn, Described, Discovery, InstanceInfo, LinkPeer, Seen, SendParams, close, code, op},
 	reached::{Reached, format_addr},
 	state::{StateDir, clean_name},
 };
@@ -176,7 +177,7 @@ pub struct Link(Arc<Inner>);
 struct Inner {
 	endpoint: Endpoint,
 	config: NetConfig,
-	exposure: Exposure,
+	lan: Lan,
 	state: StateDir,
 	reached: Reached,
 	knowd: Knowd,
@@ -210,11 +211,11 @@ impl Link {
 	pub async fn start(state: &StateDir, config: NetConfig, knowd: Knowd) -> anyhow::Result<Self> {
 		let secret_key = state.secret_key()?;
 		let alpns = vec![ALPN_LINK.to_vec(), ALPN_PAIR.to_vec()];
-		let Bound { endpoint, exposure } = net::bind(secret_key, &config, alpns).await?;
+		let Bound { endpoint, lan, sightings } = net::bind(secret_key, &config, alpns).await?;
 		let link = Self(Arc::new(Inner {
 			endpoint,
 			config,
-			exposure,
+			lan,
 			state: state.clone(),
 			reached: state.reached(),
 			knowd,
@@ -228,6 +229,7 @@ impl Link {
 		}));
 		link.0.tasks.spawn(link.clone().accept_loop());
 		link.0.tasks.spawn(link.clone().watch_addr());
+		link.0.tasks.spawn(link.clone().watch_lan(sightings));
 		Ok(link)
 	}
 
@@ -273,7 +275,7 @@ impl Link {
 			id: described.id,
 			name: described.name,
 			bound: self.0.endpoint.bound_sockets().iter().map(ToString::to_string).collect(),
-			exposure: self.0.exposure.clone(),
+			exposure: Exposure::of(&self.0.config, self.0.lan.status()),
 			relays: described.relays,
 			hints: described.hints,
 			public_addrs,
@@ -333,6 +335,7 @@ impl Link {
 	/// Stops accepting, tells connected peers, and waits for what is in flight.
 	pub async fn shutdown(&self) {
 		self.0.cancel.cancel();
+		self.0.lan.stop();
 		let open: Vec<Connection> = self.conns().open.values().flatten().cloned().collect();
 		for conn in open {
 			conn.close(VarInt::from_u32(close::SHUTDOWN), b"shutting down");
@@ -622,10 +625,10 @@ impl Link {
 			peer: label.to_owned(),
 			reason,
 		};
-		let finds_by_id = self.0.exposure.lookup || self.0.exposure.local_discovery == LocalDiscovery::On;
+		let finds_by_id = self.0.config.lookup || self.0.lan.finds();
 		if addr.addrs.is_empty() && !finds_by_id {
-			let dialled = match self.0.exposure.relay {
-				RelayUse::Off => "no address is known for it that can be dialled without a relay",
+			let dialled = match self.0.config.relays {
+				Relays::Disabled => "no address is known for it that can be dialled without a relay",
 				_ => "no address is known for it",
 			};
 			return Err(unreachable(format!(
@@ -694,6 +697,41 @@ impl Link {
 				() = sleep(ADDR_SETTLE) => {}
 			}
 			self.0.knowd.described_changed();
+		}
+	}
+
+	/// Tells `knowd` what is heard on the local network.
+	async fn watch_lan(self, mut sightings: mpsc::UnboundedReceiver<Sighting>) {
+		loop {
+			let sighting = tokio::select! {
+				() = self.0.cancel.cancelled() => return,
+				sighting = sightings.recv() => sighting,
+			};
+			match sighting {
+				Some(Sighting::Seen(seen)) => {
+					debug!(id = %seen.id.fmt_short(), addrs = ?seen.addrs, "an endpoint is on the local network");
+					self.0.knowd.seen(&seen);
+				}
+				Some(Sighting::Gone(id)) => {
+					debug!(id = %id.fmt_short(), "an endpoint on the local network no longer answers");
+					self.0.knowd.gone(id);
+				}
+				None => return,
+			}
+		}
+	}
+
+	/// `link.discovery`.
+	fn discover(&self, req: &Request) -> Result<Value, ErrorBody> {
+		let refused = |err: &dyn std::fmt::Display| ErrorBody::new(code::BAD_REQUEST, format!("link.discovery: {err}"));
+		let asked: Discovery = req.params().map_err(|err| refused(&err))?;
+		match self.0.lan.ask(asked) {
+			Ok(()) => Ok(json!({})),
+			Err(err @ AskError::TooLong(_)) => Err(refused(&err)),
+			Err(err @ AskError::Unavailable(_)) => {
+				warn!(%err, "cannot do on the local network what knowd asks");
+				Err(ErrorBody::new(code::INTERNAL, err.to_string()))
+			}
 		}
 	}
 
@@ -913,7 +951,22 @@ impl Handler for Link {
 		connected
 	}
 
+	fn discovery(&self, asked: Discovery) {
+		if let Err(err) = self.0.lan.ask(asked) {
+			warn!(%err, "cannot do on the local network what knowd asks");
+		}
+	}
+
+	fn seen(&self) -> Vec<Seen> {
+		self.0.lan.seen()
+	}
+
 	fn command(&self, req: Request) -> BoxFuture<Result<Value, ErrorBody>> {
+		// Done before this returns, so that what `knowd` asks one after the other takes effect
+		// in that order: commands otherwise run side by side.
+		if req.op() == op::DISCOVERY {
+			return Box::pin(std::future::ready(self.discover(&req)));
+		}
 		let link = self.clone();
 		Box::pin(async move {
 			match req.op() {

@@ -9,6 +9,7 @@ pub mod control;
 pub mod daemon;
 pub mod frame;
 pub mod knowd;
+pub mod lan;
 pub mod net;
 pub mod node;
 pub mod proto;

@@ -6,8 +6,10 @@ use std::{net::UdpSocket, time::Instant};
 use iroh::SecretKey;
 use know_link::{
 	knowd::KnowdState,
-	net::{Exposure, LocalDiscovery, RelayUse},
+	lan::LocalDiscovery,
+	net::{Exposure, RelayUse},
 	node::PathKind,
+	proto::Mdns,
 	state::StateDir,
 };
 use serde_json::{Value, json};
@@ -441,7 +443,14 @@ async fn an_instance_that_uses_no_relay_dials_none() {
 		relay: RelayUse::Off,
 		lookup: false,
 		port_mapping: false,
-		local_discovery: LocalDiscovery::Off,
+		local_discovery: LocalDiscovery {
+			mdns: Mdns::Off,
+			flag: false,
+			knowd: None,
+			data: None,
+			unavailable: None,
+			seen: 0,
+		},
 	};
 	assert_eq!(status.exposure, nothing_on);
 	assert_eq!(status.exposure.summary(), "local network only");
@@ -463,4 +472,47 @@ async fn an_instance_that_uses_no_relay_dials_none() {
 		.await;
 	assert_eq!(failure(&a.knowd().command(send("link")).await), "unreachable");
 	assert!(started.elapsed().as_secs() < 3, "nothing was waited for: {:?}", started.elapsed());
+}
+
+/// What `knowd` asks of the local network reaches the endpoint, when it attaches and after.
+/// An endpoint on loopback has no network to do it on: it takes the question, does nothing,
+/// and `status` says why.
+#[tokio::test]
+async fn knowd_says_what_the_endpoint_does_on_the_local_network() {
+	let mut a = Instance::start("alpha").await;
+	let asked = |mdns: &str, data: Value| json!({ "op": "link.discovery", "mdns": mdns, "data": data });
+
+	let taken = a.knowd().command(asked("announce", json!("know1;n=alpha;q=a"))).await;
+	assert_eq!(taken, json!({ "ok": true, "result": {} }));
+	let local = a.status().await.link.exposure.local_discovery;
+	assert_eq!(
+		(local.mdns, local.knowd, local.flag, local.seen),
+		(Mdns::Off, Some(Mdns::Announce), false, 0)
+	);
+	assert_eq!(local.unavailable.as_deref(), Some("the endpoint is bound to loopback alone"));
+
+	// What cannot be read or announced is refused, and changes nothing.
+	for (asked, why) in [
+		(asked("listen", json!("x".repeat(246))), "246 bytes"),
+		(asked("loud", Value::Null), "loud"),
+		(json!({ "op": "link.discovery" }), "mdns"),
+	] {
+		let refused = a.knowd().command(asked).await;
+		assert_eq!(failure(&refused), "bad_request");
+		assert!(refused["error"].as_str().unwrap().contains(why), "{refused}");
+	}
+	assert_eq!(a.status().await.link.exposure.local_discovery.knowd, Some(Mdns::Announce));
+
+	let taken = a.knowd().command(asked("off", Value::Null)).await;
+	assert_eq!(taken, json!({ "ok": true, "result": {} }));
+	let local = a.status().await.link.exposure.local_discovery;
+	assert_eq!((local.knowd, local.unavailable), (Some(Mdns::Off), None));
+
+	// An endpoint that starts anew knows nothing of it until `knowd` says so again.
+	a.stop_link().await;
+	a.knowd().hello_discovery(json!({ "mdns": "listen", "data": null }));
+	a.start_link().await;
+	knowd_state(&a.state, |state| *state == KnowdState::Attached).await;
+	assert_eq!(a.status().await.link.exposure.local_discovery.knowd, Some(Mdns::Listen));
+	assert!(a.knowd().seen().sightings.is_empty());
 }

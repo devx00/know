@@ -57,6 +57,7 @@ pub mod op {
 	pub const REQUEST: &str = "link.request";
 	/// From `knowd`.
 	pub const SEND: &str = "link.send";
+	pub const DISCOVERY: &str = "link.discovery";
 }
 
 pub mod push {
@@ -64,6 +65,10 @@ pub mod push {
 	pub const PEERS: &str = "link.peers";
 	/// To `knowd`: a connection to a peer came up or went away.
 	pub const PEER: &str = "link.peer";
+	/// To `knowd`: an endpoint on the local network was found, or what it announces changed.
+	pub const SEEN: &str = "link.seen";
+	/// To `knowd`: one that was seen no longer answers.
+	pub const GONE: &str = "link.gone";
 }
 
 /// `code` of a failed response.
@@ -116,6 +121,38 @@ pub struct Described {
 	pub hints: Vec<String>,
 	/// The relays it is reached through: `relay=` in those URLs.
 	pub relays: Vec<String>,
+}
+
+/// What the endpoint does on the local network (mDNS). `Listen`: it finds other endpoints and
+/// announces nothing. `Announce`: it also announces its id, port and local addresses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mdns {
+	#[default]
+	Off,
+	Listen,
+	Announce,
+}
+
+/// `link.discovery`, and `discovery` in the answer to `link.hello`: what `knowd` wants done on
+/// the local network from now on.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Discovery {
+	pub mdns: Mdns,
+	/// Announced with the id and addresses, readable by anyone on the network. `knowd` fills
+	/// it; the endpoint does not read it.
+	#[serde(default)]
+	pub data: Option<String>,
+}
+
+/// `link.seen`: an endpoint heard on the local network. The id is what it claims to be.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Seen {
+	pub id: EndpointId,
+	/// Its addresses on the local network, as `ip:port`.
+	pub addrs: Vec<String>,
+	/// The string it announces.
+	pub data: Option<String>,
 }
 
 /// `link.send`: `knowd` asks for a request to be carried to another instance.

@@ -1,21 +1,19 @@
 //! How the iroh endpoint is set up: what it binds, and which of the ways to be found or reached
 //! from beyond the local network are turned on. None is, unless asked for.
 
-use std::{
-	borrow::Cow,
-	net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
-	time::Duration,
-};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 
 use anyhow::{Context, Result};
 use iroh::{
-	Endpoint, RelayMode, RelayUrl, SecretKey, TransportAddr,
-	address_lookup::{AddrFilter, DnsAddressLookup, PkarrPublisher, PkarrResolver},
+	Endpoint, RelayMode, RelayUrl, SecretKey,
+	address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver},
 	endpoint::{BindOpts, Builder, PortmapperConfig, QuicTransportConfig, VarInt, presets},
 };
-use iroh_mdns_address_lookup::MdnsAddressLookup;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 use tracing::warn;
+
+use crate::lan::{Lan, LocalDiscovery, Sighting};
 
 /// The UDP port the endpoint binds unless told otherwise: one above `knowd`'s. A port that
 /// stays the same keeps the hints in issued URLs good across restarts, and can be forwarded.
@@ -23,12 +21,6 @@ pub const DEFAULT_PORT: u16 = 7576;
 
 /// As many as `knowd` takes.
 const MAX_HINTS: usize = 16;
-
-/// Instances announce themselves as `<id>._know._udp.local`, apart from other iroh programs.
-const MDNS_SERVICE: &str = "know";
-/// How often the network is asked who is there. A peer is looked for in what was heard, so
-/// this bounds how stale that is; it also sets how long a peer that is not there is waited for.
-const MDNS_CADENCE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Relays {
@@ -48,8 +40,8 @@ pub enum Bind {
 	Exactly(Vec<SocketAddr>),
 }
 
-/// The default keeps the instance to the networks its machine is on: it connects to no
-/// server, publishes nothing, and asks nothing of the router.
+/// The default keeps the instance to the networks its machine is on, and quiet there: it
+/// connects to no server, announces itself to nobody, and asks nothing of the router.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NetConfig {
 	/// Stay connected to a relay, through which whoever has the instance id (and the relay's
@@ -61,8 +53,10 @@ pub struct NetConfig {
 	pub lookup: bool,
 	/// Ask the router (UPnP, PCP, NAT-PMP) to forward a port from the internet.
 	pub port_mapping: bool,
-	/// Announce the instance id and its local addresses by mDNS, and find peers the same way.
-	/// Multicast to the link the machine is on; nothing a router passes on.
+	/// Announce the instance id and its local addresses by mDNS to whatever network the machine
+	/// is on, and find peers the same way, from the start and whatever `knowd` asks. Multicast;
+	/// nothing a router passes on. Without it the endpoint does there what `knowd` asks, which
+	/// is nothing until it has.
 	pub local_discovery: bool,
 	pub bind: Bind,
 }
@@ -73,7 +67,7 @@ impl Default for NetConfig {
 			relays: Relays::Disabled,
 			lookup: false,
 			port_mapping: false,
-			local_discovery: true,
+			local_discovery: false,
 			bind: Bind::Preferred(DEFAULT_PORT),
 		}
 	}
@@ -83,7 +77,6 @@ impl NetConfig {
 	/// Nothing leaves the machine: for tests and for two instances on one host.
 	pub fn loopback() -> Self {
 		Self {
-			local_discovery: false,
 			bind: Bind::Exactly(vec![SocketAddr::from(([127, 0, 0, 1], 0))]),
 			..Self::default()
 		}
@@ -113,16 +106,22 @@ pub enum RelayUse {
 	Custom { urls: Vec<String> },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LocalDiscovery {
-	On,
-	Off,
-	/// Asked for, but the network would not have it.
-	Unavailable,
-}
-
 impl Exposure {
+	pub fn of(config: &NetConfig, local_discovery: LocalDiscovery) -> Self {
+		Self {
+			relay: match &config.relays {
+				Relays::Disabled => RelayUse::Off,
+				Relays::Public => RelayUse::Public,
+				Relays::Custom(urls) => RelayUse::Custom {
+					urls: urls.iter().map(ToString::to_string).collect(),
+				},
+			},
+			lookup: config.lookup,
+			port_mapping: config.port_mapping,
+			local_discovery,
+		}
+	}
+
 	/// Whether the instance keeps to the networks its machine is on.
 	pub fn local_only(&self) -> bool {
 		self.relay == RelayUse::Off && !self.lookup && !self.port_mapping
@@ -145,11 +144,12 @@ impl Exposure {
 	}
 }
 
-/// The endpoint, and what of the configuration took.
+/// The endpoint, what it does on the local network, and what it hears there.
 #[derive(Debug)]
 pub struct Bound {
 	pub endpoint: Endpoint,
-	pub exposure: Exposure,
+	pub lan: Lan,
+	pub sightings: mpsc::UnboundedReceiver<Sighting>,
 }
 
 pub async fn bind(secret_key: SecretKey, config: &NetConfig, alpns: Vec<Vec<u8>>) -> Result<Bound> {
@@ -221,50 +221,11 @@ pub async fn bind(secret_key: SecretKey, config: &NetConfig, alpns: Vec<Vec<u8>>
 		},
 	};
 
-	// An endpoint bound to loopback alone has nothing to tell the network and nobody there
-	// could reach it, so it stays silent.
 	let loopback_only = endpoint.bound_sockets().iter().all(|addr| addr.ip().is_loopback());
-	let local_discovery = match config.local_discovery && !loopback_only {
-		false => LocalDiscovery::Off,
-		true => match discover_locally(&endpoint) {
-			Ok(()) => LocalDiscovery::On,
-			// The endpoint is no worse off than with discovery turned off.
-			Err(err) => {
-				warn!(err = %format!("{err:#}"), "local discovery (mDNS) could not start; peers on this network are reached at the addresses known for them");
-				LocalDiscovery::Unavailable
-			}
-		},
-	};
-	let exposure = Exposure {
-		relay: match &config.relays {
-			Relays::Disabled => RelayUse::Off,
-			Relays::Public => RelayUse::Public,
-			Relays::Custom(urls) => RelayUse::Custom {
-				urls: urls.iter().map(ToString::to_string).collect(),
-			},
-		},
-		lookup: config.lookup,
-		port_mapping: config.port_mapping,
-		local_discovery,
-	};
-	Ok(Bound { endpoint, exposure })
-}
-
-/// Announces the endpoint on the local network and finds others there (mDNS). Whatever else
-/// the endpoint knows of itself, only addresses of the local network are announced: never a
-/// relay, never a public address, nor loopback, which means another machine to whoever hears it.
-fn discover_locally(endpoint: &Endpoint) -> Result<()> {
-	let local_only = AddrFilter::new(|addrs| {
-		let local = |addr: &&TransportAddr| matches!(addr, TransportAddr::Ip(addr) if is_local(addr.ip()) && !addr.ip().is_loopback());
-		Cow::Owned(addrs.iter().filter(local).cloned().collect())
-	});
-	let mdns = MdnsAddressLookup::builder()
-		.service_name(MDNS_SERVICE)
-		.discovery_cadence(MDNS_CADENCE)
-		.addr_filter(local_only)
-		.build(endpoint.id())?;
-	endpoint.address_lookup()?.add(mdns);
-	Ok(())
+	let (lan, sightings) = Lan::new(endpoint.id(), config.local_discovery, loopback_only);
+	endpoint.address_lookup()?.add(lan.clone());
+	lan.start();
+	Ok(Bound { endpoint, lan, sightings })
 }
 
 /// Whether an address belongs to a network the machine is on, not to the internet at large:
@@ -325,6 +286,7 @@ pub fn outbound_ip() -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::proto::Mdns;
 
 	fn ordered(addrs: &[&str], outbound: Option<&str>, public: bool) -> Vec<String> {
 		let outbound = outbound.map(|ip| ip.parse().unwrap());
@@ -338,7 +300,7 @@ mod tests {
 	fn the_default_keeps_to_the_local_network() {
 		let config = NetConfig::default();
 		assert_eq!(config.relays, Relays::Disabled);
-		assert!(!config.lookup && !config.port_mapping && config.local_discovery);
+		assert!(!config.lookup && !config.port_mapping && !config.local_discovery);
 		assert!(!config.reaches_out());
 		assert!(
 			NetConfig {
@@ -354,7 +316,7 @@ mod tests {
 			}
 			.reaches_out()
 		);
-		assert!(!NetConfig::loopback().local_discovery, "tests announce nothing");
+		assert_eq!(NetConfig::loopback().relays, Relays::Disabled);
 	}
 
 	#[test]
@@ -456,7 +418,6 @@ mod tests {
 
 	fn local(port: u16) -> NetConfig {
 		NetConfig {
-			local_discovery: false,
 			bind: Bind::Preferred(port),
 			..NetConfig::default()
 		}
@@ -478,13 +439,17 @@ mod tests {
 
 		let first = bind(SecretKey::generate(), &local(port), Vec::new()).await.unwrap();
 		assert_eq!(v4_port(&first.endpoint), port);
-		let off = Exposure {
-			relay: RelayUse::Off,
-			lookup: false,
-			port_mapping: false,
-			local_discovery: LocalDiscovery::Off,
+		// Bound to every interface, and still nothing is said or asked on the network.
+		let quiet = LocalDiscovery {
+			mdns: Mdns::Off,
+			flag: false,
+			knowd: None,
+			data: None,
+			unavailable: None,
+			seen: 0,
 		};
-		assert_eq!(first.exposure, off);
+		assert_eq!(first.lan.status(), quiet);
+		assert!(!first.lan.finds());
 
 		// A second endpoint on the same host, as when two instances share a machine.
 		let second = bind(SecretKey::generate(), &local(port), Vec::new()).await.unwrap();
@@ -509,8 +474,9 @@ mod tests {
 			..NetConfig::loopback()
 		};
 		let bound = bind(SecretKey::generate(), &config, Vec::new()).await.unwrap();
-		assert_eq!(bound.exposure.local_discovery, LocalDiscovery::Off);
-		assert!(bound.exposure.local_only());
+		let status = bound.lan.status();
+		assert_eq!((status.mdns, status.flag), (Mdns::Off, true));
+		assert_eq!(status.unavailable.as_deref(), Some("the endpoint is bound to loopback alone"));
 		bound.endpoint.close().await;
 	}
 }

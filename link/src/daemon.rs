@@ -64,7 +64,7 @@ pub async fn run(state: &StateDir, options: Options, shutdown: CancellationToken
 		home = %state.root().display(),
 		listening = ?status.bound,
 		reach = %status.exposure.summary(),
-		local_discovery = ?status.exposure.local_discovery,
+		local_discovery = ?status.exposure.local_discovery.mdns,
 		hints = ?status.hints,
 		knowd = %options.knowd,
 		knowd_secret = %secret_file.display(),
