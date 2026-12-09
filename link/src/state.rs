@@ -1,4 +1,5 @@
-//! The state directory: the instance key, its display name, and the JSON files the stores keep.
+//! The state directory: the instance key, the secret shared with `knowd`, the display name, and
+//! the JSON files kept beside them.
 //!
 //! Several `know-link` processes may use one directory at once (the running endpoint and
 //! one-shot commands), so every file is replaced atomically and every read-modify-write holds
@@ -17,12 +18,14 @@ use anyhow::{Context, Result, bail};
 use iroh::SecretKey;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{invite::InviteStore, peers::PeerStore};
+use crate::reached::Reached;
 
 /// Overrides the default state directory.
 pub const HOME_ENV: &str = "KNOW_LINK_HOME";
 
 const SECRET_KEY_FILE: &str = "secret.key";
+/// What `knowd` is pointed at with `KNOW_LINK_SECRET_FILE`.
+pub const KNOWD_SECRET_FILE: &str = "knowd.secret";
 const INSTANCE_FILE: &str = "instance.json";
 const MAX_NAME_CHARS: usize = 100;
 
@@ -72,33 +75,34 @@ impl StateDir {
 		self.root.join(name)
 	}
 
-	pub fn peers(&self) -> PeerStore {
-		PeerStore::open(self)
-	}
-
-	pub fn invites(&self) -> InviteStore {
-		InviteStore::open(self)
+	pub fn reached(&self) -> Reached {
+		Reached::open(self)
 	}
 
 	/// The instance's secret key, created on first use.
 	pub fn secret_key(&self) -> Result<SecretKey> {
 		let path = self.path(SECRET_KEY_FILE);
-		if let Some(key) = read_secret_key(&path)? {
-			return Ok(key);
+		let text = private_text(&path, "the instance key", || hex(&SecretKey::generate().to_bytes()))?;
+		text.parse::<SecretKey>().map_err(|err| {
+			anyhow::anyhow!(
+				"the instance key {} is not a valid key ({err}); restore it from a backup, or remove it to give this instance a new identity (its peers will have to pair again)",
+				path.display()
+			)
+		})
+	}
+
+	/// The secret this endpoint proves itself to `knowd` with, created on first use: `knowd`
+	/// reads the same file.
+	pub fn knowd_secret(&self) -> Result<String> {
+		let path = self.path(KNOWD_SECRET_FILE);
+		let secret = private_text(&path, "the knowd secret", || hex(&rand::random::<[u8; 32]>()))?;
+		if secret.is_empty() {
+			bail!(
+				"the knowd secret {} is empty; remove it and a new one is made, then restart knowd",
+				path.display()
+			);
 		}
-		let key = SecretKey::generate();
-		let tmp = self.path(&format!(".{SECRET_KEY_FILE}.{}", std::process::id()));
-		let written = write_new_private(&tmp, hex(&key.to_bytes()).as_bytes());
-		// A hard link fails if the key exists, so two first runs cannot each keep their own key.
-		let linked = written.and_then(|()| fs::hard_link(&tmp, &path));
-		let _ = fs::remove_file(&tmp);
-		match linked {
-			Ok(()) => Ok(key),
-			Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-				read_secret_key(&path)?.with_context(|| format!("{} disappeared while it was being read", path.display()))
-			}
-			Err(err) => Err(err).with_context(|| format!("cannot create the instance key {}", path.display())),
-		}
+		Ok(secret)
 	}
 
 	/// The instance's display name: what was set with [`StateDir::set_name`], else the host name.
@@ -138,30 +142,53 @@ fn hex(bytes: &[u8]) -> String {
 	data_encoding::HEXLOWER.encode(bytes)
 }
 
-fn read_secret_key(path: &Path) -> Result<Option<SecretKey>> {
+/// The trimmed content of a file only its owner may read, made with `generate` if it is not
+/// there yet.
+fn private_text(path: &Path, what: &str, generate: impl FnOnce() -> String) -> Result<String> {
+	if let Some(text) = read_private(path, what)? {
+		return Ok(text);
+	}
+	let text = generate();
+	let tmp = path.with_added_extension(format!("{}.tmp", std::process::id()));
+	let written = write_new_private(&tmp, text.as_bytes());
+	// A hard link fails if the file exists, so two first runs cannot each keep their own secret.
+	let linked = written.and_then(|()| fs::hard_link(&tmp, path));
+	let _ = fs::remove_file(&tmp);
+	match linked {
+		Ok(()) => Ok(text),
+		Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+			read_private(path, what)?.with_context(|| format!("{} disappeared while it was being read", path.display()))
+		}
+		Err(err) => Err(err).with_context(|| format!("cannot create {what} {}", path.display())),
+	}
+}
+
+fn read_private(path: &Path, what: &str) -> Result<Option<String>> {
 	let mut file = match fs::File::open(path) {
 		Ok(file) => file,
 		Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-		Err(err) => return Err(err).with_context(|| format!("cannot read the instance key {}", path.display())),
+		Err(err) => return Err(err).with_context(|| format!("cannot read {what} {}", path.display())),
 	};
-	let mode = file.metadata()?.permissions().mode() & 0o777;
+	let meta = file.metadata()?;
+	if meta.is_dir() {
+		// What a container runtime leaves when told to mount a file that is not there yet.
+		bail!(
+			"{what} {} is a directory, not a file; remove it (stop any container that mounts it first)",
+			path.display()
+		);
+	}
+	let mode = meta.permissions().mode() & 0o777;
 	if mode & 0o077 != 0 {
 		bail!(
-			"the instance key {} can be read by other users (mode {mode:o}); run `chmod 600 {}`",
+			"{what} {} can be read by other users (mode {mode:o}); run `chmod 600 {}`",
 			path.display(),
 			path.display()
 		);
 	}
 	let mut text = String::new();
 	file.read_to_string(&mut text)
-		.with_context(|| format!("cannot read the instance key {}", path.display()))?;
-	let key = text.trim().parse::<SecretKey>().map_err(|err| {
-		anyhow::anyhow!(
-			"the instance key {} is not a valid key ({err}); restore it from a backup, or remove it to give this instance a new identity (its peers will have to pair again)",
-			path.display()
-		)
-	})?;
-	Ok(Some(key))
+		.with_context(|| format!("cannot read {what} {}", path.display()))?;
+	Ok(Some(text.trim().to_owned()))
 }
 
 fn write_new_private(path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -322,6 +349,32 @@ mod tests {
 		write_new_private(&path, b"not a key").unwrap();
 		assert!(state.secret_key().is_err());
 		assert_eq!(fs::read_to_string(&path).unwrap(), "not a key\n");
+	}
+
+	#[test]
+	fn knowd_secret_is_created_once_private_and_unlike_the_key() {
+		let dir = tempfile::tempdir().unwrap();
+		let state = StateDir::open(dir.path()).unwrap();
+		let secret = state.knowd_secret().unwrap();
+		assert_eq!(secret.len(), 64);
+		assert!(secret.bytes().all(|b| b.is_ascii_hexdigit()));
+		assert_eq!(state.knowd_secret().unwrap(), secret);
+		assert_ne!(secret, hex(&state.secret_key().unwrap().to_bytes()));
+
+		let path = state.path(KNOWD_SECRET_FILE);
+		assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+		assert_eq!(fs::read_to_string(&path).unwrap().trim(), secret, "knowd reads the same file");
+
+		fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+		assert!(state.knowd_secret().unwrap_err().to_string().contains("chmod 600"));
+		fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+		fs::write(&path, "\n").unwrap();
+		assert!(state.knowd_secret().unwrap_err().to_string().contains("empty"));
+
+		// A container started with the file mounted before it existed leaves a directory there.
+		fs::remove_file(&path).unwrap();
+		fs::create_dir(&path).unwrap();
+		assert!(state.knowd_secret().unwrap_err().to_string().contains("is a directory"));
 	}
 
 	#[test]

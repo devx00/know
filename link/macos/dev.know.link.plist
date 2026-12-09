@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+	Runs `know-link run` for the logged-in user, from login until logout.
+
+	Install (from the repository root):
+
+		cargo install --path link --locked
+		cp link/macos/dev.know.link.plist ~/Library/LaunchAgents/
+		launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.know.link.plist
+
+	Stop and remove:
+
+		launchctl bootout gui/$(id -u)/dev.know.link
+		rm ~/Library/LaunchAgents/dev.know.link.plist
+
+	launchd expands neither `~` nor variables in a plist, so the command goes through `sh`, which
+	has HOME from launchd; `exec` leaves know-link as the process launchd signals. The binary is
+	where `cargo install` puts it; change the path if yours is elsewhere. Log: ~/Library/Logs/know-link.log
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.know.link</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>exec "$HOME/.cargo/bin/know-link" run 2>>"$HOME/Library/Logs/know-link.log"</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+</dict>
+</plist>

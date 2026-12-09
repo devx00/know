@@ -1,66 +1,135 @@
-//! What two link endpoints say to each other.
+//! The words of the two protocols this endpoint speaks: between instances, and with `knowd`.
 //!
-//! Two ALPNs keep strangers apart from peers: a connection on [`ALPN_LINK`] is closed at once
-//! unless its remote is an accepted peer, and [`ALPN_PAIR`] serves nothing but the one exchange
-//! that redeems an invite.
+//! Between instances there are two ALPNs. [`ALPN_LINK`] is for peers: a connection on it is
+//! closed at once unless `knowd` lists its remote as a peer. [`ALPN_PAIR`] is open to anyone
+//! and carries one request per connection. On both, a request is one bidirectional stream: a
+//! request frame, then a response frame.
 //!
-//! On a link connection, each request is one bidirectional stream (a request frame, then a
-//! response frame) and one-way messages are frames on unidirectional streams. Either side may
-//! open streams, whichever dialled.
+//! The endpoint reads none of it but [`op::PING`] and [`op::WHOAMI`], which it answers itself.
+//! Everything else it hands to `knowd` and carries the answer back. The contract with `knowd`
+//! is in `docs/collaboration.md` ("knowd ↔ know-link") and `protocol/index.ts`.
 
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
 
 pub const ALPN_LINK: &[u8] = b"know/link/1";
 pub const ALPN_PAIR: &[u8] = b"know/pair/1";
 
-/// Application codes a connection is closed with.
+/// `LINK_VERSION` of the contract with `knowd`.
+pub const KNOWD_VERSION: u32 = 1;
+
+/// Which of the two protocols between instances a request travels on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Alpn {
+	Pair,
+	Link,
+}
+
+impl Alpn {
+	pub fn bytes(self) -> &'static [u8] {
+		match self {
+			Self::Pair => ALPN_PAIR,
+			Self::Link => ALPN_LINK,
+		}
+	}
+}
+
+/// Application codes a connection between instances is closed with.
 pub mod close {
 	pub const DONE: u32 = 0;
-	/// The remote is not an accepted peer of the closing instance.
+	/// The remote is not a peer of the closing instance.
 	pub const NOT_ACCEPTED: u32 = 1;
 	pub const SHUTDOWN: u32 = 2;
 	pub const PROTOCOL: u32 = 3;
+	/// Too many instances are pairing at once.
+	pub const BUSY: u32 = 4;
 }
 
-/// Operations a link endpoint answers itself. Everything else is `knowd`'s to answer.
 pub mod op {
+	/// Between instances, answered by the endpoint.
 	pub const PING: &str = "link.ping";
 	pub const WHOAMI: &str = "link.whoami";
-	pub const PAIR: &str = "link.pair";
+
+	/// To `knowd`.
+	pub const HELLO: &str = "link.hello";
+	pub const UPDATE: &str = "link.update";
+	pub const REQUEST: &str = "link.request";
+	/// From `knowd`.
+	pub const SEND: &str = "link.send";
+}
+
+pub mod push {
+	/// From `knowd`: the whole peer list.
+	pub const PEERS: &str = "link.peers";
+	/// To `knowd`: a connection to a peer came up or went away.
+	pub const PEER: &str = "link.peer";
 }
 
 /// `code` of a failed response.
 pub mod code {
-	pub const INVITE_UNKNOWN: &str = "invite_unknown";
-	pub const INVITE_EXPIRED: &str = "invite_expired";
-	pub const INVITE_USED: &str = "invite_used";
 	pub const BAD_REQUEST: &str = "bad_request";
 	pub const UNSUPPORTED: &str = "unsupported";
 	pub const INTERNAL: &str = "internal";
+
+	/// Why `link.send` read no response. `UNREACHABLE`: no connection, nothing was sent.
+	/// `NOT_ACCEPTED`: the instance does not have this one as a peer. `TIMEOUT`, `LOST`: the
+	/// request went out and may or may not have been acted on.
+	pub const UNREACHABLE: &str = "unreachable";
+	pub const NOT_ACCEPTED: &str = "not_accepted";
+	pub const TIMEOUT: &str = "timeout";
+	pub const LOST: &str = "lost";
+
+	/// Why `knowd` turned `link.hello` down.
+	pub const UNAUTHORIZED: &str = "unauthorized";
+	pub const DISABLED: &str = "disabled";
 }
 
-/// Result of `link.ping` and of `link.pair`: who answered.
+/// An instance and what it is called. The result of `link.ping` (who answered) and of
+/// `link.whoami` (who asked, under the name the answering instance has for it).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstanceInfo {
 	pub id: EndpointId,
 	pub name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PairParams {
-	pub token: String,
-	/// The display name of the instance asking to pair.
+/// A peer as `knowd` lists it: an instance this endpoint accepts on [`ALPN_LINK`] and can be
+/// told to dial.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkPeer {
+	pub id: EndpointId,
+	/// The name `knowd` has for it.
 	pub name: String,
+	/// Addresses a URL gave for it, as `host:port`.
+	#[serde(default)]
+	pub hints: Vec<String>,
+	#[serde(default)]
+	pub relays: Vec<String>,
 }
 
-/// Result of `link.whoami`: what the asking instance is to the one that answers.
+/// What `knowd` is told about this endpoint: in `link.hello`, then in `link.update`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WhoAmI {
+pub struct Described {
 	pub id: EndpointId,
-	/// The name the answering instance has recorded for the asker.
 	pub name: String,
-	#[serde(with = "time::serde::rfc3339")]
-	pub accepted_at: OffsetDateTime,
+	/// Where the endpoint can be dialled directly, best first: `hint=` in the URLs `knowd` issues.
+	pub hints: Vec<String>,
+	/// The relays it is reached through: `relay=` in those URLs.
+	pub relays: Vec<String>,
+}
+
+/// `link.send`: `knowd` asks for a request to be carried to another instance.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SendParams {
+	pub to: EndpointId,
+	pub alpn: Alpn,
+	/// Sent as the request frame's `req`, unread.
+	pub req: serde_json::Value,
+	/// Where to try first when there is no connection to `to`.
+	#[serde(default)]
+	pub hints: Vec<String>,
+	#[serde(default)]
+	pub relays: Vec<String>,
+	/// The whole budget, dialling included.
+	pub timeout_ms: u64,
 }

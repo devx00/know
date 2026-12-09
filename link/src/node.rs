@@ -1,71 +1,74 @@
-//! The link endpoint: accepts and dials other instances, admits only accepted peers, and carries
-//! requests and one-way messages between them.
+//! The link endpoint: dials and accepts other instances and carries requests between their
+//! `knowd`s and this one's. It decides nothing. Who may connect is the peer list `knowd` gives
+//! it, and what a request means is for `knowd` to say; the endpoint reads only `link.ping` and
+//! `link.whoami`.
 
 use std::{
-	collections::HashMap,
-	net::SocketAddr,
+	collections::{HashMap, HashSet},
 	sync::{
-		Arc, Mutex, PoisonError,
+		Arc, Mutex, MutexGuard, PoisonError, RwLock,
 		atomic::{AtomicU64, Ordering},
 	},
-	time::{Duration, Instant},
+	time::Duration,
 };
 
 use anyhow::Context;
 use iroh::{
-	Endpoint, EndpointAddr, EndpointId, TransportAddr,
+	Endpoint, EndpointAddr, EndpointId, RelayUrl, TransportAddr, Watcher,
 	endpoint::{Connection, ConnectionError, Incoming, RecvStream, SendStream, Side, VarInt},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use time::OffsetDateTime;
+use serde_json::{Value, json};
 use tokio::{
-	sync::broadcast,
-	time::{interval, timeout},
+	sync::Semaphore,
+	time::{Instant, interval, sleep, timeout, timeout_at},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::{
-	frame::{ErrorBody, Frame, MAX_FRAME, Push, Request, read_frame, write_frame},
-	invite::{InviteStore, RedeemError},
+	frame::{ErrorBody, Frame, MAX_FRAME, Request, read_frame, response_value, write_frame},
+	knowd::{BoxFuture, Handler, Knowd},
 	net::{self, NetConfig},
-	peers::{Peer, PeerStore},
-	proto::{ALPN_LINK, ALPN_PAIR, InstanceInfo, PairParams, WhoAmI, close, code, op},
+	proto::{ALPN_LINK, ALPN_PAIR, Alpn, Described, InstanceInfo, LinkPeer, SendParams, close, code, op},
+	reached::{Reached, format_addr},
 	state::{StateDir, clean_name},
-	url::KnowUrl,
 };
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const PING_TIMEOUT: Duration = Duration::from_secs(30);
+/// A request frame has this long to arrive once its stream is open.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// A stranger gets this long for the whole pairing exchange.
-const PAIR_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_PAIR_FRAME: usize = 4096;
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(3);
+/// The most `knowd` can ask a `link.send` to wait.
+const MAX_SEND_TIMEOUT: Duration = Duration::from_secs(300);
+/// A stranger has this long to send its one request.
+const PAIR_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// And this long to take the answer and close.
+const PAIR_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// What `peer.pair` needs, many times over.
+const MAX_PAIR_FRAME: usize = 64 * 1024;
+/// Strangers served at once; the rest are turned away until one is done.
+const MAX_PAIRING: usize = 32;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-const PUSH_BUFFER: usize = 256;
-const SUPERSEDED_CHECK: Duration = Duration::from_secs(15);
-/// Longer than any request may take, so nothing is in flight when a replaced connection goes.
+const UPKEEP: Duration = Duration::from_secs(15);
+/// Longer than `knowd` waits for an answer, so nothing is in flight when a replaced connection
+/// goes.
 const SUPERSEDED_GRACE: Duration = Duration::from_secs(45);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-	/// Accept connections from other instances as well as dialling them.
-	Serve,
-	/// Dial only: for a one-shot command while no endpoint is running.
-	Dial,
-}
+/// Addresses change in bursts when the network does.
+const ADDR_SETTLE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LinkError {
-	#[error("{0} is not a peer of this instance; pair first: `know-link invite` on one side, `know-link pair <url>` on the other")]
+	#[error("{0} is not a peer of this instance: knowd decides who is, and it has not listed it")]
 	NotAPeer(String),
-	#[error("{peer} refused the connection: it has not accepted this instance as a peer (it may have unpaired); pair again")]
+	#[error("{peer} refused the connection: it does not have this instance as a peer (it may have removed it)")]
 	Refused { peer: String },
 	#[error("could not reach {peer}: {reason}")]
 	Unreachable { peer: String, reason: String },
-	#[error("{peer} did not answer within {seconds}s")]
-	Timeout { peer: String, seconds: u64 },
+	#[error("{peer} did not answer in time")]
+	Timeout { peer: String },
 	#[error("{peer} is shutting down")]
 	RemoteShutdown { peer: String },
 	#[error("the connection to {peer} failed: {reason}")]
@@ -79,27 +82,24 @@ pub enum LinkError {
 }
 
 impl LinkError {
-	/// A stable word for the kind of failure; the remote's own when it answered with one.
+	/// The code `knowd` and the control socket are answered with. Of a failed `link.send`:
+	/// `unreachable` when nothing was sent, `not_accepted` when the other instance turned this
+	/// one away, `timeout` and `lost` when the request went out and no response was read.
 	pub fn code(&self) -> &str {
 		match self {
-			Self::NotAPeer(_) => "not_a_peer",
-			Self::Refused { .. } => "refused",
-			Self::Unreachable { .. } => "unreachable",
-			Self::Timeout { .. } => "timeout",
-			Self::RemoteShutdown { .. } => "remote_shutdown",
-			Self::Transport { .. } => "transport",
+			Self::Unreachable { .. } => code::UNREACHABLE,
+			Self::Refused { .. } => code::NOT_ACCEPTED,
+			Self::Timeout { .. } => code::TIMEOUT,
+			Self::RemoteShutdown { .. } | Self::Transport { .. } => code::LOST,
 			Self::Remote { error, .. } => error.code.as_deref().unwrap_or("remote"),
-			Self::Invalid(_) => "invalid",
-			Self::Local(_) => "internal",
+			Self::NotAPeer(_) | Self::Invalid(_) => code::BAD_REQUEST,
+			Self::Local(_) => code::INTERNAL,
 		}
 	}
-}
 
-/// A one-way message as it arrived.
-#[derive(Debug, Clone)]
-pub struct PeerPush {
-	pub from: EndpointId,
-	pub push: Push,
+	fn body(&self) -> ErrorBody {
+		ErrorBody::new(self.code(), self.to_string())
+	}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,22 +143,23 @@ impl PingReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PeerStatus {
+	pub id: EndpointId,
+	/// The name `knowd` has for it.
+	pub name: String,
+	pub connected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Status {
 	pub id: EndpointId,
 	pub name: String,
-	/// The relay other instances reach this one through, once connected to it.
-	pub relay: Option<String>,
-	/// Addresses this endpoint may be dialled at directly.
-	pub addrs: Vec<SocketAddr>,
-	/// Peers with an open connection.
-	pub connected: Vec<EndpointId>,
-}
-
-impl Status {
-	/// The address to offer in a URL. Meaningful on the host the endpoint runs on.
-	pub fn hint(&self) -> Option<SocketAddr> {
-		net::local_hint(self.addrs.iter().copied(), net::outbound_ip())
-	}
+	/// The relays other instances reach this one through, once connected to one.
+	pub relays: Vec<String>,
+	/// Addresses this endpoint may be dialled at directly, best first.
+	pub hints: Vec<String>,
+	/// The peers `knowd` listed last.
+	pub peers: Vec<PeerStatus>,
 }
 
 #[derive(Clone)]
@@ -168,43 +169,54 @@ struct Inner {
 	endpoint: Endpoint,
 	config: NetConfig,
 	state: StateDir,
-	peers: PeerStore,
-	invites: InviteStore,
-	/// The connection requests to each peer go out on; either side may have dialled it.
-	conns: Mutex<HashMap<EndpointId, Connection>>,
+	reached: Reached,
+	knowd: Knowd,
+	/// The peer list `knowd` gave last: who is accepted on [`ALPN_LINK`]. Written only while
+	/// `conns` is held, so that a connection is never registered against a list that has just
+	/// dropped its peer.
+	gate: RwLock<HashMap<EndpointId, LinkPeer>>,
+	conns: Mutex<Conns>,
 	/// One dial per peer at a time, so concurrent requests share its connection.
 	dials: Mutex<HashMap<EndpointId, Arc<tokio::sync::Mutex<()>>>>,
+	pairing: Semaphore,
 	next_id: AtomicU64,
-	pushes: broadcast::Sender<PeerPush>,
 	tasks: TaskTracker,
 	cancel: CancellationToken,
 }
 
+/// The connections to peers, all on [`ALPN_LINK`].
+#[derive(Default)]
+struct Conns {
+	/// The one requests to each peer go out on; either side may have dialled it.
+	current: HashMap<EndpointId, Connection>,
+	/// Every open one. A peer has two for a while when both sides dialled at once.
+	open: HashMap<EndpointId, Vec<Connection>>,
+	/// The peers `knowd` was told are connected.
+	announced: HashSet<EndpointId>,
+}
+
 impl Link {
-	pub async fn start(state: &StateDir, config: NetConfig, mode: Mode) -> anyhow::Result<Self> {
+	/// Binds the endpoint and starts accepting. Nobody is accepted on [`ALPN_LINK`] until
+	/// `knowd` has attached and listed its peers.
+	pub async fn start(state: &StateDir, config: NetConfig, knowd: Knowd) -> anyhow::Result<Self> {
 		let secret_key = state.secret_key()?;
-		let alpns = match mode {
-			Mode::Serve => vec![ALPN_LINK.to_vec(), ALPN_PAIR.to_vec()],
-			Mode::Dial => Vec::new(),
-		};
-		let endpoint = net::bind(secret_key, &config, alpns).await?;
+		let endpoint = net::bind(secret_key, &config, vec![ALPN_LINK.to_vec(), ALPN_PAIR.to_vec()]).await?;
 		let link = Self(Arc::new(Inner {
 			endpoint,
 			config,
 			state: state.clone(),
-			peers: state.peers(),
-			invites: state.invites(),
+			reached: state.reached(),
+			knowd,
+			gate: RwLock::default(),
 			conns: Mutex::default(),
 			dials: Mutex::default(),
+			pairing: Semaphore::new(MAX_PAIRING),
 			next_id: AtomicU64::new(1),
-			pushes: broadcast::channel(PUSH_BUFFER).0,
 			tasks: TaskTracker::new(),
 			cancel: CancellationToken::new(),
 		}));
-		if mode == Mode::Serve {
-			let accepting = link.clone();
-			link.0.tasks.spawn(async move { accepting.accept_loop().await });
-		}
+		link.0.tasks.spawn(link.clone().accept_loop());
+		link.0.tasks.spawn(link.clone().watch_addr());
 		Ok(link)
 	}
 
@@ -212,165 +224,92 @@ impl Link {
 		self.0.endpoint.id()
 	}
 
-	pub fn peers(&self) -> &PeerStore {
-		&self.0.peers
-	}
-
-	pub fn invites(&self) -> &InviteStore {
-		&self.0.invites
-	}
-
-	/// One-way messages from peers, from now on.
-	pub fn pushes(&self) -> broadcast::Receiver<PeerPush> {
-		self.0.pushes.subscribe()
-	}
-
 	/// Resolves once this endpoint is connected to a relay, so that others can find it by id.
 	pub async fn online(&self) {
 		self.0.endpoint.online().await;
 	}
 
-	pub fn status(&self) -> anyhow::Result<Status> {
-		let addr = self.0.endpoint.addr();
-		let mut addrs: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
-		for bound in self.0.endpoint.bound_sockets() {
-			if !bound.ip().is_unspecified() && !addrs.contains(&bound) {
-				addrs.push(bound);
-			}
-		}
-		let conns = self.0.conns.lock().unwrap_or_else(PoisonError::into_inner);
-		let mut connected: Vec<EndpointId> = conns
-			.iter()
-			.filter(|(_, conn)| conn.close_reason().is_none())
-			.map(|(id, _)| *id)
+	/// The display name was changed on disk: `knowd` is told.
+	pub fn described_changed(&self) {
+		self.0.knowd.described_changed();
+	}
+
+	pub fn status(&self) -> Status {
+		let described = self.describe();
+		let conns = self.conns();
+		let mut peers: Vec<PeerStatus> = self
+			.gate()
+			.values()
+			.map(|peer| PeerStatus {
+				id: peer.id,
+				name: peer.name.clone(),
+				connected: conns.announced.contains(&peer.id),
+			})
 			.collect();
-		connected.sort();
-		Ok(Status {
-			id: self.id(),
-			name: self.0.state.name()?,
-			relay: addr.relay_urls().next().map(ToString::to_string),
-			addrs,
-			connected,
-		})
-	}
-
-	/// Redeems the invite in `url` at the instance it names. On acceptance each side has
-	/// recorded the other as a peer.
-	pub async fn pair(&self, url: &KnowUrl) -> Result<Peer, LinkError> {
-		let token = pairing_token(url, self.id())?.to_owned();
-		let label = url.instance.fmt_short().to_string();
-
-		let mut addrs = Vec::new();
-		for hint in &url.hints {
-			match tokio::net::lookup_host(hint.as_str()).await {
-				Ok(resolved) => addrs.extend(resolved.map(TransportAddr::Ip)),
-				Err(err) => warn!(%hint, %err, "cannot resolve the hint; looking the instance up by its id"),
-			}
+		peers.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
+		Status {
+			id: described.id,
+			name: described.name,
+			relays: described.relays,
+			hints: described.hints,
+			peers,
 		}
-		let hinted = addrs.clone();
-		let conn = self.dial(EndpointAddr::from_parts(url.instance, addrs), ALPN_PAIR, &label).await?;
-
-		let params = PairParams {
-			token,
-			name: self.0.state.name()?,
-		};
-		let answer = self.exchange(&conn, &label, op::PAIR, &params).await;
-		let paired = match answer {
-			Ok(value) => self.record_pairing(&conn, value, hinted),
-			Err(err) => Err(err),
-		};
-		conn.close(VarInt::from_u32(close::DONE), b"");
-		paired
 	}
 
-	fn record_pairing(&self, conn: &Connection, answer: Value, hinted: Vec<TransportAddr>) -> Result<Peer, LinkError> {
-		let remote = conn.remote_id();
-		let info: InstanceInfo = serde_json::from_value(answer).context("the other instance sent an unreadable answer")?;
-		let name = clean_name(&info.name).unwrap_or_else(|| remote.fmt_short().to_string());
-		// The id is the one the connection authenticated, whatever the answer claims.
-		self.0.peers.accept(remote, &name, now())?;
-		self.0.peers.note_addrs(remote, path_addrs(conn).into_iter().chain(hinted))?;
-		info!(peer = %remote.fmt_short(), %name, "paired");
-		Ok(self.0.peers.get(remote)?.context("the peer was removed while pairing")?)
-	}
-
-	/// Sends a request to an accepted peer and returns its result.
-	///
-	/// One attempt: when the connection fails underneath it, the peer may or may not have acted
-	/// on the request, and only the caller knows whether asking twice is harmless. The failed
-	/// connection is given up, so asking again dials afresh.
-	pub async fn request(&self, peer: EndpointId, op: &str, params: impl Serialize) -> Result<Value, LinkError> {
-		let peer = self.peer(peer)?;
-		Ok(self.call(&peer, op, &params, Attempts::One).await?.1)
-	}
-
-	/// Sends a one-way message to an accepted peer. Returns once the peer's endpoint has
-	/// received it; there is no word on what the peer made of it.
-	pub async fn push(&self, peer: EndpointId, push: Push) -> Result<(), LinkError> {
-		let peer = self.peer(peer)?;
+	/// Measures the round trip to the peer a person names: by its id, the start of its id, or
+	/// the name `knowd` has for it.
+	pub async fn ping(&self, needle: &str) -> Result<PingReport, LinkError> {
+		let peer = self.find_peer(needle)?;
 		let label = label(&peer);
-		let (conn, _) = self.connection(&peer).await?;
-		let sent = async {
-			let mut send = conn.open_uni().await?;
-			write_frame(&mut send, &Frame::Push(push)).await?;
-			send.finish()?;
-			// Without this a message to a peer that has just refused or left would vanish
-			// unnoticed: writing only hands it to the transport.
-			if send.stopped().await?.is_some() {
-				anyhow::bail!("the peer would not take the message");
+		let deadline = Instant::now() + PING_TIMEOUT;
+		// Harmless to ask twice, so a connection that was open before and fails now is replaced
+		// once: the peer may have restarted since it was used.
+		let mut may_retry = true;
+		loop {
+			let (conn, connect) = self.connection(&peer, Vec::new(), deadline).await?;
+			let sent = Instant::now();
+			let ping = Request::new(op::PING, ()).map_err(|err| LinkError::Invalid(err.to_string()))?;
+			match self.exchange(&conn, &label, ping, deadline).await {
+				Ok(answer) => {
+					let round_trip = sent.elapsed();
+					self.answered(&conn);
+					let answer = answer.map_err(|error| LinkError::Remote {
+						peer: label.clone(),
+						error,
+					})?;
+					let info: InstanceInfo = serde_json::from_value(answer).context("the peer sent an unreadable answer")?;
+					return Ok(PingReport {
+						id: peer.id,
+						name: clean_name(&info.name).unwrap_or_default(),
+						rtt_us: micros(round_trip),
+						connect_us: connect.map(micros),
+						paths: path_reports(&conn),
+					});
+				}
+				Err(err) => {
+					let broken = matches!(
+						err,
+						LinkError::Refused { .. } | LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }
+					);
+					if broken {
+						self.discard(&conn);
+					}
+					let stale = matches!(err, LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }) && connect.is_none();
+					if !(stale && may_retry) {
+						return Err(err);
+					}
+					debug!(peer = %peer.id.fmt_short(), %err, "the connection had gone bad; dialling again");
+					may_retry = false;
+				}
 			}
-			anyhow::Ok(())
-		};
-		match timeout(REQUEST_TIMEOUT, sent).await {
-			Ok(Ok(())) => Ok(()),
-			Ok(Err(err)) => Err(explain(&conn, &label, err)),
-			Err(_) => Err(LinkError::Timeout {
-				peer: label,
-				seconds: REQUEST_TIMEOUT.as_secs(),
-			}),
 		}
-	}
-
-	pub async fn ping(&self, peer: EndpointId) -> Result<PingReport, LinkError> {
-		let peer = self.peer(peer)?;
-		let (conn, answer, timing) = self.call(&peer, op::PING, &(), Attempts::AgainIfStale).await?;
-		let info: InstanceInfo = serde_json::from_value(answer).context("the peer sent an unreadable answer")?;
-		self.remember_addrs(&conn);
-		Ok(PingReport {
-			id: peer.id,
-			name: clean_name(&info.name).unwrap_or_default(),
-			rtt_us: micros(timing.round_trip),
-			connect_us: timing.connect.map(micros),
-			paths: path_reports(&conn),
-		})
-	}
-
-	/// Closes connections to instances that are no longer peers. Their next request would be
-	/// refused anyway; this ends what they still have open.
-	pub fn drop_unaccepted(&self) {
-		let mut conns = self.0.conns.lock().unwrap_or_else(PoisonError::into_inner);
-		conns.retain(|id, conn| {
-			let keep = self.is_accepted(*id);
-			if !keep {
-				info!(peer = %id.fmt_short(), "closing the connection to a removed peer");
-				conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not an accepted peer");
-			}
-			keep
-		});
 	}
 
 	/// Stops accepting, tells connected peers, and waits for what is in flight.
 	pub async fn shutdown(&self) {
 		self.0.cancel.cancel();
-		let conns: Vec<Connection> = self
-			.0
-			.conns
-			.lock()
-			.unwrap_or_else(PoisonError::into_inner)
-			.drain()
-			.map(|(_, conn)| conn)
-			.collect();
-		for conn in conns {
+		let open: Vec<Connection> = self.conns().open.values().flatten().cloned().collect();
+		for conn in open {
 			conn.close(VarInt::from_u32(close::SHUTDOWN), b"shutting down");
 		}
 		self.0.endpoint.close().await;
@@ -380,171 +319,296 @@ impl Link {
 		}
 	}
 
-	fn peer(&self, id: EndpointId) -> Result<Peer, LinkError> {
-		self.0.peers.get(id)?.ok_or_else(|| LinkError::NotAPeer(id.fmt_short().to_string()))
+	fn conns(&self) -> MutexGuard<'_, Conns> {
+		self.0.conns.lock().unwrap_or_else(PoisonError::into_inner)
 	}
 
-	/// Unreadable peer records admit nobody.
-	fn is_accepted(&self, id: EndpointId) -> bool {
-		match self.0.peers.get(id) {
-			Ok(peer) => peer.is_some(),
-			Err(err) => {
-				warn!(err = %format!("{err:#}"), "cannot read the peer records; refusing");
-				false
-			}
+	fn gate(&self) -> std::sync::RwLockReadGuard<'_, HashMap<EndpointId, LinkPeer>> {
+		self.0.gate.read().unwrap_or_else(PoisonError::into_inner)
+	}
+
+	fn name(&self) -> String {
+		self.0.state.name().unwrap_or_else(|err| {
+			warn!(err = %format!("{err:#}"), "cannot read the display name; using the instance id");
+			self.id().fmt_short().to_string()
+		})
+	}
+
+	fn peer(&self, id: EndpointId) -> Result<LinkPeer, LinkError> {
+		self.gate()
+			.get(&id)
+			.cloned()
+			.ok_or_else(|| LinkError::NotAPeer(id.fmt_short().to_string()))
+	}
+
+	fn is_peer(&self, id: EndpointId) -> bool {
+		self.gate().contains_key(&id)
+	}
+
+	fn find_peer(&self, needle: &str) -> Result<LinkPeer, LinkError> {
+		if let Ok(id) = needle.parse::<EndpointId>() {
+			return self.peer(id);
+		}
+		let lowered = needle.to_ascii_lowercase();
+		let gate = self.gate();
+		let mut matches = gate
+			.values()
+			.filter(|peer| peer.name == needle || (!lowered.is_empty() && peer.id.to_string().starts_with(&lowered)));
+		match (matches.next(), matches.count()) {
+			(None, _) => Err(LinkError::Invalid(format!(
+				"no peer has the id or name `{needle}`; `know-link status` lists them"
+			))),
+			(Some(peer), 0) => Ok(peer.clone()),
+			(Some(_), more) => Err(LinkError::Invalid(format!(
+				"`{needle}` matches {} peers; give more of the instance id",
+				more + 1
+			))),
 		}
 	}
 
-	fn live(&self, peer: EndpointId) -> Option<Connection> {
-		let conns = self.0.conns.lock().unwrap_or_else(PoisonError::into_inner);
-		conns.get(&peer).filter(|conn| conn.close_reason().is_none()).cloned()
+	/// Carries a request of `knowd`'s to another instance and returns the response it read.
+	/// A refusal by that instance is a response like any other.
+	async fn send(&self, params: SendParams) -> Result<Value, LinkError> {
+		let req = Request::from_value(params.req).map_err(|err| LinkError::Invalid(format!("link.send: {err}")))?;
+		if params.timeout_ms == 0 {
+			return Err(LinkError::Invalid("link.send: timeout_ms must be positive".into()));
+		}
+		if params.to == self.id() {
+			return Err(LinkError::Invalid("link.send: `to` is this instance".into()));
+		}
+		let deadline = Instant::now() + Duration::from_millis(params.timeout_ms).min(MAX_SEND_TIMEOUT);
+		let given = self.resolve(&params.hints, &params.relays).await;
+
+		let response = match params.alpn {
+			Alpn::Link => {
+				let peer = self.peer(params.to)?;
+				let label = label(&peer);
+				let (conn, _) = self.connection(&peer, given, deadline).await?;
+				let outcome = self.exchange(&conn, &label, req, deadline).await;
+				match &outcome {
+					Ok(_) => self.answered(&conn),
+					Err(LinkError::Refused { .. } | LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }) => self.discard(&conn),
+					Err(_) => {}
+				}
+				outcome?
+			}
+			// To anyone, on a connection of its own that ends with the answer.
+			Alpn::Pair => {
+				let label = params.to.fmt_short().to_string();
+				let conn = self
+					.dial(EndpointAddr::from_parts(params.to, given), ALPN_PAIR, &label, deadline)
+					.await?;
+				let outcome = self.exchange(&conn, &label, req, deadline).await;
+				conn.close(VarInt::from_u32(close::DONE), b"");
+				outcome?
+			}
+		};
+		Ok(json!({ "response": response_value(&response) }))
 	}
 
-	/// Makes `conn` the connection requests to its peer go out on, unless a better one is open.
+	/// Addresses as `knowd` gives them (`host:port`, relay URLs) in the form the endpoint dials.
+	/// One that cannot be used is left out: the instance may still be reached by the others.
+	async fn resolve(&self, hints: &[String], relays: &[String]) -> Vec<TransportAddr> {
+		let mut addrs = Vec::new();
+		for hint in hints {
+			if let Ok(addr) = hint.parse() {
+				addrs.push(TransportAddr::Ip(addr));
+				continue;
+			}
+			match timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host(hint.as_str())).await {
+				Ok(Ok(resolved)) => addrs.extend(resolved.map(TransportAddr::Ip)),
+				Ok(Err(err)) => debug!(%hint, %err, "cannot resolve a hint"),
+				Err(_) => debug!(%hint, "resolving a hint took too long"),
+			}
+		}
+		for relay in relays {
+			match relay.parse::<RelayUrl>() {
+				Ok(url) => addrs.push(TransportAddr::Relay(url)),
+				Err(err) => debug!(%relay, %err, "not a relay URL"),
+			}
+		}
+		addrs
+	}
+
+	fn live(&self, peer: EndpointId) -> Option<Connection> {
+		self.conns()
+			.current
+			.get(&peer)
+			.filter(|conn| conn.close_reason().is_none())
+			.cloned()
+	}
+
+	/// Takes `conn` in as a connection to a peer, unless its remote is not one (any more).
 	///
 	/// Two instances that dial each other at the same moment end up with two connections. Both
-	/// keep the one dialled by the lower instance id, so both stop using the other, which is
-	/// then closed once what was in flight on it has finished (see `serve_link`).
-	fn register(&self, conn: &Connection) {
+	/// keep sending on the one dialled by the lower instance id, so both stop using the other,
+	/// which is closed once what was in flight on it has finished (see `serve_link`).
+	fn register(&self, conn: &Connection) -> bool {
+		let remote = conn.remote_id();
 		let dialler = |conn: &Connection| match conn.side() {
 			Side::Client => self.id(),
 			Side::Server => conn.remote_id(),
 		};
-		let mut conns = self.0.conns.lock().unwrap_or_else(PoisonError::into_inner);
+		let mut conns = self.conns();
+		if !self.is_peer(remote) {
+			return false;
+		}
+		conns.open.entry(remote).or_default().push(conn.clone());
 		let outranked = conns
-			.get(&conn.remote_id())
+			.current
+			.get(&remote)
 			.is_some_and(|current| current.close_reason().is_none() && dialler(current) < dialler(conn));
 		if !outranked {
-			conns.insert(conn.remote_id(), conn.clone());
+			conns.current.insert(remote, conn.clone());
+		}
+		// A peer that dialled has been let in by this side's list and is there. One this side
+		// dialled may yet turn it away, so that waits for a first answer (see `answered`).
+		if conn.side() == Side::Server && conns.announced.insert(remote) {
+			self.0.knowd.peer(remote, true);
+		}
+		true
+	}
+
+	/// `conn` is over: forgets it, and tells `knowd` when it was the last one to its peer.
+	fn unregister(&self, conn: &Connection) {
+		let remote = conn.remote_id();
+		let mut conns = self.conns();
+		if conns
+			.current
+			.get(&remote)
+			.is_some_and(|current| current.stable_id() == conn.stable_id())
+		{
+			conns.current.remove(&remote);
+		}
+		let Some(open) = conns.open.get_mut(&remote) else { return };
+		open.retain(|other| other.stable_id() != conn.stable_id());
+		if !open.is_empty() {
+			return;
+		}
+		conns.open.remove(&remote);
+		if conns.announced.remove(&remote) {
+			self.0.knowd.peer(remote, false);
 		}
 	}
 
 	fn is_current(&self, conn: &Connection) -> bool {
-		let conns = self.0.conns.lock().unwrap_or_else(PoisonError::into_inner);
-		conns
+		self.conns()
+			.current
 			.get(&conn.remote_id())
 			.is_some_and(|current| current.stable_id() == conn.stable_id())
 	}
 
-	fn forget(&self, conn: &Connection) {
-		let mut conns = self.0.conns.lock().unwrap_or_else(PoisonError::into_inner);
-		if conns
-			.get(&conn.remote_id())
-			.is_some_and(|current| current.stable_id() == conn.stable_id())
-		{
-			conns.remove(&conn.remote_id());
-		}
-	}
-
-	/// Stops using `conn` and ends it, so that a connection given up on does not stay open.
+	/// Stops sending on `conn` and ends it, so that a connection given up on does not stay open.
 	fn discard(&self, conn: &Connection) {
-		self.forget(conn);
+		{
+			let mut conns = self.conns();
+			if conns
+				.current
+				.get(&conn.remote_id())
+				.is_some_and(|current| current.stable_id() == conn.stable_id())
+			{
+				conns.current.remove(&conn.remote_id());
+			}
+		}
 		conn.close(VarInt::from_u32(close::DONE), b"");
 	}
 
+	/// The peer answered or asked on `conn`, so it has this instance as a peer too: `knowd` is
+	/// told it is connected.
+	fn answered(&self, conn: &Connection) {
+		let remote = conn.remote_id();
+		let mut conns = self.conns();
+		if conns.open.contains_key(&remote) && conns.announced.insert(remote) {
+			self.0.knowd.peer(remote, true);
+		}
+	}
+
 	fn remember_addrs(&self, conn: &Connection) {
-		if let Err(err) = self.0.peers.note_addrs(conn.remote_id(), path_addrs(conn)) {
+		if !self.is_peer(conn.remote_id()) {
+			return;
+		}
+		if let Err(err) = self.0.reached.note(conn.remote_id(), path_addrs(conn)) {
 			debug!(err = %format!("{err:#}"), "cannot record where the peer was reached");
 		}
 	}
 
-	/// The open connection to `peer`, dialling when there is none; with how long the dial took
-	/// when one was needed.
-	async fn connection(&self, peer: &Peer) -> Result<(Connection, Option<Duration>), LinkError> {
+	/// The open connection to `peer`, dialling when there is none: at `given`, at what `knowd`
+	/// listed for it, where it was last reached, and by its id. With how long the dial took when
+	/// one was needed.
+	async fn connection(
+		&self,
+		peer: &LinkPeer,
+		given: Vec<TransportAddr>,
+		deadline: Instant,
+	) -> Result<(Connection, Option<Duration>), LinkError> {
 		if let Some(conn) = self.live(peer.id) {
 			return Ok((conn, None));
 		}
-		let gate = {
+		let turn = {
 			let mut dials = self.0.dials.lock().unwrap_or_else(PoisonError::into_inner);
 			dials.entry(peer.id).or_default().clone()
 		};
-		let _dialling = gate.lock().await;
+		let label = label(peer);
+		// Another request is dialling the same peer; its connection will do for this one too.
+		let Ok(_dialling) = timeout_at(deadline, turn.lock()).await else {
+			return Err(LinkError::Unreachable {
+				peer: label,
+				reason: "no connection in time".into(),
+			});
+		};
 		if let Some(conn) = self.live(peer.id) {
 			return Ok((conn, None));
 		}
 		let started = Instant::now();
-		let addr = EndpointAddr::from_parts(peer.id, peer.transport_addrs());
-		let conn = self.dial(addr, ALPN_LINK, &label(peer)).await?;
+		let mut addrs = given;
+		addrs.extend(self.resolve(&peer.hints, &peer.relays).await);
+		match self.0.reached.get(peer.id) {
+			Ok(reached) => addrs.extend(reached),
+			Err(err) => debug!(err = %format!("{err:#}"), "cannot read where the peer was reached"),
+		}
+		let conn = self
+			.dial(EndpointAddr::from_parts(peer.id, addrs), ALPN_LINK, &label, deadline)
+			.await?;
 		let took = started.elapsed();
+		// `knowd` may have dropped the peer while the dial was under way.
+		if !self.register(&conn) {
+			conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
+			return Err(LinkError::NotAPeer(label));
+		}
 		debug!(peer = %peer.id.fmt_short(), ?took, "connected");
-		self.register(&conn);
-		let serving = self.clone();
-		let served = conn.clone();
 		let span = info_span!("link", peer = %peer.id.fmt_short(), dialled = true);
-		self.0.tasks.spawn(async move { serving.serve_link(served).await }.instrument(span));
+		self.0.tasks.spawn(self.clone().serve_link(conn.clone()).instrument(span));
 		Ok((conn, Some(took)))
 	}
 
-	async fn dial(&self, addr: EndpointAddr, alpn: &[u8], label: &str) -> Result<Connection, LinkError> {
+	async fn dial(&self, addr: EndpointAddr, alpn: &[u8], label: &str, deadline: Instant) -> Result<Connection, LinkError> {
+		let unreachable = |reason: String| LinkError::Unreachable {
+			peer: label.to_owned(),
+			reason,
+		};
 		if addr.addrs.is_empty() && !self.0.config.lookup {
-			return Err(LinkError::Unreachable {
-				peer: label.to_owned(),
-				reason: "no address is known for it and lookup by id is off; use a URL with a hint, or run without --no-lookup".into(),
-			});
+			return Err(unreachable(
+				"no address is known for it and lookup by id is off (--no-lookup)".into(),
+			));
 		}
-		match timeout(DIAL_TIMEOUT, self.0.endpoint.connect(addr, alpn)).await {
+		let by = deadline.min(Instant::now() + DIAL_TIMEOUT);
+		match timeout_at(by, self.0.endpoint.connect(addr, alpn)).await {
 			Ok(Ok(conn)) => Ok(conn),
-			Ok(Err(err)) => Err(LinkError::Unreachable {
-				peer: label.to_owned(),
-				reason: format!("{err:#}; check that `know-link run` is running there"),
-			}),
-			Err(_) => Err(LinkError::Unreachable {
-				peer: label.to_owned(),
-				reason: format!(
-					"no connection within {}s; check that `know-link run` is running there and that this machine is online",
-					DIAL_TIMEOUT.as_secs()
-				),
-			}),
+			Ok(Err(err)) => Err(unreachable(format!("{err:#}"))),
+			Err(_) => Err(unreachable("no connection in time; it may be off, or this machine offline".into())),
 		}
 	}
 
-	/// One request to `peer`. With [`Attempts::AgainIfStale`], a connection that was open
-	/// before and fails now is replaced once: the peer may have restarted since it was used.
-	async fn call(
+	/// Sends one request on a new stream of `conn` and reads its response: the other
+	/// instance's answer or its refusal.
+	async fn exchange(
 		&self,
-		peer: &Peer,
-		op: &str,
-		params: &impl Serialize,
-		attempts: Attempts,
-	) -> Result<(Connection, Value, Timing), LinkError> {
-		let label = label(peer);
-		let mut may_retry = attempts == Attempts::AgainIfStale;
-		loop {
-			let (conn, connect) = self.connection(peer).await?;
-			let sent = Instant::now();
-			match self.exchange(&conn, &label, op, params).await {
-				Ok(value) => {
-					return Ok((
-						conn,
-						value,
-						Timing {
-							connect,
-							round_trip: sent.elapsed(),
-						},
-					));
-				}
-				Err(err @ (LinkError::Transport { .. } | LinkError::RemoteShutdown { .. })) if connect.is_none() && may_retry => {
-					debug!(peer = %peer.id.fmt_short(), %err, "the connection had gone bad; dialling again");
-					self.discard(&conn);
-					may_retry = false;
-				}
-				Err(err) => {
-					if matches!(
-						err,
-						LinkError::Refused { .. } | LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }
-					) {
-						self.discard(&conn);
-					}
-					return Err(err);
-				}
-			}
-		}
-	}
-
-	/// Sends one request on a new stream of `conn` and waits for its response.
-	async fn exchange(&self, conn: &Connection, label: &str, op: &str, params: &impl Serialize) -> Result<Value, LinkError> {
+		conn: &Connection,
+		label: &str,
+		req: Request,
+		deadline: Instant,
+	) -> Result<Result<Value, ErrorBody>, LinkError> {
 		let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
-		let req = Request::new(op, params).map_err(|err| LinkError::Invalid(err.to_string()))?;
 		let frame = Frame::Request { id, req };
 		let answered = async {
 			let (mut send, mut recv) = conn.open_bi().await?;
@@ -554,16 +618,10 @@ impl Link {
 				.await?
 				.context("the stream ended without a response")
 		};
-		match timeout(REQUEST_TIMEOUT, answered).await {
-			Err(_) => Err(LinkError::Timeout {
-				peer: label.to_owned(),
-				seconds: REQUEST_TIMEOUT.as_secs(),
-			}),
+		match timeout_at(deadline, answered).await {
+			Err(_) => Err(LinkError::Timeout { peer: label.to_owned() }),
 			Ok(Err(err)) => Err(explain(conn, label, err)),
-			Ok(Ok(Frame::Response { id: answered, result })) if answered == id => result.map_err(|error| LinkError::Remote {
-				peer: label.to_owned(),
-				error,
-			}),
+			Ok(Ok(Frame::Response { id: answered, result })) if answered == id => Ok(result),
 			Ok(Ok(_)) => Err(LinkError::Transport {
 				peer: label.to_owned(),
 				reason: "it sent something other than the response".into(),
@@ -578,8 +636,23 @@ impl Link {
 				incoming = self.0.endpoint.accept() => incoming,
 			};
 			let Some(incoming) = incoming else { break };
-			let link = self.clone();
-			self.0.tasks.spawn(async move { link.handle_incoming(incoming).await });
+			self.0.tasks.spawn(self.clone().handle_incoming(incoming));
+		}
+	}
+
+	/// Tells `knowd` when the addresses or the relay this endpoint is reached at change.
+	async fn watch_addr(self) {
+		let mut addr = self.0.endpoint.watch_addr();
+		loop {
+			tokio::select! {
+				() = self.0.cancel.cancelled() => return,
+				changed = addr.updated() => if changed.is_err() { return },
+			}
+			tokio::select! {
+				() = self.0.cancel.cancelled() => return,
+				() = sleep(ADDR_SETTLE) => {}
+			}
+			self.0.knowd.described_changed();
 		}
 	}
 
@@ -594,80 +667,78 @@ impl Link {
 			let span = info_span!("pair", remote = %remote.fmt_short());
 			return self.serve_pair(conn).instrument(span).await;
 		}
-		if !self.is_accepted(remote) {
+		if !self.register(&conn) {
 			warn!(remote = %remote, "refused a connection from an instance that is not a peer");
-			return conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not an accepted peer");
+			return conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
 		}
-		self.register(&conn);
-		self.remember_addrs(&conn);
 		let span = info_span!("link", peer = %remote.fmt_short(), dialled = false);
 		self.serve_link(conn).instrument(span).await;
 	}
 
-	/// The pairing exchange: one request, answered, then the connection ends.
+	/// [`ALPN_PAIR`], open to anyone: one request, handed to `knowd`, answered, and the
+	/// connection ends.
 	async fn serve_pair(&self, conn: Connection) {
-		let exchange = async {
-			let (mut send, mut recv) = conn.accept_bi().await?;
-			let frame = read_frame(&mut recv, MAX_PAIR_FRAME)
+		let remote = conn.remote_id();
+		let Ok(_serving) = self.0.pairing.try_acquire() else {
+			warn!(remote = %remote, "too many instances are pairing at once; turned one away");
+			return conn.close(VarInt::from_u32(close::BUSY), b"busy");
+		};
+		let asked = async {
+			let (send, mut recv) = conn.accept_bi().await?;
+			match read_frame(&mut recv, MAX_PAIR_FRAME)
 				.await?
-				.context("the stream ended without a request")?;
-			let Frame::Request { id, req } = frame else {
-				anyhow::bail!("expected a request");
-			};
-			let result = self.answer_pair(&conn, &req);
+				.context("the stream ended without a request")?
+			{
+				Frame::Request { id, req } => Ok((send, id, req)),
+				_ => anyhow::bail!("expected a request"),
+			}
+		};
+		let (mut send, id, req) = match timeout(PAIR_READ_TIMEOUT, asked).await {
+			Ok(Ok(asked)) => asked,
+			Ok(Err(err)) => {
+				debug!(err = %format!("{err:#}"), "no request came");
+				return conn.close(VarInt::from_u32(close::PROTOCOL), b"expected one request");
+			}
+			Err(_) => {
+				debug!("no request came in time");
+				return conn.close(VarInt::from_u32(close::PROTOCOL), b"expected one request");
+			}
+		};
+		let asked_op = req.op().to_owned();
+		let result = match asked_op.as_str() {
+			op::PING | op::WHOAMI => Err(ErrorBody::new(code::UNSUPPORTED, format!("`{asked_op}` is answered to peers only"))),
+			_ => tokio::select! {
+				answer = self.0.knowd.forward(remote, Alpn::Pair, req) => answer,
+				() = self.0.cancel.cancelled() => return conn.close(VarInt::from_u32(close::SHUTDOWN), b"shutting down"),
+			},
+		};
+		match &result {
+			Ok(_) => info!(remote = %remote, op = %asked_op, "answered an instance that is pairing"),
+			Err(refusal) => {
+				info!(remote = %remote, op = %asked_op, code = refusal.code.as_deref().unwrap_or("none"), "refused an instance that is pairing")
+			}
+		}
+		// If `knowd` made it a peer, this is where it can be dialled back.
+		self.remember_addrs(&conn);
+		let answered = async {
 			write_frame(&mut send, &Frame::Response { id, result }).await?;
 			send.finish()?;
 			// The dialler closes once it has read the answer.
 			conn.closed().await;
 			anyhow::Ok(())
 		};
-		match timeout(PAIR_TIMEOUT, exchange).await {
+		match timeout(PAIR_CLOSE_TIMEOUT, answered).await {
 			Ok(Ok(())) => {}
-			Ok(Err(err)) => debug!(err = %format!("{err:#}"), "the pairing exchange failed"),
-			Err(_) => debug!("the pairing exchange timed out"),
+			Ok(Err(err)) => debug!(err = %format!("{err:#}"), "the answer could not be sent"),
+			Err(_) => debug!("the instance did not take its answer in time"),
 		}
 		conn.close(VarInt::from_u32(close::DONE), b"");
 	}
 
-	fn answer_pair(&self, conn: &Connection, req: &Request) -> Result<Value, ErrorBody> {
-		let remote = conn.remote_id();
-		if req.op() != op::PAIR {
-			return Err(ErrorBody::new(code::UNSUPPORTED, "only link.pair is answered before pairing"));
-		}
-		let params: PairParams = req
-			.params()
-			.map_err(|err| ErrorBody::new(code::BAD_REQUEST, format!("link.pair: {err}")))?;
-		let name = clean_name(&params.name)
-			.ok_or_else(|| ErrorBody::new(code::BAD_REQUEST, "link.pair: the name needs at least one visible character"))?;
-
-		if let Err(err) = self.0.invites.redeem(&params.token, now()) {
-			let code = match &err {
-				RedeemError::Unknown => code::INVITE_UNKNOWN,
-				RedeemError::Expired => code::INVITE_EXPIRED,
-				RedeemError::UsedUp => code::INVITE_USED,
-				RedeemError::Store(_) => return Err(internal("redeeming an invite", &err)),
-			};
-			warn!(remote = %remote, %name, reason = code, "refused a pairing attempt");
-			return Err(ErrorBody::new(code, err.to_string()));
-		}
-		self.0
-			.peers
-			.accept(remote, &name, now())
-			.map_err(|err| internal("recording a peer", &err))?;
-		self.remember_addrs(conn);
-		info!(peer = %remote, %name, "paired: accepted a new peer");
-
-		let me = InstanceInfo {
-			id: self.id(),
-			name: self.0.state.name().map_err(|err| internal("reading the name", &err))?,
-		};
-		serde_json::to_value(me).map_err(|err| internal("encoding the answer", &err))
-	}
-
-	/// Serves what the peer opens on `conn` until the connection ends.
+	/// Serves the requests a peer opens on `conn` until the connection ends.
 	async fn serve_link(self, conn: Connection) {
 		debug!("serving");
-		let mut check = interval(SUPERSEDED_CHECK);
+		let mut upkeep = interval(UPKEEP);
 		let mut superseded_since: Option<Instant> = None;
 		let reason = loop {
 			tokio::select! {
@@ -675,11 +746,14 @@ impl Link {
 					conn.close(VarInt::from_u32(close::SHUTDOWN), b"shutting down");
 					break None;
 				}
-				_ = check.tick() => {
+				_ = upkeep.tick() => {
 					// Neither side starts anything on a connection that lost to another (see
 					// `register`); once what was in flight has had time to finish, it goes.
 					if self.is_current(&conn) {
 						superseded_since = None;
+						// Now and again, because a connection that began on a relay moves to a
+						// direct path, and that is the address worth keeping.
+						self.remember_addrs(&conn);
 					} else if superseded_since.get_or_insert_with(Instant::now).elapsed() >= SUPERSEDED_GRACE {
 						debug!("closing a connection that another has replaced");
 						conn.close(VarInt::from_u32(close::DONE), b"superseded");
@@ -688,51 +762,53 @@ impl Link {
 				}
 				stream = conn.accept_bi() => match stream {
 					Ok((send, recv)) => {
-						let (link, conn) = (self.clone(), conn.clone());
-						self.0.tasks.spawn(async move { link.serve_request(conn, send, recv).await }.in_current_span());
-					}
-					Err(err) => break Some(err),
-				},
-				stream = conn.accept_uni() => match stream {
-					Ok(recv) => {
-						let (link, conn) = (self.clone(), conn.clone());
-						self.0.tasks.spawn(async move { link.serve_pushes(conn, recv).await }.in_current_span());
+						let serving = self.clone().serve_request(conn.clone(), send, recv);
+						self.0.tasks.spawn(serving.in_current_span());
 					}
 					Err(err) => break Some(err),
 				},
 			}
 		};
-		self.forget(&conn);
+		self.unregister(&conn);
 		match reason {
 			Some(reason) => debug!(%reason, "connection ended"),
 			None => debug!("connection closed"),
 		}
 	}
 
-	/// Checked on every stream, not only when the connection is made, so that removing a peer
-	/// takes effect on what it already has open.
-	fn still_accepted(&self, conn: &Connection) -> bool {
-		let accepted = self.is_accepted(conn.remote_id());
-		if !accepted {
-			warn!("the instance is no longer a peer; closing its connection");
-			self.forget(conn);
-			conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not an accepted peer");
-		}
-		accepted
-	}
-
 	async fn serve_request(self, conn: Connection, mut send: SendStream, mut recv: RecvStream) {
-		if !self.still_accepted(&conn) {
-			return;
-		}
-		let (id, req) = match timeout(REQUEST_TIMEOUT, read_frame(&mut recv, MAX_FRAME)).await {
+		let remote = conn.remote_id();
+		// Checked on every stream, not only when the connection is made: the list may have
+		// changed since.
+		let Ok(asker) = self.peer(remote) else {
+			warn!("the instance is no longer a peer; closing its connection");
+			return conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
+		};
+		let (id, req) = match timeout(READ_TIMEOUT, read_frame(&mut recv, MAX_FRAME)).await {
 			Ok(Ok(Some(Frame::Request { id, req }))) => (id, req),
-			Ok(Ok(_)) => return self.protocol_violation(&conn, "expected a request on a bidirectional stream"),
-			Ok(Err(err)) => return self.protocol_violation(&conn, &err.to_string()),
+			Ok(Ok(_)) => return protocol_violation(&conn, "expected a request"),
+			Ok(Err(err)) => return protocol_violation(&conn, &err.to_string()),
 			Err(_) => return debug!("a request did not arrive in time"),
 		};
-		let result = self.answer(conn.remote_id(), &req);
-		debug!(id, op = req.op(), ok = result.is_ok(), "request");
+		self.answered(&conn);
+		let asked_op = req.op().to_owned();
+		let result = match asked_op.as_str() {
+			op::PING => encode(InstanceInfo {
+				id: self.id(),
+				name: self.name(),
+			}),
+			op::WHOAMI => encode(InstanceInfo {
+				id: remote,
+				name: asker.name,
+			}),
+			// At shutdown the connection is closed under the request: the peer reads that it
+			// was lost, which is the truth, since knowd may yet have acted on it.
+			_ => tokio::select! {
+				answer = self.0.knowd.forward(remote, Alpn::Link, req) => answer,
+				() = self.0.cancel.cancelled() => return,
+			},
+		};
+		debug!(id, op = %asked_op, ok = result.is_ok(), "request");
 		let written = async {
 			write_frame(&mut send, &Frame::Response { id, result }).await?;
 			send.finish()?;
@@ -742,111 +818,99 @@ impl Link {
 			debug!(id, err = %format!("{err:#}"), "the response could not be sent");
 		}
 	}
+}
 
-	fn answer(&self, remote: EndpointId, req: &Request) -> Result<Value, ErrorBody> {
-		let answer = match req.op() {
-			op::PING => {
-				let name = self.0.state.name().map_err(|err| internal("reading the name", &err))?;
-				serde_json::to_value(InstanceInfo { id: self.id(), name })
+impl Handler for Link {
+	fn describe(&self) -> Described {
+		let addr = self.0.endpoint.addr();
+		let bound = self
+			.0
+			.endpoint
+			.bound_sockets()
+			.into_iter()
+			.filter(|bound| !bound.ip().is_unspecified());
+		let hints = net::hints(addr.ip_addrs().copied().chain(bound), net::outbound_ip());
+		Described {
+			id: self.id(),
+			name: self.name(),
+			hints: hints.iter().map(ToString::to_string).collect(),
+			relays: addr.relay_urls().map(ToString::to_string).collect(),
+		}
+	}
+
+	/// The list is the gate: connections to instances it no longer names are closed.
+	fn peers(&self, peers: Vec<LinkPeer>) {
+		let listed: HashMap<EndpointId, LinkPeer> = peers.into_iter().map(|peer| (peer.id, peer)).collect();
+		let cut: Vec<Connection> = {
+			let conns = self.conns();
+			let gone = conns.open.iter().filter(|(id, _)| !listed.contains_key(*id));
+			let cut = gone.flat_map(|(_, open)| open.iter().cloned()).collect();
+			let mut gate = self.0.gate.write().unwrap_or_else(PoisonError::into_inner);
+			if listed.len() != gate.len() || !listed.keys().all(|id| gate.contains_key(id)) {
+				info!(peers = listed.len(), "knowd changed the peer list");
 			}
-			op::WHOAMI => {
-				let peer = self
-					.0
-					.peers
-					.get(remote)
-					.map_err(|err| internal("reading the peer records", &err))?
-					.ok_or_else(|| ErrorBody::new(code::INTERNAL, "the peer record is gone"))?;
-				serde_json::to_value(WhoAmI {
-					id: peer.id,
-					name: peer.name,
-					accepted_at: peer.accepted_at,
-				})
-			}
-			other => {
-				return Err(ErrorBody::new(
-					code::UNSUPPORTED,
-					format!("this instance does not answer `{other}`"),
-				));
-			}
+			*gate = listed;
+			cut
 		};
-		answer.map_err(|err| internal("encoding the answer", &err))
+		for conn in cut {
+			info!(peer = %conn.remote_id().fmt_short(), "closing the connection to an instance that is no longer a peer");
+			conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
+		}
+		if let Err(err) = self.0.reached.retain(|id| self.is_peer(*id)) {
+			debug!(err = %format!("{err:#}"), "cannot tidy the record of where peers were reached");
+		}
 	}
 
-	async fn serve_pushes(self, conn: Connection, mut recv: RecvStream) {
-		loop {
-			if !self.still_accepted(&conn) {
-				return;
-			}
-			match read_frame(&mut recv, MAX_FRAME).await {
-				Ok(None) => return,
-				Ok(Some(Frame::Push(push))) => {
-					debug!(kind = push.kind(), "push");
-					// No receiver only means nothing on this instance listens yet.
-					let _ = self.0.pushes.send(PeerPush {
-						from: conn.remote_id(),
-						push,
-					});
+	fn connected(&self) -> Vec<EndpointId> {
+		let conns = self.conns();
+		let mut connected: Vec<EndpointId> = conns.announced.iter().copied().collect();
+		connected.sort();
+		connected
+	}
+
+	fn command(&self, req: Request) -> BoxFuture<Result<Value, ErrorBody>> {
+		let link = self.clone();
+		Box::pin(async move {
+			match req.op() {
+				op::SEND => {
+					let params: SendParams = req
+						.params()
+						.map_err(|err| ErrorBody::new(code::BAD_REQUEST, format!("link.send: {err}")))?;
+					let (to, alpn) = (params.to, params.alpn);
+					let sent = link.send(params).await;
+					if let Err(err) = &sent {
+						debug!(to = %to.fmt_short(), ?alpn, code = err.code(), %err, "link.send failed");
+					}
+					sent.map_err(|err| err.body())
 				}
-				Ok(Some(_)) => return self.protocol_violation(&conn, "expected a push on a unidirectional stream"),
-				Err(err) => return self.protocol_violation(&conn, &err.to_string()),
+				other => Err(ErrorBody::new(code::UNSUPPORTED, format!("know-link does not know `{other}`"))),
 			}
-		}
-	}
-
-	/// A peer that does not speak the protocol is disconnected; it may dial again.
-	fn protocol_violation(&self, conn: &Connection, what: &str) {
-		if conn.close_reason().is_some() {
-			return;
-		}
-		warn!(what, "protocol violation; closing the connection");
-		self.forget(conn);
-		conn.close(VarInt::from_u32(close::PROTOCOL), what.as_bytes());
+		})
 	}
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Attempts {
-	One,
-	/// For requests that are harmless to make twice.
-	AgainIfStale,
-}
-
-struct Timing {
-	connect: Option<Duration>,
-	round_trip: Duration,
-}
-
-/// The invite in `url`, if `own` could redeem it. Needs no network, so a command can refuse a
-/// useless URL before it starts an endpoint.
-pub fn pairing_token(url: &KnowUrl, own: EndpointId) -> Result<&str, LinkError> {
-	if url.instance == own {
-		return Err(LinkError::Invalid(
-			"this invite is this instance's own; redeem it on the other instance".into(),
-		));
-	}
-	url.invite
-		.as_deref()
-		.ok_or_else(|| LinkError::Invalid("this URL carries no invite; ask for one made with `know-link invite`".into()))
-}
-
-fn now() -> OffsetDateTime {
-	OffsetDateTime::now_utc()
-		.replace_nanosecond(0)
-		.unwrap_or_else(|_| OffsetDateTime::now_utc())
+fn encode(value: impl Serialize) -> Result<Value, ErrorBody> {
+	serde_json::to_value(value).map_err(|err| {
+		warn!(%err, "cannot encode an answer");
+		ErrorBody::new(code::INTERNAL, "the instance cannot answer right now")
+	})
 }
 
 fn micros(duration: Duration) -> u64 {
 	u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
-fn label(peer: &Peer) -> String {
+fn label(peer: &LinkPeer) -> String {
 	format!("{} ({})", peer.name, peer.id.fmt_short())
 }
 
-/// The detail stays in this instance's log; the other side learns only that it failed here.
-fn internal(doing: &str, err: &dyn std::fmt::Display) -> ErrorBody {
-	warn!(%err, "failed while {doing}");
-	ErrorBody::new(code::INTERNAL, "the instance could not complete the request")
+/// A peer that does not speak the protocol is disconnected; it may dial again.
+fn protocol_violation(conn: &Connection, what: &str) {
+	if conn.close_reason().is_some() {
+		return;
+	}
+	warn!(what, "protocol violation; closing the connection");
+	conn.close(VarInt::from_u32(close::PROTOCOL), what.as_bytes());
 }
 
 /// Turns a failed exchange into what happened to the connection, which says more than the
@@ -882,14 +946,15 @@ fn path_reports(conn: &Connection) -> Vec<PathReport> {
 		.paths()
 		.iter()
 		.map(|path| {
-			let (kind, addr) = match path.remote_addr() {
-				TransportAddr::Ip(addr) => (PathKind::Direct, addr.to_string()),
-				TransportAddr::Relay(url) => (PathKind::Relay, url.to_string()),
-				other => (PathKind::Other, other.to_string()),
+			let addr = path.remote_addr();
+			let kind = match addr {
+				TransportAddr::Ip(_) => PathKind::Direct,
+				TransportAddr::Relay(_) => PathKind::Relay,
+				_ => PathKind::Other,
 			};
 			PathReport {
 				kind,
-				addr,
+				addr: format_addr(addr).unwrap_or_else(|| addr.to_string()),
 				selected: path.is_selected(),
 				rtt_us: micros(path.rtt()),
 			}

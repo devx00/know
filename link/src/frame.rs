@@ -68,6 +68,18 @@ impl Request {
 		Ok(Self(body))
 	}
 
+	/// A request carried for someone else: any object with an `op`, taken as it is.
+	pub fn from_value(value: Value) -> Result<Self, FrameError> {
+		match value {
+			Value::Object(req) if req.get("op").is_some_and(Value::is_string) => Ok(Self(req)),
+			_ => Err(FrameError::Malformed("a request must be an object with an op")),
+		}
+	}
+
+	pub fn into_value(self) -> Value {
+		Value::Object(self.0)
+	}
+
 	pub fn op(&self) -> &str {
 		self.0.get("op").and_then(Value::as_str).unwrap_or_default()
 	}
@@ -115,16 +127,27 @@ impl ErrorBody {
 	}
 }
 
+/// A response without its id: `{ ok: true, result }` or `{ ok: false, error, code? }`.
+pub fn response_value(result: &Result<Value, ErrorBody>) -> Value {
+	match result {
+		Ok(result) => json!({ "ok": true, "result": result }),
+		Err(error) => {
+			let mut response = json!({ "ok": false, "error": error.message });
+			if let Some(code) = &error.code {
+				response["code"] = Value::String(code.clone());
+			}
+			response
+		}
+	}
+}
+
 impl Frame {
 	pub fn to_value(&self) -> Value {
 		match self {
 			Self::Request { id, req } => json!({ "id": id, "req": req.0 }),
-			Self::Response { id, result: Ok(result) } => json!({ "id": id, "ok": true, "result": result }),
-			Self::Response { id, result: Err(error) } => {
-				let mut frame = json!({ "id": id, "ok": false, "error": error.message });
-				if let Some(code) = &error.code {
-					frame["code"] = Value::String(code.clone());
-				}
+			Self::Response { id, result } => {
+				let mut frame = response_value(result);
+				frame["id"] = Value::from(*id);
 				frame
 			}
 			Self::Push(push) => Value::Object(push.0.clone()),
@@ -143,10 +166,7 @@ impl Frame {
 			.and_then(Value::as_u64)
 			.ok_or(FrameError::Malformed("a frame needs a numeric id, or a push kind"))?;
 		if let Some(req) = frame.remove("req") {
-			return match req {
-				Value::Object(req) if req.get("op").is_some_and(Value::is_string) => Ok(Self::Request { id, req: Request(req) }),
-				_ => Err(FrameError::Malformed("a request must be an object with an op")),
-			};
+			return Request::from_value(req).map(|req| Self::Request { id, req });
 		}
 		match frame.get("ok").and_then(Value::as_bool) {
 			Some(true) => Ok(Self::Response {

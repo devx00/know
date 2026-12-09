@@ -1,13 +1,12 @@
 //! The control socket: how one-shot commands reach the running endpoint.
 //!
-//! An instance has one key, and two endpoints with one key would take each other's place at the
-//! relay. So while `know-link run` is up, `pair`, `ping` and `status` are carried out by it,
-//! asked over a Unix socket in the state directory with the same frames the link uses.
+//! An instance has one key and one endpoint, so `ping` and `status` are carried out by
+//! `know-link run`, asked over a Unix socket in the state directory with the frames the link
+//! uses.
 
 use std::io;
 
 use anyhow::{Context, Result};
-use iroh::EndpointId;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::net::UnixStream;
 
@@ -24,10 +23,9 @@ pub const MAX_CONTROL_FRAME: usize = 1024 * 1024;
 
 pub mod op {
 	pub const STATUS: &str = "status";
-	pub const PAIR: &str = "pair";
 	pub const PING: &str = "ping";
-	/// The peer records were changed by another process.
-	pub const PEERS_CHANGED: &str = "peers.changed";
+	/// The display name was changed by another process.
+	pub const INSTANCE_CHANGED: &str = "instance.changed";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35,8 +33,7 @@ pub struct DaemonStatus {
 	pub pid: u32,
 	#[serde(flatten)]
 	pub link: Status,
-	/// Absent when the endpoint runs without `knowd`.
-	pub knowd: Option<KnowdStatus>,
+	pub knowd: KnowdStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47,13 +44,9 @@ pub struct KnowdStatus {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct PairParams {
-	pub url: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 pub struct PingParams {
-	pub peer: EndpointId,
+	/// An instance id, the start of one, or the name `knowd` has for the peer.
+	pub peer: String,
 }
 
 #[derive(Debug)]

@@ -1,4 +1,4 @@
-//! `know-link run`: the link endpoint, the connection to `knowd`, and the control socket, for
+//! `know-link run`: the link endpoint, its attachment to `knowd`, and the control socket, for
 //! as long as the process lives.
 
 use std::{
@@ -23,10 +23,9 @@ use crate::{
 	frame::{ErrorBody, Frame, Request, read_frame, write_frame},
 	knowd::Knowd,
 	net::NetConfig,
-	node::{Link, LinkError, Mode},
+	node::{Link, LinkError},
 	proto::code,
-	state::StateDir,
-	url::KnowUrl,
+	state::{KNOWD_SECRET_FILE, StateDir},
 };
 
 const RUN_LOCK_FILE: &str = "run.lock";
@@ -35,13 +34,13 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone)]
 pub struct Options {
 	pub net: NetConfig,
-	/// The `knowd` WebSocket to keep open; `None` runs the endpoint on its own.
-	pub knowd: Option<String>,
+	/// The `knowd` to attach to: `ws://<host>:<port>/link`.
+	pub knowd: String,
 }
 
 struct Daemon {
 	link: Link,
-	knowd: Option<Knowd>,
+	knowd: Knowd,
 }
 
 /// Runs until `shutdown` is cancelled, then closes connections and returns.
@@ -49,33 +48,38 @@ pub async fn run(state: &StateDir, options: Options, shutdown: CancellationToken
 	let _running = lock_for_run(state)?;
 	let tasks = TaskTracker::new();
 	// Cancelled on every way out, so nothing started here outlives a failed start.
-	let stop = shutdown.child_token();
+	let stop = CancellationToken::new();
 	let _stop_on_exit = stop.clone().drop_guard();
 
-	let knowd = match &options.knowd {
-		Some(url) => Some(Knowd::connect(url, &tasks, stop.clone())?),
-		None => None,
-	};
-	let link = Link::start(state, options.net, Mode::Serve).await?;
+	let secret_file = state.path(KNOWD_SECRET_FILE);
+	let (knowd, attachment) = Knowd::new(&options.knowd, state.knowd_secret()?, secret_file.clone())?;
+	let link = Link::start(state, options.net, knowd.clone()).await?;
 	let listener = bind_control(state)?;
 	let daemon = Arc::new(Daemon { link: link.clone(), knowd });
 
-	let status = link.status()?;
+	let status = link.status();
 	info!(
 		id = %status.id,
 		name = %status.name,
 		home = %state.root().display(),
-		addrs = ?status.addrs,
-		peers = link.peers().list()?.len(),
+		hints = ?status.hints,
+		knowd = %options.knowd,
+		knowd_secret = %secret_file.display(),
 		"know-link is running"
 	);
+	tasks.spawn(attachment.run(Arc::new(link.clone()), tasks.clone(), stop.clone()));
 	tasks.spawn(announce_online(link.clone(), stop.clone()));
-	serve_control(listener, daemon, &tasks, &stop).await;
+	tokio::select! {
+		() = shutdown.cancelled() => {}
+		() = serve_control(listener, daemon, &tasks, &stop) => {}
+	}
 
 	info!("shutting down");
 	let _ = fs::remove_file(state.path(SOCKET_FILE));
-	stop.cancel();
+	// Peers first, while knowd is still attached: what they had in flight is closed on them
+	// as lost, not answered in knowd's place.
 	link.shutdown().await;
+	stop.cancel();
 	tasks.close();
 	if timeout(SHUTDOWN_TIMEOUT, tasks.wait()).await.is_err() {
 		warn!("some tasks did not stop in time");
@@ -134,10 +138,10 @@ fn bind_control(state: &StateDir) -> Result<UnixListener> {
 async fn announce_online(link: Link, stop: CancellationToken) {
 	tokio::select! {
 		() = stop.cancelled() => {}
-		() = link.online() => match link.status() {
-			Ok(status) => info!(relay = status.relay.as_deref().unwrap_or("none"), addrs = ?status.addrs, "online: reachable by instance id"),
-			Err(err) => debug!(err = %format!("{err:#}"), "cannot read the status"),
-		},
+		() = link.online() => {
+			let status = link.status();
+			info!(relays = ?status.relays, hints = ?status.hints, "online: reachable by instance id");
+		}
 	}
 }
 
@@ -186,26 +190,18 @@ impl Daemon {
 		match req.op() {
 			control::op::STATUS => encode(DaemonStatus {
 				pid: std::process::id(),
-				link: self.link.status().map_err(|err| link_error(&LinkError::from(err)))?,
-				knowd: self.knowd.as_ref().map(|knowd| KnowdStatus {
-					url: knowd.url().to_owned(),
-					state: knowd.state(),
-				}),
+				link: self.link.status(),
+				knowd: KnowdStatus {
+					url: self.knowd.url().to_owned(),
+					state: self.knowd.state(),
+				},
 			}),
-			control::op::PAIR => {
-				let params: control::PairParams = decode(req)?;
-				let url: KnowUrl = params
-					.url
-					.parse()
-					.map_err(|err| ErrorBody::new(code::BAD_REQUEST, format!("{err}")))?;
-				encode(self.link.pair(&url).await.map_err(|err| link_error(&err))?)
-			}
 			control::op::PING => {
 				let params: control::PingParams = decode(req)?;
-				encode(self.link.ping(params.peer).await.map_err(|err| link_error(&err))?)
+				encode(self.link.ping(&params.peer).await.map_err(|err| link_error(&err))?)
 			}
-			control::op::PEERS_CHANGED => {
-				self.link.drop_unaccepted();
+			control::op::INSTANCE_CHANGED => {
+				self.link.described_changed();
 				Ok(Value::Null)
 			}
 			other => Err(ErrorBody::new(
