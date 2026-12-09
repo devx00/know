@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+	Runs `know curate --watch` for the logged-in user, from login until logout: pending notes are
+	turned into knowledge whenever enough of them wait (`curation.min_notes`, `curation.max_wait`).
+
+	Install (from the repository root, with `know` built and on your PATH as docs/cli.md describes):
+
+		cp cli/macos/dev.know.curate.plist ~/Library/LaunchAgents/
+		launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.know.curate.plist
+
+	Stop and remove:
+
+		launchctl bootout gui/$(id -u)/dev.know.curate
+		rm ~/Library/LaunchAgents/dev.know.curate.plist
+
+	launchd expands neither `~` nor variables in a plist, so the command goes through `sh`, which
+	has HOME from launchd; `exec` leaves know as the process launchd signals. The binary is where
+	docs/cli.md links it; change the path if yours is elsewhere. Log: ~/Library/Logs/know-curate.log
+
+	A launchd job has neither your shell's PATH nor its variables. So, before installing:
+
+	- provider `omp`: name the harness by its path,
+	  `know config set --global inference.command "$(command -v omp)"`;
+	- provider `openai`: keep the key in a file only you can read and name it,
+	  `know config set --global inference.key_file ~/.know/inference.key` (mode 0600).
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.know.curate</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>exec "$HOME/.local/bin/know" curate --watch >>"$HOME/Library/Logs/know-curate.log" 2>&amp;1</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+</dict>
+</plist>

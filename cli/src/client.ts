@@ -1,7 +1,7 @@
 /** One WebSocket to knowd for the length of a command: handshake, requests and pushes, as the web UI does it. */
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
-import type { RequestInput, Results, ServerFrame, ServerPush } from "@know/protocol";
+import type { NoteStatus, NotesPush, RequestInput, Results, ServerFrame, ServerPush } from "@know/protocol";
 
 const CONNECT_TIMEOUT_MS = 5_000;
 /** Generous: a bulk write of a thousand entries is one request. */
@@ -18,9 +18,13 @@ function unreachable(url: string, why: string): Unreachable {
 	);
 }
 
-/** The same for every run of this person on this machine, so the session's channel memberships and cursors persist. */
-export function sessionId(user: string): string {
-	return `cli-${createHash("sha256").update(`${hostname()}\0${user}`).digest("hex").slice(0, 32)}`;
+/**
+ * The same for every run of this person on this machine (and, as `agent`, of that agent of theirs),
+ * so the session's channel memberships and cursors persist.
+ */
+export function sessionId(user: string, agent?: string): string {
+	const who = agent === undefined ? user : `${user}\0${agent}`;
+	return `cli-${createHash("sha256").update(`${hostname()}\0${who}`).digest("hex").slice(0, 32)}`;
 }
 
 function open(url: string): Promise<WebSocket> {
@@ -55,9 +59,14 @@ interface Pending {
 
 export interface ConnectOptions {
 	url: string;
-	/** The person the command acts as: `user/<user>`. */
+	/** The person the command acts as: `user/<user>`. With `agent`, the person the agent works for. */
 	user: string;
 	cwd: string;
+	/**
+	 * Act as this agent of the person instead of as the person. `principal` is the id an earlier
+	 * connection was given for it, so that a reconnect stays that principal whatever it is called by then.
+	 */
+	agent?: { project: string; name: string; title: string; principal?: string };
 }
 
 export class Client {
@@ -65,6 +74,7 @@ export class Client {
 	readonly #ws: WebSocket;
 	readonly #pending = new Map<number, Pending>();
 	#pushListener: ((push: ServerPush) => void) | null = null;
+	#notesListener: ((status: NoteStatus) => void) | null = null;
 	readonly #ended = Promise.withResolvers<string>();
 	#nextId = 1;
 	#hello: Results["hello"] | null = null;
@@ -74,7 +84,7 @@ export class Client {
 		this.#ws = ws;
 		ws.onmessage = event => {
 			// knowd is the trusted peer; its frames follow @know/protocol.
-			this.#onFrame(JSON.parse(String(event.data)) as ServerFrame);
+			this.#onFrame(JSON.parse(String(event.data)) as ServerFrame | NotesPush);
 		};
 		ws.onclose = () => {
 			const lost = unreachable(url, "the connection was lost");
@@ -87,21 +97,31 @@ export class Client {
 		};
 	}
 
-	/** Connects and identifies as the person `user/<user>`. */
+	/** Connects and identifies as the person `user/<user>`, or as the agent of theirs that `agent` names. */
 	static async connect(options: ConnectOptions): Promise<Client> {
+		const { agent, user } = options;
 		const client = new Client(options.url, await open(options.url));
+		const cwd = options.cwd.slice(0, 1000);
 		try {
-			client.#hello = await client.request({
-				op: "hello",
-				session: sessionId(options.user),
-				identity: { kind: "user", name: options.user },
-				cwd: options.cwd.slice(0, 1000),
-			});
+			client.#hello = await client.request(
+				agent === undefined
+					? { op: "hello", session: sessionId(user), identity: { kind: "user", name: user }, cwd }
+					: {
+							op: "hello",
+							session: sessionId(user, `${agent.project}/${agent.name}`),
+							identity: { kind: "agent", project: agent.project, name: agent.name },
+							principal: agent.principal,
+							owner: user,
+							title: agent.title,
+							cwd,
+						},
+			);
 		} catch (err) {
 			client.close();
 			if (err instanceof Unreachable) throw err;
+			const who = agent === undefined ? `user/${user}` : `${agent.project}/${agent.name} (working for user/${user})`;
 			throw new Error(
-				`knowd at ${options.url} did not accept user/${options.user}: ${err instanceof Error ? err.message : String(err)}. Check \`user.name\` (\`know config get user.name\`).`,
+				`knowd at ${options.url} did not accept ${who}: ${err instanceof Error ? err.message : String(err)}. Check \`user.name\` (\`know config get user.name\`).`,
 			);
 		}
 		return client;
@@ -135,6 +155,11 @@ export class Client {
 		this.#pushListener = listener;
 	}
 
+	/** What `note.watch` pushes from now on: the pending notes this principal may read, whenever that changes. */
+	onNotes(listener: (status: NoteStatus) => void): void {
+		this.#notesListener = listener;
+	}
+
 	/** Settles, with the reason, when the connection ends for any cause. */
 	get ended(): Promise<string> {
 		return this.#ended.promise;
@@ -144,9 +169,10 @@ export class Client {
 		this.#ws.close();
 	}
 
-	#onFrame(frame: ServerFrame): void {
+	#onFrame(frame: ServerFrame | NotesPush): void {
 		if ("push" in frame) {
-			this.#pushListener?.(frame);
+			if (frame.push === "notes") this.#notesListener?.({ pending: frame.pending, oldest: frame.oldest });
+			else this.#pushListener?.(frame);
 			return;
 		}
 		const pending = this.#pending.get(frame.id);

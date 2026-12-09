@@ -2,6 +2,8 @@ import type {
 	ActivityPush,
 	Entry,
 	Message,
+	NoteStatus,
+	NotesPush,
 	Principal,
 	ServerPush,
 	SessionInfo,
@@ -60,11 +62,13 @@ export interface Session {
 	/** What the session is doing right now, as its client last said. */
 	state: SessionInfo["state"];
 	connectedAt: string;
-	send(push: ServerPush): void;
+	send(push: ServerPush | NotesPush): void;
 	feeds: Map<string, LiveFeed>;
 	closed: boolean;
 	/** Set by `watch`: the session is sent changes that have no feed of their own. */
 	watching: boolean;
+	/** Set by `note.watch`: what the session was last told of the pending notes it may read; null when it never asked. */
+	notes: NoteStatus | null;
 }
 
 /**
@@ -95,6 +99,8 @@ export function sessionState(
  */
 export class Hub {
 	readonly #sessions = new Set<Session>();
+	/** Announcements of notes run one after the other, so that a session is never told an older state after a newer one. */
+	#notes: Promise<void> = Promise.resolve();
 
 	add(session: Session, feeds: Feed[]): void {
 		this.#sessions.add(session);
@@ -104,6 +110,29 @@ export class Hub {
 	remove(session: Session): void {
 		session.closed = true;
 		this.#sessions.delete(session);
+	}
+
+	/**
+	 * The pending notes may have changed: every session that asked `note.watch` is told how those
+	 * it may read stand now, unless that is what it was told last. `status` reads it for a principal id.
+	 */
+	notes(status: (principal: string) => Promise<NoteStatus>): Promise<void> {
+		this.#notes = this.#notes.then(async () => {
+			try {
+				for (const session of this.#sessions) {
+					if (session.notes === null) continue;
+					const now = await status(session.caller.principal.id);
+					const told = session.notes;
+					if (session.closed || (now.pending === told.pending && now.oldest === told.oldest)) continue;
+					session.notes = now;
+					session.send({ push: "notes", ...now });
+				}
+			} catch (err) {
+				// Kept from the chain: one failed announcement must not silence those after it.
+				console.error("announcing notes failed:", err);
+			}
+		});
+		return this.#notes;
 	}
 
 	/**

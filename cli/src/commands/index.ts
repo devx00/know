@@ -4,8 +4,10 @@ import type { Context } from "../context.ts";
 import { ACCESS } from "./access.ts";
 import { ACTIVITY } from "./activity.ts";
 import { BRANCHES } from "./branches.ts";
+import { CURATE } from "./curate.ts";
 import { KNOWLEDGE } from "./knowledge.ts";
 import { MESSAGES } from "./messages.ts";
+import { NOTES } from "./notes.ts";
 import { CONFIG_KEYS_HELP, PROJECT } from "./project.ts";
 import { TASKS } from "./tasks.ts";
 
@@ -57,6 +59,7 @@ const OTHER: readonly Command[] = [
 const SECTIONS: readonly { title: string; commands: readonly Command[] }[] = [
 	{ title: "Project and configuration", commands: PROJECT },
 	{ title: "Knowledge", commands: KNOWLEDGE },
+	{ title: "Notes and curation", commands: [...NOTES, ...CURATE] },
 	{ title: "Scopes and access", commands: ACCESS },
 	{ title: "Agents and messages", commands: MESSAGES },
 	{ title: "Tasks", commands: TASKS },

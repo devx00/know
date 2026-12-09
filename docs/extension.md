@@ -61,11 +61,43 @@ Loading every Know tool into every session would cost context in sessions that n
 | `know_message` | messaging | channels and direct messages |
 | `know_tasks` | tasks | task tracking |
 
-A gateway takes no parameters. Calling it makes the toolset's tools callable for the rest of the session and returns a guide: each tool with a one-line purpose, and how they fit together. A session that never uses Know carries three tool schemas.
+A gateway takes no parameters. Calling it makes the toolset's tools callable for the rest of the session and returns a guide: each tool with a one-line purpose, and how they fit together. A session that never uses Know carries four tool schemas: the three gateways and `know_note`.
 
 omp forgets tool activation when a session is resumed. The extension records each load as a session entry and re-applies it whenever the session or its branch changes.
 
 Toolsets are also loaded without the agent asking when it needs them to act: before a pushed entry or message is injected, and by the slash commands that hand the agent work.
+
+## Notes and suggestions
+
+Two things work without any toolset being loaded, because they are there to make agents use the knowledge base without being told to. The design is in [notes.md](notes.md).
+
+**`know_note`** is in every session. It takes `text` and, optionally, `about` (ids of entries the note concerns), and nothing else: no type, topic, tags or scope. Its description carries the test for leaving one: *would another agent, a month from now, be wrong or lose real time without this, and could it not get it from the code or the docs?* The extension adds what the session was doing (its title, working directory, and the Know task it holds). A note is readable by the writer's project, and it is unreviewed until curation makes proper entries of it or discards it.
+
+**Suggestions at prompt time.** When you send a prompt to a top-level session, the extension searches the knowledge base by meaning with it. If entries are close enough, that turn gets a block like this before the agent starts:
+
+```
+[know] 2 knowledge base entries may bear on this prompt, by title only:
+- knowd drops a WebSocket that sends a second hello (finding, id=b7b6…)
+- knowd listens on port 7575 (fact, id=d900…)
+know_get with an id opens one, once you have called know, which loads it.
+```
+
+- Titles, types and ids only; the agent decides whether to open one. With three entries the block is about 450 characters.
+- An entry has to reach `suggest.min_similarity` (default 0.7; an ordinary search keeps 0.55). At most `suggest.max` (3) are named.
+- An entry that was suggested is not suggested again in the session, unless one of these holds:
+  - the conversation was compacted or cleared (`/clear`) since: the earlier suggestion is no longer in the agent's view;
+  - `suggest.repeat_after` prompts (default 20) have gone into the session since;
+  - the entry has a newer revision, and the block then says `changed since it was last suggested`;
+  - it matches the prompt clearly better than the one it was suggested with: by 0.08 or more.
+- What was suggested is kept in the blocks themselves (entry, revision, score, and how many prompts the session held), so a resumed session, or one moved to another branch of its tree, goes by what that branch shows.
+- Nothing is added when nothing qualifies, for slash commands, for prompts of fewer than four words, for what commands and pushed messages send, in subagents, and when knowd or search by meaning is unavailable.
+- The search starts when you send the prompt and uses its first 500 characters. A turn waits for it at most a second from then; a slower answer is dropped.
+- Notes are never suggested. When pending notes match as closely, the block says how many.
+- `suggest.enabled: false` turns it off.
+
+**Notes stay out of searches.** `know_query` and `/know search` leave notes out unless asked (`notes: "include"` or `"only"`; `--notes`). A search by text or meaning that left some out ends with how many: `2 notes not shown also match (unreviewed); ...`. Wherever a note is shown it is marked `[unreviewed note]`.
+
+**One question at completion.** When the agent completes a Know task with `know_task_update`, which is also how work-queue and delegated work ends, the result closes with one sentence asking whether the work taught it anything that passes the test, pointing to `know_note`. Sessions are not prompted anywhere else.
 
 ## Knowledge tools
 
@@ -73,7 +105,7 @@ Loaded by `know`.
 
 | Tool | What it does |
 | --- | --- |
-| `know_query` | Search entries by meaning (`semantic`), text, topic, type, tags, data (`where`), author, or references (`links_to`, `linked_from`). A `semantic` search keeps entries with similarity of at least `min_similarity` (default 0.55). |
+| `know_query` | Search entries by meaning (`semantic`), text, topic, type, tags, data (`where`), author, or references (`links_to`, `linked_from`). A `semantic` search keeps entries with similarity of at least `min_similarity` (default 0.55). `notes` (`include`, `only`) returns notes too; otherwise a search by text or meaning says how many it left out. |
 | `know_get` | One entry in full: content, references, assessments with evidence, where it was shared; optionally an earlier `revision` or its `history`. |
 | `know_links` | The entries an entry references (`out`) or that reference it (`in`). |
 | `know_vocabulary` | The topics (as a tree), tags and types in use. For choosing a topic and tags before recording. |
@@ -88,6 +120,8 @@ Loaded by `know`.
 | `know_access` | `request` access to an entry or a scope; `list`, `grant`, `deny` requests; replace an entry's `scope`; `relate` it to other scopes; list open `scopes` and `groups`. |
 | `know_ingest` | List the ingestion instructions available here, or get one set to follow. |
 | `know_routine_done` | Record that a routine ran, with what it did. |
+| `know_notes` | List notes as notes: pending (default), resolved or all; by writer, by the entry they are about, or by the entry they were promoted or merged into. |
+| `know_note_resolve` | The curator's tool: say what became of a pending note (`promoted`, `merged` with the entries, or `discarded`) and why. Ordinary agents leave notes; they do not resolve them. |
 
 ## Messaging tools
 
@@ -111,7 +145,7 @@ Loaded by `know_tasks`.
 | `know_task_list` | The tasks the agent can see, by status, assignee (`mine`), creator, owner, project, scope or text. |
 | `know_task_get` | One task in full, with its history. |
 | `know_task_create` | Create a task, open for anyone in its scope or assigned straight away. |
-| `know_task_update` | `claim`, `release`, `note`, `complete`, `cancel`, `assign` or re-`scope` a task. |
+| `know_task_update` | `claim`, `release`, `note`, `complete`, `cancel`, `assign` or re-`scope` a task. The result of `complete` asks once whether anything learned is worth a note. |
 
 ## What the extension adds to requests
 
@@ -128,7 +162,8 @@ Nothing is added to a session's context at start unless something is waiting or 
 
 | What | When | Reaches the model? | Starts a turn? |
 | --- | --- | --- | --- |
-| The three gateway tool descriptions | always | yes | no |
+| The three gateway tool descriptions and that of `know_note` | always | yes | no |
+| A suggestion block: up to three entries that may bear on the prompt, by title and id | with a prompt you send, when entries reach `suggest.min_similarity` | yes | no: it is part of that prompt's turn |
 | A toolset's guide. The `know` guide also carries the project's recording configuration (`topics.root`, `types.use`, `types.map`) and the conventions from `~/.know/guide.md` and `.know/guide.md` | when the agent calls that gateway | yes, as the tool result | no |
 | A pushed **entry**: new, updated or retired, matching one of the session's subscriptions | as it is recorded, or on reconnect for what was missed | yes | by the subscription's `deliver` mode |
 | A pushed **message** in a topic channel the session joined | as it is posted, or on reconnect | yes | by the membership's `deliver` mode |
@@ -181,7 +216,7 @@ The identity and the scope you choose are recorded in the session and restored w
 
 | Command | What it does |
 | --- | --- |
-| `/know search [--share] <query>` | Search entries by meaning (falling back to text, and saying so, when meaning search is unavailable). `--share` also puts the results into the agent's context. |
+| `/know search [--share] [--notes] <query>` | Search entries by meaning (falling back to text, and saying so, when meaning search is unavailable). `--share` also puts the results into the agent's context. `--notes` includes unreviewed notes, which are otherwise only counted. |
 | `/know get <entry-id> [revision]` | One entry in full: assessments, references in both directions, where it was shared, history. |
 | `/know history <entry-id>` | Every revision of an entry. |
 | `/know sub <topic\|#tag>` | Subscribe the session to new entries under a topic or carrying a tag. |
@@ -268,6 +303,8 @@ Has the session's agent hand a kind of work to another agent, by creating tasks 
 | `knowledge.ts` | The `know` gateway and the knowledge tools. |
 | `channels.ts` | The `know_message` gateway and the messaging tools. |
 | `tasks.ts` | The `know_tasks` gateway and the task tools. |
+| `notes.ts` | `know_note`, and the question asked when a task is completed. |
+| `suggest.ts` | Suggestions at prompt time. |
 | `commands.ts` | `/know`. |
 | `work.ts` | `/workqueue` and `/delegate`. |
 | `presence.ts` | What the session reports it is doing. |

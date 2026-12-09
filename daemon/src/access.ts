@@ -39,12 +39,14 @@ interface RequestColumns {
 	requester_project: string | null;
 	requester_name: string;
 	requester_owner: string | null;
+	requester_home: string | null;
 	resolver_id: string | null;
 	resolver_handle: string | null;
 	resolver_kind: Principal["kind"] | null;
 	resolver_project: string | null;
 	resolver_name: string | null;
 	resolver_owner: string | null;
+	resolver_home: string | null;
 }
 
 /**
@@ -67,7 +69,7 @@ function toRequest(r: RequestRow): AccessRequest {
 			project: r.requester_project,
 			name: r.requester_name,
 			owner: r.requester_owner,
-			home: null,
+			home: r.requester_home,
 		},
 		reason: r.reason,
 		status: r.status,
@@ -81,7 +83,7 @@ function toRequest(r: RequestRow): AccessRequest {
 						project: r.resolver_project,
 						name: r.resolver_name,
 						owner: r.resolver_owner,
-						home: null,
+						home: r.resolver_home,
 					}
 				: null,
 		resolved_at: r.resolved_at?.toISOString() ?? null,
@@ -104,15 +106,19 @@ async function selectRequests(sql: SQL, q: RequestSelect): Promise<AccessRequest
 		select r.id as request_id, r.reason, r.status, r.created_at as requested_at, r.resolved_at,
 			case when r.entry_id is null then 'scope' else 'entry' end as target, r.scope as selector,
 			q.id as requester_id, q.handle as requester_handle, q.kind as requester_kind,
+			q.home as requester_home,
 			q.project as requester_project, q.name as requester_name, q.owner as requester_owner,
 			v.id as resolver_id, v.handle as resolver_handle, v.kind as resolver_kind,
+			v.home as resolver_home,
 			v.project as resolver_project, v.name as resolver_name, v.owner as resolver_owner,
 			en.id, e.seq, e.revision, e.type_name, e.type_version, e.topic, e.tags, en.created_at, e.revised_at,
 			e.session_id, e.retired, en.scope, en.related_scopes, e.branch_project, e.branch_name, e.branch_commit,
 			e.summary,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
 			rp.id as reviser_id, rp.handle as reviser_handle, rp.kind as reviser_kind,
+			rp.home as reviser_home,
 			rp.project as reviser_project, rp.name as reviser_name, rp.owner as reviser_owner,
 			s.upvotes, s.verified, s.refuted, s.stated, s.confidence
 		from access_requests r

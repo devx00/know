@@ -32,12 +32,14 @@ interface TaskRow {
 	creator_project: string | null;
 	creator_name: string;
 	creator_owner: string | null;
+	creator_home: string | null;
 	assignee_id: string | null;
 	assignee_handle: string | null;
 	assignee_kind: Principal["kind"] | null;
 	assignee_project: string | null;
 	assignee_name: string | null;
 	assignee_owner: string | null;
+	assignee_home: string | null;
 }
 
 function toTask(r: TaskRow): Task {
@@ -54,7 +56,7 @@ function toTask(r: TaskRow): Task {
 			project: r.creator_project,
 			name: r.creator_name,
 			owner: r.creator_owner,
-			home: null,
+			home: r.creator_home,
 		},
 		assignee:
 			r.assignee_id !== null && r.assignee_handle !== null && r.assignee_kind !== null && r.assignee_name !== null
@@ -65,7 +67,7 @@ function toTask(r: TaskRow): Task {
 						project: r.assignee_project,
 						name: r.assignee_name,
 						owner: r.assignee_owner,
-						home: null,
+						home: r.assignee_home,
 					}
 				: null,
 		created_at: r.created_at.toISOString(),
@@ -102,6 +104,11 @@ interface AdmittedRow {
  * task's creator (given by id), or admitted by a selector of `scope`.
  */
 async function requireAssignable(sql: SQL, scope: string[], creator: string, assignee: Principal): Promise<void> {
+	if (assignee.home !== null) {
+		throw new KnowError(
+			`${assignee.handle} is a principal of another instance, and tasks cannot be assigned across instances yet; send it a direct message with what you need (channel.direct, channel.post) and assign the task to a principal of this instance`,
+		);
+	}
 	const rows: AdmittedRow[] = await sql`
 		select coalesce(know_admits(${sql.array(scope, "TEXT")}, ${creator}::uuid, ${assignee.id}::uuid), false)
 			as admitted`;
@@ -331,6 +338,7 @@ export async function getTask(sql: SQL, caller: Caller, id: string): Promise<Tas
 	const rows: EventRow[] = await sql`
 		select e.kind, e.body, e.at,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
 			case when a.id is not null then know_principal(a) end as assignee
 		from task_events e

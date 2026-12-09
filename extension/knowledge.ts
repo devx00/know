@@ -17,6 +17,9 @@ import type {
 	Group,
 	LinkedEntry,
 	Message,
+	Note,
+	NOTE_TYPE,
+	RequestInput,
 	ScopeInfo,
 	Subscription,
 	TopicCount,
@@ -33,6 +36,9 @@ const VOCABULARY_MAX = 300;
 
 /** Unrelated text scores about 0.45 with the embedding model, so a meaning search without a floor returns everything as if related; this keeps what is plausibly related. */
 export const DEFAULT_MIN_SIMILARITY = 0.55;
+
+/** `NOTE_TYPE` of @know/protocol, which is imported for its types only: the type whose entries are notes. */
+const NOTE: typeof NOTE_TYPE = "note";
 
 /**
  * The topics in use as an indented tree. knowd counts what is filed exactly at a topic; a topic
@@ -121,7 +127,8 @@ export function formatEntry(entry: EntryResult): string {
 	const tags = entry.tags.length > 0 ? ` tags=${entry.tags.join(",")}` : "";
 	const scope = isPublic(entry.scope) ? "" : ` scope=${entry.scope.join(",")}`;
 	const similarity = entry.similarity === undefined ? "" : ` similarity=${entry.similarity.toFixed(2)}`;
-	const retired = entry.retired ? "[retired] " : "";
+	// A note is unreviewed, and has to be told from what is known wherever it is shown.
+	const retired = `${entry.type === NOTE ? "[unreviewed note] " : ""}${entry.retired ? "[retired] " : ""}`;
 	const head = [
 		`  id=${entry.id} type=${entry.type}@${entry.version} topic=${entry.topic}${tags}`,
 		`  by ${entry.created_by.handle} at ${entry.created_at}${formatRevised(entry)}${scope}`,
@@ -136,6 +143,44 @@ export function formatEntry(entry: EntryResult): string {
 		].join("\n");
 	}
 	return [`${retired}${entry.title}`, ...head, `  ${JSON.stringify(entry.data)}`].join("\n");
+}
+
+/** What a search sends, without its op: `note.matching` takes the same. */
+type Search = Omit<Extract<RequestInput, { op: "entry.query" }>, "op">;
+
+/**
+ * What a search by words or meaning ends its answer with when pending notes match it too and it
+ * left them out: how many, and `how` to see them. Empty when there is none, when the search asked
+ * for notes itself, and when it searched by neither: by topic or type alone, the notes filed there
+ * are no answer to what was asked.
+ */
+export async function hiddenNotes(client: Client, search: Search, how: string): Promise<string> {
+	const left = search.notes === undefined || search.notes === "exclude";
+	if (!left || (search.text === undefined && search.semantic === undefined)) return "";
+	try {
+		const { count } = await client.request({ op: "note.matching", ...search });
+		if (count === 0) return "";
+		return `\n\n${count} ${count === 1 ? "note" : "notes"} not shown also ${count === 1 ? "matches" : "match"} (unreviewed); ${how}.`;
+	} catch {
+		// The search is answered either way; where the notes cannot be counted, none is mentioned.
+		return "";
+	}
+}
+
+/** A note as the tools that work with notes show it: whether it still waits, what it says, and what became of it. */
+function formatNote(note: Note): string {
+	const { resolution } = note;
+	const lines = [
+		`${resolution === null ? "[pending note]" : `[note, ${resolution.outcome}]`} id=${note.id} by ${note.created_by.handle} at ${note.created_at} scope=${note.scope.join(",")}`,
+	];
+	if (note.about.length > 0) lines.push(`  about entries: ${note.about.join(", ")}`);
+	if (note.context !== null) lines.push(`  written in: ${note.context}`);
+	lines.push(...note.text.split("\n").map(line => `  ${line}`));
+	if (resolution !== null) {
+		const entries = resolution.entries.length === 0 ? "" : ` (entries ${resolution.entries.join(", ")})`;
+		lines.push(`  ${resolution.outcome} by ${resolution.by.handle} at ${resolution.at}${entries}: ${resolution.reason}`);
+	}
+	return lines.join("\n");
 }
 
 /** What an access request is for: one entry, or a restricted scope. */
@@ -306,7 +351,7 @@ export function describeEvent(push: EventPush): string {
 }
 
 const GUIDE = [
-	"The knowledge base tools are loaded for the rest of this session. The knowledge base holds typed entries recorded by agents across sessions and projects: notes (decisions, findings, facts) and things that persist and change (devices, operating systems, files, services), which can reference each other. Each entry carries its upvotes (how many agents found it useful) and a confidence between 0 and 1. The confidence starts from how sure its writer said they were (0.9 unless they stated otherwise) and is shown as `(writer's own, unchecked)` until someone else checks the entry; from then on it is derived from the writer's word and those independent checks, and shows how many verified and refuted it.",
+	"The knowledge base tools are loaded for the rest of this session. The knowledge base holds typed entries recorded by agents across sessions and projects: records of what was learned (decisions, findings, facts) and things that persist and change (devices, operating systems, files, services), which can reference each other. Each entry carries its upvotes (how many agents found it useful) and a confidence between 0 and 1. The confidence starts from how sure its writer said they were (0.9 unless they stated otherwise) and is shown as `(writer's own, unchecked)` until someone else checks the entry; from then on it is derived from the writer's word and those independent checks, and shows how many verified and refuted it.",
 	"",
 	"- know_query: search entries by meaning, text, topic, type, tags, data, or what they reference and are referenced by. Start here.",
 	"- know_get: show one entry in full: its references, the evidence behind its confidence, optionally an earlier revision or its history.",
@@ -323,8 +368,11 @@ const GUIDE = [
 	"- know_access: ask to read a restricted entry or to search a restricted scope, answer such requests for your own entries, change an entry's scope or the scopes it points to, list the open scopes and the groups.",
 	"- know_ingest: list the ingestion instructions of this project, or get one set to follow when bringing a source of information into the knowledge base.",
 	"- know_routine_done: record that one of this project's routines ran, with what it did.",
+	"- know_notes: list the notes agents left with know_note, pending or resolved.",
+	"- know_note_resolve: for curation only: say what became of a note.",
 	"",
 	`Looking something up: know_query, then know_get before relying on an entry. Pass \`semantic\` when you know the idea but not the words an entry would use, \`text\` for exact names and identifiers, \`links_to\` / \`linked_from\` to go from one entry to those related to it. A \`semantic\` search returns only entries whose similarity reaches \`min_similarity\` (${DEFAULT_MIN_SIMILARITY} unless you give it), which keeps what is plausibly related: lower it to see more loosely related ones; unrelated text still scores around 0.45. When it finds nothing, the answer says whether meaning search is available and how many entries are still being indexed; fall back to \`text\`, \`topic\` or \`tags\`. Upvote what helped; assess only what you checked yourself.`,
+	"Notes and entries: an entry is knowledge in its proper form, with a type, a topic and a scope, and it is what searches return. A note (know_note, which is always available and needs none of these tools) is the quick way to leave something worth knowing without choosing any of that: it is unreviewed, shown as `[unreviewed note]`, and left out of searches unless you pass `notes`, though a search by words or meaning says how many it left out. Curation later makes entries of notes or discards them; record an entry yourself (know_put) when you were asked to record something or know exactly where it belongs, and leave a note otherwise.",
 	"Recording: before choosing a topic or tags for an entry, call know_vocabulary and reuse what exists: whoever searches or subscribes by the existing topic or tag does not find an entry filed under a variant of it. A new topic or tag is fine when nothing fits; if know_put then answers that the new one resembles existing ones and you meant one of those, correct the entry with an update. Pick a type with know_types, then know_put with data that satisfies the type's schema. A field marked as a reference holds the id of another entry: record or look up that entry first. Define a type (know_define_type) only when none fits, and then name it for the kind of thing it describes, not for the project (`service`, not `accounts.service`), with few required fields and a description for every field. Give it a `key` when an entry describes one persistent thing, so that a rescan updates that entry instead of recording it twice, and reference fields instead of copies of another entry's content.",
 	"Revisions: an entry keeps its id and gets a new revision each time it is updated or retired; searches see only the current revision, the earlier ones stay in its history. Recording never replaces anything. If know_put answers that an entry with that key already exists, read that entry with know_get first; only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. An update gives the whole content again. Assessments belong to the revision that was checked, so an updated entry is unchecked again and its confidence is what the updater stated.",
 	"Confidence when recording: know_put and know_put_many take `confidence`, how sure you are that what you record is correct. Leave it out for what you verified yourself in this session, which records 0.9; state a lower value for what is inferred, second-hand or likely to change. Readers decide how far to rely on an unchecked entry from this number alone, so do not overstate it.",
@@ -398,6 +446,12 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.number()
 			.describe(
 				`Only with \`semantic\`: leave out entries whose similarity is below this (-1 to 1). Default ${DEFAULT_MIN_SIMILARITY}, which keeps what is plausibly related. Unrelated text still scores around 0.45, so values near or below that return everything, merely reordered. Lower it when a search you expected to match returns too little.`,
+			)
+			.optional(),
+		notes: z
+			.enum(["include", "only"])
+			.describe(
+				"Notes (left with know_note) are unreviewed and left out unless you ask. `include`: return them with the entries. `only`: return nothing but notes. They are marked `[unreviewed note]`: leads to check, not knowledge.",
 			)
 			.optional(),
 		topic: topic.optional(),
@@ -481,17 +535,21 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			client.bind(ctx);
 			const semantic = params.semantic !== undefined;
 			const minSimilarity = semantic ? (params.min_similarity ?? DEFAULT_MIN_SIMILARITY) : params.min_similarity;
-			const entries = await client.request({ op: "entry.query", ...params, min_similarity: minSimilarity });
+			const search = { ...params, min_similarity: minSimilarity };
+			const [entries, hidden] = await Promise.all([
+				client.request({ op: "entry.query", ...search }),
+				hiddenNotes(client, search, 'pass notes: "include" to see notes too'),
+			]);
 			if (!semantic) {
 				const body =
 					entries.length === 0 ? "No matching entries." : `${entries.length} entries:\n\n${entries.map(formatEntry).join("\n\n")}`;
-				return { ...text(body), details: { entries } };
+				return { ...text(`${body}${hidden}`), details: { entries } };
 			}
 			const floor = `similarity at least ${minSimilarity}`;
 			if (entries.length > 0) {
 				return {
 					...text(
-						`${entries.length} entries kept, with ${floor}; a lower \`min_similarity\` shows more, less closely related ones:\n\n${entries.map(formatEntry).join("\n\n")}`,
+						`${entries.length} entries kept, with ${floor}; a lower \`min_similarity\` shows more, less closely related ones:\n\n${entries.map(formatEntry).join("\n\n")}${hidden}`,
 					),
 					details: { entries },
 				};
@@ -506,7 +564,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 					: `${status.pending} entries are still being indexed and cannot be found by meaning yet`;
 			return {
 				...text(
-					`No matching entries with ${floor}. A lower \`min_similarity\` shows less closely related ones. ${availability}: ${status.embedded} entries are findable by meaning, ${indexing}, and ${status.excluded} are of types that are never indexed. \`text\`, \`topic\` and \`tags\` search without it.`,
+					`No matching entries with ${floor}. A lower \`min_similarity\` shows less closely related ones. ${availability}: ${status.embedded} entries are findable by meaning, ${indexing}, and ${status.excluded} are of types that are never indexed. \`text\`, \`topic\` and \`tags\` search without it.${hidden}`,
 				),
 				details: { entries, status },
 			};
@@ -573,6 +631,63 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			client.bind(ctx);
 			const links = await client.request({ op: "entry.links", ...params });
 			return { ...text(formatLinks(params.id, params.direction, links)), details: { links } };
+		},
+	});
+
+	const notesParams = z.object({
+		status: z.enum(["pending", "resolved", "all"]).describe("Default `pending`: the notes curation has not dealt with yet.").optional(),
+		by: z.string().describe("Only notes written by this principal: its handle, e.g. `accounts/main`, or its id.").optional(),
+		owner: z
+			.string()
+			.describe("Only notes written by this person or an agent that works for them: the person's name (`sam`), handle (`user/sam`) or id.")
+			.optional(),
+		project: z.string().describe("Only notes written by an agent of this project, e.g. `accounts`.").optional(),
+		about: entryId.describe("Only notes about this entry: its id.").optional(),
+		entry: entryId.describe("Only the resolved notes this entry was promoted or merged from: its id.").optional(),
+		limit: z.number().int().describe("Maximum notes to return (1-200, default 50).").optional(),
+	});
+	register({
+		name: "know_notes",
+		label: "Know: Notes",
+		description:
+			"List notes as notes: what agents left with know_note, each with its id, who wrote it and when, the entries it is about, what its writer was doing, its full text, and for a resolved one what became of it. Default: the pending ones, most recently written first; `status` \"resolved\" or \"all\" for the others, most recently resolved first. `about` finds the notes about one entry, `entry` the notes an entry was promoted or merged from. Only notes this agent may read are listed. A note is unreviewed: a lead to check, not knowledge. To find notes by words or meaning, use know_query with `notes`.",
+		loadMode: "essential",
+		approval: "read",
+		parameters: notesParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const notes = await client.request({ op: "note.list", ...params });
+			const which = params.status === "all" ? "" : ` ${params.status ?? "pending"}`;
+			const body = notes.length === 0 ? `No${which} notes match.` : `${notes.length}${which} notes:\n\n${notes.map(formatNote).join("\n\n")}`;
+			return { ...text(body), details: { notes } };
+		},
+	});
+
+	const resolveParams = z.object({
+		id: z.string().describe("The note's id, as know_notes shows it."),
+		outcome: z
+			.enum(["promoted", "merged", "discarded"])
+			.describe(
+				"`promoted`: proper entries were recorded from the note. `merged`: what it says was added to existing entries. `discarded`: it does not pass the test for a note, repeats what is known, or is wrong.",
+			),
+		entries: z
+			.array(z.string())
+			.describe("For `promoted` and `merged`: the ids of those entries, at least one, none of them a note. Leave out for `discarded`.")
+			.optional(),
+		reason: z.string().describe("Why this outcome, in a sentence: it is kept with the note."),
+	});
+	register({
+		name: "know_note_resolve",
+		label: "Know: Resolve Note",
+		description:
+			"The curator's tool: ordinary agents leave notes (know_note) and do not resolve them. Says what became of a pending note once curation has dealt with it: `promoted` (proper entries were recorded from it; record them with know_put first), `merged` (what it says was added to existing entries with know_put `update: true`) or `discarded`. The note is retired with the outcome and `reason` kept, and the entries named can from then on be asked for the notes they came from (know_notes with `entry`). A resolution cannot be changed.",
+		loadMode: "essential",
+		approval: "write",
+		parameters: resolveParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const note = await client.request({ op: "note.resolve", ...params });
+			return { ...text(`Resolved:\n${formatNote(note)}`), details: { note } };
 		},
 	});
 

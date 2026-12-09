@@ -8,7 +8,7 @@ import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { MESSAGE_LOCK } from "./db.ts";
 import type { Posted } from "./hub.ts";
-import { normalizeScope, resolvePrincipals } from "./scopes.ts";
+import { normalizeScope } from "./scopes.ts";
 import { entryAccess, KnowError, type PrincipalColumns, type Recent, toPrincipal } from "./store.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
@@ -28,7 +28,7 @@ function outsideScope(name: string, creator: string): KnowError {
 }
 
 /** Row shape of the lookup in {@link findChannel}. */
-interface FoundRow {
+export interface FoundRow {
 	kind: ChannelSummary["kind"];
 	/** Id of the principal that created it. */
 	created_by: string;
@@ -136,6 +136,7 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 		select c.name, c.kind, c.description, c.created_at, c.scope,
 			not v.readable as restricted,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
 			coalesce((
 				select jsonb_agg(know_principal(who) order by who.handle)
@@ -233,8 +234,8 @@ export async function listChannels(sql: SQL, caller: Caller, req: Req<"channel.l
 	return selectChannels(sql, caller, { text: req.text, kind: req.kind });
 }
 
-/** Row shape of the lookup in {@link openDirect}: a direct channel and the ids of its participants. */
-interface DirectRow {
+/** A direct channel and the ids of its participants. */
+export interface DirectRow {
 	name: string;
 	participants: string[];
 }
@@ -246,6 +247,46 @@ interface NamedRow {
 }
 
 const listed = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
+
+/** The direct channel between exactly the principals with these ids, if there is one. */
+export async function findDirect(sql: SQL, participants: string[]): Promise<DirectRow | undefined> {
+	const ids = sql.array([...new Set(participants)], "TEXT");
+	const rows: DirectRow[] = await sql`
+		select c.name,
+			array(
+				select cp.principal_id from channel_participants cp where cp.channel = c.name order by cp.principal_id
+			) as participants
+		from channels c where c.name = know_direct_name(${ids}::text[]::uuid[]) and c.kind = 'direct'`;
+	return rows[0];
+}
+
+/**
+ * The direct channel between exactly the principals with these ids, made in the name of
+ * `creator` if there is none yet. Its name is derived from the ids alone, so two instances that
+ * agree on who takes part hold a channel of the same name.
+ */
+export async function ensureDirect(sql: SQL, creator: string, participants: string[]): Promise<DirectRow> {
+	const existing = await findDirect(sql, participants);
+	if (existing) return existing;
+	const ids = sql.array([...new Set(participants)], "TEXT");
+	await sql.begin(async tx => {
+		// Readers get a description generated from the participants (see `selectChannels`).
+		const created: unknown[] = await tx`
+			insert into channels (name, kind, description, created_by, scope)
+			values (know_direct_name(${ids}::text[]::uuid[]), 'direct', 'Direct channel.', ${creator}::uuid, '{}')
+			on conflict (name) do nothing
+			returning name`;
+		// Someone else made it between the lookup above and here: theirs stands, participants included.
+		if (created.length === 0) return;
+		await tx`
+			insert into channel_participants (channel, principal_id)
+			select know_direct_name(${ids}::text[]::uuid[]), p.id
+			from unnest(${ids}::text[]::uuid[]) as p (id)`;
+	});
+	const channel = await findDirect(sql, participants);
+	if (!channel) throw new Error(`direct channel between ${participants.join(", ")} was not read back`);
+	return channel;
+}
 
 /**
  * The direct channel between `me` and the principals with the ids `others`, made if there is none
@@ -267,50 +308,62 @@ async function openDirect(sql: SQL, me: Principal, others: string[]): Promise<Di
 	if (known.length !== between.length) {
 		throw new Error(`of the principals ${between.join(", ")} only ${known.length} exist`);
 	}
-	const participants = [...new Set([...between, ...known.flatMap(row => (row.owner === null ? [] : [row.owner]))])];
-	const ids = sql.array(participants, "TEXT");
-	const find = async (): Promise<DirectRow | undefined> => {
-		const rows: DirectRow[] = await sql`
-			select c.name,
-				array(
-					select cp.principal_id from channel_participants cp where cp.channel = c.name order by cp.principal_id
-				) as participants
-			from channels c where c.name = know_direct_name(${ids}::text[]::uuid[]) and c.kind = 'direct'`;
-		return rows[0];
-	};
-	const existing = await find();
-	if (existing) return existing;
+	return ensureDirect(sql, me.id, [...between, ...known.flatMap(row => (row.owner === null ? [] : [row.owner]))]);
+}
 
-	await sql.begin(async tx => {
-		// Readers get a description generated from the participants (see `selectChannels`).
-		const created: unknown[] = await tx`
-			insert into channels (name, kind, description, created_by, scope)
-			values (know_direct_name(${ids}::text[]::uuid[]), 'direct', 'Direct channel.', ${me.id}::uuid, '{}')
-			on conflict (name) do nothing
-			returning name`;
-		// Someone else made it between the lookup above and here: theirs stands, participants included.
-		if (created.length === 0) return;
-		await tx`
-			insert into channel_participants (channel, principal_id)
-			select know_direct_name(${ids}::text[]::uuid[]), p.id
-			from unnest(${ids}::text[]::uuid[]) as p (id)`;
-	});
-	const channel = await find();
-	if (!channel) throw new Error(`direct channel between ${participants.join(", ")} was not read back`);
+/** A direct channel the caller takes part in, as it is listed. */
+export async function directSummary(sql: SQL, caller: Caller, name: string): Promise<ChannelSummary> {
+	const [channel] = await selectChannels(sql, caller, { name });
+	if (!channel) throw new Error(`direct channel ${name} is not visible to ${caller.principal.handle}, who is in it`);
 	return channel;
 }
 
-/** The direct channel between the caller and `with`, created if there is none yet. */
-export async function directChannel(sql: SQL, caller: Caller, req: Req<"channel.direct">): Promise<ChannelSummary> {
-	const others = await resolvePrincipals(sql, req.with);
+/** The direct channel between the caller and `others`, all of this instance, created if there is none yet. */
+export async function directChannel(sql: SQL, caller: Caller, others: Principal[]): Promise<ChannelSummary> {
 	const { name } = await openDirect(
 		sql,
 		caller.principal,
 		others.map(principal => principal.id),
 	);
-	const [channel] = await selectChannels(sql, caller, { name });
-	if (!channel) throw new Error(`direct channel ${name} is not visible to ${caller.principal.handle}, who is in it`);
-	return channel;
+	return directSummary(sql, caller, name);
+}
+
+/** A participant of a direct channel, as far as delivery between instances needs it. */
+interface Party {
+	id: string;
+	/** Null for a principal of this instance. */
+	home: string | null;
+	kind: Principal["kind"];
+}
+
+/** Row shape of the lookup in {@link directState}. */
+interface DirectStateRow {
+	/** The home of the principal that opened the conversation; null when it was opened here. */
+	creator_home: string | null;
+	participants: Party[];
+}
+
+/** Who takes part in the direct channel `name` and from which side it was opened; undefined when there is none. */
+export async function directState(sql: SQL, name: string): Promise<DirectStateRow | undefined> {
+	const rows: DirectStateRow[] = await sql`
+		select creator.home as creator_home,
+			coalesce((
+				select jsonb_agg(jsonb_build_object('id', p.id, 'home', p.home, 'kind', p.kind) order by p.id)
+				from channel_participants cp join principals p on p.id = cp.principal_id
+				where cp.channel = c.name
+			), '[]'::jsonb) as participants
+		from channels c join principals creator on creator.id = c.created_by
+		where c.name = ${name} and c.kind = 'direct'`;
+	return rows[0];
+}
+
+/** The other instances that principals of the direct channel `name` belong to. */
+export async function remoteHomes(sql: SQL, name: string): Promise<string[]> {
+	const rows: { home: string }[] = await sql`
+		select distinct p.home from channel_participants cp join principals p on p.id = cp.principal_id
+		where cp.channel = ${name} and p.home is not null
+		order by p.home`;
+	return rows.map(row => row.home);
 }
 
 /** Replaces a topic channel's scope. Only its creator or a person may. */
@@ -417,14 +470,15 @@ interface InsertedRow {
 /**
  * Appends to the message log, for a caller that was found allowed to post in `channel`. With
  * `read`, the caller has thereby read the channel up to its own message: whoever answers in a
- * conversation has seen it.
+ * conversation has seen it. `id` is given when the message already has one, because another
+ * instance was told of it first.
  */
 async function insertMessage(
 	sql: SQL,
 	caller: Caller,
 	channel: string,
 	body: string,
-	options: { about?: About; entry?: string; read: boolean },
+	options: { about?: About; entry?: string; read: boolean; id?: string },
 ): Promise<Message> {
 	const me = caller.principal.id;
 	const request = options.about?.request ?? null;
@@ -434,8 +488,9 @@ async function insertMessage(
 		await tx`select pg_advisory_xact_lock(${MESSAGE_LOCK})`;
 		return tx`
 			with posted as (
-				insert into messages (channel, body, created_by, session_id, request, task, entry)
-				values (${channel}, ${body}, ${me}::uuid, ${caller.session}, ${request}::uuid, ${task}::uuid, ${entry}::uuid)
+				insert into messages (id, channel, body, created_by, session_id, request, task, entry)
+				values (coalesce(${options.id ?? null}::uuid, gen_random_uuid()), ${channel}, ${body}, ${me}::uuid,
+					${caller.session}, ${request}::uuid, ${task}::uuid, ${entry}::uuid)
 				returning id, seq, created_at
 			), marked as (
 				insert into channel_reads (channel, principal_id, read_seq)
@@ -462,18 +517,50 @@ async function insertMessage(
 }
 
 /**
- * A topic channel takes messages from sessions that joined it: one that has not would never be
- * pushed the replies, and a member the scope no longer admits cannot post either. A direct
- * channel takes them from its participants. A person may post in any channel as it is: people
- * watch everything, and can step into any conversation.
+ * A message another instance delivered: appended under the id it has there, so a repeated
+ * delivery adds nothing (null then). The author's read position is its home's business.
+ */
+export async function receiveMessage(
+	sql: SQL,
+	m: { id: string; channel: string; body: string; author: Principal; session: string },
+): Promise<Message | null> {
+	const rows: InsertedRow[] = await sql.begin(async tx => {
+		await tx`select pg_advisory_xact_lock(${MESSAGE_LOCK})`;
+		return tx`
+			insert into messages (id, channel, body, created_by, session_id)
+			values (${m.id}::uuid, ${m.channel}, ${m.body}, ${m.author.id}::uuid, ${m.session})
+			on conflict (id) do nothing
+			returning id, seq, created_at`;
+	});
+	const [row] = rows;
+	if (!row) return null;
+	return {
+		id: row.id,
+		seq: Number(row.seq),
+		channel: m.channel,
+		body: m.body,
+		created_by: m.author,
+		session: m.session,
+		created_at: row.created_at.toISOString(),
+		request: null,
+		task: null,
+		entry: null,
+	};
+}
+
+/**
+ * Whether the caller may post `req`, and the channel it goes to. A topic channel takes messages
+ * from sessions that joined it: one that has not would never be pushed the replies, and a member
+ * the scope no longer admits cannot post either. A direct channel takes them from its
+ * participants. A person may post in any channel as it is: people watch everything, and can step
+ * into any conversation.
  *
  * A shared entry must be one the poster can read: an agent that only holds a stub has nothing to
  * say about it. What each reader then sees of it is decided by the entry's scope, as ever.
  */
-export async function postMessage(sql: SQL, caller: Caller, req: Req<"channel.post">): Promise<Posted> {
+export async function checkPost(sql: SQL, caller: Caller, req: Req<"channel.post">): Promise<FoundRow> {
 	const channel = await requireReadable(sql, caller, req.channel);
-	const direct = channel.kind === "direct";
-	if (!direct && !channel.member && caller.principal.kind !== "user") {
+	if (channel.kind !== "direct" && !channel.member && caller.principal.kind !== "user") {
 		throw new KnowError(`you have not joined #${req.channel}; join it first so replies reach you, then post again`);
 	}
 	if (req.entry === undefined) {
@@ -487,9 +574,20 @@ export async function postMessage(sql: SQL, caller: Caller, req: Req<"channel.po
 			`entry ${req.entry} is outside your scope, so you cannot share it; request access to it and wait for the answer, or describe what you need in the message instead`,
 		);
 	}
+	return channel;
+}
+
+/** Posts what {@link checkPost} allowed, under `id` when the message already has one. */
+export async function commitPost(
+	sql: SQL,
+	caller: Caller,
+	req: Req<"channel.post">,
+	channel: FoundRow,
+	id?: string,
+): Promise<Posted> {
 	return {
-		message: await insertMessage(sql, caller, req.channel, req.body, { entry: req.entry, read: true }),
-		direct,
+		message: await insertMessage(sql, caller, req.channel, req.body, { entry: req.entry, read: true, id }),
+		direct: channel.kind === "direct",
 		participants: channel.participants,
 	};
 }
@@ -562,6 +660,7 @@ export async function messagesAfter(sql: SQL, q: MessageReplay): Promise<Message
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by
@@ -605,6 +704,7 @@ export async function inboxAfter(sql: SQL, q: InboxReplay): Promise<Message[]> {
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from channel_participants cp
 			join messages m on m.channel = cp.channel
@@ -632,6 +732,7 @@ export async function recentMessages(sql: SQL, reader: Principal, q: Recent): Pr
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by
@@ -646,7 +747,7 @@ export async function recentMessages(sql: SQL, reader: Principal, q: Recent): Pr
 				select 1 from entry_revisions r join entries en on en.id = r.entry_id
 				where r.entry_id = m.entry and r.current
 					and to_tsvector('english', r.title) @@ websearch_to_tsquery('english', ${text})
-					and know_can_read(en.scope, en.created_by, ${reader.id})
+					and know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${reader.id})
 			))
 		order by m.created_at desc, m.seq desc
 		limit ${q.limit}`;
@@ -663,6 +764,7 @@ export async function channelHistory(sql: SQL, caller: Caller, req: Req<"channel
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m join principals p on p.id = m.created_by
 		where m.channel = ${req.channel} and (${before}::bigint is null or m.seq < ${before})
@@ -697,12 +799,13 @@ export async function searchMessages(sql: SQL, caller: Caller, req: Req<"channel
 				join entry_revisions r on r.entry_id = en.id and r.current
 			where s.entry is not null
 				and to_tsvector('english', r.title) @@ w.query
-				and know_can_read(en.scope, en.created_by, ${me})
+				and know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${me})
 		), best as (
 			select id, max(rank) as rank from hits group by id
 		)
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from best b
 			join messages m on m.id = b.id
@@ -735,6 +838,7 @@ export async function sharedMessages(
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by

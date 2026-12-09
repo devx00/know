@@ -29,7 +29,7 @@ import {
 	resolveKey,
 	unsetValue,
 } from "@know/config";
-import type { AccessRequest, Principal, SearchStatus } from "@know/protocol";
+import type { AccessRequest, NoteStatus, Principal, SearchStatus } from "@know/protocol";
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import { Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
@@ -346,6 +346,8 @@ type DaemonStatus =
 			search_scopes: string[];
 			search: SearchStatus;
 			access_requests: AccessRequest[];
+			/** The pending notes you may read, which as a person is all of them. */
+			notes: NoteStatus;
 			/** The channels with messages you have not read. */
 			unread: { channel: string; kind: "topic" | "direct"; participants: Principal[]; unread: number }[];
 	  }
@@ -366,6 +368,7 @@ async function status(ctx: Context): Promise<void> {
 			search_scopes: knowd.hello.scopes,
 			search: await knowd.request({ op: "search.status" }),
 			access_requests: await knowd.request({ op: "access.list", status: "pending" }),
+			notes: await knowd.request({ op: "note.status" }),
 			unread: channels
 				.filter(channel => channel.unread > 0)
 				.map(channel => ({
@@ -429,6 +432,12 @@ async function status(ctx: Context): Promise<void> {
 			lines.push("");
 			if (daemon.access_requests.length === 0) lines.push("Access requests: none waiting");
 			else lines.push(`Access requests waiting (\`know access grant|deny <id>\`):`, ...daemon.access_requests.map(request => indent(requestBlock(request), "  ")));
+			lines.push(
+				"",
+				daemon.notes.pending === 0
+					? "Notes: none pending"
+					: `Notes: ${daemon.notes.pending} pending${daemon.notes.oldest === null ? "" : `, the oldest since ${when(daemon.notes.oldest)}`} (\`know notes\` lists them; \`know curate\` turns them into entries)`,
+			);
 			lines.push("");
 			if (daemon.unread.length === 0) lines.push("Messages: none unread");
 			else {
@@ -472,7 +481,7 @@ export const PROJECT: readonly Command[] = [
 	{
 		path: ["status"],
 		summary:
-			"Show who you are, whether knowd is reachable and search by meaning works, the project with its configuration and conventions files, routines that are due, access requests waiting, and channels with unread messages.",
+			"Show who you are, whether knowd is reachable and search by meaning works, the project with its configuration and conventions files, routines that are due, access requests waiting, notes pending, and channels with unread messages.",
 		run: status,
 	},
 

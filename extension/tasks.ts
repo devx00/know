@@ -2,6 +2,7 @@
 import type { Principal, Task, TaskDetail, TaskEvent } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
+import { COMPLETION_QUESTION } from "./notes.ts";
 import type { RegisterTool, Toolset } from "./toolsets.ts";
 
 function indent(body: string): string {
@@ -286,7 +287,8 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 				case "complete":
 					if (params.body === undefined) throw new Error("complete needs `body`: the result, i.e. what was done and where to find it");
 					task = await client.request({ op: "task.complete", id, result: params.body });
-					outcome = `Task ${id} is done.${others(task.created_by)}`;
+					// A task is completed once: this is the one place an agent is asked for what it learned.
+					outcome = `Task ${id} is done.${others(task.created_by)} ${COMPLETION_QUESTION}`;
 					break;
 				case "cancel":
 					if (params.body === undefined) throw new Error("cancel needs `body`: the reason the task is abandoned");

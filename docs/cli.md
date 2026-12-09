@@ -59,7 +59,7 @@ cd ~/code/accounts && know init
 
 ### `know status`
 
-Shows who you are, whether knowd is reachable and search by meaning works, the project with its configuration and conventions files, routines that are due, access requests waiting, and channels with unread messages. The first thing to run when something does not work.
+Shows who you are, whether knowd is reachable and search by meaning works, the project with its configuration and conventions files, routines that are due, access requests waiting, how many notes are pending and since when, and channels with unread messages. The first thing to run when something does not work.
 
 ### `know guide`, `know guide edit [--global]`, `know guide path`
 
@@ -116,6 +116,7 @@ Searches the knowledge base.
 - When knowd cannot search by meaning, it searches for the exact words and says so.
 - Without text, the filters alone select, newest first.
 - It looks in everyone's scope (`*`), the scopes that admit you, and the project's `scope.search`.
+- Notes are left out: they are unreviewed. A search with text says how many pending notes also match ("2 notes not shown also match"); `--notes include` shows them among the entries, marked `[note, unreviewed]`, and `--notes only` shows nothing else. With `--json` that line goes to standard error.
 
 | Flag | Meaning |
 | --- | --- |
@@ -132,6 +133,7 @@ Searches the knowledge base.
 | `--add-scope <selector>` | Search this scope in addition to the default ones. Repeatable. |
 | `--min-confidence <0..1>` | Only entries at least this likely to be correct. |
 | `--include-retired` | Retired entries too. |
+| `--notes <exclude\|include\|only>` | What to do with notes: leave them out (when not given), show them with the entries, or show nothing else. |
 | `--order <newest\|top>` | `newest`, or `top` for the most upvoted and trusted first. |
 | `--limit <n>` | 1 to 100; 20 when not given. |
 
@@ -147,7 +149,7 @@ A restricted scope that does not admit you is refused: leave it out and run the 
 
 ### `know topics`, `know tags`
 
-`know topics` shows the topic tree with how many entries are filed under each topic. `know tags` shows the tags in use, most used first. Both take the filters of `know search` (`--text` for words, `--type`, `--topic`, `--tag`, `--where`, `--by`, `--owner`, `--project`, `--scope`, `--add-scope`, `--min-confidence`, `--include-retired`).
+`know topics` shows the topic tree with how many entries are filed under each topic. `know tags` shows the tags in use, most used first. Both take the filters of `know search` (`--text` for words, `--type`, `--topic`, `--tag`, `--where`, `--by`, `--owner`, `--project`, `--scope`, `--add-scope`, `--min-confidence`, `--include-retired`, `--notes`).
 
 ```sh
 know topics --type decision
@@ -267,6 +269,77 @@ know types starter
 `define` takes `--name`, `--description`, `--schema` (required), `--key <field>` (repeatable), `--no-embed` (keep its entries out of search by meaning) and `--no-notify` (do not push its entries to subscribers and watchers). `starter` defines the starter types where knowd lacks them and lists them in the project's `types.use`.
 
 In the schema, a string property with `"x-know-ref": "<type>"` is a reference field: it holds the id of an entry of that type. `"x-know-ref": "*"` accepts an entry of any type, and `types show` lists such a field as `field -> any entry`.
+
+## Notes and curation
+
+A note is the cheap way to add to the knowledge base: free text, with no type, topic, tags or fields to choose. It is unreviewed and **pending** until it is resolved, which is what curation does. See [notes.md](notes.md) for the design.
+
+### `know note <text> [--about <id>]... [--scope <selector>]... [--topic <topic>]`
+
+Leaves a note. The test for leaving one: would another agent, a month from now, be wrong or lose real time without this, and could it not get it from the code or the docs?
+
+```sh
+know note "The staging database needs sslmode=require since the certificate rollout; without it connections just drop." --about <entry-id>
+know note @findings.txt --scope 'accounts/*'
+```
+
+`--about` names an entry the note corrects, adds to or concerns; repeat it for several. Written from the CLI a note is readable by everyone unless `--scope` says otherwise (an agent's note is readable by its project). Its first line serves as its title.
+
+### `know notes [--all|--resolved]`
+
+Lists the pending notes, each with its whole text, what it is about and what its writer was doing. `--resolved` lists resolved ones instead, most recently resolved first, with what became of each and why; `--all` lists both.
+
+```sh
+know notes
+know notes --resolved --limit 10
+know notes --project accounts            # written by an agent of that project
+know notes --about <entry-id>            # notes about an entry
+know notes --entry <entry-id>            # the notes an entry was promoted or merged from
+```
+
+Also `--by <principal>` and `--owner <person>`. `--limit` is 1 to 200; 50 when not given.
+
+### `know notes resolve <id> --outcome <promoted|merged|discarded> [--entry <id>]... --reason <text>`
+
+Resolves a pending note by hand; curation does this for you. The note is retired with the outcome and the reason kept.
+
+```sh
+know notes resolve <note-id> --outcome promoted --entry <new-entry-id> --reason "Recorded as a finding about the invoice batch."
+know notes resolve <note-id> --outcome merged --entry <entry-id> --reason "Added to the staging database fact."
+know notes resolve <note-id> --outcome discarded --reason "A progress report."
+```
+
+`promoted` and `merged` name the entries the note became part of (record or update those first, with `know put`); `discarded` names none. A resolution cannot be changed.
+
+### `know curate [--watch] [--limit <n>] [--instructions]`
+
+Runs one curation pass: a model goes through the pending notes, oldest first, and for each one **promotes** it (records proper entries from it: type, topic, tags, scope, references), **merges** it into an existing entry, or **discards** it, and then resolves it with the reason. A note it cannot decide stays pending.
+
+```sh
+know curate                  # one pass over at most 20 notes
+know curate --limit 3
+know curate --watch          # stay up; start a pass whenever one is due
+know curate --instructions   # print what the model is told
+```
+
+- **Who does it.** The pass acts as the curator, an agent of its own: `curation.agent`, `know/curator` when not set, working for you. What it records and resolves is attributed to it. The first run makes that agent a curator (you can, as a person; the log says so): it then reads and resolves every note whatever its scope, and reads the entries a pending note is about. Other entries it reads by scope like any agent, so to have it find what is already recorded in a restricted scope, grant it: `know scopes grant 'accounts/*' know/curator`. `know agents` shows who is a curator.
+- **Which model.** `inference.provider`. `omp` (the default) starts a headless session of the omp harness on this machine, which brings its own model and the Know extension; `inference.command` names the program and `inference.model`, when set, the model. `openai` calls a service with an OpenAI-compatible chat-completions API and tool calling (`inference.url`, `inference.model`, and a key) and runs the agent loop in the `know` process. See [configuration.md](configuration.md#inference-and-curation).
+- **What it reports.** After a pass that resolved something the curator sends you a direct message: how many notes it promoted, merged and discarded, and the ids of the resulting entries (`know channels list --direct`; it is also in `know activity`). `know curate` prints the same with one line per note and its reason, and exits with 1 when the pass stopped early. A pass that resolved nothing says why where it ran; `--watch` also tells you by message, once per cause. `know notes --resolved` shows each note with what became of it and why.
+- **One pass at a time.** A pass takes the turn for this machine (`~/.know/curate.lock`); a second `know curate` is refused while one runs, and `--watch` waits.
+- **The instructions** are built in. An ingestion called `curate` replaces them whole: `know curate --instructions` prints the ones in effect, to start from; `know ingest new curate --global` creates the file.
+
+`know curate --watch` stays up and follows the pending notes as knowd reports them. It starts a pass once `curation.min_notes` are pending, or once the oldest has waited `curation.max_wait`, and not while `curation.enabled` is false. It reads the configuration again before each decision, reconnects when knowd goes away and comes back, and logs what each pass did on standard output (with `--json`: one object per pass, the log on standard error). After a pass that resolved nothing it holds off, 15 minutes at first and longer each time, so a note nobody can decide does not start pass after pass.
+
+To run it in the background on macOS, as a launchd agent:
+
+```sh
+know config set --global inference.command "$(command -v omp)"   # launchd has no shell PATH
+cp cli/macos/dev.know.curate.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.know.curate.plist
+tail -f ~/Library/Logs/know-curate.log
+```
+
+The file ([cli/macos/dev.know.curate.plist](../cli/macos/dev.know.curate.plist)) says how to remove it. On a server, beside knowd under compose: see [configuration.md](configuration.md#running-curation-under-compose).
 
 ## Scopes and access
 

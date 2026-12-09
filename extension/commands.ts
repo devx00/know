@@ -33,6 +33,7 @@ import {
 	formatRequestAsk,
 	formatResolution,
 	formatSubscription,
+	hiddenNotes,
 } from "./knowledge.ts";
 import { formatRoutine } from "./project.ts";
 import { formatTaskDetail, formatTaskLine } from "./tasks.ts";
@@ -689,18 +690,30 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 	};
 
 	const search = async (args: string, ctx: ExtensionCommandContext): Promise<string | undefined> => {
-		const [first, rest] = shift(args);
-		const share = first === "--share";
-		const query = share ? rest : args.trim();
+		let query = args.trim();
+		let share = false;
+		let notes = false;
+		for (;;) {
+			const [flag, rest] = shift(query);
+			if (flag === "--share") share = true;
+			else if (flag === "--notes") notes = true;
+			else break;
+			query = rest;
+		}
 		if (query === "") throw new UsageError("give the text to search for");
+		const wanted = notes ? { notes: "include" as const } : {};
+		const byMeaning = { semantic: query, min_similarity: DEFAULT_MIN_SIMILARITY, ...wanted };
+		const byText = { text: query, ...wanted };
+		const seeNotes = share ? 'know_query with notes: "include" shows notes too' : "/know search --notes shows notes too";
 		let entries: EntryResult[];
+		let hidden: string;
 		let how = `closest in meaning first, kept with similarity at least ${DEFAULT_MIN_SIMILARITY} (know_query with a lower \`min_similarity\` shows more)`;
 		let fallback = "";
 		try {
-			entries = await client.request({ op: "entry.query", semantic: query, min_similarity: DEFAULT_MIN_SIMILARITY });
+			[entries, hidden] = await Promise.all([client.request({ op: "entry.query", ...byMeaning }), hiddenNotes(client, byMeaning, seeNotes)]);
 		} catch (err) {
 			if (!/semantic search is unavailable/i.test(errorText(err))) throw err;
-			entries = await client.request({ op: "entry.query", text: query });
+			[entries, hidden] = await Promise.all([client.request({ op: "entry.query", ...byText }), hiddenNotes(client, byText, seeNotes)]);
 			how = "best text match first";
 			fallback = `Searched by text instead of by meaning, because knowd answered: ${errorText(err)}\n\n`;
 		}
@@ -710,6 +723,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		else if (fallback !== "") results = `No entries match "${query}".`;
 		else
 			results = `No entries match "${query}" with similarity at least ${DEFAULT_MIN_SIMILARITY}; know_query with a lower \`min_similarity\` shows less closely related ones.`;
+		results = `${results}${hidden}`;
 		if (!share) return `${fallback}${results}`;
 		await toolsets.load(deps.knowledge);
 		pi.sendMessage(
@@ -1085,10 +1099,11 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			commands: [
 				{
 					name: "search",
-					usage: "[--share] <query>",
-					description: "search entries by meaning; --share also puts the results into the agent's context",
+					usage: "[--share] [--notes] <query>",
+					description:
+						"search entries by meaning; --share also puts the results into the agent's context, --notes includes unreviewed notes, which are otherwise only counted",
 					run: search,
-					complete: index => (index === 0 ? ["--share"] : []),
+					complete: index => (index <= 1 ? ["--share", "--notes"] : []),
 				},
 				{
 					name: "get",

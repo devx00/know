@@ -14,6 +14,8 @@ import {
 	type EntryStub,
 	type Filter,
 	type LinkedEntry,
+	NOTE_TYPE,
+	type NotesMode,
 	type Principal,
 	principalHandle,
 	type Request,
@@ -68,7 +70,7 @@ function validatorFor(type: TypeDef): ValidateFunction {
 /**
  * The `principals` columns as every read path selects them:
  * `p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind, p.project as principal_project,
- * p.name as principal_name, p.owner as principal_owner`.
+ * p.name as principal_name, p.owner as principal_owner, p.home as principal_home`.
  */
 export interface PrincipalColumns {
 	principal_id: string;
@@ -77,6 +79,8 @@ export interface PrincipalColumns {
 	principal_project: string | null;
 	principal_name: string;
 	principal_owner: string | null;
+	/** Null for a principal of this instance. */
+	principal_home: string | null;
 }
 
 export function toPrincipal(r: PrincipalColumns): Principal {
@@ -87,7 +91,7 @@ export function toPrincipal(r: PrincipalColumns): Principal {
 		project: r.principal_project,
 		name: r.principal_name,
 		owner: r.principal_owner,
-		home: null,
+		home: r.principal_home,
 	};
 }
 
@@ -101,9 +105,10 @@ export async function heldPrincipal(sql: SQL, req: Req<"hello">): Promise<Princi
 	const worksFor = req.identity.kind === "agent" && req.owner !== undefined ? `user/${req.owner}` : null;
 	const rows: PrincipalColumns[] = await sql`
 		select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from principals p left join principals o on o.id = p.owner
-		where p.id = ${req.principal}::uuid and p.kind = ${req.identity.kind}
+		where p.id = ${req.principal}::uuid and p.kind = ${req.identity.kind} and p.home is null
 			and (p.owner is null or o.handle = ${worksFor}::text)`;
 	const [row] = rows;
 	return row ? toPrincipal(row) : null;
@@ -145,12 +150,14 @@ export async function identify(sql: SQL, req: Req<"hello">, held: string | null)
 					update principals set last_seen = now(), owner = ${owner}::uuid
 					where id = ${held}::uuid
 					returning id as principal_id, handle as principal_handle, kind as principal_kind,
+						home as principal_home,
 						project as principal_project, name as principal_name, owner as principal_owner`
 				: await tx`
 					insert into principals (kind, project, name, owner)
 					values (${identity.kind}, ${project}, ${identity.name}, ${owner}::uuid)
 					on conflict (handle) do update set last_seen = now(), owner = excluded.owner
 					returning id as principal_id, handle as principal_handle, kind as principal_kind,
+						home as principal_home,
 						project as principal_project, name as principal_name, owner as principal_owner`;
 		const [declared] = principals;
 		if (!declared) throw new Error(`principal ${held ?? principalHandle(identity)} was not read back`);
@@ -183,6 +190,11 @@ interface TypeNameRow {
  * version. The key is what makes two recordings the same entry, so it is fixed once entries exist.
  */
 export async function defineType(sql: SQL, caller: Caller, req: Req<"type.define">): Promise<Results["type.define"]> {
+	if (req.name === NOTE_TYPE) {
+		throw new KnowError(
+			`\`${NOTE_TYPE}\` is the built-in type of notes and cannot be redefined; leave a note with note.add, or define a type under another name`,
+		);
+	}
 	if (req.schema.type !== "object") throw new KnowError('schema root must declare type: "object"');
 	try {
 		compile(req.schema);
@@ -285,7 +297,7 @@ async function recordingType(sql: SQL, name: string, version?: number): Promise<
 }
 
 /** Checks one entry of a recording request against its type; `where` starts the error when it does not fit. */
-function toDraft(type: TypeDef, index: number, where: string, id: string | null, content: Content): Draft {
+export function toDraft(type: TypeDef, index: number, where: string, id: string | null, content: Content): Draft {
 	const validate = validatorFor(type);
 	if (!validate(content.data)) {
 		const problems = (validate.errors ?? []).map(e => `${e.instancePath || "/"} ${e.message}`).join("; ");
@@ -305,7 +317,7 @@ function toDraft(type: TypeDef, index: number, where: string, id: string | null,
  * The revisions at these log positions as `reader` gets them, oldest first. For what the reader
  * has just written or was just found able to read: a revision it cannot read is a bug here.
  */
-async function readableRevisions(sql: SQL, reader: Principal, seqs: number[]): Promise<Entry[]> {
+export async function readableRevisions(sql: SQL, reader: Principal, seqs: number[]): Promise<Entry[]> {
 	const found = await selectEntries(sql, { seqs, reader, order: "newest", limit: seqs.length });
 	const entries = found.filter((entry): entry is Entry => !entry.restricted);
 	if (entries.length !== seqs.length) {
@@ -356,6 +368,7 @@ export async function putEntry(
 	caller: Caller,
 	req: Req<"entry.put">,
 ): Promise<{ entry: Entry; outcome: Outcome; notify: boolean; hints: VocabularyHint[] }> {
+	if (req.type === NOTE_TYPE) throw notesHaveTheirOwnOps("recorded or revised");
 	if (!req.update && (req.id !== undefined || req.change !== undefined)) {
 		throw new KnowError(
 			"`id` and `change` belong to an update: add `update: true` to revise that entry, or leave both out to record a new one. Nothing was recorded",
@@ -420,6 +433,7 @@ export async function putEntries(
 	caller: Caller,
 	req: Req<"entry.bulk">,
 ): Promise<{ result: Results["entry.bulk"]; published: Entry[] }> {
+	if (req.type === NOTE_TYPE) throw notesHaveTheirOwnOps("recorded or revised");
 	const update = req.mode === "update";
 	if (update && req.change === undefined) {
 		throw new KnowError(
@@ -507,6 +521,7 @@ export interface EntryHeadRow extends PrincipalColumns {
 	reviser_project: string | null;
 	reviser_name: string;
 	reviser_owner: string | null;
+	reviser_home: string | null;
 	revised_at: Date;
 	session_id: string;
 	retired: boolean;
@@ -542,7 +557,7 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 			project: r.reviser_project,
 			name: r.reviser_name,
 			owner: r.reviser_owner,
-			home: null,
+			home: r.reviser_home,
 		},
 		revised_at: r.revised_at.toISOString(),
 		session: r.session_id,
@@ -628,6 +643,12 @@ export interface EntryFilter extends Omit<Filter, "type"> {
 	linkedFrom?: { via: string[]; source: EntryMatch };
 	/** Also retired entries. Only where current revisions are searched: a named revision or log position is returned whatever its state. */
 	includeRetired?: boolean;
+	/** Only retired entries; implies `includeRetired`. */
+	retiredOnly?: boolean;
+	/** What to do with notes. Absent: they are entries like any other, as lookups by id and replay need them. */
+	notes?: NotesMode;
+	/** Only entries first recorded by one of these principal ids. */
+	creators?: string[];
 	/** Only revisions with seq greater than this. */
 	afterSeq?: number;
 	/** Exclude revisions made by this session id. */
@@ -749,7 +770,10 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 	const afterSeq = q.afterSeq ?? null;
 	const notSession = q.notSession ?? null;
 	const minConfidence = q.minConfidence ?? null;
-	const includeRetired = q.includeRetired ?? false;
+	const retiredOnly = q.retiredOnly ?? false;
+	const includeRetired = retiredOnly || (q.includeRetired ?? false);
+	const notes: NotesMode = q.notes ?? "include";
+	const creators = q.creators ? sql.array(q.creators, "TEXT") : null;
 	const everyRevision = mode.everyRevision;
 	const currentOnly = !everyRevision && q.seqs === undefined && q.revision === undefined;
 	const readableOnly = q.readableOnly ?? false;
@@ -817,6 +841,11 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 			and (${seqs}::text[] is null or e.seq = any(${seqs}::text[]::bigint[]))
 			and (${revision}::int is null or e.revision = ${revision})
 			and (not ${currentOnly}::boolean or (e.current and (${includeRetired}::boolean or not e.retired)))
+			and (not ${retiredOnly}::boolean or e.retired)
+			and (${notes}::text <> 'exclude' or e.type_name <> ${NOTE_TYPE})
+			and (${notes}::text <> 'only' or e.type_name = ${NOTE_TYPE})
+			and (${creators}::text[] is null or exists (
+				select 1 from entries en where en.id = e.entry_id and en.created_by = any(${creators}::text[]::uuid[])))
 			and (not ${everyRevision}::boolean or e.notify)
 			and (${types}::text[] is null or e.type_name = any(${types}::text[]))
 			and (${topic}::text is null or e.topic = ${topic} or starts_with(e.topic, ${topic} || '.'))
@@ -844,10 +873,12 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 			and (not ${byScope}::boolean or exists (
 				select 1 from entries en
 				where en.id = e.entry_id
+					-- A curator's search for notes is not held to its own scopes: curation is for all of them.
 					and (${searched}::text[] is null or en.scope && ${searched}::text[]
-						or (${searchOwn}::boolean and en.created_by = ${q.reader.id}))
+						or (${searchOwn}::boolean and en.created_by = ${q.reader.id})
+						or (en.type_name = ${NOTE_TYPE} and know_curator(${q.reader.id})))
 					and (not ${readableOnly}::boolean
-						or know_can_read(en.scope, en.created_by, ${q.reader.id}))))
+						or know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${q.reader.id}))))
 			-- As arrays, so that the walks' results can drive the scan through the entry_id indexes;
 			-- an IN (subquery) under these ORs would only ever filter rows found some other way.
 			and (${toHops}::int is null
@@ -893,6 +924,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			m.created_at, m.revised_at, m.session_id, m.retired, m.scope, m.related_scopes,
 			m.branch_project, m.branch_name, m.branch_commit, m.summary,
 			m.principal_id, m.principal_handle, m.principal_kind, m.principal_project, m.principal_name,
+			m.principal_home, m.reviser_home,
 			m.principal_owner,
 			m.reviser_id, m.reviser_handle, m.reviser_kind, m.reviser_project, m.reviser_name, m.reviser_owner,
 			m.upvotes, m.verified, m.refuted, m.stated, m.confidence,
@@ -903,8 +935,10 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 		from (
 			select e.*, en.scope, en.related_scopes, en.created_at,
 				p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+				p.home as principal_home,
 				p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
 				rp.id as reviser_id, rp.handle as reviser_handle, rp.kind as reviser_kind,
+				rp.home as reviser_home,
 				rp.project as reviser_project, rp.name as reviser_name, rp.owner as reviser_owner,
 				s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
 				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
@@ -915,7 +949,8 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 					when ${byRank}::boolean then e.rank * s.weight
 					when ${byWeight}::boolean then s.weight
 				end as score,
-				(${unrestricted}::boolean or know_can_read(en.scope, en.created_by, ${q.reader.id})) as readable
+				(${unrestricted}::boolean
+					or know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${q.reader.id})) as readable
 			from (
 				select e.entry_id, e.seq, e.revision, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data,
 					e.revised_by, e.revised_at, e.session_id, e.retired, e.summary, e.embedding,
@@ -997,6 +1032,31 @@ export async function entryGraph(sql: SQL, q: EntryFilter & { limit: number }): 
 	return { nodes, edges, truncated };
 }
 
+/**
+ * How many current revisions match the filter. With `semantic`, only those at least
+ * `minSimilarity` close to it count; one without an embedding has no similarity and does not.
+ */
+export async function countEntries(sql: SQL, q: EntryFilter & { semantic?: string; minSimilarity?: number }): Promise<number> {
+	const m = await matching(sql, q, { everyRevision: false, embedded: q.semantic !== undefined });
+	const vector = q.semantic === undefined ? null : await queryVector(q.semantic);
+	const minSimilarity = q.minSimilarity ?? null;
+	const rows: { count: number }[] = await sql`
+		with recursive ${m.walks}
+		select count(*)::int as count
+		from entry_revisions e
+		where (${m.where})
+			and (${vector}::text is null or ${minSimilarity}::float8 is null
+				or 1 - (e.embedding <=> ${vector}::text::vector) >= ${minSimilarity}::float8)`;
+	return rows[0]?.count ?? 0;
+}
+
+/** The refusal of an entry op used on a note: `done` completes "a note is not ... with this operation". */
+function notesHaveTheirOwnOps(done: string): KnowError {
+	return new KnowError(
+		`a note is not ${done} with this operation: leave one with note.add (just \`text\`, and \`about\` with the ids of the entries it concerns), and end one with note.resolve, which records what became of it. To record proper knowledge, use the type it belongs to (type.list)`,
+	);
+}
+
 async function queryVector(semantic: string): Promise<string> {
 	try {
 		return await embedQuery(semantic);
@@ -1021,7 +1081,8 @@ export async function searchStatus(sql: SQL, reader: Principal): Promise<SearchS
 			count(*) filter (where not r.embed)::int as excluded
 		from entry_revisions r
 		join entries en on en.id = r.entry_id
-		where r.current and not r.retired and know_can_read(en.scope, en.created_by, ${reader.id})`;
+		where r.current and not r.retired
+			and know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${reader.id})`;
 	const counts = rows[0];
 	if (!counts) throw new Error("counting embeddings returned no row");
 	const problem = await probing;
@@ -1048,17 +1109,20 @@ interface AssessmentRow extends PrincipalColumns {
 }
 
 /** Row shape of current-revision lookups by entry id. */
-interface CurrentRow {
+export interface CurrentRow {
 	revision: number;
 	revised_by: string;
 	retired: boolean;
 	readable: boolean;
+	/** The entry's type. */
+	type: string;
 }
 
 /** The newest revision of the entry and whether `reader` is in the entry's scope; throws for an unknown entry. */
-async function currentRevision(sql: SQL, id: string, reader: Principal): Promise<CurrentRow> {
+export async function currentRevision(sql: SQL, id: string, reader: Principal): Promise<CurrentRow> {
 	const rows: CurrentRow[] = await sql`
-		select r.revision, r.revised_by, r.retired, know_can_read(en.scope, en.created_by, ${reader.id}) as readable
+		select r.revision, r.revised_by, r.retired, en.type_name as type,
+			know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${reader.id}) as readable
 		from entries en join entry_revisions r on r.entry_id = en.id and r.current
 		where en.id = ${id}`;
 	const row = rows[0];
@@ -1088,6 +1152,7 @@ export async function getEntry(sql: SQL, caller: Caller, id: string, revision?: 
 	const [assessments, links, latest]: [AssessmentRow[], EntryLink[], number] = await Promise.all([
 		sql`
 			select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+				p.home as principal_home,
 				p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
 				a.verdict, a.confidence, a.evidence, a.at
 			from entry_assessments a join principals p on p.id = a.principal_id
@@ -1142,10 +1207,13 @@ export async function entryHistory(sql: SQL, caller: Caller, id: string): Promis
 			case when v.readable then r.change end as change,
 			case when v.readable then r.title end as title,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
 			s.upvotes, s.verified, s.refuted, s.stated, s.confidence
 		from entries en
-		cross join lateral (select know_can_read(en.scope, en.created_by, ${caller.principal.id}) as readable) v
+		cross join lateral (
+			select know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${caller.principal.id}) as readable
+		) v
 		join entry_revisions r on r.entry_id = en.id
 		join entry_scores s on s.entry_id = r.entry_id and s.revision = r.revision
 		join principals p on p.id = r.revised_by
@@ -1238,6 +1306,7 @@ export async function retireEntry(
 				`entry ${req.id} is outside your scope, so you cannot retire it; request access to it and wait for the answer`,
 			);
 		}
+		if (current.type === NOTE_TYPE) throw notesHaveTheirOwnOps("retired");
 		if (current.retired) {
 			throw new KnowError(
 				`entry ${req.id} is already retired (revision ${current.revision}), so nothing changed; updating it would bring it back`,
@@ -1286,6 +1355,8 @@ export async function entryLinks(sql: SQL, caller: Caller, req: Req<"entry.links
 			from entry_links l
 			join entry_revisions r on r.entry_id = l.entry_id and r.revision = l.revision
 			where l.target_id = ${req.id} and l.current and not r.retired
+				and (${req.notes}::text <> 'exclude' or r.type_name <> ${NOTE_TYPE})
+				and (${req.notes}::text <> 'only' or r.type_name = ${NOTE_TYPE})
 				and (${via}::text is null or l.field = ${via})
 			order by r.seq desc, l.field
 			limit ${req.limit}`;
@@ -1322,7 +1393,8 @@ interface AccessRow {
 /** Who first recorded the entry and whether `reader` is in its scope; throws for an unknown entry. */
 export async function entryAccess(sql: SQL, id: string, reader: Principal): Promise<AccessRow> {
 	const rows: AccessRow[] = await sql`
-		select en.created_by, p.handle as author, know_can_read(en.scope, en.created_by, ${reader.id}) as readable
+		select en.created_by, p.handle as author,
+			know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${reader.id}) as readable
 		from entries en join principals p on p.id = en.created_by
 		where en.id = ${id}`;
 	const row = rows[0];
@@ -1476,6 +1548,11 @@ function toSubscription(r: SubscriptionRow): Subscription {
  */
 export async function createSubscription(sql: SQL, caller: Caller, req: Req<"sub.create">): Promise<Subscription> {
 	const { topic, tags, type } = req.filter;
+	if (type === NOTE_TYPE) {
+		throw new KnowError(
+			"subscriptions never deliver notes: they are unreviewed, and what a note turns into is recorded as a proper entry, which a subscription to its type or topic does deliver. To wait for notes themselves, as curation does, use note.watch",
+		);
+	}
 	const [row] = await sql`
 		insert into subscriptions (session_id, topic, tags, type_name, deliver, last_seq)
 		values (${caller.session}, ${topic ?? null}, ${tags ? sql.array(tags, "TEXT") : null}::text[], ${type ?? null},

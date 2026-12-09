@@ -129,6 +129,7 @@ export async function searchedScopes(sql: SQL, reader: Principal, search: ScopeS
 interface PrincipalRow extends PrincipalColumns {
 	last_seen: Date;
 	last_title: string | null;
+	curator: boolean;
 }
 
 /** A principal as the directory knows it; which of its sessions are connected is the hub's to say. */
@@ -147,7 +148,8 @@ export async function listPrincipals(sql: SQL, q: PrincipalSelection): Promise<D
 	const id = q.id ?? null;
 	const rows: PrincipalRow[] = await sql`
 		select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
-			p.project as principal_project, p.name as principal_name, p.owner as principal_owner, p.last_seen,
+			p.home as principal_home,
+			p.project as principal_project, p.name as principal_name, p.owner as principal_owner, p.last_seen, p.curator,
 			(select s.title from sessions s
 				where s.principal_id = p.id and s.title is not null
 				order by s.last_seen desc limit 1) as last_title
@@ -164,6 +166,7 @@ export async function listPrincipals(sql: SQL, q: PrincipalSelection): Promise<D
 		...toPrincipal(row),
 		last_seen: row.last_seen.toISOString(),
 		last_title: row.last_title,
+		curator: row.curator,
 	}));
 }
 
@@ -185,6 +188,7 @@ export async function resolvePrincipals(sql: SQL, refs: string[]): Promise<Princ
 	const handles = sql.array(wanted.filter(isHandle), "TEXT");
 	const rows: PrincipalColumns[] = await sql`
 		select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from principals p
 		where p.id = any(${ids}::text[]::uuid[]) or p.handle = any(${handles}::text[])`;
@@ -288,6 +292,11 @@ export async function principalsMatching(sql: SQL, who: Who): Promise<string[] |
  */
 export async function renamePrincipal(sql: SQL, caller: Caller, req: Req<"principal.rename">): Promise<Principal> {
 	const target = await resolvePrincipal(sql, req.principal);
+	if (target.home !== null) {
+		throw new KnowError(
+			`${target.handle} is a principal of another instance, and only its home can rename it. To change the part after the \`@\`, which is what this instance calls its home, a person renames the instance (peer.set with \`name\`)`,
+		);
+	}
 	if (caller.principal.kind !== "user" && target.id !== caller.principal.id) {
 		throw new KnowError(
 			`only a person, or ${target.handle} itself, can rename ${target.handle}; you are ${caller.principal.handle}. Send a person a direct message to ask`,
@@ -318,6 +327,7 @@ export async function renamePrincipal(sql: SQL, caller: Caller, req: Req<"princi
 			update principals p set project = ${project}, name = ${name}
 			where p.id = ${target.id}::uuid and not exists (select 1 from principals other where other.handle = ${now})
 			returning p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+				p.home as principal_home,
 				p.project as principal_project, p.name as principal_name, p.owner as principal_owner`;
 		const [row] = rows;
 		if (!row) {
@@ -475,6 +485,11 @@ export async function grantScope(sql: SQL, caller: Caller, req: Req<"scope.grant
 	requirePerson(caller, "grant access to a scope", SCOPE_INSTEAD);
 	await requireGroups(sql, [req.selector]);
 	const grantee = await resolvePrincipal(sql, req.principal);
+	if (grantee.home !== null) {
+		throw new KnowError(
+			`${grantee.handle} is a principal of another instance; no scope admits it. What its instance may read here is set by a grant for that instance (peer.grant with \`read\`)`,
+		);
+	}
 	if (grantee.kind === "user") {
 		throw new KnowError(`${grantee.handle} is a person, and people can read every scope; no grant is needed`);
 	}

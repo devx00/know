@@ -15,10 +15,15 @@ import {
 	checkValue,
 	coerce,
 	ConfigError,
+	DEFAULT_CURATION,
 	DEFAULT_DAEMON_URL,
+	DEFAULT_INFERENCE,
+	DEFAULT_SUGGEST,
 	describeKeys,
 	entryFields,
 	isRecord,
+	INFERENCE_PROVIDERS,
+	type InferenceProvider,
 	isStringList,
 	type KeyDef,
 	KEYS,
@@ -132,6 +137,12 @@ export interface Config {
 	topics: { root: string | null };
 	types: { use: string[]; map: TypeMapping[] };
 	branches: { mode: BranchMode; main: string | null; on_gone: OnGone };
+	/** Suggestions at prompt time: whether a client makes them, how close an entry has to be, how many it names, and after how many prompts it may name one again. */
+	suggest: { enabled: boolean; min_similarity: number; max: number; repeat_after: number };
+	/** What does the thinking for background work; see the `inference.*` keys. Null: not set, and nothing is implied. */
+	inference: { provider: InferenceProvider; command: string; url: string | null; model: string | null; key_env: string; key_file: string | null };
+	/** When `know curate --watch` starts a pass, and who curation acts as. `max_wait` is a duration: see `durationMs`. */
+	curation: { enabled: boolean; min_notes: number; max_wait: string; agent: string };
 	routines: Record<string, Routine>;
 }
 
@@ -280,6 +291,10 @@ function buildConfig(entries: readonly ConfigEntry[]): Config {
 		const value = byKey.get(key);
 		return isStringList(value) ? value : null;
 	};
+	const number = (key: string, fallback: number): number => {
+		const value = byKey.get(key);
+		return typeof value === "number" ? value : fallback;
+	};
 	const config: Config = {
 		daemon: { url: text("daemon.url") ?? DEFAULT_DAEMON_URL },
 		user: { name: text("user.name") },
@@ -296,6 +311,26 @@ function buildConfig(entries: readonly ConfigEntry[]): Config {
 			mode: pick(BRANCH_MODES, text("branches.mode"), "mark"),
 			main: text("branches.main"),
 			on_gone: pick(ON_GONE, text("branches.on_gone"), "ask"),
+		},
+		suggest: {
+			enabled: byKey.get("suggest.enabled") !== false,
+			min_similarity: number("suggest.min_similarity", DEFAULT_SUGGEST.min_similarity),
+			max: number("suggest.max", DEFAULT_SUGGEST.max),
+			repeat_after: number("suggest.repeat_after", DEFAULT_SUGGEST.repeat_after),
+		},
+		inference: {
+			provider: pick(INFERENCE_PROVIDERS, text("inference.provider"), DEFAULT_INFERENCE.provider),
+			command: text("inference.command") ?? DEFAULT_INFERENCE.command,
+			url: text("inference.url"),
+			model: text("inference.model"),
+			key_env: text("inference.key_env") ?? DEFAULT_INFERENCE.key_env,
+			key_file: text("inference.key_file"),
+		},
+		curation: {
+			enabled: byKey.get("curation.enabled") !== false,
+			min_notes: number("curation.min_notes", DEFAULT_CURATION.min_notes),
+			max_wait: text("curation.max_wait") ?? DEFAULT_CURATION.max_wait,
+			agent: text("curation.agent") ?? DEFAULT_CURATION.agent,
 		},
 		routines: {},
 	};
@@ -527,7 +562,7 @@ function wholeEntryHint(address: Extract<Address, { kind: "map" | "entry" | "fie
 export function setValue(paths: ConfigPaths, layer: FileLayer, key: string, words: readonly string[]): { path: string; value: unknown } {
 	const address = resolveKey(key);
 	if (address.def.globalOnly && layer !== "global") {
-		throw new ConfigError(`\`${key}\` describes this machine's user, which no project decides: set it with --global (\`know config set --global ${key} <value>\`).`);
+		throw new ConfigError(`\`${key}\` is decided for this machine and its user, not by a project: set it with --global (\`know config set --global ${key} <value>\`).`);
 	}
 	const path = requireConfigFile(paths, layer);
 	const doc = readDoc(path) ?? {};

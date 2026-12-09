@@ -74,6 +74,32 @@ const DAEMON_URL: Syntax = {
 	},
 };
 
+const HTTP_URL: Syntax = {
+	what: "HTTP URL",
+	check: value => {
+		const expected = "an http:// or https:// URL, e.g. https://inference.example/v1";
+		if (!URL.canParse(value)) return expected;
+		const { protocol } = new URL(value);
+		return protocol === "http:" || protocol === "https:" ? null : expected;
+	},
+};
+
+const ENV_NAME = pattern(
+	"environment variable name",
+	/^[A-Za-z_][A-Za-z0-9_]*$/,
+	100,
+	"the NAME of an environment variable, e.g. KNOW_INFERENCE_KEY (letters, digits and `_`); never the key itself",
+);
+
+const AGENT_HANDLE: Syntax = {
+	what: "agent handle",
+	check: value => {
+		const [project = "", name = "", ...rest] = value.split("/");
+		const fits = rest.length === 0 && PROJECT.check(project) === null && SLUG.check(name) === null;
+		return fits ? null : "an agent's handle, `<project>/<name>`, e.g. know/curator";
+	},
+};
+
 /** Any text that is not blank and not longer than `max`. */
 export function freeText(what: string, max: number): Syntax {
 	return {
@@ -131,11 +157,27 @@ export type BranchMode = (typeof BRANCH_MODES)[number];
 export const ON_GONE = ["ask", "merge", "retire"] as const;
 export type OnGone = (typeof ON_GONE)[number];
 
+/** What applies to suggestions at prompt time when no layer says otherwise. */
+export const DEFAULT_SUGGEST = { enabled: true, min_similarity: 0.7, max: 3, repeat_after: 20 } as const;
+
+export const INFERENCE_PROVIDERS = ["omp", "openai"] as const;
+export type InferenceProvider = (typeof INFERENCE_PROVIDERS)[number];
+
+/** What applies to inference when no layer says otherwise. */
+export const DEFAULT_INFERENCE = { provider: "omp", command: "omp", key_env: "KNOW_INFERENCE_KEY" } as const;
+
+/** What applies to curation when no layer says otherwise. */
+export const DEFAULT_CURATION = { enabled: true, min_notes: 5, max_wait: "6h", agent: "know/curator" } as const;
+
 /** A value one layer sets as a whole. */
 export type ValueSpec =
 	| { kind: "string"; syntax: Syntax }
 	| { kind: "enum"; values: readonly string[] }
-	| { kind: "list"; syntax: Syntax; max: number };
+	| { kind: "list"; syntax: Syntax; max: number }
+	/** `true` or `false`, as YAML reads them unquoted. */
+	| { kind: "boolean" }
+	/** A number from `min` to `max`, as YAML reads it unquoted; `integer`: whole numbers only. */
+	| { kind: "number"; min: number; max: number; integer: boolean };
 
 export interface FieldDef {
 	name: string;
@@ -172,13 +214,19 @@ export interface KeyDef {
 	env?: string;
 	/** Nothing works as intended without it, and nothing can stand in for it: see `requireUser`. */
 	required?: boolean;
-	/** Only the global file (or the environment) may set it: it describes the machine's user, which no project decides. */
+	/**
+	 * Only the global file (or the environment) may set it: it is decided for the machine and its
+	 * user, not by a project. Who the user is; and what a repository's committed configuration must
+	 * not choose, such as the program `know curate` starts and where notes and a key are sent.
+	 */
 	globalOnly?: boolean;
 }
 
 const string = (syntax: Syntax): ValueSpec => ({ kind: "string", syntax });
 const list = (syntax: Syntax, max: number): ValueSpec => ({ kind: "list", syntax, max });
 const choice = (values: readonly string[]): ValueSpec => ({ kind: "enum", values });
+const toggle: ValueSpec = { kind: "boolean" };
+const number = (min: number, max: number, integer: boolean): ValueSpec => ({ kind: "number", min, max, integer });
 
 export const DEFAULT_DAEMON_URL = "ws://127.0.0.1:7575/ws";
 
@@ -301,6 +349,126 @@ export const KEYS: readonly KeyDef[] = [
 		defaultText: "ask",
 	},
 	{
+		path: "suggest.enabled",
+		spec: toggle,
+		description:
+			"Whether a prompt you send to an agent session is looked up by meaning in the knowledge base, and the entries closest to it are named to the agent with that prompt: titles and ids only.",
+		defaultValue: () => DEFAULT_SUGGEST.enabled,
+		defaultText: String(DEFAULT_SUGGEST.enabled),
+	},
+	{
+		path: "suggest.min_similarity",
+		spec: number(0, 1, false),
+		description:
+			"How close in meaning to the prompt an entry has to be to be suggested. Unrelated text scores around 0.45 and an ordinary search by meaning keeps what reaches 0.55; a suggestion nobody asked for has to clear more.",
+		defaultValue: () => DEFAULT_SUGGEST.min_similarity,
+		defaultText: String(DEFAULT_SUGGEST.min_similarity),
+	},
+	{
+		path: "suggest.max",
+		spec: number(1, 10, true),
+		description: "The most entries named with one prompt.",
+		defaultValue: () => DEFAULT_SUGGEST.max,
+		defaultText: String(DEFAULT_SUGGEST.max),
+	},
+	{
+		path: "suggest.repeat_after",
+		spec: number(1, 1000, true),
+		description:
+			"After how many prompts an entry that was suggested may be suggested again. Until then it is repeated only when the conversation was compacted, the entry changed, or it matches clearly better than it did.",
+		defaultValue: () => DEFAULT_SUGGEST.repeat_after,
+		defaultText: String(DEFAULT_SUGGEST.repeat_after),
+	},
+	{
+		path: "inference.provider",
+		spec: choice(INFERENCE_PROVIDERS),
+		description:
+			"What does the thinking for background work such as curation (`know curate`). `omp`: a headless session of the omp harness on this machine, which brings its own model and the Know extension. `openai`: a service with an OpenAI-compatible chat-completions API and tool calling, at `inference.url`; Know runs the agent loop itself.",
+		defaultValue: () => DEFAULT_INFERENCE.provider,
+		defaultText: DEFAULT_INFERENCE.provider,
+		env: "KNOW_INFERENCE_PROVIDER",
+		globalOnly: true,
+	},
+	{
+		path: "inference.command",
+		spec: string(freeText("command", 500)),
+		description: "Provider `omp`: the harness's program, a name found on PATH or a path to it.",
+		defaultValue: () => DEFAULT_INFERENCE.command,
+		defaultText: DEFAULT_INFERENCE.command,
+		env: "KNOW_INFERENCE_COMMAND",
+		globalOnly: true,
+	},
+	{
+		path: "inference.url",
+		spec: string(HTTP_URL),
+		description: "Provider `openai`: the service's base URL, the one `/chat/completions` is appended to, e.g. https://inference.example/v1.",
+		env: "KNOW_INFERENCE_URL",
+		globalOnly: true,
+	},
+	{
+		path: "inference.model",
+		spec: string(freeText("model id", 200)),
+		description: "The model to use. Required for `openai`; for `omp` it is passed as `--model`, and the harness's own choice applies when it is not set.",
+		defaultText: "none for `openai`; the harness's own for `omp`",
+		env: "KNOW_INFERENCE_MODEL",
+		globalOnly: true,
+	},
+	{
+		path: "inference.key_env",
+		spec: string(ENV_NAME),
+		description:
+			"Provider `openai`: the NAME of the environment variable that holds the service's key. The key itself is never written to a configuration file.",
+		defaultValue: () => DEFAULT_INFERENCE.key_env,
+		defaultText: DEFAULT_INFERENCE.key_env,
+		globalOnly: true,
+	},
+	{
+		path: "inference.key_file",
+		spec: string(freeText("path", 500)),
+		description:
+			"Provider `openai`: a file that holds the key and nothing else, readable by you alone (mode 0600), for a service whose key is issued once. `~/` is your home directory. Used when the variable `inference.key_env` names is not set.",
+		env: "KNOW_INFERENCE_KEY_FILE",
+		globalOnly: true,
+	},
+	{
+		path: "curation.enabled",
+		spec: toggle,
+		description:
+			"Whether `know curate --watch` starts curation passes by itself. When false it stays up and waits; `know curate` by hand runs a pass either way.",
+		defaultValue: () => DEFAULT_CURATION.enabled,
+		defaultText: String(DEFAULT_CURATION.enabled),
+		env: "KNOW_CURATION_ENABLED",
+		globalOnly: true,
+	},
+	{
+		path: "curation.min_notes",
+		spec: number(1, 200, true),
+		description: "`know curate --watch` starts a pass once this many notes are pending.",
+		defaultValue: () => DEFAULT_CURATION.min_notes,
+		defaultText: String(DEFAULT_CURATION.min_notes),
+		env: "KNOW_CURATION_MIN_NOTES",
+		globalOnly: true,
+	},
+	{
+		path: "curation.max_wait",
+		spec: string(DURATION),
+		description: "`know curate --watch` starts a pass once the oldest pending note has waited this long, however few there are.",
+		defaultValue: () => DEFAULT_CURATION.max_wait,
+		defaultText: DEFAULT_CURATION.max_wait,
+		env: "KNOW_CURATION_MAX_WAIT",
+		globalOnly: true,
+	},
+	{
+		path: "curation.agent",
+		spec: string(AGENT_HANDLE),
+		description:
+			"The agent curation acts as, `<project>/<name>`: what it records and resolves is this principal's, and it works for you (`user.name`).",
+		defaultValue: () => DEFAULT_CURATION.agent,
+		defaultText: DEFAULT_CURATION.agent,
+		env: "KNOW_CURATION_AGENT",
+		globalOnly: true,
+	},
+	{
 		path: "routines",
 		spec: {
 			kind: "map",
@@ -347,6 +515,10 @@ export function specText(spec: ValueSpec | MapSpec): string {
 			return spec.values.join(" | ");
 		case "list":
 			return `list of ${spec.syntax.what}s`;
+		case "boolean":
+			return "true | false";
+		case "number":
+			return `${spec.integer ? "whole number" : "number"} from ${spec.min} to ${spec.max}`;
 		case "map":
 			return `${spec.entry}s by ${spec.keyField}: { ${spec.fields.map(field => (field.required ? field.name : `${field.name}?`)).join(", ")} }`;
 	}
@@ -371,6 +543,12 @@ export function checkValue(spec: ValueSpec, value: unknown): string | null {
 				if (problem !== null) return `\`${item}\` is not a ${spec.syntax.what}: expected ${problem}`;
 			}
 			return null;
+		}
+		case "boolean":
+			return typeof value === "boolean" ? null : `expected true or false, got ${JSON.stringify(value)}`;
+		case "number": {
+			const fits = typeof value === "number" && value >= spec.min && value <= spec.max && (!spec.integer || Number.isInteger(value));
+			return fits ? null : `expected a ${specText(spec)}, got ${JSON.stringify(value)}`;
 		}
 	}
 }
@@ -411,13 +589,22 @@ export function entryFields(spec: MapSpec, value: Record<string, unknown>): Reco
 	return fields;
 }
 
-/** The value command-line words stand for: every word (and comma-separated part) an item of a list, else one text. */
+/**
+ * The value command-line words stand for: every word (and comma-separated part) an item of a list,
+ * `true` or `false` and a number as themselves, else one text. What is no boolean or number where
+ * one is expected stays text, for `checkValue` to refuse with what was expected.
+ */
 export function coerce(spec: ValueSpec, words: readonly string[]): unknown {
-	if (spec.kind !== "list") return words.join(" ");
-	return words
-		.flatMap(word => word.split(","))
-		.map(item => item.trim())
-		.filter(item => item !== "");
+	if (spec.kind === "list") {
+		return words
+			.flatMap(word => word.split(","))
+			.map(item => item.trim())
+			.filter(item => item !== "");
+	}
+	const word = words.join(" ");
+	if (spec.kind === "boolean") return word === "true" ? true : word === "false" ? false : word;
+	if (spec.kind === "number") return word.trim() !== "" && Number.isFinite(Number(word)) ? Number(word) : word;
+	return word;
 }
 
 /** What a key given to `get`, `set` or `unset` addresses. */

@@ -12,7 +12,10 @@ import {
 	type Config,
 	ConfigError,
 	type ConfigProblem,
+	DEFAULT_CURATION,
 	DEFAULT_DAEMON_URL,
+	DEFAULT_INFERENCE,
+	DEFAULT_SUGGEST,
 	type Guide,
 	type Ingest,
 	type LoadedConfig,
@@ -45,6 +48,9 @@ const UNCONFIGURED: Config = {
 	topics: { root: null },
 	types: { use: [], map: [] },
 	branches: { mode: "off", main: null, on_gone: "ask" },
+	suggest: { ...DEFAULT_SUGGEST, enabled: false },
+	inference: { ...DEFAULT_INFERENCE, url: null, model: null, key_file: null },
+	curation: { ...DEFAULT_CURATION, enabled: false },
 	routines: {},
 };
 

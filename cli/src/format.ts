@@ -9,6 +9,7 @@ import type {
 	EntryResult,
 	EntryScore,
 	Message,
+	Note,
 	PrincipalInfo,
 	SearchStatus,
 	SessionInfo,
@@ -113,10 +114,15 @@ function entryMarks(entry: EntryHead): string {
 	return marks.join(" · ");
 }
 
+// Restated from @know/protocol (`NOTE_TYPE`), which the CLI takes only types from.
+const NOTE_TYPE = "note";
+
 /** A search result or list row: enough to decide whether to `know get` it. */
 export function entryBlock(entry: EntryResult): string {
+	// A note is nobody's checked knowledge yet, and must not be read as such among entries.
+	const title = entry.restricted ? `[restricted] ${entry.summary ?? "(no public summary)"}` : entry.type === NOTE_TYPE ? `[note, unreviewed] ${entry.title}` : entry.title;
 	const lines = [
-		bold(entry.restricted ? `[restricted] ${entry.summary ?? "(no public summary)"}` : entry.title),
+		bold(title),
 		`  ${entry.id}  ${entry.type} · ${entry.topic}${entry.tags.length > 0 ? ` · #${entry.tags.join(" #")}` : ""}`,
 		`  ${entryMarks(entry)} · scope ${entry.scope.join(", ")} · revision ${entry.revision} by ${entry.revised_by.handle}, ${when(entry.revised_at)}`,
 	];
@@ -237,7 +243,7 @@ export function stateText(state: SessionInfo["state"], timed: boolean): string {
  * caller resolves from the principal's `owner` id; `ids` adds the principal's own id.
  */
 export function principalBlock(principal: PrincipalInfo, owner: string | null, ids: boolean): string {
-	const worksFor = owner === null ? "" : ` · works for ${owner}`;
+	const worksFor = `${owner === null ? "" : ` · works for ${owner}`}${principal.curator ? " · curator: reads and resolves every note" : ""}`;
 	const lines = [`${bold(principal.handle)}  ${principal.online ? "online" : `offline, last seen ${when(principal.last_seen)}`}${worksFor}`];
 	if (ids) lines.push(`  ${dim(`id ${principal.id}`)}`);
 	for (const session of principal.sessions) {
@@ -334,4 +340,18 @@ export function requestBlock(request: AccessRequest): string {
 		`  ${request.id}  ${request.status}${answered} · asked ${when(request.created_at)}`,
 		indent(request.reason, "  "),
 	].join("\n");
+}
+
+/** A note with its whole text, and how it was resolved if it was. */
+export function noteBlock(note: Note): string {
+	const facts = [note.status, `by ${note.created_by.handle}, ${when(note.created_at)}`, `scope ${note.scope.join(", ")}`, note.topic];
+	const lines = [`${bold("note")} ${note.id}  ${facts.join(" · ")}`, indent(note.text.trim(), "  ")];
+	if (note.about.length > 0) lines.push(`  ${dim("about")} ${note.about.join(", ")}`);
+	if (note.context !== null) lines.push(`  ${dim("context")} ${oneLine(note.context, 200)}`);
+	const resolution = note.resolution;
+	if (resolution !== null) {
+		const entries = resolution.entries.length === 0 ? "" : ` ${resolution.outcome === "merged" ? "into" : "to"} ${resolution.entries.join(", ")}`;
+		lines.push(`  ${bold(resolution.outcome)}${entries} by ${resolution.by.handle}, ${when(resolution.at)}`, indent(resolution.reason, "    "));
+	}
+	return lines.join("\n");
 }

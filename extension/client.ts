@@ -672,8 +672,10 @@ export class Client {
 	async request<R extends RequestInput>(req: R): Promise<Results[R["op"]]> {
 		await this.#connect();
 		const scoped = this.#scoped(req);
-		// The vocabulary in use is counted where the session's searches look.
-		if (req.op === "entry.query" || req.op === "entry.topics" || req.op === "entry.tags") return this.#query(scoped);
+		// The vocabulary in use, and the notes a search left out, are counted where the session's searches look.
+		if (req.op === "entry.query" || req.op === "entry.topics" || req.op === "entry.tags" || req.op === "note.matching") {
+			return this.#query(scoped);
+		}
 		if (req.op === "entry.put" || req.op === "entry.bulk") return this.#send(await this.#marked(scoped));
 		return this.#send(scoped);
 	}

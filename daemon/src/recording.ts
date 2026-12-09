@@ -241,7 +241,7 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 					on en.type_name = ${type.name} and md5(en.key::text) = md5(v.key::text) and en.key = v.key
 			)
 			select f.i, f.found_by, en.id, en.type_name, r.seq, r.revision, r.type_version, r.retired,
-				know_can_read(en.scope, en.created_by, ${me}) as readable,
+				know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${me}) as readable,
 				(r.type_version = ${type.version}::int and not r.retired and r.title = v.title and r.data = v.data
 					and r.topic = v.topic and r.tags @> v.tags and r.tags <@ v.tags
 					and r.summary is not distinct from v.summary

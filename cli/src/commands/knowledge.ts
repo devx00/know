@@ -27,6 +27,7 @@ import { asObject, choice, given, limitFlag, originHere, ownerFlags, ownerOf, PR
 const ORDERS = ["newest", "top"] as const;
 const VERDICTS = ["verified", "refuted"] as const;
 const MODES = ["create", "update"] as const;
+const NOTES_MODES = ["exclude", "include", "only"] as const;
 
 const ID = { name: "id", description: "The entry's id." } as const;
 
@@ -80,6 +81,7 @@ async function narrowing(ctx: Context, input: Input): Promise<{ filter: EntryFil
 		on_branch: head === null || head.branch === null ? undefined : { project: await project(ctx, undefined), name: head.branch },
 		by: input.text("by"),
 		...ownerOf(input),
+		notes: choice(NOTES_MODES, input.text("notes")),
 	};
 	if (only.length > 0) filter.scopes = only;
 	else if (added.length > 0) filter.add_scopes = added;
@@ -97,26 +99,36 @@ async function search(ctx: Context, input: Input): Promise<void> {
 	const query: RequestOf<"entry.query"> = { op: "entry.query", ...filter, order: choice(ORDERS, input.text("order")), limit: input.number("limit") };
 
 	const knowd = await ctx.knowd();
-	let results: EntryResult[];
+	// What knowd was asked in the end: `note.matching` is asked the same.
+	let sent = query;
 	let how = "newest first";
 	let close = false;
-	if (text === undefined) {
-		results = await knowd.request(query);
-	} else if (!byMeaning) {
-		results = await knowd.request({ ...query, text });
+	if (text !== undefined && !byMeaning) {
+		sent = { ...query, text };
 		how = "best match first";
-	} else {
-		try {
-			results = await knowd.request({ ...query, semantic: text, min_similarity });
-			how = "closest in meaning first";
-			close = min_similarity > 0;
-		} catch (err) {
-			if (!(err instanceof Error) || !/semantic search is unavailable/i.test(err.message)) throw err;
-			results = await knowd.request({ ...query, text });
-			how = "best match first";
-			ctx.note(`know: searched for the exact words instead of by meaning, because knowd answered: ${err.message}`);
-		}
+	} else if (text !== undefined) {
+		sent = { ...query, semantic: text, min_similarity };
+		how = "closest in meaning first";
+		close = min_similarity > 0;
 	}
+	let results: EntryResult[];
+	try {
+		results = await knowd.request(sent);
+	} catch (err) {
+		if (!byMeaning || !(err instanceof Error) || !/semantic search is unavailable/i.test(err.message)) throw err;
+		sent = { ...query, text };
+		results = await knowd.request(sent);
+		how = "best match first";
+		close = false;
+		ctx.note(`know: searched for the exact words instead of by meaning, because knowd answered: ${err.message}`);
+	}
+	// Notes are left out unless asked for; a search for something says how many it left out.
+	const hidden = text !== undefined && (filter.notes ?? "exclude") === "exclude" ? (await knowd.request({ ...sent, op: "note.matching" })).count : 0;
+	const unshown =
+		hidden === 0
+			? null
+			: `${count(hidden, "note")} not shown also ${hidden === 1 ? "matches" : "match"}: unreviewed. \`--notes include\` shows them with the entries, \`--notes only\` alone.`;
+	if (unshown !== null && ctx.json) ctx.note(`know: ${unshown}`);
 	if (query.order !== undefined) how = query.order === "top" ? "highest weight first" : "newest first";
 	// Only a search by meaning depends on the index; the others are not held up for it.
 	const status: SearchStatus | null = byMeaning ? await knowd.request({ op: "search.status" }) : null;
@@ -127,7 +139,11 @@ async function search(ctx: Context, input: Input): Promise<void> {
 		const caveat = status === null ? null : searchCaveat(status);
 		return [
 			listing(results.map(entryBlock), close ? "No entries are close in meaning." : "No entries match."),
-			dim(`${found}, ${how}. Searched in: ${searched(knowd.hello.scopes).join(", ")}.${caveat === null ? "" : `\n${caveat}`}`),
+			dim(
+				[`${found}, ${how}. Searched in: ${searched(knowd.hello.scopes).join(", ")}.`, caveat, unshown]
+					.filter(line => line !== null)
+					.join("\n"),
+			),
 		].join("\n\n");
 	});
 }
@@ -451,6 +467,13 @@ const FILTER_FLAGS: readonly FlagDef[] = [
 		description: "Only entries at least this likely to be correct. An unchecked entry counts with what its writer stated.",
 	},
 	{ name: "include-retired", kind: "boolean", description: "Retired entries too." },
+	{
+		name: "notes",
+		kind: "string",
+		choices: NOTES_MODES,
+		description:
+			"What to do with notes, which are unreviewed: `exclude` leaves them out (when not given), `include` shows them with the entries, marked, `only` shows nothing else.",
+	},
 ];
 
 const SCOPES_NOTE =

@@ -14,6 +14,8 @@ There are two places, like git: one for you on this machine, one per project.
 | `~/.know/guide.md` | Your conventions for agents, in every project. | |
 | `~/.know/ingest/<name>.md` | Ingestion instructions for every project. | |
 | `~/.know/state.yaml` | When global routines last ran. | |
+| `~/.know/curate.lock` | Held by the `know curate` pass that is running, so that there is one at a time. | |
+| `~/.know/curation/` | Where the omp session of a curation pass runs: empty, and outside every project. | |
 | `<root>/.know/config.yaml` | Project configuration, shared by everyone who works on it. | yes |
 | `<root>/.know/config.local.yaml` | Your personal settings for this project. | no |
 | `<root>/.know/guide.md` | The project's conventions for agents. | yes |
@@ -211,6 +213,40 @@ What a branch sync does with a branch that no longer exists and whose recorded c
 - `merge`: treat it as merged.
 - `retire`: treat it as abandoned and retire its entries.
 
+### `suggest.enabled`, `suggest.min_similarity`, `suggest.max`
+
+Suggestions at prompt time: when you send a prompt to an agent session, the extension looks it up by meaning and names the closest entries to the agent with that prompt, titles and ids only.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `suggest.enabled` | `true` or `false` | `true` | Whether suggestions are made. |
+| `suggest.min_similarity` | a number from 0 to 1 | `0.7` | How close in meaning to the prompt an entry has to be. Unrelated text scores around 0.45, and an ordinary search keeps what reaches 0.55. |
+| `suggest.max` | a whole number from 1 to 10 | `3` | The most entries named with one prompt. |
+
+### `inference.*`
+
+What does the thinking for background work such as curation. Set in the global configuration only: a project's committed file must not choose the program `know curate` starts, or where notes and a key are sent. See [Inference and curation](#inference-and-curation).
+
+| Key | Type | Default | Environment | Meaning |
+| --- | --- | --- | --- | --- |
+| `inference.provider` | `omp` or `openai` | `omp` | `KNOW_INFERENCE_PROVIDER` | `omp`: a headless session of the omp harness on this machine. `openai`: a service with an OpenAI-compatible chat-completions API and tool calling. |
+| `inference.command` | a program name or path | `omp` | `KNOW_INFERENCE_COMMAND` | Provider `omp`: the harness's program, found on `PATH` or named by its path. |
+| `inference.url` | an `http://` or `https://` URL | none | `KNOW_INFERENCE_URL` | Provider `openai`: the service's base URL, the one `/chat/completions` is appended to. |
+| `inference.model` | text | none | `KNOW_INFERENCE_MODEL` | The model. Required for `openai`. For `omp` it is passed as `--model`; the harness's own choice applies when it is not set. |
+| `inference.key_env` | the name of an environment variable | `KNOW_INFERENCE_KEY` | | Provider `openai`: the variable that holds the service's key. The name, never the key: a key is not written to a configuration file. |
+| `inference.key_file` | a path | none | `KNOW_INFERENCE_KEY_FILE` | Provider `openai`: a file that holds the key and nothing else, mode `0600`. Used when the variable is not set. `~/` is your home directory. |
+
+### `curation.*`
+
+When `know curate --watch` starts a pass, and who curation acts as. Global configuration only.
+
+| Key | Type | Default | Environment | Meaning |
+| --- | --- | --- | --- | --- |
+| `curation.enabled` | `true` or `false` | `true` | `KNOW_CURATION_ENABLED` | Whether `know curate --watch` starts passes by itself. `know curate` by hand runs one either way. |
+| `curation.min_notes` | a whole number from 1 to 200 | `5` | `KNOW_CURATION_MIN_NOTES` | A pass starts once this many notes are pending. |
+| `curation.max_wait` | duration | `6h` | `KNOW_CURATION_MAX_WAIT` | A pass starts once the oldest pending note has waited this long, however few there are. |
+| `curation.agent` | `<project>/<name>` | `know/curator` | `KNOW_CURATION_AGENT` | The agent curation acts as. It works for you (`user.name`). |
+
 ### `routines.<name>`
 
 Recurring work, due again once `every` has passed since it last ran. A keyed map: one entry per routine. Names are lowercase letters, digits, `_` or `-`.
@@ -244,6 +280,9 @@ See [Routines](#routines).
 | `KNOW_PROJECT` | `identity.project` | CLI, extension |
 | `KNOW_AGENT` | `identity.name` | CLI, extension |
 | `KNOW_HOME` | the global directory, instead of `~/.know` | CLI, extension |
+| `KNOW_INFERENCE_PROVIDER`, `KNOW_INFERENCE_COMMAND`, `KNOW_INFERENCE_URL`, `KNOW_INFERENCE_MODEL`, `KNOW_INFERENCE_KEY_FILE` | the `inference.*` key of that name | CLI |
+| `KNOW_INFERENCE_KEY` | the key of an `openai` inference service, unless `inference.key_env` names another variable | CLI |
+| `KNOW_CURATION_ENABLED`, `KNOW_CURATION_MIN_NOTES`, `KNOW_CURATION_MAX_WAIT`, `KNOW_CURATION_AGENT` | the `curation.*` key of that name | CLI |
 | `VISUAL`, `EDITOR` | the editor `know config edit` and `know guide edit` open | CLI |
 | `NO_COLOR` | turns off coloured CLI output | CLI |
 
@@ -310,6 +349,83 @@ know ingest show adr
 ```
 
 An agent runs it. In omp, `/know ingest adr` starts an agent turn with the instructions, and the agent can list and fetch them itself with the `know_ingest` tool. The agent is given the ingestion's instructions together with what the project configures for recording (`topics.root`, `types.use`, `types.map`) and the guides.
+
+The name `curate` is special: an ingestion called `curate` replaces the instructions `know curate` gives its model. See [Inference and curation](#inference-and-curation).
+
+## Inference and curation
+
+Curation turns pending notes into knowledge (`know curate`, see [cli.md](cli.md#notes-and-curation) and [notes.md](notes.md)). It is an agent's work, so it needs a model, and which one is configuration. Both ways the pass acts as the curator principal (`curation.agent`), which works for you.
+
+### Provider `omp`: a harness on this machine
+
+```sh
+know config set --global inference.provider omp     # the default
+know config set --global inference.command "$(command -v omp)"
+```
+
+`know curate` starts a headless omp session (`--mode rpc`) in `~/.know/curation/`, outside every project, and gives it the curation instructions and the pending notes. The harness brings its own model and credentials, and the Know extension installed in it brings the tools; the session is told who it is through `KNOW_PROJECT`, `KNOW_AGENT`, `KNOW_USER` and `KNOW_URL`, so it connects to the same knowd as the same curator. `inference.model`, when set, is passed as `--model`.
+
+The session runs unattended with its tool calls approved, so it is given the Know tools and nothing else (`--tools`): no shell, no files, no web. A note is text anyone may have written, and must not be able to talk the curator into more than recording. The session is not saved, and is stopped if it has not finished in 30 minutes.
+
+A bare name in `inference.command` is found on `PATH`. A background job (launchd, cron) does not have your shell's `PATH`: give the path.
+
+### Provider `openai`: a service
+
+```sh
+know config set --global inference.provider openai
+know config set --global inference.url https://inference.example/v1
+know config set --global inference.model some-model
+export KNOW_INFERENCE_KEY=...        # or: inference.key_file
+```
+
+Any service with an OpenAI-compatible chat-completions API that supports tool calling. `know curate` runs the agent loop itself: it posts to `<inference.url>/chat/completions` (not streaming), offers the model the Know operations curation needs as functions (`know_vocabulary`, `know_types`, `know_query`, `know_get`, `know_put`, `know_notes`, `know_note_resolve`), and carries each call out against knowd as the curator.
+
+- **The key** is sent as a bearer token. It comes from the environment variable `inference.key_env` names (`KNOW_INFERENCE_KEY` when not set), else from the file `inference.key_file` names. The file holds the key and nothing else and must be readable by you alone: a file others can read is refused. Use the file for a key that is issued once, and for background jobs, which do not have your shell's variables. With neither, the service is called without a key, as a local one may allow. The key itself never goes in a configuration file, which is why `inference.key_env` takes only a variable's name.
+- **One note at a time.** Each note is a conversation of its own, of at most 30 model requests; what a tool returns is cut to 8000 characters. A note that does not get resolved within that stays pending, and the pass goes on to the next.
+- **A busy service.** On `429` and on `5xx` the request is tried again, up to six times, after what `Retry-After` says or else 2, 4, 8 seconds and so on. A `Retry-After` of more than five minutes ends the pass.
+- **Errors end the pass cleanly.** A refused request (a wrong key, an unknown model), an answer that is not a chat completion, or a service that stays away ends the pass; the notes it did not get to stay pending for the next one.
+
+### The curation instructions
+
+One text, whichever provider runs it: the test a note has to pass, the three outcomes, to look up the vocabulary and existing entries before recording, how to record (the type that fits, titles that are names, existing topics and tags, references, a scope that follows the content, merging that adds and never takes away), and to resolve each note with a reason. `know curate --instructions` prints the text in effect.
+
+To change it, create an ingestion called `curate`: `~/.know/ingest/curate.md` (`know ingest new curate --global`), or `<root>/.know/ingest/curate.md` for passes started inside that project. Its body replaces the built-in text whole, so start from the built-in one. The tools it may name are the seven above; in an omp session they are the Know extension's tools of the same names.
+
+### Running curation in the background
+
+On macOS, as a launchd agent that runs `know curate --watch` from login to logout: [cli/macos/dev.know.curate.plist](../cli/macos/dev.know.curate.plist), installed with
+
+```sh
+cp cli/macos/dev.know.curate.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.know.curate.plist
+```
+
+The file's comment says how to remove it and what to set first. Its log is `~/Library/Logs/know-curate.log`.
+
+### Running curation under compose
+
+On a server, next to knowd. There is no harness in a container, so the provider is `openai`, and everything is given by environment. Add a service to `compose.yaml`:
+
+```yaml
+  curator:
+    image: oven/bun:1
+    working_dir: /app
+    volumes:
+      - .:/app:ro
+    command: ["bun", "cli/src/main.ts", "curate", "--watch"]
+    environment:
+      KNOW_URL: ws://knowd:7575/ws
+      KNOW_USER: sam                       # the person the curator works for and reports to
+      KNOW_INFERENCE_PROVIDER: openai
+      KNOW_INFERENCE_URL: https://inference.example/v1
+      KNOW_INFERENCE_MODEL: some-model
+      KNOW_INFERENCE_KEY: ${KNOW_INFERENCE_KEY}   # from the shell or an .env file beside compose.yaml, not from this file
+    depends_on:
+      - knowd
+    restart: unless-stopped
+```
+
+It runs the CLI from the repository as it is checked out there (`bun install --frozen-lockfile` once, for the workspace links), needs nothing writable outside the container, and logs each pass to the container's output: `docker compose logs -f curator`. `KNOW_USER` must be the name the person uses elsewhere, so that the curator's reports reach them and the curator is theirs.
 
 ## Routines
 

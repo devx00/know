@@ -4,7 +4,10 @@
  * - Keeps three gateway tools in every session: `know` (the knowledge base, `knowledge.ts`),
  *   `know_message` (topic channels and direct messages, `channels.ts`) and `know_tasks` (task
  *   tracking, `tasks.ts`). Calling one loads that toolset's `know_*` tools into the session
- *   (`toolsets.ts`), so a session that never uses Know carries three tool schemas, not all.
+ *   (`toolsets.ts`), so a session that never uses Know carries four tool schemas, not all. The
+ *   fourth is `know_note` (`notes.ts`): leaving a note must not take loading anything first.
+ * - Looks up what the person sends in the knowledge base and, when entries are close enough,
+ *   names them to the agent with that prompt (`suggest.ts`).
  * - Holds one WebSocket per session (`client.ts`), identified by the session id, so subscriptions,
  *   topic channel memberships and their cursors survive restarts and resumes. Direct channels
  *   belong to the session's principal: their messages reach whichever of its sessions are connected.
@@ -35,7 +38,9 @@ import { describeMessage, messagingToolset } from "./channels.ts";
 import { Client } from "./client.ts";
 import { registerCommands } from "./commands.ts";
 import { describeEvent, knowledgeToolset } from "./knowledge.ts";
+import { registerNote } from "./notes.ts";
 import { Presence } from "./presence.ts";
+import { registerSuggestions } from "./suggest.ts";
 import { tasksToolset } from "./tasks.ts";
 import { Toolsets } from "./toolsets.ts";
 import { registerWork, type Work } from "./work.ts";
@@ -74,6 +79,8 @@ export default function know(pi: ExtensionAPI): void {
 	// scope, work queue) is restored before it connects.
 	const work: Work = registerWork(pi, { client, toolsets, tasks, presence });
 	registerCommands(pi, { client, toolsets, knowledge, messaging, work });
+	registerNote(pi, client);
+	registerSuggestions(pi, { client, toolsets, knowledge });
 
 	const attach = (_event: unknown, ctx: ExtensionContext): void => {
 		client.bind(ctx);

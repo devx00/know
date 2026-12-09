@@ -1,5 +1,6 @@
 import {
 	type Identity,
+	NOTE_TYPE,
 	type PrincipalInfo,
 	parseRequest,
 	principalHandle,
@@ -18,7 +19,11 @@ import { connect, migrate } from "./db.ts";
 import { startEmbedding } from "./embed.ts";
 import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, subscriptionKey } from "./feeds.ts";
 import { Hub, type Session, sessionState } from "./hub.ts";
+import { Link } from "./link.ts";
 import { handleMcp } from "./mcp.ts";
+import * as notes from "./notes.ts";
+import * as peering from "./peering.ts";
+import * as peers from "./peers.ts";
 import * as scopes from "./scopes.ts";
 import * as store from "./store.ts";
 import * as tasks from "./tasks.ts";
@@ -31,6 +36,8 @@ const port = Number(process.env.PORT ?? 7575);
 const sql = connect(databaseUrl);
 await migrate(sql);
 const hub = new Hub();
+const link = new Link();
+const crossing: peering.Peering = { sql, link, hub };
 startEmbedding(sql);
 
 interface Conn {
@@ -38,6 +45,10 @@ interface Conn {
 	session: Session | null;
 	/** Requests on one connection run strictly in arrival order. */
 	queue: Promise<void>;
+	/** Whether this is `know-link`'s socket (`/link`) rather than a client's. */
+	endpoint: boolean;
+	/** For `know-link`'s socket, from its first frame on: the state of its attachment. */
+	link: peering.LinkConn | null;
 }
 
 /** A request from an identified client. */
@@ -77,6 +88,7 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 				feeds: new Map(),
 				closed: false,
 				watching: false,
+				notes: null,
 			};
 			ws.data.session = session;
 			// A reconnect that carries no title must not erase the one the session gave earlier.
@@ -150,6 +162,7 @@ async function executeDetached(hello: Extract<Request, { op: "hello" }>, req: Se
 		feeds: new Map(),
 		closed: true,
 		watching: false,
+		notes: null,
 	};
 	return execute(detached, req);
 }
@@ -183,13 +196,22 @@ async function announcePresence(id: string): Promise<void> {
 	hub.announce({ push: "activity", kind: "presence", principal: directoryRow(principal, hub.online().get(id) ?? []) });
 }
 
-/** The filters `entry.query`, `entry.topics`, `entry.tags` and `entry.graph` share, as the store takes them. */
+/**
+ * The filters `entry.query`, `entry.topics`, `entry.tags` and `entry.graph` share, as the store
+ * takes them; `note.matching` sends the same and has its own reading of some.
+ */
 async function entryFilter(
 	caller: Caller,
-	req: Extract<Request, { op: "entry.query" | "entry.topics" | "entry.tags" | "entry.graph" }>,
+	req: Extract<Request, { op: "entry.query" | "entry.topics" | "entry.tags" | "entry.graph" | "note.matching" }>,
 ): Promise<store.EntryFilter> {
+	const types = store.alternatives(req.type);
+	if (req.op !== "note.matching" && req.notes === "exclude" && types?.includes(NOTE_TYPE)) {
+		throw new store.KnowError(
+			`\`type\` names \`${NOTE_TYPE}\`, and notes are left out unless asked for, so this would find nothing: add \`notes: "only"\` for notes alone or \`notes: "include"\` for notes with the rest (note.list lists them as notes)`,
+		);
+	}
 	return {
-		types: store.alternatives(req.type),
+		types,
 		topic: req.topic,
 		tags: req.tags,
 		text: req.text,
@@ -197,6 +219,7 @@ async function entryFilter(
 		linksTo: req.links_to,
 		linkedFrom: req.linked_from,
 		includeRetired: req.include_retired,
+		notes: req.notes,
 		minConfidence: req.min_confidence,
 		writers: await scopes.principalsMatching(sql, req),
 		// Which scopes are searched is the caller's choice here; replay and internal reads pass
@@ -205,6 +228,11 @@ async function entryFilter(
 		onBranch: req.on_branch,
 		reader: caller.principal,
 	};
+}
+
+/** Tells whoever waits for notes how they stand; not awaited, since no request depends on it. */
+function announceNotes(): void {
+	hub.notes(principal => notes.noteStatus(sql, principal));
 }
 
 async function execute(session: Session, req: SessionRequest): Promise<Results[SessionRequest["op"]]> {
@@ -264,10 +292,43 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return store.upvoteEntry(sql, caller, req);
 		case "entry.assess":
 			return store.assessEntry(sql, caller, req);
-		case "entry.scope":
-			return store.setEntryScope(sql, caller, req);
+		case "entry.scope": {
+			const entry = await store.setEntryScope(sql, caller, req);
+			// Who may read a note decides whose pending notes it counts among.
+			if (entry.type === NOTE_TYPE) announceNotes();
+			return entry;
+		}
 		case "entry.relate":
 			return store.relateEntry(sql, caller, req);
+
+		case "note.add": {
+			const note = await notes.addNote(sql, caller, req);
+			announceNotes();
+			return note;
+		}
+		case "note.list":
+			return notes.listNotes(sql, caller, req);
+		case "note.resolve": {
+			const note = await notes.resolveNote(sql, caller, req);
+			announceNotes();
+			return note;
+		}
+		case "note.matching":
+			return { count: await notes.countMatchingNotes(sql, await entryFilter(caller, req), req) };
+		case "note.status":
+			return notes.noteStatus(sql, caller.principal.id);
+		case "note.watch":
+			session.notes = await notes.noteStatus(sql, caller.principal.id);
+			return session.notes;
+		case "note.curator": {
+			const id = await notes.setCurator(sql, caller, req);
+			// What its sessions may read of notes changed, and its directory row with it.
+			announceNotes();
+			await announcePresence(id);
+			const [principal] = await scopes.listPrincipals(sql, { id });
+			if (!principal) throw new Error(`principal ${id} was not read back`);
+			return directoryRow(principal, hub.online().get(id) ?? []);
+		}
 
 		case "branch.list":
 			return branches.listBranches(sql, caller, req);
@@ -311,11 +372,11 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return { left };
 		}
 		case "channel.direct":
-			return channels.directChannel(sql, caller, req);
+			return peering.directChannel(crossing, caller, req);
 		case "channel.post": {
-			const posted = await channels.postMessage(sql, caller, req);
+			const { undelivered, ...posted } = await peering.postMessage(crossing, caller, req);
 			hub.publish({ kind: "message", ...posted });
-			return { id: posted.message.id, seq: posted.message.seq };
+			return { id: posted.message.id, seq: posted.message.seq, ...(undelivered.length > 0 ? { undelivered } : {}) };
 		}
 		case "channel.history":
 			return channels.channelHistory(sql, caller, req);
@@ -336,6 +397,43 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			if (req.state !== undefined) session.state = sessionState(req.state, session.state, new Date().toISOString());
 			await announcePresence(caller.principal.id);
 			return {};
+
+		case "instance.get":
+			return peers.instanceInfo(sql, link.attached);
+		case "peer.list":
+			return peers.listPeers(sql);
+		case "peer.accept":
+			return peering.acceptPeer(crossing, caller, req);
+		case "peer.set":
+			return peering.setPeer(crossing, caller, req);
+		case "peer.remove":
+			return peering.removePeer(crossing, caller, req);
+		case "peer.grant":
+			return peers.grantPeer(sql, caller, req);
+		case "peer.revoke":
+			return peers.revokeGrant(sql, caller, req.grant);
+		case "peer.log":
+			return peers.peerLog(sql, caller, req);
+		case "peer.directory":
+			return peering.remoteDirectory(crossing, caller, req);
+		case "peer.url":
+			return peers.addressUrl(sql, req);
+		case "peer.connect":
+			return peering.connect(crossing, caller, req);
+		case "invite.create":
+			return peers.createInvite(sql, caller, req);
+		case "invite.list":
+			return peers.listInvites(sql, caller);
+		case "invite.revoke":
+			return peers.revokeInvite(sql, caller, req.id);
+		case "contact.list":
+			return peers.listContacts(sql, caller, req);
+		case "contact.resolve":
+			return peering.resolveContact(crossing, caller, req);
+		case "discovery.list":
+			return peers.discovery(sql);
+		case "discovery.set":
+			return peers.setDiscovery(sql, caller, req);
 
 		case "principal.list": {
 			const online = hub.online();
@@ -455,8 +553,9 @@ const server = Bun.serve<Conn>({
 		const { pathname } = new URL(req.url);
 		if (pathname === "/healthz") return new Response("ok");
 		if (pathname === "/mcp") return handleMcp(req, executeDetached);
-		if (pathname === "/ws") {
-			if (server.upgrade(req, { data: { session: null, queue: Promise.resolve() } })) return;
+		if (pathname === "/ws" || pathname === "/link") {
+			const data: Conn = { session: null, queue: Promise.resolve(), endpoint: pathname === "/link", link: null };
+			if (server.upgrade(req, { data })) return;
 			return new Response("expected a WebSocket upgrade", { status: 426 });
 		}
 		return serveWeb(pathname);
@@ -464,11 +563,25 @@ const server = Bun.serve<Conn>({
 	websocket: {
 		message(ws, message) {
 			const text = typeof message === "string" ? message : message.toString();
-			ws.data.queue = ws.data.queue
-				.then(() => handle(ws, text))
-				.catch(err => console.error("connection handler failed:", err));
+			if (!ws.data.endpoint) {
+				ws.data.queue = ws.data.queue
+					.then(() => handle(ws, text))
+					.catch(err => console.error("connection handler failed:", err));
+				return;
+			}
+			ws.data.link ??= { socket: ws, attached: false };
+			const attachment = ws.data.link;
+			const frame = (): Promise<void> =>
+				peering.linkFrame(crossing, attachment, text).catch(err => console.error("link frame failed:", err));
+			// Until `link.hello` was answered nothing may overtake it; after that the requests of other
+			// instances are independent of each other and must not wait for one another.
+			if (attachment.attached) frame();
+			else ws.data.queue = ws.data.queue.then(frame);
 		},
 		close(ws) {
+			if (ws.data.link !== null) {
+				peering.linkClosed(crossing, ws.data.link).catch(err => console.error("link detach failed:", err));
+			}
 			const session = ws.data.session;
 			if (!session) return;
 			hub.remove(session);

@@ -1,0 +1,416 @@
+/**
+ * Curation: turning pending notes into knowledge. `know curate` runs one pass; `know curate --watch`
+ * stays up and starts a pass whenever enough notes are pending or the oldest has waited long enough.
+ *
+ * A pass is an agent's work: a model reads the notes, searches, records and resolves. Which model
+ * is `inference.provider`. Whatever it is, the pass acts as the curator, an agent principal of its
+ * own (`curation.agent`) that works for the person in `user.name`.
+ */
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type Config, ConfigError, curationInstructions, DEFAULT_CURATION, durationMs, loadConfig, requireUser } from "@know/config";
+import type { Note, NoteStatus } from "@know/protocol";
+import { type Command, type Input, UsageError } from "../args.ts";
+import { Client, Unreachable } from "../client.ts";
+import type { Context } from "../context.ts";
+import { runOmp } from "../curate/omp.ts";
+import { runOpenai } from "../curate/openai.ts";
+import { type Pass, type Provider, pause, took } from "../curate/pass.ts";
+import { count, when } from "../format.ts";
+
+/** The most notes one pass takes, oldest first: a pass has to end, and the next one takes the rest. */
+const PASS_MAX = 20;
+/** The most `note.list` returns. */
+const LIST_MAX = 200;
+/** How long `--watch` waits before it tries knowd again: doubling from the first to the second. */
+const RECONNECT_MS = [2_000, 60_000] as const;
+/** How long `--watch` holds off after a pass that resolved nothing: doubling from the first to the second while that goes on. */
+const NO_PROGRESS_MS = [15 * 60_000, 6 * 3_600_000] as const;
+/** How often `--watch` looks at the configuration again while nothing happens, so that a change applies without a restart. */
+const RECHECK_MS = 60_000;
+const REPORT_MAX = 6000;
+
+const PROVIDERS: Record<Config["inference"]["provider"], Provider> = { omp: runOmp, openai: runOpenai };
+
+type Outcome = "promoted" | "merged" | "discarded" | "pending";
+
+/** What one pass did, as `--json` prints it. */
+interface PassResult {
+	started: string;
+	took_ms: number;
+	provider: string;
+	/** Every note the pass was given, oldest first, with what became of it. */
+	notes: { id: string; outcome: Outcome; entries: string[]; reason: string | null }[];
+	/** Why the pass stopped before it was done; null when it ran to its end. */
+	problem: string | null;
+	/** What the person was told. */
+	report: string;
+}
+
+function tally(result: PassResult, outcome: Outcome): PassResult["notes"] {
+	return result.notes.filter(note => note.outcome === outcome);
+}
+
+function reportText(result: PassResult): string {
+	const over = `${count(result.notes.length, "note")} in ${took(result.took_ms)} with ${result.provider}`;
+	const pending = tally(result, "pending");
+	if (pending.length === result.notes.length) {
+		const why = result.problem === null ? "the model left every one of them pending" : `it stopped early: ${result.problem}`;
+		return `A curation pass over ${over} resolved nothing: ${why}. The notes stay pending.`.slice(0, REPORT_MAX);
+	}
+	const done = (["promoted", "merged", "discarded"] as const).map(outcome => `${tally(result, outcome).length} ${outcome}`).join(", ");
+	const lines = [`Curated ${over}: ${done}.`];
+	const promoted = tally(result, "promoted").flatMap(note => note.entries);
+	const merged = tally(result, "merged").flatMap(note => note.entries);
+	if (promoted.length > 0) lines.push(`Promoted to: ${[...new Set(promoted)].join(", ")}`);
+	if (merged.length > 0) lines.push(`Merged into: ${[...new Set(merged)].join(", ")}`);
+	if (pending.length > 0) lines.push(`Left pending: ${pending.length}${result.problem === null ? " (the model did not resolve them)" : ""}.`);
+	if (result.problem !== null) lines.push(`The pass stopped early: ${result.problem}.`);
+	lines.push("`know notes --resolved` shows each note with what became of it and why.");
+	return lines.join("\n").slice(0, REPORT_MAX);
+}
+
+function curatorAgent(config: Config): { project: string; name: string } {
+	// Checked against the key table when it was read: `<project>/<name>`.
+	const [project = "", name = ""] = config.curation.agent.split("/");
+	return { project, name };
+}
+
+/** Connects as the curator; `principal` is the id an earlier connection of this run was given. */
+function connectCurator(ctx: Context, principal?: string): Promise<Client> {
+	return Client.connect({
+		url: ctx.config.daemon.url,
+		user: requireUser(ctx.loaded),
+		cwd: ctx.cwd,
+		agent: { ...curatorAgent(ctx.config), title: "Curating notes", principal },
+	});
+}
+
+/**
+ * Makes sure the curator may read and resolve every note, whatever its scope: only a person can
+ * say so, and this command is run by one. Says so when it had to.
+ */
+async function ensureCurator(ctx: Context, curator: Client, log: (line: string) => void): Promise<void> {
+	const me = curator.hello.principal;
+	const person = await Client.connect({ url: ctx.config.daemon.url, user: requireUser(ctx.loaded), cwd: ctx.cwd });
+	try {
+		const listed = await person.request({ op: "principal.list", text: me.handle });
+		if (listed.some(principal => principal.id === me.id && principal.curator)) return;
+		await person.request({ op: "note.curator", principal: me.id, curator: true });
+		log(
+			`Made ${me.handle} a curator: it now reads and resolves every note, whatever its scope. Entries it reads by scope like any agent: \`know scopes grant <selector> ${me.handle}\` lets it search a restricted scope for what is already recorded. \`know agents\` shows who is a curator.`,
+		);
+	} finally {
+		person.close();
+	}
+}
+
+/**
+ * One pass at a time on this machine, whoever starts it: two passes over the same notes would
+ * record them twice. Returns how to give the turn back, or the process that has it.
+ */
+function takeTurn(home: string): (() => void) | number {
+	const path = join(home, "curate.lock");
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			// A machine that only ever curates, such as a container, has no `~/.know` until now.
+			mkdirSync(home, { recursive: true });
+			writeFileSync(path, String(process.pid), { flag: "wx" });
+			return () => rmSync(path, { force: true });
+		} catch (err) {
+			if (!(err instanceof Error) || !("code" in err) || err.code !== "EEXIST") {
+				throw new ConfigError(`Cannot write ${path}: ${err instanceof Error ? err.message : String(err)}. Check that ${home} exists and is writable.`);
+			}
+		}
+		let holder = Number.NaN;
+		try {
+			holder = Number(readFileSync(path, "utf8").trim());
+			// Signal 0 only asks whether the process is there.
+			if (Number.isInteger(holder) && holder > 0) process.kill(holder, 0);
+			else holder = Number.NaN;
+		} catch {
+			holder = Number.NaN;
+		}
+		if (!Number.isNaN(holder)) return holder;
+		// Left behind by a process that is gone.
+		rmSync(path, { force: true });
+	}
+	throw new ConfigError(`Cannot take ${path}: it keeps reappearing. Remove it if no \`know curate\` is running.`);
+}
+
+interface PassOptions {
+	/** The most notes to take. */
+	limit: number;
+	/** Notes earlier passes of this run left pending, by id: taken last, so that they do not hold up the others. */
+	attempts: Map<string, number>;
+	signal: AbortSignal;
+	log(line: string): void;
+}
+
+/** Runs one pass as `curator`. Null when no note is pending. */
+async function runPass(ctx: Context, curator: Client, options: PassOptions): Promise<PassResult | null> {
+	const { attempts, log } = options;
+	// Read anew for each pass: what `--watch` was started with may have changed since.
+	const { config, paths } = loadConfig({ cwd: ctx.cwd });
+	const pending = await curator.request({ op: "note.list", status: "pending", limit: LIST_MAX });
+	const notes: Note[] = pending
+		.reverse()
+		.sort((a, b) => (attempts.get(a.id) ?? 0) - (attempts.get(b.id) ?? 0))
+		.slice(0, options.limit);
+	if (notes.length === 0) return null;
+	const instructions = curationInstructions(paths);
+	const provider = config.inference.provider;
+	const started = Date.now();
+	log(
+		`Pass over ${count(notes.length, "note")}${pending.length > notes.length ? ` of ${pending.length} pending` : ""} with ${provider}, as ${curator.hello.principal.handle}${instructions.path === null ? "" : `, by the instructions in ${instructions.path}`}.`,
+	);
+	await curator.request({ op: "session.update", state: { status: "working", detail: `curating ${count(notes.length, "note")}` } });
+	const pass: Pass = { curator, user: requireUser(ctx.loaded), inference: config.inference, home: paths.home, notes, instructions: instructions.text, signal: options.signal, log };
+	const problem = await PROVIDERS[provider](pass).catch((err: unknown) => {
+		// A lost connection is the caller's to deal with; anything else ends this pass and no more.
+		if (err instanceof Unreachable) throw err;
+		return err instanceof Error ? err.message : String(err);
+	});
+	const resolved = new Map((await curator.request({ op: "note.list", status: "resolved", limit: LIST_MAX })).map(note => [note.id, note.resolution]));
+	const result: PassResult = {
+		started: new Date(started).toISOString(),
+		took_ms: Date.now() - started,
+		provider,
+		notes: notes.map(note => {
+			const resolution = resolved.get(note.id) ?? null;
+			return resolution === null
+				? { id: note.id, outcome: "pending", entries: [], reason: null }
+				: { id: note.id, outcome: resolution.outcome, entries: resolution.entries, reason: resolution.reason };
+		}),
+		problem,
+		report: "",
+	};
+	result.report = reportText(result);
+	for (const note of result.notes) {
+		if (note.outcome === "pending") attempts.set(note.id, (attempts.get(note.id) ?? 0) + 1);
+		else attempts.delete(note.id);
+	}
+	await curator.request({ op: "session.update", state: { status: "idle" } });
+	return result;
+}
+
+/** Tells the person what a pass did: a direct message from the curator, which also puts it on record in the activity. */
+async function report(curator: Client, result: PassResult, log: (line: string) => void): Promise<void> {
+	const owner = curator.hello.principal.owner;
+	if (owner === null) return;
+	try {
+		const channel = await curator.request({ op: "channel.direct", with: [owner] });
+		await curator.request({ op: "channel.post", channel: channel.name, body: result.report });
+	} catch (err) {
+		if (err instanceof Unreachable) throw err;
+		log(`The report could not be posted: ${err instanceof Error ? err.message : String(err)}`);
+	}
+}
+
+function resultText(result: PassResult): string {
+	const lines = result.notes.map(note => {
+		const what = note.outcome === "pending" ? "left pending" : `${note.outcome}${note.entries.length > 0 ? ` ${note.outcome === "merged" ? "into" : "to"} ${note.entries.join(", ")}` : ""}`;
+		return `  ${note.id}  ${what}${note.reason === null ? "" : `\n      ${note.reason.replace(/\s+/g, " ")}`}`;
+	});
+	return [result.report, ...lines].join("\n");
+}
+
+/** Whether a pass is due, and when to look again if nothing changes before. */
+function due(status: NoteStatus, curation: Config["curation"], notBefore: number, now: number): { now: boolean; next: number } {
+	const next = now + RECHECK_MS;
+	if (!curation.enabled || status.pending === 0) return { now: false, next };
+	const maxWait = durationMs(curation.max_wait) ?? durationMs(DEFAULT_CURATION.max_wait) ?? 0;
+	const oldEnough = status.oldest === null ? Number.POSITIVE_INFINITY : Date.parse(status.oldest) + maxWait;
+	const at = Math.max(notBefore, status.pending >= curation.min_notes ? now : oldEnough);
+	return at <= now ? { now: true, next } : { now: false, next: Math.min(next, at) };
+}
+
+/** What `--watch` carries from one connection to knowd to the next. */
+interface Watch {
+	/** The curator's id, once knowd gave it: a reconnect stays that principal. */
+	principal: string | undefined;
+	attempts: Map<string, number>;
+	/** No pass starts before this: after one that resolved nothing, and while another process has the turn. */
+	notBefore: number;
+	/** Passes in a row that resolved nothing. */
+	idle: number;
+	/** The problem of the last pass that was reported, so that the same failure is not reported every time. */
+	reported: string | null;
+}
+
+/** Follows the pending notes over one connection and runs the passes that fall due. Returns when the connection ends or `stopping` aborts. */
+async function follow(ctx: Context, curator: Client, watch: Watch, stopping: AbortSignal, log: (line: string) => void): Promise<void> {
+	let changed = Promise.withResolvers<"notes">();
+	let status = await curator.request({ op: "note.watch" });
+	curator.onNotes(next => {
+		status = next;
+		changed.resolve("notes");
+	});
+	// A pass must not go on writing to a connection that is gone.
+	const lost = new AbortController();
+	const ended = curator.ended.then(() => {
+		lost.abort();
+		return "ended" as const;
+	});
+	log(`Following the pending notes: ${status.pending} now${status.oldest === null ? "" : `, the oldest since ${when(status.oldest)}`}.`);
+	while (!stopping.aborted && !lost.signal.aborted) {
+		// Before the state is read: a change that arrives from here on wakes the wait below.
+		changed = Promise.withResolvers<"notes">();
+		const { curation } = loadConfig({ cwd: ctx.cwd }).config;
+		const decision = due(status, curation, watch.notBefore, Date.now());
+		if (!decision.now) {
+			const tick = new AbortController();
+			const woke = await Promise.race([
+				changed.promise,
+				ended,
+				pause(decision.next - Date.now(), AbortSignal.any([stopping, tick.signal])).then(
+					() => "timer" as const,
+					() => "stop" as const,
+				),
+			]);
+			tick.abort();
+			if (woke === "ended") return;
+			continue;
+		}
+		const release = takeTurn(ctx.loaded.paths.home);
+		if (typeof release === "number") {
+			log(`Another curation pass is running here (process ${release}); looking again in a minute.`);
+			watch.notBefore = Date.now() + RECHECK_MS;
+			continue;
+		}
+		let result: PassResult | null;
+		try {
+			result = await runPass(ctx, curator, { limit: PASS_MAX, attempts: watch.attempts, signal: AbortSignal.any([stopping, lost.signal]), log });
+		} finally {
+			release();
+		}
+		if (stopping.aborted) return;
+		if (result === null) {
+			status = await curator.request({ op: "note.status" });
+			continue;
+		}
+		const resolved = result.notes.filter(note => note.outcome !== "pending").length;
+		log(result.report.replace(/\n/g, "\n  "));
+		if (ctx.json) ctx.print(JSON.stringify(result));
+		// What went wrong when nothing was resolved: said once, not after every pass it happens in.
+		const failure = resolved > 0 ? null : (result.problem ?? "left pending");
+		if (failure === null || failure !== watch.reported) await report(curator, result, log);
+		watch.reported = failure;
+		watch.idle = resolved > 0 ? 0 : watch.idle + 1;
+		if (watch.idle > 0) {
+			const hold = Math.min(NO_PROGRESS_MS[1], NO_PROGRESS_MS[0] * 2 ** (watch.idle - 1));
+			watch.notBefore = Date.now() + hold;
+			log(`Nothing was resolved; the next pass starts no sooner than in ${took(hold)}.`);
+		}
+		status = await curator.request({ op: "note.status" });
+	}
+}
+
+async function watchNotes(ctx: Context): Promise<void> {
+	const log = (line: string): void => {
+		const at = new Date();
+		const two = (n: number): string => String(n).padStart(2, "0");
+		const stamped = `${when(at.toISOString())}:${two(at.getSeconds())} ${line}`;
+		// With --json the passes are the output, one object per line; what is said about them goes beside it.
+		if (ctx.json) ctx.note(stamped);
+		else ctx.print(stamped);
+	};
+	const stopping = new AbortController();
+	process.once("SIGINT", () => stopping.abort());
+	process.once("SIGTERM", () => stopping.abort());
+	const watch: Watch = { principal: undefined, attempts: new Map(), notBefore: 0, idle: 0, reported: null };
+	const { curation, inference } = ctx.config;
+	log(
+		`know curate --watch: as ${curation.agent} for user/${requireUser(ctx.loaded)}, with ${inference.provider}. A pass starts at ${count(curation.min_notes, "pending note")}, or when the oldest has waited ${curation.max_wait}${curation.enabled ? "" : "; but `curation.enabled` is false, so none starts until that changes"}.`,
+	);
+	let wait: number = RECONNECT_MS[0];
+	while (!stopping.signal.aborted) {
+		let curator: Client;
+		try {
+			curator = await connectCurator(ctx, watch.principal);
+		} catch (err) {
+			// knowd being away is what this outlasts; anything else is a setting to fix.
+			if (!(err instanceof Unreachable)) throw err;
+			log(`${err.message.split("\n")[0]} Trying again in ${took(wait)}.`);
+			await pause(wait, stopping.signal).catch(() => {});
+			wait = Math.min(RECONNECT_MS[1], wait * 2);
+			continue;
+		}
+		wait = RECONNECT_MS[0];
+		watch.principal = curator.hello.principal.id;
+		log(`Connected to knowd at ${curator.url} as ${curator.hello.principal.handle}.`);
+		try {
+			await ensureCurator(ctx, curator, log);
+			await follow(ctx, curator, watch, stopping.signal, log);
+		} catch (err) {
+			if (!(err instanceof Unreachable)) throw err;
+		} finally {
+			curator.close();
+		}
+		if (!stopping.signal.aborted) log("The connection to knowd was lost.");
+	}
+	log("Stopped.");
+}
+
+async function curate(ctx: Context, input: Input): Promise<void> {
+	if (input.on("instructions")) {
+		const instructions = curationInstructions(ctx.loaded.paths);
+		ctx.show(instructions, () => instructions.text);
+		return;
+	}
+	const limit = input.number("limit") ?? PASS_MAX;
+	if (input.on("watch")) {
+		if (input.number("limit") !== undefined) throw new UsageError(`--limit is for one pass by hand; a pass that --watch starts takes up to ${PASS_MAX} notes.`);
+		await watchNotes(ctx);
+		return;
+	}
+	if (limit < 1 || limit > LIST_MAX) throw new UsageError(`--limit is how many notes the pass takes, 1 to ${LIST_MAX}; got ${limit}.`);
+	const log = (line: string): void => ctx.note(line);
+	const release = takeTurn(ctx.loaded.paths.home);
+	if (typeof release === "number") {
+		throw new Error(`A curation pass is already running here (process ${release}), and two would record the same notes twice. Run this again when it is done.`);
+	}
+	const stopping = new AbortController();
+	const interrupt = (): void => stopping.abort();
+	process.once("SIGINT", interrupt);
+	process.once("SIGTERM", interrupt);
+	let curator: Client | null = null;
+	try {
+		curator = await connectCurator(ctx);
+		await ensureCurator(ctx, curator, log);
+		const result = await runPass(ctx, curator, { limit, attempts: new Map(), signal: stopping.signal, log });
+		if (result === null) {
+			ctx.show(null, () => "No notes are pending.");
+			return;
+		}
+		// A pass that resolved nothing has nothing to put on record: whoever ran it reads why right here.
+		if (result.notes.some(note => note.outcome !== "pending")) await report(curator, result, log);
+		ctx.show(result, () => resultText(result));
+		if (result.problem !== null) process.exitCode = 1;
+	} finally {
+		curator?.close();
+		release();
+		process.off("SIGINT", interrupt);
+		process.off("SIGTERM", interrupt);
+	}
+}
+
+export const CURATE: readonly Command[] = [
+	{
+		path: ["curate"],
+		summary: "Turn the pending notes into knowledge: one curation pass, or with --watch a pass whenever enough notes wait.",
+		details: [
+			"A pass has a model go through the pending notes, oldest first, and for each one promote it (record proper entries from it), merge it into an existing entry, or discard it, and then resolve it with the reason. What it does it does as the curator, an agent of its own (`curation.agent`, `know/curator` when not set) that works for you. The first run makes that agent a curator, which lets it read and resolve every note whatever its scope.",
+			"Which model is `inference.provider`. `omp`: a headless session of the omp harness on this machine (`inference.command`), with its own model and the Know extension. `openai`: a service with an OpenAI-compatible chat-completions API and tool calling (`inference.url`, `inference.model`; the key in the environment variable `inference.key_env` names, or in the file `inference.key_file`); the agent loop then runs here. `know config --help` describes the keys.",
+			`With --watch it stays up, follows the pending notes, and starts a pass once \`curation.min_notes\` are pending or the oldest has waited \`curation.max_wait\`. One pass runs at a time, of at most ${PASS_MAX} notes. It outlasts knowd being restarted, reads the configuration again before each decision, and says what each pass did on standard output (with --json: one object per pass, the rest on standard error).`,
+			"After a pass the curator tells you what it did in a direct message (`know channels list --direct`): how many notes it promoted, merged and discarded, and the ids of the entries. `know notes --resolved` shows each note with what became of it and why. A note the model could not decide stays pending.",
+			"The instructions the model is given are built in; `know curate --instructions` prints them. An ingestion called `curate` (`know ingest new curate --global`, or the project's) replaces them whole.",
+		].join("\n\n"),
+		flags: [
+			{ name: "watch", kind: "boolean", description: "Stay up and run a pass whenever one is due, until interrupted." },
+			{ name: "limit", kind: "integer", value: "n", description: `Without --watch: the most notes to take, oldest first; ${PASS_MAX} when not given.` },
+			{ name: "instructions", kind: "boolean", description: "Print the curation instructions in effect here, and do nothing else." },
+		],
+		run: curate,
+	},
+];
