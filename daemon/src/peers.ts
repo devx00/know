@@ -1,0 +1,1169 @@
+/**
+ * What this instance keeps about other instances: itself as its link endpoint reports it, its
+ * peers, what each may do (tier and grants), invites, the requests that wait for a person, the
+ * log of what peers asked, and what peers may discover. Nothing here talks to another instance;
+ * `peering.ts` does, and asks this module what is allowed.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import {
+	type ContactRequest,
+	type DiscoveryCard,
+	type Grant,
+	InstanceId,
+	type InstanceInfo,
+	type InviteInfo,
+	isUuid,
+	type LinkPeer,
+	type PeerCode,
+	type PeerInfo,
+	type PeerLogEntry,
+	type PeerPrincipal,
+	type Policy,
+	type Principal,
+	type Request,
+	type Results,
+	type Tier,
+} from "@know/protocol";
+import type { SQL } from "bun";
+import type { Caller } from "./caller.ts";
+import type { Whereabouts } from "./link.ts";
+import { requireGroups, resolvePrincipal, resolvePrincipals } from "./scopes.ts";
+import { KnowError, type PrincipalColumns, toPrincipal } from "./store.ts";
+
+type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
+
+/** A refusal of a request from another instance; the message is written for whoever asked there. */
+export class PeerError extends Error {
+	constructor(
+		readonly code: PeerCode,
+		message: string,
+	) {
+		super(message);
+	}
+}
+
+/** Peers, grants, invites and discoverability decide who gets in, so only people change them. */
+export function requirePerson(caller: Caller, action: string): void {
+	if (caller.principal.kind === "user" && caller.principal.home === null) return;
+	throw new KnowError(
+		`only a person can ${action}: it decides what other instances may see and do here. Send the person you work for a direct message to ask`,
+	);
+}
+
+/** Row shape of `instance`. */
+interface InstanceRow extends Whereabouts {
+	id: string | null;
+	name: string | null;
+	listed_default: boolean;
+}
+
+export async function getInstance(sql: SQL): Promise<InstanceRow> {
+	const rows: InstanceRow[] = await sql`select id, name, hints, relays, listed_default from instance`;
+	const [row] = rows;
+	if (!row) throw new Error("the instance row is missing");
+	return row;
+}
+
+/** This instance once its endpoint has said who it is. */
+export interface Instance extends Whereabouts {
+	id: string;
+	name: string;
+}
+
+/** Throws while no endpoint has ever attached: the instance then has no id and cannot be linked. */
+export async function requireInstance(sql: SQL): Promise<Instance> {
+	const { id, name, hints, relays } = await getInstance(sql);
+	if (id === null || name === null) {
+		throw new KnowError(
+			"this instance has no link endpoint yet, so it has no id and cannot be linked with others: start `know-link run` on this machine (it attaches to knowd by itself), then try again",
+		);
+	}
+	return { id, name, hints, relays };
+}
+
+/** What the endpoint says about this instance; a field left out is unchanged. */
+export async function reportInstance(
+	sql: SQL,
+	said: { id?: string; name?: string; hints?: string[]; relays?: string[] },
+): Promise<void> {
+	const hints = said.hints ? sql.array(said.hints, "TEXT") : null;
+	const relays = said.relays ? sql.array(said.relays, "TEXT") : null;
+	await sql`
+		update instance set id = coalesce(${said.id ?? null}, id), name = coalesce(${said.name ?? null}, name),
+			hints = coalesce(${hints}::text[], hints), relays = coalesce(${relays}::text[], relays), updated_at = now()`;
+}
+
+export async function instanceInfo(sql: SQL, linked: boolean): Promise<InstanceInfo> {
+	const { id, name, hints, relays } = await getInstance(sql);
+	return { id, name, linked, hints, relays };
+}
+
+/** Row shape of `peers`. */
+export interface PeerRow extends Whereabouts {
+	id: string;
+	name: string;
+	given_name: string;
+	tier: Tier;
+	status: PeerInfo["status"] | "removed";
+	created_at: Date;
+	accepted_at: Date | null;
+	last_seen: Date | null;
+	connected: boolean | null;
+}
+
+export async function peerById(sql: SQL, id: string): Promise<PeerRow | undefined> {
+	const rows: PeerRow[] = await sql`select * from peers where id = ${id}`;
+	return rows[0];
+}
+
+/** The peer a request names by id, name or the start of its id; throws when there is none or more than one. */
+export async function findPeer(sql: SQL, ref: string): Promise<PeerRow> {
+	const wanted = ref.toLowerCase();
+	// A few characters of an id are a guess, not a name: the start has to be long enough to mean one.
+	const prefix = /^[0-9a-f]{6,63}$/.test(wanted) ? wanted : null;
+	const rows: PeerRow[] = await sql`
+		select * from peers
+		where status <> 'removed'
+			and (id = ${wanted} or name = ${wanted} or (${prefix}::text is not null and starts_with(id, ${prefix})))
+		order by (id = ${wanted} or name = ${wanted}) desc, name
+		limit 3`;
+	const [first, second] = rows;
+	if (!first) {
+		throw new KnowError(
+			`unknown instance ${ref}; list the linked instances (peer.list) for its name or id. An instance is linked by redeeming a know:// URL (peer.connect) or by a person accepting it (peer.accept)`,
+		);
+	}
+	if (second && first.id !== wanted && first.name !== wanted) {
+		throw new KnowError(`${ref} is the start of more than one instance id (${rows.map(row => row.name).join(", ")}); name the one you mean`);
+	}
+	return first;
+}
+
+/** The instances the endpoint lets in and may dial: those linked, and those this instance asked. */
+export async function gateList(sql: SQL): Promise<LinkPeer[]> {
+	return sql`select id, name, hints, relays from peers where status in ('accepted', 'requested') order by name`;
+}
+
+const P25519 = 2n ** 255n - 19n;
+/** The curve constant `d` of Ed25519: -121665/121666 mod p. */
+const D25519 = 37095705934669439343138083508754565189542113879843219016388785533085940283555n;
+
+function powMod(base: bigint, exponent: bigint, modulus: bigint): bigint {
+	let result = 1n;
+	let b = base % modulus;
+	for (let e = exponent; e > 0n; e >>= 1n) {
+		if (e & 1n) result = (result * b) % modulus;
+		b = (b * b) % modulus;
+	}
+	return result;
+}
+
+/**
+ * Whether 64 hex characters are an Ed25519 public key, which is what an instance id is: the 32
+ * bytes have to be the encoding of a point of the curve, and about half of all values are not.
+ * The link endpoint cannot hold an id that is none, so one typed wrong is caught here.
+ */
+export function isPublicKey(id: string): boolean {
+	const bytes = Buffer.from(id, "hex");
+	if (bytes.length !== 32) return false;
+	// Little-endian y, with the sign of x in the top bit.
+	const y = BigInt(`0x${Buffer.from(bytes).reverse().toString("hex")}`) & (2n ** 255n - 1n);
+	const yy = (y * y) % P25519;
+	const u = (yy - 1n + P25519) % P25519;
+	const v = (D25519 * yy + 1n) % P25519;
+	// A point with this y exists when x² = u/v has a root: u/v is zero or a square (Euler's criterion).
+	const xx = (u * powMod(v, P25519 - 2n, P25519)) % P25519;
+	return xx === 0n || powMod(xx, (P25519 - 1n) / 2n, P25519) === 1n;
+}
+
+/** A name as `peers.name` wants it: a slug, from whatever an instance calls itself. */
+function slugged(given: string): string {
+	const slug = given
+		.toLowerCase()
+		.replace(/[^a-z0-9._-]+/g, "-")
+		.replace(/^[^a-z0-9]+/, "")
+		.replace(/-+$/, "")
+		.slice(0, 60);
+	return slug === "" ? "instance" : slug;
+}
+
+/** `wanted` as a slug, with the lowest numeric suffix that makes it no other peer's name. */
+async function freeName(sql: SQL, wanted: string, id: string): Promise<string> {
+	const base = slugged(wanted);
+	const taken: { name: string }[] = await sql`
+		select name from peers where id <> ${id} and (name = ${base} or starts_with(name, ${`${base}-`}))`;
+	const names = new Set(taken.map(row => row.name));
+	if (!names.has(base)) return base;
+	for (let n = 2; ; n++) {
+		if (!names.has(`${base}-${n}`)) return `${base}-${n}`;
+	}
+}
+
+/** What became known about an instance. */
+interface Sighting {
+	id: string;
+	/** What it calls itself, when it said. */
+	givenName?: string;
+	/**
+	 * `pending`: it asked this instance. `requested`: this instance asked it. `accepted`: one side
+	 * holds the other's word (an invite, a person's decision).
+	 */
+	status: PeerInfo["status"];
+	/** `mine` raises the tier; nothing here lowers it. */
+	tier?: Tier;
+	where?: Whereabouts;
+	/** The instance itself said it does not hold this one as a peer: a link recorded here is no more. */
+	unlinked?: boolean;
+}
+
+/**
+ * Records an instance or what changed about it. Two instances that each asked the other are
+ * linked; a linked one stays linked whatever it asks. Call in a transaction.
+ */
+export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
+	const before: PeerRow[] = await tx`select * from peers where id = ${seen.id} for update`;
+	const [known] = before;
+	let status = seen.status;
+	if (known?.status === "accepted") status = seen.unlinked ? seen.status : "accepted";
+	else if (known && known.status !== "removed" && known.status !== seen.status) status = "accepted";
+	const tier: Tier = seen.tier === "mine" || known?.tier === "mine" ? "mine" : "peer";
+	const given = seen.givenName ?? known?.given_name ?? seen.id.slice(0, 12);
+	const name = known?.name ?? (await freeName(tx, given, seen.id));
+	const hints = seen.where && seen.where.hints.length > 0 ? tx.array(seen.where.hints, "TEXT") : null;
+	const relays = seen.where && seen.where.relays.length > 0 ? tx.array(seen.where.relays, "TEXT") : null;
+	const rows: PeerRow[] = await tx`
+		insert into peers (id, name, given_name, tier, status, hints, relays, accepted_at, last_seen)
+		values (${seen.id}, ${name}, ${given}, ${tier}, ${status}, coalesce(${hints}::text[], '{}'),
+			coalesce(${relays}::text[], '{}'), case when ${status} = 'accepted' then now() end, now())
+		on conflict (id) do update
+			set given_name = excluded.given_name, tier = excluded.tier, status = excluded.status,
+				hints = coalesce(${hints}::text[], peers.hints), relays = coalesce(${relays}::text[], peers.relays),
+				accepted_at = case when excluded.status = 'accepted' then coalesce(peers.accepted_at, now()) end,
+				last_seen = now()
+		returning *`;
+	const [row] = rows;
+	if (!row) throw new Error(`peer ${seen.id} was not read back`);
+	return row;
+}
+
+/** The endpoint said whether it has a connection to a peer; null for all when the endpoint went away. */
+export async function notePeerConnection(sql: SQL, peer: string | null, connected: boolean | null): Promise<void> {
+	await sql`
+		update peers set connected = ${connected}, last_seen = case when ${connected === true} then now() else last_seen end
+		where ${peer}::text is null or id = ${peer}`;
+}
+
+/**
+ * Makes the principals an instance vouches for known here, or brings what is known of them up
+ * to date. Throws when one is not that instance's to vouch for.
+ */
+export async function seePrincipals(sql: SQL, peer: PeerRow, vouched: PeerPrincipal[]): Promise<void> {
+	// People first: an agent's owner has to exist before the agent can refer to it.
+	const ordered = [...vouched].sort((a, b) => Number(a.owner !== null) - Number(b.owner !== null));
+	for (const p of ordered) {
+		if (p.home !== peer.id) {
+			throw new PeerError(
+				"bad_request",
+				`an instance can only vouch for its own principals: ${p.id} is given with home ${p.home.slice(0, 12)}…, and the request comes from ${peer.id.slice(0, 12)}…`,
+			);
+		}
+		if ((p.kind === "user") !== (p.project === null) || (p.kind === "user" && p.owner !== null)) {
+			throw new PeerError("bad_request", `principal ${p.id} is malformed: a person has neither project nor owner, an agent has a project`);
+		}
+		// A principal last seen under this handle that has since been renamed at home and not seen
+		// again would collide; it steps aside until its home vouches for it anew.
+		await sql`
+			update principals set name = name || '.' || left(id::text, 8)
+			where home = ${peer.id} and id <> ${p.id}::uuid and project is not distinct from ${p.project} and name = ${p.name}`;
+		const rows: unknown[] = await sql`
+			insert into principals (id, kind, project, name, owner, home, home_name)
+			select ${p.id}::uuid, ${p.kind}, ${p.project}, ${p.name}, o.id, ${peer.id}, ${peer.name}
+			from (select ${p.owner}::uuid as wanted) w
+				left join principals o on o.id = w.wanted and o.home = ${peer.id} and o.kind = 'user'
+			where w.wanted is null or o.id is not null
+			on conflict (id) do update
+				set project = excluded.project, name = excluded.name, owner = excluded.owner, last_seen = now()
+				where principals.home = excluded.home and principals.kind = excluded.kind
+			returning id`;
+		if (rows.length === 0) {
+			throw new PeerError(
+				"bad_request",
+				`principal ${p.id} cannot be vouched for by this instance: the id belongs to a principal of another instance, or its owner ${p.owner} was not given as a person of the same instance`,
+			);
+		}
+		// What a remote principal posts is recorded under a session like everything else.
+		await sql`
+			insert into sessions (id, principal_id) values (${remoteSession(p.id)}, ${p.id}::uuid)
+			on conflict (id) do nothing`;
+	}
+}
+
+/** The session under which what a remote principal does here is recorded. */
+export function remoteSession(principal: string): string {
+	return `remote:${principal}`;
+}
+
+/** Row shape of the lookup in {@link describePrincipals}. */
+interface DescribedRow {
+	id: string;
+	home: string | null;
+	kind: Principal["kind"];
+	project: string | null;
+	name: string;
+	owner: string | null;
+}
+
+/**
+ * Principals as another instance is told of them, each with the instance it belongs to spelled
+ * out, and with `owners` also the person each agent among them works for.
+ */
+export async function describePrincipals(sql: SQL, instance: string, ids: string[], owners: boolean): Promise<PeerPrincipal[]> {
+	const wanted = sql.array(ids, "TEXT");
+	const rows: DescribedRow[] = await sql`
+		select p.id, p.home, p.kind, p.project, p.name, p.owner from principals p
+		where p.id = any(${wanted}::text[]::uuid[])
+			or (${owners}::boolean and p.id in (
+				select a.owner from principals a where a.id = any(${wanted}::text[]::uuid[]) and a.owner is not null))
+		order by p.id`;
+	return rows.map(row => ({ ...row, home: row.home ?? instance }));
+}
+
+/** The policy columns `peer_grants` and `invites` share. */
+interface PolicyColumns {
+	contact: boolean;
+	reach_all: boolean;
+	reach: string[];
+	read_all: boolean;
+	read_scopes: string[];
+	write_all: boolean;
+	write_scopes: string[];
+	write_mode: Policy["write_mode"];
+	tasks: boolean;
+}
+
+/** The policy fields of a request, as `peer.grant` and `invite.create` carry them. */
+type PolicyInput = Pick<Req<"peer.grant">, "contact" | "agents" | "read" | "write" | "write_mode" | "tasks">;
+
+/** A request's policy as it is stored: the agents it names resolved to local principals. */
+async function policyColumns(sql: SQL, input: PolicyInput): Promise<PolicyColumns> {
+	const agents = input.agents === "all" ? [] : await resolvePrincipals(sql, input.agents);
+	const remote = agents.find(agent => agent.home !== null);
+	if (remote) {
+		throw new KnowError(
+			`${remote.handle} is a principal of another instance; \`agents\` names the principals of this instance that the grant lets a peer reach`,
+		);
+	}
+	const read = input.read === "all" ? [] : [...new Set(input.read)];
+	const write = input.write === "all" ? [] : [...new Set(input.write)];
+	await requireGroups(sql, [...read, ...write]);
+	return {
+		contact: input.contact,
+		reach_all: input.agents === "all",
+		reach: [...new Set(agents.map(agent => agent.id))],
+		read_all: input.read === "all",
+		read_scopes: read,
+		write_all: input.write === "all",
+		write_scopes: write,
+		write_mode: input.write_mode,
+		tasks: input.tasks,
+	};
+}
+
+/** What the columns grant, as clients read it; `agents` is the reach as principals. */
+function toPolicy(r: PolicyColumns & { agents: Principal[] }, expires: Date | null): Policy {
+	return {
+		contact: r.contact,
+		agents: r.reach_all ? "all" : r.agents,
+		read: r.read_all ? "all" : r.read_scopes,
+		write: r.write_all ? "all" : r.write_scopes,
+		write_mode: r.write_mode,
+		tasks: r.tasks,
+		expires: expires?.toISOString() ?? null,
+	};
+}
+
+/** Throws when a request gives both ways of saying when a grant ends. */
+function oneExpiry(expires: string | undefined, expiresIn: number | undefined): void {
+	if (expires !== undefined && expiresIn !== undefined) {
+		throw new KnowError("`expires` is a time and `expires_in` a number of seconds from the start; give one of them, or neither for a grant that does not end");
+	}
+}
+
+/** Row shape of the select list in {@link selectGrants}. */
+interface GrantRow extends PolicyColumns {
+	id: string;
+	peer: string;
+	expires_at: Date | null;
+	invite: string | null;
+	created_at: Date;
+	revoked_at: Date | null;
+	live: boolean;
+	/** As JSON, each in the shape of a {@link Principal}. */
+	agents: Principal[];
+	principal: Principal | null;
+	created_by: Principal;
+}
+
+function toGrant(r: GrantRow): Grant {
+	return {
+		...toPolicy(r, r.expires_at),
+		id: r.id,
+		peer: r.peer,
+		principal: r.principal,
+		created_by: r.created_by,
+		created_at: r.created_at.toISOString(),
+		invite: r.invite,
+		revoked_at: r.revoked_at?.toISOString() ?? null,
+		live: r.live,
+	};
+}
+
+/** Grants of one peer, or one grant, or all; newest first. */
+async function selectGrants(sql: SQL, q: { peer?: string; id?: string }): Promise<Grant[]> {
+	const peer = q.peer ?? null;
+	const id = q.id ?? null;
+	const rows: GrantRow[] = await sql`
+		select g.id, g.peer, g.contact, g.reach_all, g.reach, g.read_all, g.read_scopes, g.write_all, g.write_scopes,
+			g.write_mode, g.tasks, g.expires_at, g.invite, g.created_at, g.revoked_at,
+			(g.revoked_at is null and (g.expires_at is null or g.expires_at > now())) as live,
+			coalesce((
+				select jsonb_agg(know_principal(a) order by a.handle) from principals a where a.id = any (g.reach)
+			), '[]'::jsonb) as agents,
+			case when r.id is not null then know_principal(r) end as principal,
+			know_principal(c) as created_by
+		from peer_grants g
+			join principals c on c.id = g.created_by
+			left join principals r on r.id = g.principal_id
+		where (${peer}::text is null or g.peer = ${peer}) and (${id}::uuid is null or g.id = ${id}::uuid)
+		order by g.created_at desc, g.id`;
+	return rows.map(toGrant);
+}
+
+/** What to record as a new grant. */
+interface NewGrant extends PolicyColumns {
+	peer: string;
+	/** The one remote principal it is for, by id; null: the whole instance. */
+	principal: string | null;
+	expiresAt: Date | null;
+	invite: string | null;
+	createdBy: string;
+}
+
+/** Records a grant; returns its id. */
+export async function insertGrant(sql: SQL, g: NewGrant): Promise<string> {
+	const rows: { id: string }[] = await sql`
+		insert into peer_grants (peer, principal_id, contact, reach_all, reach, read_all, read_scopes, write_all,
+			write_scopes, write_mode, tasks, expires_at, invite, created_by)
+		values (${g.peer}, ${g.principal}::uuid, ${g.contact}, ${g.reach_all}, ${sql.array(g.reach, "TEXT")}::text[]::uuid[],
+			${g.read_all}, ${sql.array(g.read_scopes, "TEXT")}::text[], ${g.write_all},
+			${sql.array(g.write_scopes, "TEXT")}::text[], ${g.write_mode}, ${g.tasks}, ${g.expiresAt}::timestamptz,
+			${g.invite}::uuid, ${g.createdBy}::uuid)
+		returning id`;
+	const [row] = rows;
+	if (!row) throw new Error(`grant for ${g.peer} was not read back`);
+	return row.id;
+}
+
+/** Whether the policy grants nothing at all, so that recording it would only add noise. */
+function grantsNothing(p: PolicyColumns): boolean {
+	return (
+		!p.contact && !p.reach_all && p.reach.length === 0 && !p.read_all && p.read_scopes.length === 0 &&
+		!p.write_all && p.write_scopes.length === 0 && !p.tasks
+	);
+}
+
+export async function grantPeer(sql: SQL, caller: Caller, req: Req<"peer.grant">): Promise<Grant> {
+	requirePerson(caller, "grant another instance access");
+	oneExpiry(req.expires, req.expires_in);
+	const peer = await findPeer(sql, req.peer);
+	const only = req.principal === undefined ? null : await resolvePrincipal(sql, req.principal);
+	if (only !== null && only.home !== peer.id) {
+		throw new KnowError(
+			`${only.handle} is not a principal of ${peer.name}: \`principal\` narrows the grant to one remote principal of that instance (peer.directory shows them). Leave it out to grant the whole instance`,
+		);
+	}
+	const columns = await policyColumns(sql, req);
+	if (grantsNothing(columns)) {
+		throw new KnowError(
+			"this grant would grant nothing: set at least one of `contact`, `agents`, `read`, `write` or `tasks`. To take access away, revoke a grant (peer.revoke)",
+		);
+	}
+	const expiresAt =
+		req.expires !== undefined ? new Date(req.expires) : req.expires_in !== undefined ? new Date(Date.now() + req.expires_in * 1000) : null;
+	const id = await insertGrant(sql, {
+		...columns,
+		peer: peer.id,
+		principal: only?.id ?? null,
+		expiresAt,
+		invite: null,
+		createdBy: caller.principal.id,
+	});
+	const [grant] = await selectGrants(sql, { id });
+	if (!grant) throw new Error(`grant ${id} was not read back`);
+	return grant;
+}
+
+export async function revokeGrant(sql: SQL, caller: Caller, id: string): Promise<Grant> {
+	requirePerson(caller, "revoke a grant");
+	await sql`
+		update peer_grants set revoked_at = now(), revoked_by = ${caller.principal.id}::uuid
+		where id = ${id}::uuid and revoked_at is null`;
+	const [grant] = await selectGrants(sql, { id });
+	if (!grant) throw new KnowError(`unknown grant ${id}; list the linked instances (peer.list) to see their grants and ids`);
+	return grant;
+}
+
+/** What a request from a peer needs a grant for. */
+export interface Need {
+	/** Opening a conversation unprompted. */
+	contact?: boolean;
+	/** Reaching these local principals, by id. */
+	reach?: string[];
+}
+
+/** Whether a peer's request is allowed, and by which grant. */
+export type Verdict =
+	| { allowed: true; grant: string | null }
+	| { allowed: false; code: "not_accepted" | "not_granted" | "expired"; expired: Date | null };
+
+/** Row shape of the lookup in {@link judge}. */
+interface CoveringRow {
+	id: string;
+	live: boolean;
+	expires_at: Date | null;
+}
+
+/**
+ * The one place a peer's request is weighed against its tier and grants. One grant has to cover
+ * the whole need: grants add up across requests, not within one.
+ */
+export async function judge(sql: SQL, peer: PeerRow, actor: string, need: Need): Promise<Verdict> {
+	if (peer.status !== "accepted") return { allowed: false, code: "not_accepted", expired: null };
+	if (peer.tier === "mine") return { allowed: true, grant: null };
+	const reach = sql.array(need.reach ?? [], "TEXT");
+	// A live grant before an expired one; of expired ones the latest, which is what the refusal names.
+	const rows: CoveringRow[] = await sql`
+		select g.id, (g.expires_at is null or g.expires_at > now()) as live, g.expires_at
+		from peer_grants g
+		where g.peer = ${peer.id} and (g.principal_id is null or g.principal_id = ${actor}::uuid) and g.revoked_at is null
+			and (not ${need.contact ?? false}::boolean or g.contact)
+			and (g.reach_all or g.reach @> ${reach}::text[]::uuid[])
+		order by live desc, g.expires_at desc nulls first
+		limit 1`;
+	const [covering] = rows;
+	if (covering?.live) return { allowed: true, grant: covering.id };
+	return covering ? { allowed: false, code: "expired", expired: covering.expires_at } : { allowed: false, code: "not_granted", expired: null };
+}
+
+/** One line of the log of what peers asked. */
+interface Use {
+	peer: string;
+	/** The remote principal that acted, by id; null when the instance did. */
+	principal: string | null;
+	op: string;
+	detail: string | null;
+	allowed: boolean;
+	reason?: string;
+	grant?: string | null;
+}
+
+export async function logUse(sql: SQL, use: Use): Promise<void> {
+	await sql`
+		insert into peer_log (peer, principal_id, op, detail, allowed, reason, grant_id)
+		values (${use.peer}, ${use.principal}::uuid, ${use.op}, ${use.detail}, ${use.allowed}, ${use.reason ?? null},
+			${use.grant ?? null}::uuid)`;
+}
+
+/** Row shape of the select list in {@link peerLog}. */
+interface LogRow {
+	seq: string;
+	at: Date;
+	peer: string;
+	peer_name: string | null;
+	principal: Principal | null;
+	op: string;
+	detail: string | null;
+	allowed: boolean;
+	reason: string | null;
+	grant_id: string | null;
+}
+
+export async function peerLog(sql: SQL, caller: Caller, req: Req<"peer.log">): Promise<PeerLogEntry[]> {
+	requirePerson(caller, "read the log of what other instances asked");
+	const peer = req.peer === undefined ? null : (await findPeer(sql, req.peer)).id;
+	const before = req.before ?? null;
+	const rows: LogRow[] = await sql`
+		select l.seq, l.at, l.peer, p.name as peer_name, l.op, l.detail, l.allowed, l.reason, l.grant_id,
+			case when r.id is not null then know_principal(r) end as principal
+		from peer_log l
+			left join peers p on p.id = l.peer
+			left join principals r on r.id = l.principal_id
+		where (${peer}::text is null or l.peer = ${peer}) and (${before}::bigint is null or l.seq < ${before})
+		order by l.seq desc
+		limit ${req.limit}`;
+	return rows.map(r => ({
+		seq: Number(r.seq),
+		at: r.at.toISOString(),
+		peer: r.peer,
+		peer_name: r.peer_name,
+		principal: r.principal,
+		op: r.op,
+		detail: r.detail,
+		allowed: r.allowed,
+		reason: r.reason,
+		grant: r.grant_id,
+	}));
+}
+
+/** A peer as clients read it. */
+async function toPeerInfo(sql: SQL, peer: PeerRow): Promise<PeerInfo> {
+	if (peer.status === "removed") throw new Error(`peer ${peer.id} was removed and is not shown`);
+	const owed: { undelivered: number }[] = await sql`
+		select count(*)::int as undelivered from peer_outbox where peer = ${peer.id} and refused_at is null`;
+	return {
+		id: peer.id,
+		name: peer.name,
+		given_name: peer.given_name,
+		tier: peer.tier,
+		status: peer.status,
+		created_at: peer.created_at.toISOString(),
+		accepted_at: peer.accepted_at?.toISOString() ?? null,
+		last_seen: peer.last_seen?.toISOString() ?? null,
+		connected: peer.connected,
+		grants: await selectGrants(sql, { peer: peer.id }),
+		undelivered: owed[0]?.undelivered ?? 0,
+	};
+}
+
+export async function peerInfo(sql: SQL, id: string): Promise<PeerInfo> {
+	const peer = await peerById(sql, id);
+	if (!peer) throw new Error(`peer ${id} was not read back`);
+	return toPeerInfo(sql, peer);
+}
+
+export async function listPeers(sql: SQL): Promise<PeerInfo[]> {
+	const rows: PeerRow[] = await sql`select * from peers where status <> 'removed' order by name`;
+	return Promise.all(rows.map(row => toPeerInfo(sql, row)));
+}
+
+/**
+ * Accepts an instance that asked, or authorises one by its id before it ever asked. Returns the
+ * peer and whether it had been waiting for this, in which case it should be told.
+ */
+export async function acceptPeer(sql: SQL, caller: Caller, req: Req<"peer.accept">): Promise<{ peer: PeerRow; waited: boolean }> {
+	requirePerson(caller, "accept another instance");
+	const ahead = InstanceId.safeParse(req.peer.toLowerCase());
+	return sql.begin(async tx => {
+		const known = ahead.success ? await peerById(tx, ahead.data) : await findPeer(tx, req.peer);
+		if (!known && !ahead.success) throw new Error(`peer ${req.peer} was found and lost`);
+		const id = known?.id ?? (ahead.success ? ahead.data : "");
+		const own = await getInstance(tx);
+		if (id === own.id) throw new KnowError("that is this instance's own id; an instance is not its own peer");
+		if (!known && !isPublicKey(id)) {
+			throw new KnowError(
+				`${id} has the length of an instance id but is no public key, so no instance can have it: a character is probably wrong. Copy the id again from the other instance (\`know-link id\` there, or the part after know:// in a URL of it)`,
+			);
+		}
+		const waited = known?.status === "pending";
+		let peer = await recordPeer(tx, { id, status: "accepted", tier: req.tier, givenName: known ? undefined : req.name });
+		if (req.tier === "peer" && peer.tier === "mine") peer = await retier(tx, peer, "peer");
+		if (req.name !== undefined && req.name !== peer.name) peer = await renamePeer(tx, peer, req.name);
+		// Its request to be accepted is hereby answered; requests to contact someone stay for their own answer.
+		await tx`
+			update contact_requests set status = 'accepted', resolved_by = ${caller.principal.id}::uuid, resolved_at = now()
+			where peer = ${id} and status = 'pending' and to_principal is null`;
+		return { peer, waited };
+	});
+}
+
+async function retier(tx: SQL, peer: PeerRow, tier: Tier): Promise<PeerRow> {
+	const rows: PeerRow[] = await tx`update peers set tier = ${tier} where id = ${peer.id} returning *`;
+	return rows[0] ?? peer;
+}
+
+/** The name is part of every handle of the peer's principals, so those follow in the same transaction. */
+async function renamePeer(tx: SQL, peer: PeerRow, name: string): Promise<PeerRow> {
+	const taken: unknown[] = await tx`select 1 from peers where name = ${name} and id <> ${peer.id}`;
+	if (taken.length > 0) {
+		throw new KnowError(`${name} is what this instance calls another linked instance; choose a name peer.list does not show`);
+	}
+	const rows: PeerRow[] = await tx`update peers set name = ${name} where id = ${peer.id} returning *`;
+	await tx`update principals set home_name = ${name} where home = ${peer.id}`;
+	return rows[0] ?? peer;
+}
+
+export async function setPeer(sql: SQL, caller: Caller, req: Req<"peer.set">): Promise<PeerInfo> {
+	requirePerson(caller, "change what another instance is to this one");
+	const peer = await sql.begin(async tx => {
+		let row = await findPeer(tx, req.peer);
+		if (req.tier !== undefined && req.tier !== row.tier) row = await retier(tx, row, req.tier);
+		if (req.name !== undefined && req.name !== row.name) row = await renamePeer(tx, row, req.name);
+		return row;
+	});
+	return toPeerInfo(sql, peer);
+}
+
+/** Ends the link: nothing the instance sends is acted on from now on, and what was owed to it is dropped. */
+export async function removePeer(sql: SQL, caller: Caller, ref: string): Promise<void> {
+	requirePerson(caller, "end the link with another instance");
+	const peer = await findPeer(sql, ref);
+	const me = caller.principal.id;
+	await sql.begin(async tx => {
+		await tx`update peers set status = 'removed', accepted_at = null, tier = 'peer', connected = null where id = ${peer.id}`;
+		await tx`
+			update peer_grants set revoked_at = now(), revoked_by = ${me}::uuid where peer = ${peer.id} and revoked_at is null`;
+		await tx`
+			update contact_requests set status = 'denied', resolved_by = ${me}::uuid, resolved_at = now()
+			where peer = ${peer.id} and status = 'pending'`;
+		await tx`delete from peer_outbox where peer = ${peer.id}`;
+	});
+}
+
+const TOKEN_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+
+/** A new invite token: 160 random bits in lowercase base32, the shape `know-link` used for its own. */
+function newToken(): string {
+	let bits = 0;
+	let held = 0;
+	let token = "";
+	for (const byte of randomBytes(20)) {
+		held = (held << 8) | byte;
+		bits += 8;
+		while (bits >= 5) {
+			bits -= 5;
+			token += TOKEN_ALPHABET[(held >> bits) & 31];
+		}
+	}
+	return token;
+}
+
+function tokenHash(token: string): string {
+	return createHash("sha256").update(token.toLowerCase()).digest("hex");
+}
+
+/** A query value with the characters a handle, an address and a relay URL are made of left readable. */
+function queryValue(value: string): string {
+	return encodeURIComponent(value).replace(/%(2F|3A|40|5B|5D)/g, escaped => decodeURIComponent(escaped));
+}
+
+/** `know://<instance id>[/<principal uuid>]?name=&hint=&relay=&invite=`, as the design's URLs section has it. */
+function knowUrl(instance: Instance, principal: Principal | null, token: string | null): string {
+	const query: string[] = [];
+	if (principal !== null) query.push(`name=${queryValue(principal.handle)}`);
+	for (const hint of instance.hints) query.push(`hint=${queryValue(hint)}`);
+	for (const relay of instance.relays) query.push(`relay=${queryValue(relay)}`);
+	if (token !== null) query.push(`invite=${token}`);
+	const path = principal === null ? "" : `/${principal.id}`;
+	return `know://${instance.id}${path}${query.length > 0 ? `?${query.join("&")}` : ""}`;
+}
+
+/** What a `know://` URL says. */
+export interface KnowUrl extends Whereabouts {
+	instance: string;
+	/** The id of the principal it names, if it names one. */
+	principal: string | null;
+	/** That principal's handle when the URL was made: a label, not an identity. */
+	name: string | null;
+	invite: string | null;
+}
+
+/** Parameters this version does not know are ignored, so that later ones can add theirs. */
+export function parseKnowUrl(text: string): KnowUrl {
+	const malformed = (why: string): KnowError =>
+		new KnowError(
+			`\`${text.slice(0, 120)}\` is not a know:// URL (${why}); expected know://<instance id>[/<principal id>]?name=...&hint=...&relay=...&invite=..., as invite.create or peer.url of the other instance print it. Ask whoever gave it to you for the whole URL`,
+		);
+	let url: URL;
+	try {
+		url = new URL(text.trim());
+	} catch {
+		throw malformed("it does not parse as a URL");
+	}
+	if (url.protocol !== "know:") throw malformed(`its scheme is ${url.protocol}//`);
+	const instance = InstanceId.safeParse(url.hostname.toLowerCase());
+	if (!instance.success) throw malformed("what follows know:// is not an instance id of 64 hex characters");
+	if (!isPublicKey(instance.data)) throw malformed("its instance id is no public key: a character is probably wrong or missing");
+	const path = url.pathname.replace(/^\/+|\/+$/g, "");
+	if (path !== "" && !isUuid(path)) throw malformed("its path is not a principal id");
+	return {
+		instance: instance.data,
+		principal: path === "" ? null : path.toLowerCase(),
+		name: url.searchParams.get("name"),
+		hints: url.searchParams.getAll("hint"),
+		relays: url.searchParams.getAll("relay"),
+		invite: url.searchParams.get("invite"),
+	};
+}
+
+/** The local principal a request names for a URL or a card; throws for one of another instance. */
+async function localPrincipal(sql: SQL, ref: string, what: string): Promise<Principal> {
+	const principal = await resolvePrincipal(sql, ref);
+	if (principal.home !== null) {
+		throw new KnowError(`${principal.handle} is a principal of another instance; ${what} is for a principal of this one`);
+	}
+	return principal;
+}
+
+export async function addressUrl(sql: SQL, req: Req<"peer.url">): Promise<Results["peer.url"]> {
+	const instance = await requireInstance(sql);
+	const principal = req.principal === undefined ? null : await localPrincipal(sql, req.principal, "an address");
+	return { url: knowUrl(instance, principal, null) };
+}
+
+/** Row shape of the select list in {@link selectInvites}. */
+interface InviteRow extends PolicyColumns {
+	id: string;
+	tier: Tier;
+	grant_expires_at: Date | null;
+	grant_expires_in: number | null;
+	per_principal: boolean;
+	uses: number;
+	used: number;
+	valid_until: Date | null;
+	note: string | null;
+	created_at: Date;
+	revoked_at: Date | null;
+	usable: boolean;
+	agents: Principal[];
+	principal: Principal | null;
+	created_by: Principal;
+}
+
+async function selectInvites(sql: SQL, id?: string): Promise<InviteInfo[]> {
+	const only = id ?? null;
+	const rows: InviteRow[] = await sql`
+		select i.id, i.tier, i.contact, i.reach_all, i.reach, i.read_all, i.read_scopes, i.write_all, i.write_scopes,
+			i.write_mode, i.tasks, i.grant_expires_at, i.grant_expires_in, i.per_principal, i.uses, i.used,
+			i.valid_until, i.note, i.created_at, i.revoked_at,
+			(i.revoked_at is null and i.used < i.uses and (i.valid_until is null or i.valid_until > now())) as usable,
+			coalesce((
+				select jsonb_agg(know_principal(a) order by a.handle) from principals a where a.id = any (i.reach)
+			), '[]'::jsonb) as agents,
+			case when p.id is not null then know_principal(p) end as principal,
+			know_principal(c) as created_by
+		from invites i
+			join principals c on c.id = i.created_by
+			left join principals p on p.id = i.principal_id
+		where ${only}::uuid is null or i.id = ${only}::uuid
+		order by i.created_at desc, i.id`;
+	return rows.map(r => ({
+		...toPolicy(r, r.grant_expires_at),
+		id: r.id,
+		principal: r.principal,
+		tier: r.tier,
+		expires_in: r.grant_expires_in,
+		per_principal: r.per_principal,
+		uses: r.uses,
+		used: r.used,
+		valid_until: r.valid_until?.toISOString() ?? null,
+		note: r.note,
+		created_by: r.created_by,
+		created_at: r.created_at.toISOString(),
+		revoked_at: r.revoked_at?.toISOString() ?? null,
+		usable: r.usable,
+	}));
+}
+
+export async function createInvite(sql: SQL, caller: Caller, req: Req<"invite.create">): Promise<Results["invite.create"]> {
+	requirePerson(caller, "issue an invite");
+	oneExpiry(req.expires, req.expires_in);
+	const instance = await requireInstance(sql);
+	const principal = req.principal === undefined ? null : await localPrincipal(sql, req.principal, "an invite");
+	const p = await policyColumns(sql, req);
+	// A URL that names a principal is for reaching it: whatever else the invite grants, that it does.
+	if (principal !== null) {
+		p.contact = true;
+		if (!p.reach_all && !p.reach.includes(principal.id)) p.reach.push(principal.id);
+	}
+	const token = newToken();
+	const rows: { id: string }[] = await sql`
+		insert into invites (token_hash, principal_id, tier, contact, reach_all, reach, read_all, read_scopes, write_all,
+			write_scopes, write_mode, tasks, grant_expires_at, grant_expires_in, per_principal, uses, valid_until, note,
+			created_by)
+		values (${tokenHash(token)}, ${principal?.id ?? null}::uuid, ${req.tier}, ${p.contact}, ${p.reach_all},
+			${sql.array(p.reach, "TEXT")}::text[]::uuid[], ${p.read_all}, ${sql.array(p.read_scopes, "TEXT")}::text[],
+			${p.write_all}, ${sql.array(p.write_scopes, "TEXT")}::text[], ${p.write_mode}, ${p.tasks},
+			${req.expires ?? null}::text::timestamptz, ${req.expires_in ?? null}::int, ${req.per_principal}, ${req.uses},
+			now() + make_interval(secs => ${req.valid_for}::int), ${req.note ?? null}, ${caller.principal.id}::uuid)
+		returning id`;
+	const [created] = rows;
+	if (!created) throw new Error("invite insert returned no row");
+	const [invite] = await selectInvites(sql, created.id);
+	if (!invite) throw new Error(`invite ${created.id} was not read back`);
+	return { invite, url: knowUrl(instance, principal, token) };
+}
+
+export async function listInvites(sql: SQL, caller: Caller): Promise<InviteInfo[]> {
+	requirePerson(caller, "list invites");
+	return selectInvites(sql);
+}
+
+export async function revokeInvite(sql: SQL, caller: Caller, id: string): Promise<InviteInfo> {
+	requirePerson(caller, "revoke an invite");
+	await sql`update invites set revoked_at = now() where id = ${id}::uuid and revoked_at is null`;
+	const [invite] = await selectInvites(sql, id);
+	if (!invite) throw new KnowError(`unknown invite ${id}; list invites (invite.list) for the id`);
+	return invite;
+}
+
+/** Row shape of an invite as {@link redeemInvite} needs it. */
+export interface RedeemedInvite extends PolicyColumns {
+	id: string;
+	principal_id: string | null;
+	tier: Tier;
+	grant_expires_at: Date | null;
+	grant_expires_in: number | null;
+	per_principal: boolean;
+	created_by: string;
+}
+
+/** Row shape of the lookup that says why a token does not pair. */
+interface SpentRow {
+	revoked: boolean;
+	expired: boolean;
+}
+
+/** Spends one use of the invite the token names; throws with the reason when there is none to spend. */
+export async function redeemInvite(tx: SQL, token: string): Promise<RedeemedInvite> {
+	const hash = tokenHash(token);
+	const rows: RedeemedInvite[] = await tx`
+		update invites set used = used + 1
+		where token_hash = ${hash} and revoked_at is null and used < uses and (valid_until is null or valid_until > now())
+		returning id, principal_id, tier, contact, reach_all, reach, read_all, read_scopes, write_all, write_scopes,
+			write_mode, tasks, grant_expires_at, grant_expires_in, per_principal, created_by`;
+	const [invite] = rows;
+	if (invite) return invite;
+	const spent: SpentRow[] = await tx`
+		select revoked_at is not null as revoked, (valid_until is not null and valid_until <= now()) as expired
+		from invites where token_hash = ${hash}`;
+	const [why] = spent;
+	const again = "ask whoever gave you the URL for a new one";
+	if (!why) throw new PeerError("invite_unknown", `this instance issued no such invite: the URL may be cut short or meant for another instance; ${again}`);
+	if (why.revoked) throw new PeerError("invite_revoked", `this invite was revoked; ${again}`);
+	if (why.expired) throw new PeerError("invite_expired", `this invite is past the time it could be redeemed; ${again}`);
+	throw new PeerError("invite_used", `this invite has been redeemed as often as it allowed; ${again}`);
+}
+
+/** The grant a redeemed invite starts for `peer`, redeemed by the remote principal `redeemer`; null when it grants nothing. */
+export async function grantOfInvite(tx: SQL, invite: RedeemedInvite, peer: string, redeemer: string | null): Promise<string | null> {
+	if (grantsNothing(invite)) return null;
+	const expiresAt =
+		invite.grant_expires_at ?? (invite.grant_expires_in === null ? null : new Date(Date.now() + invite.grant_expires_in * 1000));
+	return insertGrant(tx, {
+		...invite,
+		peer,
+		principal: invite.per_principal ? redeemer : null,
+		expiresAt,
+		invite: invite.id,
+		createdBy: invite.created_by,
+	});
+}
+
+/** Records that a remote principal (or an instance) waits for a person's answer; asking again is the same request. */
+export async function recordContactRequest(
+	sql: SQL,
+	asked: { peer: string; from: string | null; to: string | null; note: string | null },
+): Promise<void> {
+	await sql`
+		insert into contact_requests (peer, from_principal, to_principal, note)
+		values (${asked.peer}, ${asked.from}::uuid, ${asked.to}::uuid, ${asked.note})
+		on conflict (peer, coalesce(from_principal, '00000000-0000-0000-0000-000000000000'),
+			coalesce(to_principal, '00000000-0000-0000-0000-000000000000')) where status = 'pending'
+		do update set note = coalesce(excluded.note, contact_requests.note)`;
+}
+
+/** Row shape of the select list in {@link selectContacts}. */
+interface ContactRow {
+	id: string;
+	peer_id: string;
+	peer_name: string;
+	peer_status: PeerRow["status"];
+	note: string | null;
+	status: ContactRequest["status"];
+	created_at: Date;
+	resolved_at: Date | null;
+	from: Principal | null;
+	to: Principal | null;
+	resolved_by: Principal | null;
+}
+
+async function selectContacts(sql: SQL, q: { id?: string; pendingOnly: boolean }): Promise<ContactRequest[]> {
+	const id = q.id ?? null;
+	const rows: ContactRow[] = await sql`
+		select c.id, p.id as peer_id, p.name as peer_name, p.status as peer_status, c.note, c.status, c.created_at,
+			c.resolved_at,
+			case when f.id is not null then know_principal(f) end as "from",
+			case when t.id is not null then know_principal(t) end as "to",
+			case when v.id is not null then know_principal(v) end as resolved_by
+		from contact_requests c
+			join peers p on p.id = c.peer
+			left join principals f on f.id = c.from_principal
+			left join principals t on t.id = c.to_principal
+			left join principals v on v.id = c.resolved_by
+		where (${id}::uuid is null or c.id = ${id}::uuid) and (not ${q.pendingOnly}::boolean or c.status = 'pending')
+		order by c.created_at desc, c.id`;
+	return rows.map(r => ({
+		id: r.id,
+		// A removed peer has no pending requests left, and an answered one reads as it was answered.
+		peer: { id: r.peer_id, name: r.peer_name, status: r.peer_status === "removed" ? "pending" : r.peer_status },
+		from: r.from,
+		to: r.to,
+		note: r.note,
+		status: r.status,
+		created_at: r.created_at.toISOString(),
+		resolved_by: r.resolved_by,
+		resolved_at: r.resolved_at?.toISOString() ?? null,
+	}));
+}
+
+export async function listContacts(sql: SQL, caller: Caller, req: Req<"contact.list">): Promise<ContactRequest[]> {
+	requirePerson(caller, "see the requests of other instances");
+	return selectContacts(sql, { pendingOnly: req.status === "pending" });
+}
+
+/** A contact request's answer, and whether the instance that asked had been waiting to be accepted at all. */
+export interface Resolved {
+	request: ContactRequest;
+	/** The peer to tell that it is linked now; null when it already was or the answer was no. */
+	accepted: PeerRow | null;
+}
+
+/**
+ * Answers a contact request. Accepting links the instance if it was not, and lets the remote
+ * principal that asked contact the local principal it asked for.
+ */
+export async function resolveContact(sql: SQL, caller: Caller, req: Req<"contact.resolve">): Promise<Resolved> {
+	requirePerson(caller, "answer the request of another instance");
+	oneExpiry(req.expires, req.expires_in);
+	const me = caller.principal.id;
+	const [asked] = await selectContacts(sql, { id: req.id, pendingOnly: false });
+	if (!asked) throw new KnowError(`unknown contact request ${req.id}; list them (contact.list) for the id`);
+	if (asked.status !== "pending") {
+		throw new KnowError(
+			`contact request ${req.id} was already ${asked.status}; an answer cannot be changed. To change what ${asked.peer.name} may do, grant or revoke (peer.grant, peer.revoke)`,
+		);
+	}
+	const status: ContactRequest["status"] = req.accept ? "accepted" : "denied";
+	const accepted = await sql.begin(async tx => {
+		const updated: unknown[] = await tx`
+			update contact_requests set status = ${status}, resolved_by = ${me}::uuid, resolved_at = now()
+			where id = ${req.id}::uuid and status = 'pending'
+			returning id`;
+		if (updated.length === 0 || !req.accept) return null;
+		const before = await peerById(tx, asked.peer.id);
+		const peer = await recordPeer(tx, { id: asked.peer.id, status: "accepted" });
+		if (asked.to !== null) {
+			const expiresAt =
+				req.expires !== undefined ? new Date(req.expires) : req.expires_in !== undefined ? new Date(Date.now() + req.expires_in * 1000) : null;
+			await insertGrant(tx, {
+				peer: peer.id,
+				principal: asked.from?.id ?? null,
+				contact: true,
+				reach_all: false,
+				reach: [asked.to.id],
+				read_all: false,
+				read_scopes: [],
+				write_all: false,
+				write_scopes: [],
+				write_mode: "proposed",
+				tasks: false,
+				expiresAt,
+				invite: null,
+				createdBy: me,
+			});
+		}
+		return before?.status === "accepted" ? null : peer;
+	});
+	const [request] = await selectContacts(sql, { id: req.id, pendingOnly: false });
+	if (!request) throw new Error(`contact request ${req.id} was not read back`);
+	return { request, accepted };
+}
+
+/** Row shape of the select list in {@link discovery}. */
+interface CardRow {
+	principal: Principal;
+	listed: boolean | null;
+	description: string | null;
+}
+
+/** The default and every local principal's own setting, in handle order. */
+export async function discovery(sql: SQL): Promise<Results["discovery.list"]> {
+	const { listed_default } = await getInstance(sql);
+	const cards: DiscoveryCard[] = await sql<CardRow[]>`
+		select know_principal(p) as principal, c.listed, c.description
+		from principals p left join principal_cards c on c.principal_id = p.id
+		where p.home is null
+		order by p.handle`;
+	return { listed_default, cards };
+}
+
+export async function setDiscovery(sql: SQL, caller: Caller, req: Req<"discovery.set">): Promise<Results["discovery.set"]> {
+	requirePerson(caller, "change what other instances may discover");
+	if (req.principal === undefined) {
+		if (req.listed === null || req.description !== undefined) {
+			throw new KnowError(
+				"without `principal` this sets the default for every principal that has no setting of its own: give `listed` as true or false and no `description`. To describe one principal, name it",
+			);
+		}
+		await sql`update instance set listed_default = ${req.listed}, updated_at = now()`;
+		return discovery(sql);
+	}
+	const principal = await localPrincipal(sql, req.principal, "a card");
+	const keep = req.description === undefined;
+	await sql`
+		insert into principal_cards (principal_id, listed, description, updated_by)
+		values (${principal.id}::uuid, ${req.listed}, nullif(${req.description ?? null}::text, ''), ${caller.principal.id}::uuid)
+		on conflict (principal_id) do update
+			set listed = excluded.listed,
+				description = case when ${keep}::boolean then principal_cards.description else excluded.description end,
+				updated_by = excluded.updated_by, updated_at = now()`;
+	return discovery(sql);
+}
+
+/** Row shape of the select list in {@link visibleTo}. */
+export interface VisibleRow extends PrincipalColumns {
+	description: string | null;
+	last_seen: Date;
+}
+
+/**
+ * The local principals a peer's principal may see: those listed, and those a live grant of the
+ * peer lets it reach (all of them for a peer of tier `mine`). `only`: just these ids, for telling
+ * whether particular principals are visible.
+ */
+export async function visibleTo(sql: SQL, peer: PeerRow, actor: string | null, q: { text?: string; only?: string[] }): Promise<VisibleRow[]> {
+	const text = q.text?.toLowerCase() ?? null;
+	const only = q.only ? sql.array(q.only, "TEXT") : null;
+	return sql`
+		select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
+			p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
+			c.description, p.last_seen
+		from principals p
+			left join principal_cards c on c.principal_id = p.id
+			cross join instance i
+		where p.home is null
+			and (${only}::text[] is null or p.id = any(${only}::text[]::uuid[]))
+			and (${text}::text is null or position(${text} in p.handle) > 0 or position(${text} in lower(c.description)) > 0)
+			and (
+				coalesce(c.listed, i.listed_default)
+				or ${peer.tier === "mine"}::boolean
+				or exists (
+					select 1 from peer_grants g
+					where g.peer = ${peer.id} and (g.principal_id is null or g.principal_id = ${actor}::uuid)
+						and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
+						and (g.reach_all or p.id = any (g.reach))
+				)
+			)
+		order by p.handle`;
+}
+
+/** Principals read back by id, for results that return what was just made known. */
+export async function principalsById(sql: SQL, ids: string[]): Promise<Principal[]> {
+	const rows: PrincipalColumns[] = await sql`
+		select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
+			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
+		from principals p where p.id = any(${sql.array(ids, "TEXT")}::text[]::uuid[])`;
+	return rows.map(toPrincipal);
+}

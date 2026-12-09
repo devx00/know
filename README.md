@@ -38,6 +38,7 @@ flowchart LR
 | `config/` | The layered YAML configuration library used by the CLI and the extension. |
 | `web/` | The React web UI, built into the daemon image and served at `http://127.0.0.1:7575/`. |
 | `compose.yaml` | The stack: `db` (pgvector/pgvector:pg16), `ollama`, `knowd`. |
+| `compose.link.yaml` | Optional override that gives `knowd` the secret of this machine's link endpoint (`know-link`), for linking instances; see [docs/collaboration.md](docs/collaboration.md#running-a-linked-instance). |
 
 ## Quickstart
 

@@ -1,0 +1,15 @@
+# Lets knowd take the link endpoint (`know-link`) of this machine, which connects this instance
+# to others. Used on top of compose.yaml, and only once `know-link run` has been started once:
+# that creates ~/.know/link/knowd.secret, and a runtime told to mount a file that is not there
+# makes a directory in its place.
+#
+#   docker compose -f compose.yaml -f compose.link.yaml up -d
+#
+# To make it the default for plain `docker compose` commands in this directory, put
+# COMPOSE_FILE=compose.yaml:compose.link.yaml into .env. See docs/collaboration.md.
+services:
+  knowd:
+    environment:
+      KNOW_LINK_SECRET_FILE: /run/know/knowd.secret
+    volumes:
+      - ${HOME}/.know/link/knowd.secret:/run/know/knowd.secret:ro
