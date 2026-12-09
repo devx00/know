@@ -1,0 +1,348 @@
+/** What `know setup` finds on the machine before it asks anything. Reading it changes nothing. */
+import { join } from "node:path";
+import { type Config, type ConfigProblem, isRecord, loadConfig } from "@know/config";
+import type { InstanceInfo } from "@know/protocol";
+import type { Host } from "./host.ts";
+
+/** How far the link endpoint can be found and reached; each part is a flag of `know-link run`. */
+export interface Reach {
+	relays: "none" | "public" | string[];
+	lookup: boolean;
+	portMapping: boolean;
+	localDiscovery: boolean;
+}
+
+/**
+ * Which switches a build of `know-link run` has. The endpoint's defaults were tightened over
+ * time, and the build on a machine may be any of them.
+ */
+export interface LinkSwitches {
+	/** Relays and lookup by id: turned on by name (`--public-relays`, `--lookup`), or on unless turned off (`--no-relay`, `--no-lookup`). */
+	relays: "opt-in" | "opt-out";
+	/** mDNS: on with `--local-discovery`, on unless `--no-local-discovery`, or on with no switch at all. */
+	mdns: "opt-in" | "opt-out" | "always";
+	portMapping: boolean;
+	/** Every flag `know-link run --help` names. */
+	flags: string[];
+}
+
+/** The build of the checkout's source: nothing is on unless turned on by name. */
+export const CURRENT_SWITCHES: LinkSwitches = {
+	relays: "opt-in",
+	mdns: "opt-in",
+	portMapping: true,
+	flags: ["--public-relays", "--relay", "--lookup", "--port-mapping", "--local-discovery"],
+};
+
+export function isCurrent(switches: LinkSwitches): boolean {
+	return switches.relays === "opt-in" && switches.mdns === "opt-in" && switches.portMapping;
+}
+
+/** The switches of the build whose `run --help` says `help`. */
+export function switchesOf(help: string): LinkSwitches {
+	const flags = [...new Set([...help.matchAll(/(?<![\w-])--[a-z][a-z-]*/g)].map(match => match[0]))];
+	const has = (flag: string): boolean => flags.includes(flag);
+	return {
+		relays: has("--public-relays") ? "opt-in" : "opt-out",
+		mdns: has("--local-discovery") ? "opt-in" : has("--no-local-discovery") ? "opt-out" : "always",
+		portMapping: has("--port-mapping"),
+		flags,
+	};
+}
+
+/** What an endpoint of that build does when started without options. */
+export function defaultReach(switches: LinkSwitches): Reach {
+	const open = switches.relays === "opt-out";
+	return { relays: open ? "public" : "none", lookup: open, portMapping: false, localDiscovery: switches.mdns !== "opt-in" };
+}
+
+/** The programs meant to run from login until logout, each as a launchd job of that label. */
+export const SERVICE_LABELS = { link: "dev.know.link", curator: "dev.know.curate", notify: "dev.know.notify", handoff: "dev.know.handoff" } as const;
+export type ServiceId = keyof typeof SERVICE_LABELS;
+export const SERVICE_IDS: readonly ServiceId[] = ["link", "curator", "notify", "handoff"];
+export const PLUGIN = "@know/extension";
+
+/** A launchd job of the logged-in user. */
+export interface Service {
+	label: string;
+	/** Where its plist is, installed or not. */
+	plist: string;
+	content: string | null;
+	loaded: boolean;
+	pid: number | null;
+	/** The shell command the installed plist runs. */
+	command: string | null;
+}
+
+export interface State {
+	platform: NodeJS.Platform;
+	home: string;
+	knowHome: string;
+	uid: number;
+	repo: string | null;
+	/** What applies outside any project: defaults, the global file, the environment. */
+	config: Config;
+	configFile: string;
+	problems: ConfigProblem[];
+	daemon: {
+		url: string;
+		/** Why `/healthz` did not answer; null when knowd is up. */
+		down: string | null;
+		/** The compose services that are running; null when that could not be asked. */
+		compose: string[] | null;
+	};
+	/**
+	 * What knowd says about itself; null when it is down or there is no `user.name` to ask as, and
+	 * `knowdWhy` says which. `listed`: how many of its `principals` linked instances may see.
+	 */
+	knowd: { instance: InstanceInfo; listedDefault: boolean; listed: number; principals: number; types: string[] } | null;
+	knowdWhy: string | null;
+	link: {
+		binary: string | null;
+		version: string | null;
+		/** Null when `know-link` is not installed. */
+		switches: LinkSwitches | null;
+		/**
+		 * The id and name of the running endpoint, and what it is attached to; null when none runs.
+		 * `lan`: what it does on the local network right now, which the current build reports apart
+		 * from what it was started with, because knowd can ask for it too; null from older builds.
+		 */
+		running: { id: string; name: string; pid: number; relays: string[]; knowd: string; lan: LanStatus | null } | null;
+		name: string | null;
+		/** Whether the endpoint has ever run: only then is there a secret for knowd to mount. */
+		secret: boolean;
+		/** Null when no endpoint runs and no service says how one would. */
+		reach: Reach | null;
+		cargo: string | null;
+	};
+	attach: {
+		env: string | null;
+		/** What `COMPOSE_FILE` in the checkout's `.env` names. */
+		files: string[];
+		on: boolean;
+	};
+	omp: {
+		/** The omp harness, by PATH or one of the places it is installed to. */
+		harness: string | null;
+		/** The program `inference.command` names, when it is there: the path it gives, or where PATH has that name. */
+		command: string | null;
+		plugin: { path: string; target: string | null; enabled: boolean } | null;
+	};
+	key: { path: string | null; mode: number | null; inEnv: boolean };
+	/** The `know` program a login service would start, and whether that build has the commands two of the services run. */
+	know: { path: string; notify: boolean; handoff: boolean } | null;
+	/** What a notification can be shown with on this machine. */
+	notifiers: { terminalNotifier: string | null; osascript: string | null };
+	services: Record<ServiceId, Service>;
+}
+
+function parseJson(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return null;
+	}
+}
+
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter(item => typeof item === "string") : []);
+
+/** A path that starts with `~/`, as the configuration writes one, on this machine. */
+export function expandHome(path: string, home: string): string {
+	return path.startsWith("~/") ? join(home, path.slice(2)) : path;
+}
+
+/** The `http` address of knowd's health check, from the WebSocket URL clients are configured with. */
+export function healthUrl(daemonUrl: string): string {
+	const url = new URL(daemonUrl);
+	return `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}/healthz`;
+}
+
+/** The values clap reads as "off" from the variable of a switch. */
+const FALSEY = ["", "n", "no", "f", "false", "off", "0"];
+
+/** The reach the flags and `KNOW_LINK_*` variables of a service's plist ask for, from a build with those switches. */
+export function reachOfPlist(content: string, switches: LinkSwitches): Reach {
+	// The plist this repository ships explains itself with an example of the variables, in a comment.
+	const live = content.replace(/<!--[\s\S]*?-->/g, "");
+	const command = serviceCommand(live) ?? "";
+	const variable = (name: string): string | undefined => new RegExp(`<key>${name}</key>\\s*<string>([^<]*)</string>`).exec(live)?.[1];
+	const has = (flag: string, name: string): boolean => {
+		const value = variable(name);
+		return new RegExp(`(^|\\s)${flag}(\\s|$)`).test(command) || (value !== undefined && !FALSEY.includes(value.trim().toLowerCase()));
+	};
+	const custom = [...command.matchAll(/--relay[ =](\S+)/g)].flatMap(match => (match[1] ?? "").split(","));
+	custom.push(...(variable("KNOW_LINK_RELAY") ?? "").split(",").filter(Boolean));
+	const named = has("--public-relays", "KNOW_LINK_PUBLIC_RELAYS") || switches.relays === "opt-out";
+	const relays = has("--no-relay", "KNOW_LINK_NO_RELAY") ? "none" : custom.length > 0 ? custom : named ? "public" : "none";
+	return {
+		relays,
+		lookup: relays !== "none" && (switches.relays === "opt-in" ? has("--lookup", "KNOW_LINK_LOOKUP") : !has("--no-lookup", "KNOW_LINK_NO_LOOKUP")),
+		portMapping: switches.portMapping && has("--port-mapping", "KNOW_LINK_PORT_MAPPING"),
+		localDiscovery:
+			switches.mdns === "opt-in" ? has("--local-discovery", "KNOW_LINK_LOCAL_DISCOVERY") : switches.mdns === "always" || !has("--no-local-discovery", "KNOW_LINK_NO_LOCAL_DISCOVERY"),
+	};
+}
+
+/** The `sh -c` command of a plist written by Know: the last string of its `ProgramArguments`. */
+export function serviceCommand(content: string): string | null {
+	const args = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(content)?.[1];
+	const last = args === undefined ? undefined : [...args.matchAll(/<string>([\s\S]*?)<\/string>/g)].at(-1)?.[1];
+	return last === undefined ? null : last.replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+}
+
+async function service(host: Host, label: string): Promise<Service> {
+	const plist = join(host.home, "Library", "LaunchAgents", `${label}.plist`);
+	const content = host.read(plist);
+	const printed = host.platform === "darwin" ? await host.look(["launchctl", "print", `gui/${host.uid}/${label}`]) : null;
+	const loaded = printed !== null && printed.code === 0;
+	const pid = loaded ? /^\s*pid = (\d+)/m.exec(printed.stdout)?.[1] : undefined;
+	return { label, plist, content, loaded, pid: pid === undefined ? null : Number(pid), command: content === null ? null : serviceCommand(content) };
+}
+
+/** What a running endpoint does on the local network (mDNS), whoever asked for it. */
+export interface LanStatus {
+	mdns: "off" | "listen" | "announce";
+	/** Whether knowd asked for it, beside or instead of `--local-discovery`. */
+	knowd: boolean;
+	/** Why it does less than was asked. */
+	unavailable: string | null;
+	/** How many other endpoints it sees there. */
+	seen: number;
+}
+
+function lanOfStatus(status: Record<string, unknown>): LanStatus | null {
+	const local = isRecord(status.exposure) ? status.exposure.local_discovery : null;
+	if (!isRecord(local)) return null;
+	return {
+		mdns: local.mdns === "announce" || local.mdns === "listen" ? local.mdns : "off",
+		knowd: local.knowd === "announce" || local.knowd === "listen",
+		unavailable: typeof local.unavailable === "string" ? local.unavailable : null,
+		seen: typeof local.seen === "number" ? local.seen : 0,
+	};
+}
+
+/** The reach a running endpoint was started with, as it reports it (`exposure`, which the oldest builds do not have). */
+function reachOfStatus(status: Record<string, unknown>): Reach | null {
+	const exposure = status.exposure;
+	if (!isRecord(exposure) || !isRecord(exposure.relay)) return null;
+	const use = exposure.relay.use;
+	const local = exposure.local_discovery;
+	return {
+		relays: use === "public" ? "public" : use === "custom" ? strings(exposure.relay.urls) : "none",
+		lookup: exposure.lookup === true,
+		portMapping: exposure.port_mapping === true,
+		// The current build says in `flag` whether it was started with `--local-discovery`. The build before it reported one word, `unavailable` being asked for and refused by the network.
+		localDiscovery: isRecord(local) ? local.flag === true : local !== "off",
+	};
+}
+
+async function link(host: Host, installed: Service): Promise<State["link"]> {
+	const binary = host.which("know-link") ?? (host.mode(join(host.home, ".cargo", "bin", "know-link")) === null ? null : join(host.home, ".cargo", "bin", "know-link"));
+	const secret = host.mode(join(host.home, ".know", "link", "knowd.secret")) !== null;
+	const cargo = host.which("cargo");
+	if (binary === null) return { binary, version: null, switches: null, running: null, name: null, secret, reach: null, cargo };
+	const version = (await host.look([binary, "--version"]))?.stdout.trim().replace(/^know-link\s+/, "") || null;
+	const help = (await host.look([binary, "run", "--help"]))?.stdout ?? "";
+	const switches = switchesOf(help);
+	const reported = await host.look([binary, "status", "--json"]);
+	const status = reported !== null && reported.code === 0 ? parseJson(reported.stdout) : null;
+	let running: State["link"]["running"] = null;
+	let reach = installed.content === null ? null : reachOfPlist(installed.content, switches);
+	if (isRecord(status) && typeof status.id === "string") {
+		const knowd = isRecord(status.knowd) ? `${String(status.knowd.url)} ${String(status.knowd.state)}` : "unknown";
+		running = { id: status.id, name: String(status.name ?? ""), pid: Number(status.pid ?? 0), relays: strings(status.relays), knowd, lan: lanOfStatus(status) };
+		reach = reachOfStatus(status) ?? reach;
+	}
+	// `know-link name` opens the state directory, and makes it when it is not there: only asked once the endpoint has run.
+	const name = running?.name ?? (secret ? (await host.look([binary, "name"]))?.stdout.trim() || null : null);
+	return { binary, version, switches, running, name, secret, reach, cargo };
+}
+
+function attach(host: Host): State["attach"] {
+	const env = host.repo === null ? null : host.read(join(host.repo, ".env"));
+	const value = env === null ? undefined : /^COMPOSE_FILE=(.*)$/m.exec(env)?.[1];
+	const files = value === undefined ? [] : value.trim().split(":").filter(Boolean);
+	return { env, files, on: files.includes("compose.link.yaml") };
+}
+
+async function omp(host: Host): Promise<Omit<State["omp"], "command">> {
+	const places = [join(host.home, "Library", "Application Support", "Tern", "omp", "bin", "omp"), join(host.home, ".omp", "bin", "omp"), join(host.home, ".bun", "bin", "omp"), join(host.home, ".local", "bin", "omp")];
+	const harness = host.which("omp") ?? places.find(place => host.mode(place) !== null) ?? null;
+	if (harness === null) return { harness, plugin: null };
+	const listed = await host.look([harness, "plugin", "list", "--json"]);
+	const parsed = listed !== null && listed.code === 0 ? parseJson(listed.stdout) : null;
+	const found = isRecord(parsed) && Array.isArray(parsed.npm) ? parsed.npm.filter(isRecord).find(plugin => plugin.name === PLUGIN) : undefined;
+	if (found === undefined || typeof found.path !== "string") return { harness, plugin: null };
+	const target = (await host.look(["readlink", found.path]))?.stdout.trim() || null;
+	return { harness, plugin: { path: found.path, target, enabled: found.enabled !== false } };
+}
+
+async function knowd(host: Host, config: Config, down: string | null): Promise<Pick<State, "knowd" | "knowdWhy">> {
+	if (down !== null) return { knowd: null, knowdWhy: "knowd is not reachable" };
+	if (config.user.name === null) return { knowd: null, knowdWhy: "there is no `user.name` to ask knowd as" };
+	try {
+		const client = await host.knowd(config.daemon.url, config.user.name);
+		try {
+			const instance = await client.request({ op: "instance.get" });
+			const discovery = await client.request({ op: "discovery.list" });
+			const types = await client.request({ op: "type.list" });
+			return {
+				knowd: {
+					instance,
+					listedDefault: discovery.listed_default,
+					listed: discovery.cards.filter(card => card.listed ?? discovery.listed_default).length,
+					principals: discovery.cards.length,
+					types: types.map(type => type.name),
+				},
+				knowdWhy: null,
+			};
+		} finally {
+			client.close();
+		}
+	} catch (err) {
+		return { knowd: null, knowdWhy: err instanceof Error ? err.message : String(err) };
+	}
+}
+
+export async function probe(host: Host): Promise<State> {
+	// From the root, so that no project's configuration is read as the machine's.
+	const loaded = loadConfig({ cwd: "/", env: host.env });
+	const { config } = loaded;
+	const down = await host.unhealthy(healthUrl(config.daemon.url));
+	const ps = host.repo === null ? null : await host.look(["docker", "compose", "ps", "--services", "--status", "running"], host.repo);
+	const linkService = await service(host, SERVICE_LABELS.link);
+	const know = host.which("know");
+	const has = async (command: string): Promise<boolean> => know !== null && (await host.look([know, command, "--help"]))?.code === 0;
+	const keyPath = config.inference.key_file === null ? null : expandHome(config.inference.key_file, host.home);
+	return {
+		platform: host.platform,
+		home: host.home,
+		knowHome: host.knowHome,
+		uid: host.uid,
+		repo: host.repo,
+		config,
+		configFile: join(host.knowHome, "config.yaml"),
+		problems: loaded.problems,
+		daemon: { url: config.daemon.url, down, compose: ps !== null && ps.code === 0 ? ps.stdout.split("\n").filter(Boolean) : null },
+		...(await knowd(host, config, down)),
+		link: await link(host, linkService),
+		attach: attach(host),
+		omp: {
+			...(await omp(host)),
+			command: config.inference.command.includes("/")
+				? host.mode(expandHome(config.inference.command, host.home)) === null
+					? null
+					: expandHome(config.inference.command, host.home)
+				: host.which(config.inference.command),
+		},
+		key: { path: keyPath, mode: keyPath === null ? null : host.mode(keyPath), inEnv: (host.env[config.inference.key_env] ?? "").trim() !== "" },
+		know: know === null ? null : { path: know, notify: await has("notify"), handoff: await has("handoff") },
+		notifiers: { terminalNotifier: host.which("terminal-notifier"), osascript: host.platform === "darwin" ? host.which("osascript") : null },
+		services: {
+			link: linkService,
+			curator: await service(host, SERVICE_LABELS.curator),
+			notify: await service(host, SERVICE_LABELS.notify),
+			handoff: await service(host, SERVICE_LABELS.handoff),
+		},
+	};
+}

@@ -1,0 +1,471 @@
+/**
+ * From answers to a plan: the list of everything `know setup` would write and run, decided
+ * without touching anything, so that it can be shown, confirmed and tested before it is applied.
+ */
+import { basename, join } from "node:path";
+import { STARTER_TYPES } from "../starter.ts";
+import { AnswerError, type AnswerKey, type Answers } from "./answers.ts";
+import { CURRENT_SWITCHES, defaultReach, expandHome, type LinkSwitches, PLUGIN, type Reach, type Service, type ServiceId, type State } from "./state.ts";
+
+/** A key held for writing to a file and for nothing else: it prints and serializes as a placeholder. */
+export class Secret {
+	readonly #value: string;
+
+	constructor(value: string) {
+		this.#value = value;
+	}
+
+	/** The key itself. Only the step that writes the key file asks. */
+	reveal(): string {
+		return this.#value;
+	}
+
+	toString(): string {
+		return "(hidden)";
+	}
+
+	toJSON(): string {
+		return "(hidden)";
+	}
+}
+
+export interface Secrets {
+	/** The key of the inference service, typed in or taken from the environment. */
+	inferenceKey?: Secret;
+}
+
+export type Step =
+	/** One key of the global configuration file. */
+	| { kind: "config"; key: string; value: string | number | boolean }
+	| { kind: "write"; path: string; content: string; mode: number; what: string }
+	| { kind: "secret"; path: string; secret: Secret; what: string }
+	| { kind: "remove"; path: string; what: string }
+	| {
+			kind: "run";
+			argv: string[];
+			cwd?: string;
+			what: string;
+			/** Recreates containers of the compose stack: asked about by itself, and done last. */
+			stack?: boolean;
+			/** Tried again this many times, a second apart: launchd refuses a job it is still unloading. */
+			retries?: number;
+			/** A file that must be there first, waited for briefly. */
+			needs?: string;
+	  }
+	| { kind: "knowd"; request: "discovery-default"; listed: boolean }
+	| { kind: "knowd"; request: "starter-types"; names: string[] }
+	/** Something the wizard does not do, said so the person can. */
+	| { kind: "manual"; what: string };
+
+export type Action = Step & { section: string };
+
+const COMPOSE_OVERLAY = "compose.link.yaml";
+
+function quote(word: string): string {
+	return /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+}
+
+/** A command as it would be typed. */
+export function commandLine(argv: readonly string[]): string {
+	return argv.map(quote).join(" ");
+}
+
+/** A path inside double quotes of a `sh -c` command, under `$HOME` when it is in the home directory: the form the plists in this repository use. */
+function shellPath(path: string, home: string): string {
+	const escaped = (text: string): string => text.replace(/[\\"$`]/g, "\\$&");
+	return path.startsWith(`${home}/`) ? `"$HOME/${escaped(path.slice(home.length + 1))}"` : `"${escaped(path)}"`;
+}
+
+/** The flags of `know-link run` that give `reach`, for a build with those switches. */
+export function linkFlags(reach: Reach, switches: LinkSwitches): string[] {
+	const custom = reach.relays === "none" || reach.relays === "public" ? [] : ["--relay", reach.relays.join(",")];
+	const relays =
+		switches.relays === "opt-in"
+			? [...(reach.relays === "public" ? ["--public-relays"] : custom), ...(reach.lookup ? ["--lookup"] : [])]
+			: [...(reach.relays === "none" ? ["--no-relay"] : custom), ...(reach.lookup ? [] : ["--no-lookup"])];
+	const mdns = switches.mdns === "opt-in" ? (reach.localDiscovery ? ["--local-discovery"] : []) : switches.mdns === "opt-out" && !reach.localDiscovery ? ["--no-local-discovery"] : [];
+	return [...mdns, ...relays, ...(reach.portMapping ? ["--port-mapping"] : [])];
+}
+
+/** The switches `know-link` will have once the plan has run: a build from the checkout has the current ones. */
+export function switchesAfter(state: State, answers: Answers): LinkSwitches {
+	return answers.link_install === true ? CURRENT_SWITCHES : (state.link.switches ?? CURRENT_SWITCHES);
+}
+
+/** The reach the answers ask for, on top of what is on now. */
+export function wantedReach(state: State, answers: Answers): Reach {
+	const now = state.link.reach ?? defaultReach(switchesAfter(state, answers));
+	const relays = answers.link_relays ?? now.relays;
+	return {
+		relays,
+		// Lookup publishes the relay: without one there is nothing to publish, so it goes when the relays go.
+		lookup: relays === "none" && answers.link_lookup === undefined ? false : (answers.link_lookup ?? now.lookup),
+		portMapping: answers.link_port_mapping ?? now.portMapping,
+		localDiscovery: answers.link_local_discovery ?? now.localDiscovery,
+	};
+}
+
+/** Why a build with those switches cannot give `reach`; null when it can. */
+function unsupported(reach: Reach, switches: LinkSwitches): string | null {
+	if (reach.portMapping && !switches.portMapping) return "has no port mapping";
+	if (!reach.localDiscovery && switches.mdns === "always") return "always announces itself on the local network (mDNS)";
+	return null;
+}
+
+function xml(text: string): string {
+	return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+/** A launchd plist for a job of the logged-in user that runs `command` through `sh` from login until logout. */
+export function plist(label: string, about: string, command: string, throttle: number): string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+	${about}
+	Written by \`know setup\`: run \`know setup services\` to change or remove it, \`know setup --check\` to see its state.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>${label}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>${xml(command)}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>${throttle}</integer>
+</dict>
+</plist>
+`;
+}
+
+/** The command the link's login service runs. */
+export function linkServiceCommand(binary: string, home: string, reach: Reach, switches: LinkSwitches): string {
+	return `exec ${[shellPath(binary, home), "run", ...linkFlags(reach, switches).map(quote)].join(" ")} 2>>"$HOME/Library/Logs/know-link.log"`;
+}
+
+/** The login services that run a command of `know`: what each is called, the words after `know`, and where its output goes. */
+export const KNOW_SERVICES = {
+	curator: { what: "curator", words: ["curate", "--watch"], log: "know-curate.log", throttle: 30 },
+	notify: { what: "notifier", words: ["notify"], log: "know-notify.log", throttle: 30 },
+	handoff: { what: "hand-off watcher", words: ["handoff", "--watch"], log: "know-handoff.log", throttle: 30 },
+} as const;
+export type KnowService = keyof typeof KNOW_SERVICES;
+
+export function knowServiceCommand(know: string, home: string, id: KnowService): string {
+	return `exec ${shellPath(know, home)} ${KNOW_SERVICES[id].words.join(" ")} >>"$HOME/Library/Logs/${KNOW_SERVICES[id].log}" 2>&1`;
+}
+
+/**
+ * Installs a login service, or replaces the one that is there. Nothing when it already runs
+ * that command, unless `restart`: the program behind the command is being replaced.
+ */
+function installService(state: State, service: Service, about: string, command: string, throttle: number, what: string, restart = false): Step[] {
+	if (service.loaded && service.command === command && !restart) return [];
+	const domain = `gui/${state.uid}`;
+	const steps: Step[] = [];
+	if (service.loaded) steps.push({ kind: "run", argv: ["launchctl", "bootout", `${domain}/${service.label}`], what: `stop the ${what} that is running` });
+	if (service.command !== command) steps.push({ kind: "write", path: service.plist, content: plist(service.label, about, command, throttle), mode: 0o644, what: `the login service: ${command}` });
+	steps.push({ kind: "run", argv: ["launchctl", "bootstrap", domain, service.plist], what: `start the ${what} now and at every login`, retries: 5 });
+	return steps;
+}
+
+function removeService(state: State, service: Service, what: string): Step[] {
+	const steps: Step[] = [];
+	if (service.loaded) steps.push({ kind: "run", argv: ["launchctl", "bootout", `gui/${state.uid}/${service.label}`], what: `stop the ${what}` });
+	if (service.content !== null) steps.push({ kind: "remove", path: service.plist, what: `the login service of the ${what}` });
+	return steps;
+}
+
+const NOT_LAUNCHD = "Login services are set up for macOS (launchd) only. On this system start it from your own service manager";
+
+function linkBinaryAfter(state: State, answers: Answers): string | null {
+	return state.link.binary ?? (answers.link_install === true ? join(state.home, ".cargo", "bin", "know-link") : null);
+}
+
+const LINK_ABOUT = "Runs `know-link run` for the logged-in user, from login until logout. Log: ~/Library/Logs/know-link.log";
+
+/** The answer that decides about each login service. */
+export const SERVICE_ANSWER = { link: "link_service", curator: "curator_service", notify: "notify_service", handoff: "handoff_service" } as const satisfies Record<ServiceId, AnswerKey>;
+
+/** The link's login service, running the reach the answers ask for with the build the plan leaves installed. */
+function linkService(state: State, answers: Answers): Step[] {
+	const binary = linkBinaryAfter(state, answers);
+	const flags = linkFlags(wantedReach(state, answers), switchesAfter(state, answers));
+	if (state.platform !== "darwin") return [{ kind: "manual", what: `${NOT_LAUNCHD}: \`${commandLine(["know-link", "run", ...flags])}\`.` }];
+	if (binary === null) return [{ kind: "manual", what: "`know-link` is not installed, so there is nothing for a login service to run: install it first (`know setup link`)." }];
+	const command = linkServiceCommand(binary, state.home, wantedReach(state, answers), switchesAfter(state, answers));
+	return installService(state, state.services.link, LINK_ABOUT, command, 10, "link endpoint", answers.link_install === true);
+}
+
+/** What `COMPOSE_FILE` in `.env` has to be for knowd to take the link endpoint or not, keeping every other line. */
+export function envWith(env: string | null, files: readonly string[], attach: boolean): string {
+	const base = files.length === 0 ? ["compose.yaml"] : files.filter(file => file !== COMPOSE_OVERLAY);
+	const wanted = attach ? [...base, COMPOSE_OVERLAY] : base;
+	const kept = (env ?? "").split("\n").filter(line => !line.startsWith("COMPOSE_FILE="));
+	while (kept.at(-1) === "") kept.pop();
+	// Plain `compose.yaml` is what compose reads without the variable.
+	const line = wanted.length === 1 && wanted[0] === "compose.yaml" ? [] : [`COMPOSE_FILE=${wanted.join(":")}`];
+	return [...kept, ...line, ""].join("\n");
+}
+
+function identity(state: State, answers: Answers): Step[] {
+	return answers.user === undefined || answers.user === state.config.user.name ? [] : [{ kind: "config", key: "user.name", value: answers.user }];
+}
+
+function daemon(state: State, answers: Answers): Step[] {
+	if (answers.daemon_start !== true || state.daemon.down === null) return [];
+	if (state.repo === null) return [{ kind: "manual", what: "knowd does not answer, and no checkout of Know was found to start it from: run `docker compose up -d` in yours, or name it with --repo." }];
+	return [{ kind: "run", argv: ["docker", "compose", "up", "-d"], cwd: state.repo, what: "start Postgres, Ollama and knowd (the container runtime must be up: `colima start`)" }];
+}
+
+function link(state: State, answers: Answers): Step[] {
+	const steps: Step[] = [];
+	if (answers.link_install === true) {
+		if (state.repo === null || state.link.cargo === null) {
+			const why = state.repo === null ? "no checkout of Know was found (name it with --repo)" : "`cargo` is not on PATH (install Rust from https://rustup.rs)";
+			return [{ kind: "manual", what: `\`know-link\` is built from source, and ${why}. Then: \`cargo install --path link --locked\` in the checkout, and \`know setup link\` again.` }];
+		}
+		steps.push({ kind: "run", argv: [state.link.cargo, "install", "--path", join(state.repo, "link"), "--locked"], what: "build `know-link` and install it to ~/.cargo/bin (a few minutes the first time)" });
+	}
+	const reach = wantedReach(state, answers);
+	const switches = switchesAfter(state, answers);
+	const asked = answers.link_relays !== undefined || answers.link_lookup !== undefined || answers.link_port_mapping !== undefined || answers.link_local_discovery !== undefined;
+	if (asked) {
+		if (reach.lookup && reach.relays === "none") throw new AnswerError("`link_lookup` needs a relay (`link_relays: public` or relay URLs): what is published under an instance's id is the relay it is reached through.");
+		const lacks = unsupported(reach, switches);
+		if (lacks !== null) throw new AnswerError(`The installed \`know-link\`${state.link.version === null ? "" : ` (${state.link.version})`} ${lacks}. Reinstall it from the checkout first: answer \`link_install: on\`.`);
+	}
+	// With `link_service` answered, the services section writes the service, with this reach.
+	if (answers.link_service === undefined && (asked || answers.link_install === true)) {
+		const installed = state.services.link.content !== null && state.platform === "darwin";
+		const changed = state.link.reach === null || JSON.stringify(reach) !== JSON.stringify(state.link.reach);
+		if (installed) steps.push(...linkService(state, answers));
+		else if (changed || state.link.running !== null) {
+			const how = `\`${commandLine(["know-link", "run", ...linkFlags(reach, switches)])}\``;
+			steps.push({ kind: "manual", what: `No login service runs the link endpoint, so its reach is whatever it is started with: ${state.link.running === null ? "start" : "stop the one that runs and start"} it with ${how}, or install the service (\`know setup services\`).` });
+		}
+	}
+	if (answers.link_attach !== undefined && answers.link_attach !== state.attach.on) steps.push(...attach(state, answers, answers.link_attach));
+	return steps;
+}
+
+function attach(state: State, answers: Answers, on: boolean): Step[] {
+	if (state.repo === null) return [{ kind: "manual", what: "Attaching knowd to the link endpoint is a setting of the compose stack, and no checkout of Know was found: name it with --repo." }];
+	const secret = join(state.home, ".know", "link", "knowd.secret");
+	const starts = answers.link_service === "install" || state.services.link.loaded || state.link.running !== null;
+	if (on && !state.link.secret && !starts) {
+		return [{ kind: "manual", what: `knowd can take the link endpoint only once \`know-link run\` has run: it makes ${secret}, which the stack mounts. Start it (or install its login service), then run \`know setup link\` again.` }];
+	}
+	const steps: Step[] = [
+		{
+			kind: "write",
+			path: join(state.repo, ".env"),
+			content: envWith(state.attach.env, state.attach.files, on),
+			mode: 0o644,
+			what: on ? `name ${COMPOSE_OVERLAY}, which gives knowd the endpoint's secret (${secret}, read-only)` : `stop naming ${COMPOSE_OVERLAY}`,
+		},
+	];
+	const recreate = ["docker", "compose", "up", "-d"];
+	if (answers.stack_restart === true) {
+		steps.push({ kind: "run", argv: recreate, cwd: state.repo, stack: true, what: "recreate knowd with the new setting: it is down for a few seconds and every agent reconnects", ...(on ? { needs: secret } : {}) });
+	} else {
+		steps.push({ kind: "manual", what: `The stack was not restarted. knowd ${on ? "takes" : "lets go of"} the link endpoint once you run \`${commandLine(recreate)}\` in ${state.repo}.` });
+	}
+	return steps;
+}
+
+function instance(state: State, answers: Answers): Step[] {
+	const name = answers.instance_name;
+	if (name === undefined || name === (state.link.name ?? state.knowd?.instance.name)) return [];
+	const binary = linkBinaryAfter(state, answers);
+	if (binary === null) return [{ kind: "manual", what: "The instance's name is kept by `know-link`, which is not installed: install it (`know setup link`), then `know-link name <name>`." }];
+	return [{ kind: "run", argv: [binary, "name", name], what: "name this instance; a running endpoint tells knowd, which gives the name to peers" }];
+}
+
+function discovery(state: State, answers: Answers): Step[] {
+	if (answers.discovery_default === undefined) return [];
+	const listed = answers.discovery_default === "listed";
+	return state.knowd?.listedDefault === listed ? [] : [{ kind: "knowd", request: "discovery-default", listed }];
+}
+
+function notifications(state: State, answers: Answers): Step[] {
+	const { notify, handoff } = state.config;
+	if (answers.notify_backend === "command" && (answers.notify_command ?? notify.command) === null) {
+		throw new AnswerError("The backend `command` needs `notify_command`: the command to run for each notification.");
+	}
+	return configSteps([
+		["notify.backend", answers.notify_backend, notify.backend],
+		["notify.command", answers.notify_command, notify.command],
+		["handoff.command", answers.handoff_command, handoff.command],
+	]);
+}
+
+type Scalar = string | number | boolean;
+
+/** A step for each key whose wanted value is given and is not what applies now. */
+function configSteps(pairs: readonly (readonly [key: string, wanted: Scalar | null | undefined, now: Scalar | null])[]): Step[] {
+	return pairs.flatMap(([key, wanted, now]) => (wanted === undefined || wanted === null || wanted === now ? [] : [{ kind: "config" as const, key, value: wanted }]));
+}
+
+function curation(state: State, answers: Answers): Step[] {
+	const now = state.config.curation;
+	return configSteps([
+		["curation.enabled", answers.curation, now.enabled],
+		["curation.min_notes", answers.curation_min_notes, now.min_notes],
+		["curation.max_wait", answers.curation_max_wait, now.max_wait],
+	]);
+}
+
+/** The harness by its path when the configuration would only have its bare name: a login service has no PATH to find it on. */
+function harnessPath(state: State, answers: Answers): string | undefined {
+	const provider = answers.inference_provider ?? state.config.inference.provider;
+	const command = answers.inference_command ?? state.config.inference.command;
+	return provider === "omp" && !command.includes("/") && state.omp.harness !== null ? state.omp.harness : undefined;
+}
+
+function inference(state: State, answers: Answers, secrets: Secrets): Step[] {
+	const now = state.config.inference;
+	const provider = answers.inference_provider ?? now.provider;
+	const given =
+		answers.inference_provider !== undefined ||
+		answers.inference_command !== undefined ||
+		answers.inference_url !== undefined ||
+		answers.inference_model !== undefined ||
+		answers.inference_key_file !== undefined ||
+		secrets.inferenceKey !== undefined;
+	if (!given) return [];
+	if (provider === "omp") {
+		return configSteps([
+			["inference.provider", answers.inference_provider, now.provider],
+			["inference.command", answers.inference_command ?? (answers.inference_provider === "omp" ? harnessPath(state, answers) : undefined), now.command],
+		]);
+	}
+	const missing = [(answers.inference_url ?? now.url) === null ? "`inference_url`" : null, (answers.inference_model ?? now.model) === null ? "`inference_model`" : null].filter(item => item !== null);
+	if (missing.length > 0) throw new AnswerError(`The provider \`openai\` needs ${missing.join(" and ")}: the service's base URL (e.g. https://api.openai.com/v1) and the model to ask for.`);
+	// A key that was given needs a file to go to: the one named, else the one configured, else one beside the configuration.
+	const keyFile = answers.inference_key_file ?? now.key_file ?? (secrets.inferenceKey === undefined ? null : join(state.knowHome, "inference.key"));
+	const steps = configSteps([
+		["inference.provider", answers.inference_provider, now.provider],
+		["inference.url", answers.inference_url, now.url],
+		["inference.model", answers.inference_model, now.model],
+		["inference.key_file", keyFile, now.key_file],
+	]);
+	if (secrets.inferenceKey !== undefined && keyFile !== null) {
+		steps.push({ kind: "secret", path: expandHome(keyFile, state.home), secret: secrets.inferenceKey, what: "the service's key, readable by you only (mode 0600)" });
+	} else if (!state.key.inEnv && (keyFile === null || state.key.path !== expandHome(keyFile, state.home) || state.key.mode === null)) {
+		const where = keyFile === null ? "a file only you can read, named by `inference.key_file`" : expandHome(keyFile, state.home);
+		steps.push({ kind: "manual", what: `No key was given, so the service is called without one. If it needs one: \`know setup inference\` and type it, or put it in ${where} (\`chmod 600\`), or in the variable ${now.key_env}.` });
+	}
+	return steps;
+}
+
+function suggestions(state: State, answers: Answers): Step[] {
+	const now = state.config.suggest;
+	return configSteps([
+		["suggest.enabled", answers.suggestions, now.enabled],
+		["suggest.min_similarity", answers.suggestions_min_similarity, now.min_similarity],
+	]);
+}
+
+/** The starter types knowd lacks; all of them when knowd could not be asked. */
+export function missingStarterTypes(state: State): string[] {
+	const names = STARTER_TYPES.map(type => type.name);
+	return state.knowd === null ? names : names.filter(name => !state.knowd?.types.includes(name));
+}
+
+function types(state: State, answers: Answers): Step[] {
+	const names = missingStarterTypes(state);
+	return answers.starter_types === true && names.length > 0 ? [{ kind: "knowd", request: "starter-types", names }] : [];
+}
+
+function extension(state: State, answers: Answers): Step[] {
+	if (answers.extension === undefined) return [];
+	const { harness, plugin } = state.omp;
+	if (harness === null) return [{ kind: "manual", what: "The omp harness was not found, so its plugins cannot be changed from here. With omp installed: `omp plugin link <checkout>/extension`." }];
+	if (answers.extension === "remove") return plugin === null ? [] : [{ kind: "run", argv: [harness, "plugin", "uninstall", PLUGIN], what: "omp sessions no longer load the Know extension" }];
+	if (state.repo === null) return [{ kind: "manual", what: "No checkout of Know was found to link the extension from: name it with --repo, or `omp plugin link <checkout>/extension`." }];
+	const source = join(state.repo, "extension");
+	if (plugin !== null && plugin.target === source) return [];
+	return [{ kind: "run", argv: [harness, "plugin", "link", source], what: "every omp session started from now on loads the Know extension and connects to knowd" }];
+}
+
+/** What a service of `know` needs named by its path, because launchd gives it no PATH to find it on. */
+function byPath(state: State, answers: Answers, id: KnowService): Step[] {
+	const { harness } = state.omp;
+	if (id === "curator") {
+		const provider = answers.inference_provider ?? state.config.inference.provider;
+		const command = answers.inference_command ?? state.config.inference.command;
+		const found = harnessPath(state, answers);
+		// Unless the inference section of this same plan already names it.
+		if (found !== undefined) return answers.inference_provider === "omp" ? [] : [{ kind: "config", key: "inference.command", value: found }];
+		if (provider !== "omp" || command.includes("/")) return [];
+		return [{ kind: "manual", what: `The curator's service has no PATH to find the omp harness \`${command}\` on, and it was not found here: once omp is installed, \`know config set --global inference.command <path>\`.` }];
+	}
+	if (id === "handoff" && (answers.handoff_command ?? state.config.handoff.command) === "omp") {
+		if (harness !== null) return [{ kind: "config", key: "handoff.command", value: quote(harness) }];
+		return [{ kind: "manual", what: "The hand-off watcher's service has no PATH to find `omp` on, and it was not found here: once it is installed, `know config set --global handoff.command <path>`." }];
+	}
+	return [];
+}
+
+function knowService(state: State, answers: Answers, id: KnowService): Step[] {
+	const { what, words, throttle, log } = KNOW_SERVICES[id];
+	const typed = `know ${words.join(" ")}`;
+	if (state.platform !== "darwin") return [{ kind: "manual", what: `${NOT_LAUNCHD}: \`${typed}\`.` }];
+	if (state.know === null) return [{ kind: "manual", what: `\`know\` is not on PATH, so there is nothing for the ${what}'s login service to run: link \`dist/know\` into a directory on PATH (docs/cli.md, "Building it").` }];
+	if (id !== "curator" && !state.know[id]) {
+		return [{ kind: "manual", what: `The \`know\` at ${state.know.path} has no \`${typed}\`: build the current one (docs/cli.md, "Building it"), then \`know setup services\`.` }];
+	}
+	const about = `Runs \`${typed}\` for the logged-in user, from login until logout. Log: ~/Library/Logs/${log}`;
+	return [...byPath(state, answers, id), ...installService(state, state.services[id], about, knowServiceCommand(state.know.path, state.home, id), throttle, what)];
+}
+
+function services(state: State, answers: Answers): Step[] {
+	const steps: Step[] = [];
+	if (answers.link_service === "install") steps.push(...linkService(state, answers));
+	if (answers.link_service === "remove") steps.push(...removeService(state, state.services.link, "link endpoint"));
+	for (const id of ["curator", "notify", "handoff"] as const) {
+		const wanted = answers[SERVICE_ANSWER[id]];
+		if (wanted === "install") steps.push(...knowService(state, answers, id));
+		if (wanted === "remove") steps.push(...removeService(state, state.services[id], KNOW_SERVICES[id].what));
+	}
+	return steps;
+}
+
+/** What each section makes of the answers, by the section's id. A section that only reports has none. */
+export const PLANNERS: Readonly<Record<string, (state: State, answers: Answers, secrets: Secrets) => Step[]>> = {
+	identity,
+	daemon,
+	link,
+	instance,
+	discovery,
+	notifications,
+	curation,
+	inference,
+	suggestions,
+	types,
+	extension,
+	services,
+};
+
+/**
+ * Everything the answers ask for that is not so already, in the order it is done: section by
+ * section, a restart of the stack last (the endpoint it attaches to is started before).
+ */
+export function buildPlan(state: State, answers: Answers, secrets: Secrets, sections: readonly string[]): Action[] {
+	const actions = sections.flatMap(section => (PLANNERS[section]?.(state, answers, secrets) ?? []).map(step => ({ ...step, section })));
+	const isStack = (action: Action): boolean => action.kind === "run" && action.stack === true;
+	return [...actions.filter(action => !isStack(action)), ...actions.filter(isStack)];
+}
+
+/** Where the copy of a file goes before one run of the wizard changes it. */
+export function backupPath(state: State, stamp: string, path: string): string {
+	return join(state.knowHome, "backups", `setup-${stamp}`, basename(path));
+}

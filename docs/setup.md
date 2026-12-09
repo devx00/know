@@ -1,0 +1,265 @@
+# Setting up: `know setup`
+
+`know setup` sets Know up on one machine, and checks what is set up. It is a wizard: it goes through the features section by section, shows for each what is set now, explains the choice, and asks. Nothing is changed until you have seen the complete list of what it would write and run, and agreed to it.
+
+It is optional. Everything it does can be done by hand with the commands the other documents describe; the wizard is those commands in order, with the state of the machine looked up for you. It can be run again at any time: a question answered with Enter keeps what is there, and what is already as you want it is not done again.
+
+It needs the `know` command ([README, step 3](../README.md#3-build-and-link-the-cli)). It does not need knowd to be up: it says when it is not, and can start it.
+
+```sh
+know setup              # the wizard
+know setup link         # one section of it
+know setup --check      # what is set up; changes nothing
+know setup --yes ...    # no questions: answers as flags or a file
+```
+
+## The three ways to run it
+
+### The wizard
+
+```sh
+know setup
+```
+
+Each section prints what it is about and its state, then asks. A yes-or-no question shows the current value in capitals (`[y/N]`); a choice is a numbered list with `(now)` on the current one; a text question shows the current value in brackets. **Enter keeps what is there**, so walking through with Enter changes nothing. Ctrl-C at any question ends the wizard with nothing changed.
+
+After the last section it prints "What will be done": every step in the order it will be carried out.
+
+```
+── What will be done
+
+ 1. set user.name = sam in /Users/sam/.know/config.yaml
+ 2. run /Users/sam/.cargo/bin/cargo install --path /Users/sam/code/Know/link --locked
+      build `know-link` and install it to ~/.cargo/bin (a few minutes the first time)
+ 3. write /Users/sam/code/Know/.env
+      name compose.link.yaml, which gives knowd the endpoint's secret (/Users/sam/.know/link/knowd.secret, read-only)
+      | COMPOSE_FILE=compose.yaml:compose.link.yaml
+ ...
+15. write /Users/sam/Library/LaunchAgents/dev.know.link.plist
+      the login service: exec "$HOME/.cargo/bin/know-link" run --local-discovery 2>>"$HOME/Library/Logs/know-link.log"
+16. run launchctl bootstrap gui/501 /Users/sam/Library/LaunchAgents/dev.know.link.plist
+      start the link endpoint now and at every login
+
+Left to you:
+  - The stack was not restarted. knowd takes the link endpoint once you run `docker compose up -d` in /Users/sam/code/Know.
+
+Apply these 16 changes? [y/N]
+```
+
+Answer `y` and the steps are carried out and reported one by one (`done` or `FAILED` with the reason). A step that fails does not stop the ones after it; the command then exits with 1 and says how many failed. `know setup --dry-run` goes through the questions, prints the list, and stops there.
+
+`know setup <section>` goes through one section only. The sections are listed [below](#the-sections).
+
+### `--check`: what is set up
+
+```sh
+know setup --check
+know setup --check link
+know setup --check --json
+```
+
+Prints the state of every section and changes nothing: it reads files, asks the programs involved what they are doing (`know-link status`, `launchctl print`, `omp plugin list`, `docker compose ps`), asks knowd's `/healthz`, and connects to knowd as you to read the instance, the discovery default and the types.
+
+```
+Link endpoint (link)
+  ok    `know-link` 0.1.0 is installed at /Users/sam/.cargo/bin/know-link.
+  ok    The endpoint is running (pid 1347) as sams-mac; knowd: ws://127.0.0.1:7575/link attached.
+  off   local network (mDNS): not turned on for the endpoint. It announces nothing and looks for nobody there unless knowd asks it to: a peer on the same network needs an address to find this instance.
+  off   relays: none. The endpoint connects to no server on the internet: only peers that can route to this machine's addresses reach it.
+  off   lookup by id: off. An address must carry where to dial.
+  off   port mapping: off. Nothing is asked of the router.
+  ok    knowd has taken the endpoint (.env names compose.link.yaml).
+```
+
+| Mark | Meaning |
+| --- | --- |
+| `ok` | Set up and working. |
+| `off` | A feature that is not in use. That is a choice, not a fault. |
+| (none) | A fact. |
+| `warn` | Works, but not as it should for long; the line after `->` says what to do. |
+| `FAIL` | Does not work. |
+
+The exit code is 1 when any line is `FAIL`, else 0, so the command serves as a health check (`know setup --check >/dev/null || ...`). `--json` prints the same as `{ sections: [{ id, title, findings: [{ level, text, fix? }] }], problems, warnings }`.
+
+### `--yes`: without questions
+
+For install scripts. The answers are flags, or the same names in a YAML file with `_` for `-`; flags win over the file. **What has no answer is left as it is.**
+
+```sh
+know setup --yes --user sam --link-service install --curator-service install
+know setup --yes --answers answers.yaml
+know setup --yes --answers answers.yaml --dry-run     # print the steps and stop
+```
+
+```yaml
+# answers.yaml
+user: sam
+link_install: on
+link_relays: none
+link_local_discovery: off
+link_attach: on
+stack_restart: on          # without it, `docker compose up -d` is left to you
+instance_name: sams-mac
+discovery_default: hidden
+curation: on
+curation_min_notes: 8
+inference_provider: omp
+starter_types: on
+extension: link
+link_service: install
+curator_service: install
+```
+
+It prints the same list of steps as the wizard (on standard error), carries them out, and reports each. When everything asked for is so already it says so and does nothing. An answer that is not a value its name takes, a name that is no answer, or a combination that cannot be (lookup by id without a relay, the provider `openai` without a URL) is refused before anything is changed. With `--json` the steps and what failed are printed as JSON on standard output.
+
+With a section (`know setup link --yes ...`) only that section's answers are accepted.
+
+## What it will and will not do
+
+- **It shows everything first.** Every file it writes (a short one with its content, a login service with the command it runs) and every command it runs, with the directory. What it cannot do for you is listed under "Left to you".
+- **It keeps a copy of what it replaces.** A file that exists and is rewritten or deleted (`~/.know/config.yaml`, the checkout's `.env`, a login service's plist) is first copied to `~/.know/backups/setup-<date>-<time>/`, and the list says where.
+- **It restarts the compose stack only when you say so.** Attaching knowd to the link endpoint takes effect when the stack is recreated. That is a question of its own (`stack_restart` unattended), the step says `THIS RESTARTS THE COMPOSE STACK`, and it is done last. Without it the wizard changes `.env` and tells you the command.
+- **A key is never shown and never written to the configuration.** The key of an inference service is typed without echo, or, with `--yes`, read from the environment variable `inference.key_env` names (default `KNOW_INFERENCE_KEY`). It goes to the key file, created with mode 0600, and nowhere else: not into `config.yaml`, not into the list of steps, not into `--json`. There is no flag for it, because a flag shows in the process list.
+- **It asks knowd for nothing it does not need.** The wizard reads from knowd as the person `user.name` names. It writes to knowd in two steps only, both in the list: the discovery default and the starter types.
+- **Login services are macOS (launchd) only.** On other systems the wizard says which command to start from your own service manager.
+
+## The sections
+
+In the order the wizard goes through them. "Answers" are the names for `--yes`; as flags they are written with `-` (`--link-local-discovery off`).
+
+### `identity`: who you are
+
+`user.name` in `~/.know/config.yaml`: the person `user/<name>` that the `know` command and the web UI act as and that your agents work for. Nothing connects to knowd without it.
+
+Answers: `user`.
+
+### `daemon`: knowd
+
+Whether knowd answers at `daemon.url`, and which compose services run. When it does not answer, the wizard offers to run `docker compose up -d` in the checkout; the container runtime has to be up first (`colima start`).
+
+Answers: `daemon_start` (`on`: start the stack when knowd does not answer).
+
+### `link`: the link endpoint
+
+`know-link` connects this instance to others ([collaboration.md](collaboration.md)). The section covers three things.
+
+**Installing it.** It is built from the checkout with `cargo install --path link --locked` (needs Rust). The wizard also offers this when the installed build is older than the checkout's source, and then says how the older one differs.
+
+**Its reach.** With nothing turned on, the endpoint announces nothing and contacts no server: a peer reaches it at an address it was given. Each way of being found or reached is a separate choice:
+
+| Choice | Answer | What it exposes |
+| --- | --- | --- |
+| Local network (mDNS) | `link_local_discovery` | `--local-discovery`: the instance's id and local addresses are announced to the network the machine is on, and it looks for peers there. Anyone on that network can see that a Know instance is there; peers there find it without being given an address. Without it the endpoint does on the local network only what knowd asks of it; `--check` says what it is doing right now and who asked. |
+| Relays | `link_relays`: `none`, `public`, or URLs | The endpoint stays connected to relay servers (`public`: those of number 0, n0.computer). Whoever has the instance's id and its relay can dial it from anywhere. The relay's operator sees which instances talk, not what they say. |
+| Lookup by id | `link_lookup` | The relay the instance is at is published under its id (at dns.iroh.link, run by number 0), and others are found the same way. Whoever has the id can find the instance and see that it is up. Needs a relay. |
+| Port mapping | `link_port_mapping` | The router is asked (UPnP, PCP, NAT-PMP) to forward a UDP port from the internet to this machine, which makes it directly reachable from outside. |
+
+The reach is passed as flags of `know-link run` by the login service, so changing it rewrites and restarts that service (`launchctl bootout`, then `bootstrap`). When no login service runs the endpoint, the wizard gives you the command line instead. Being reachable grants nothing: who may do what is decided by pairing and grants.
+
+**Attaching knowd to it.** knowd takes the endpoint when the stack is started with `compose.link.yaml`, which mounts the endpoint's secret (`~/.know/link/knowd.secret`) into it. The wizard names that file in `COMPOSE_FILE` in the checkout's `.env`, keeping the other lines. It does so only once the endpoint has run or is about to be started as a service, because a runtime told to mount a file that is not there makes a directory in its place.
+
+Answers: `link_install`, the four above, `link_attach`, `stack_restart`.
+
+### `instance`: this instance's name
+
+What other instances see this one called. Set with `know-link name <name>`; a running endpoint tells knowd.
+
+Answers: `instance_name`.
+
+### `discovery`: who can see your agents
+
+The default for agents and people that were neither published nor hidden themselves: `hidden` (a linked instance sees only what you publish with `know discovery publish`) or `listed`. Being listed lets a peer see that an agent exists and ask to contact it; it grants nothing.
+
+The section also reports the other ways of being found, as far as they exist: by address (always: an address grants nothing), on the local network and by id (properties of the link endpoint, set in `link`), and through a hub's directory (not available yet).
+
+Answers: `discovery_default`.
+
+### `pairing`: how an instance becomes a peer
+
+Reports how pairing works today: with an invite (`know invite`, `know connect`), or by a request that waits for your answer (`know contacts`). Nothing is accepted automatically and there is nothing to set, so the section asks nothing.
+
+### `notifications`: notifications and hand-off
+
+How a notification is shown when something arrives for you (`notify.backend`: `auto`, `terminal-notifier`, `osascript`, `command`, `none`; `notify.command` for a command of your own), and what starts an agent session for a message handed to a new one (`handoff.command`). The section says which program `auto` comes down to on this machine. Both are carried out by `know notify` and `know handoff --watch`, which have to be running: see `services`. It says so when the `know` on PATH is a build without those commands.
+
+Answers: `notify_backend`, `notify_command`, `handoff_command`.
+
+### `curation`: turning notes into knowledge
+
+Whether `know curate --watch` starts passes (`curation.enabled`), and when: after `curation.min_notes` pending notes, or once one has waited `curation.max_wait` ([notes.md](notes.md)).
+
+Answers: `curation`, `curation_min_notes`, `curation_max_wait`.
+
+### `inference`: what does the thinking
+
+`inference.provider`. `omp`: a headless session of the omp harness on this machine; the wizard finds the harness and names it by its path in `inference.command`, because a login service has no `PATH` to find it on. `openai`: a service with an OpenAI-compatible API, which needs `inference.url` and `inference.model`, and a key if the service wants one. The key goes to the file `inference.key_file` names (the wizard offers `~/.know/inference.key`), created with mode 0600.
+
+Answers: `inference_provider`, `inference_command`, `inference_url`, `inference_model`, `inference_key_file`. Unattended, the key is taken from the environment variable `inference.key_env` names when `inference_key_file` is given:
+
+```sh
+KNOW_INFERENCE_KEY="$(cat /run/secrets/inference)" know setup inference --yes \
+  --inference-provider openai --inference-url https://inference.example/v1 \
+  --inference-model some-model --inference-key-file ~/.know/inference.key
+```
+
+### `suggestions`: suggestions at prompt time
+
+Whether the omp extension tells an agent about entries close to a prompt (`suggest.enabled`), and how close they have to be (`suggest.min_similarity`).
+
+Answers: `suggestions`, `suggestions_min_similarity`.
+
+### `types`: starter types
+
+Defines the starter types knowd lacks (`component`, `decision`, `finding`, `how-to`, `fact`). A type of the same name that exists is left as it is. Listing them in a project's `types.use` is `know init` or `know types starter`, in that project.
+
+Answers: `starter_types`.
+
+### `extension`: the omp extension
+
+Whether omp loads the Know extension in every session: `omp plugin link <checkout>/extension`, or `omp plugin uninstall @know/extension` to remove it.
+
+Answers: `extension` (`link` or `remove`).
+
+### `services`: login services
+
+The programs that are meant to run from login until logout, each as a launchd job in `~/Library/LaunchAgents`:
+
+| Service | Label | Runs | Answer |
+| --- | --- | --- | --- |
+| Link endpoint | `dev.know.link` | `know-link run` with the reach chosen in `link` | `link_service` |
+| Curator | `dev.know.curate` | `know curate --watch` | `curator_service` |
+| Notifier | `dev.know.notify` | `know notify` | `notify_service` |
+| Hand-off watcher | `dev.know.handoff` | `know handoff --watch` | `handoff_service` |
+
+Each answer is `install` or `remove`. Installing writes the plist and runs `launchctl bootstrap`; a service that is there is rewritten and restarted only when its command changed. Removing runs `launchctl bootout` and deletes the plist. `--check` shows for each whether it is installed, loaded and running, and the command it runs; it also says when the link's service passes a flag the installed `know-link` does not have.
+
+Because launchd gives a job no `PATH`, installing the curator names the omp harness by its path in `inference.command` (provider `omp`), and installing the hand-off watcher does the same for `handoff.command` when it is the bare `omp`. The notifier and the hand-off watcher are offered only when the `know` on PATH has those commands.
+
+## What is not in it yet
+
+The [plan](plan-messaging-discovery-peering.md) adds settings the product does not have yet: discovery per method (mDNS and hub directories as settings of knowd), and a pairing policy (requests by confirmation code, automatic acceptance). The `discovery` and `pairing` sections report what exists today and are where those will be asked.
+
+## For contributors
+
+The wizard is a list of sections (`cli/src/setup/sections.ts`). Adding a feature to it means:
+
+1. what to read from the machine, in `probe` (`state.ts`);
+2. the answers, in the table of `answers.ts` (the wizard's questions, the flags and the answers file all read that table);
+3. a section in `sections.ts`: `check` (the lines of `--check`) and `ask` (the questions), added to `SECTIONS` where it belongs in the order;
+4. a planner of the same id in `plan.ts`, which turns answers into steps without touching anything.
+
+Everything the wizard reaches outside its own process goes through `Host` (`host.ts`). `cli/test/fake-host.ts` is a `Host` whose programs record what they were asked and remember its effect; `cli/test/setup.test.ts` builds plans against it and applies them.
+
+```sh
+docker run --rm -v "$PWD":/app -w /app oven/bun:1 bun test cli/test/setup.test.ts
+```
+
+To try the wizard by hand without changing this machine, `cli/test/setup-sandbox.ts` runs it against that fake machine under a directory of your choosing, with a real knowd:
+
+```sh
+KNOW_URL=ws://127.0.0.1:7642/ws bun cli/test/setup-sandbox.ts /tmp/know-box          # the wizard
+KNOW_URL=ws://127.0.0.1:7642/ws bun cli/test/setup-sandbox.ts /tmp/know-box --check
+cat /tmp/know-box/commands.log                                                       # what it would have run
+```
+
+Use a scratch knowd for it: the wizard's two writes to knowd (the discovery default and the starter types) are real there.

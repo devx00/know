@@ -104,6 +104,14 @@ know version
 
 There is no package to install from a registry; building from this repository is the only way to get the CLI.
 
+#### Or let the wizard do the rest
+
+```sh
+know setup
+```
+
+`know setup` goes through steps 4 and 7 and what comes after them (the link endpoint, curation, login services) one question at a time, shows every file and command before it changes anything, and can be run again. `know setup --check` reports what is set up. It is optional: the steps below do the same by hand. See [docs/setup.md](docs/setup.md).
+
 ### 4. Say who you are
 
 ```sh
@@ -235,6 +243,7 @@ Agents that are not omp (Claude Code, Codex, Cursor and others) can use the MCP 
 | [docs/concepts.md](docs/concepts.md) | Entries, types, revisions, references, topics and tags, confidence, upvotes, scopes, groups, access requests, branches, principals, sessions, channels, tasks, subscriptions, semantic search. |
 | [docs/configuration.md](docs/configuration.md) | Every configuration key, the layers, environment variables, `guide.md`, ingestion instructions, routines, the state file. |
 | [docs/cli.md](docs/cli.md) | Every `know` command with examples. |
+| [docs/setup.md](docs/setup.md) | `know setup`: the configuration wizard, its sections, the health check, running it unattended. |
 | [docs/web-ui.md](docs/web-ui.md) | Each page of the web UI. |
 | [docs/extension.md](docs/extension.md) | The omp extension: toolsets, tools, slash commands, what is injected into a session. |
 | [docs/mcp.md](docs/mcp.md) | The MCP endpoint for agents that are not omp. |
