@@ -47,7 +47,7 @@ The CLI prints this with the reason: the connection was refused or dropped, or n
 
 ## macOS: the link endpoint reaches nothing on the local network
 
-**Cause.** macOS asks once whether a program may reach devices on the local network, and a program reaches nothing until that has been allowed. The prompt belongs to whatever was running at the time, so a `know-link` started by `launchd` as a login service may ask in a context nobody saw. On the two machines this was tried on, mDNS worked without any prompt appearing, so this is a cause to check rather than a step everyone meets.
+**Cause.** macOS asks once whether a program may reach devices on the local network, and a program reaches nothing until that has been allowed. The prompt belongs to whatever was running at the time, so a `know-link` started by `launchd` as a login service may ask in a context nobody saw. Whether you meet it at all depends on the machine: since macOS 15.5 an administrator can exempt whole subnets from the permission (`com.apple.network.local-network`, Apple TN3179), and on such a machine nothing is ever asked.
 
 **Fix.** Allow Know's link endpoint under System Settings → Privacy & Security → Local Network, then restart it:
 
@@ -64,6 +64,7 @@ Its log is `~/Library/Logs/know-link.log` with the plist from `link/macos/dev.kn
 **Fix.** Cap each daemon's pool with `KNOW_DB_POOL` (`daemon/src/db.ts`):
 
 ```sh
+# knowd needs bun 1.4 or newer; it refuses to start on older ones (uuid[] columns are read wrongly).
 KNOW_DB_POOL=3 DATABASE_URL=postgres://know:know@127.0.0.1:5432/know bun daemon/src/main.ts
 ```
 
