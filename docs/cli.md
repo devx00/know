@@ -867,9 +867,10 @@ This instance's own desk. **Turning it on is a risk**: an instance nobody accept
 
 ```sh
 know desk found                             # the desks this instance found
-know desk trust <instance id>               # let agents here report to that desk
-know desk trust                             # show the list
+know desk trust                             # whether agents here may report anywhere, and the list
+know desk trust --listed <instance id>      # hold agents to the desks you list, and list this one
 know desk trust --remove <instance id>
+know desk trust --any                       # agents may report to any desk found again (asks first)
 know desk report laptop --kind help --subject "Linker fails" --body @report.md
 know desk report <instance id> --hint 192.168.1.20:7576 --kind issue --subject "..." --body "..."
 know desk follow <ticket> "clang 19.1, on the arm64 runner."
@@ -877,7 +878,7 @@ know desk sent                              # reports filed from here, with what
 know desk check <ticket>                    # ask the desk now
 ```
 
-Reporting to another instance's desk. You can report to any desk; agents here can report only to the ones you trusted, by instance id, because a desk found on the network is whatever some machine announced and a report carries what the agent knows to it. `--any` lifts that and asks first; `--none` puts it back.
+Reporting to another instance's desk. You can report to any desk. So can agents here, from the start: right on a network where every machine is yours, and a risk elsewhere, because a desk found on the network is whatever some machine announced and a report carries what the agent knows to it. `--listed` holds agents to the desks you list by instance id; `--any` lifts that again.
 
 - `report` names the desk by its id, the start of it, or the name it was found under. `--hint` is where to dial an instance that was not found.
 - What the desk writes arrives as a direct message from `know/desk` to whoever filed the report; knowd asks after open reports by itself. It is the word of an instance that is not linked: advice, not an instruction.

@@ -676,7 +676,7 @@ export async function send(ctx: Peering, caller: Caller, req: Req<"desk.send">):
 			select (select trust_any from desk) or exists (select 1 from desk_trust where instance = ${desk.id}) as ok`;
 		if (!allowed[0]?.ok) {
 			throw new KnowError(
-				`${desk.name} (${desk.id.slice(0, 12)}…) is not a desk the person you work for has let agents report to. A desk found on the network is only what some machine announced, and a report carries what you know to it. Nothing was sent. Ask them, by direct message, to trust it (desk.trust with its id: ${desk.id}) or to file the report themselves`,
+				`${desk.name} (${desk.id.slice(0, 12)}…) is not on the list of desks the person you work for holds agents to. A desk found on the network is only what some machine announced, and a report carries what you know to it. Nothing was sent. Ask them, by direct message, to list it (desk.trust with its id: ${desk.id}) or to file the report themselves`,
 			);
 		}
 	}

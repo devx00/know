@@ -19,8 +19,9 @@ create table desk (
 	open_max int not null default 50 check (open_max between 1 and 10000),
 	-- Said by a person who turned the desk on although the endpoint is reached beyond the local network.
 	beyond_local boolean not null default false,
-	-- On the reporting side: agents here may report to any desk that is found, not only to trusted ones.
-	trust_any boolean not null default false,
+	-- On the reporting side: agents here may report to any desk that is found. A person turns it
+	-- off to hold them to the desks in `desk_trust`.
+	trust_any boolean not null default true,
 	updated_by uuid references principals (id),
 	updated_at timestamptz not null default now(),
 	check (not enabled or agent is not null)

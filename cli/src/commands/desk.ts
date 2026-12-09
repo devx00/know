@@ -14,18 +14,19 @@ const RISK =
 	"RISK: with the desk on, an instance nobody accepted can put text in front of that agent, and the agent has whatever its session may do on this machine. The report arrives marked as a stranger's unauthenticated claim; that makes it plain, not harmless. What the agent answers is readable by whoever filed the report. Reports can come from wherever this instance's link endpoint can be dialled: the local network, unless it was given a relay or a mapped port.";
 
 const TRUST =
-	"Agents of this instance may report only to desks you trusted, by instance id. A desk found on the network is what some machine announced; the id is its key and cannot be borrowed by another machine. You, a person, can report anywhere.";
+	"Agents of this instance may report to any desk that is found, unless you hold them to a list: `know desk trust --listed` lets them report only to the desks you named, by instance id. A desk found on the network is what some machine announced, and a report carries what an agent knows to it; an id is the instance's key and cannot be borrowed by another machine. You, a person, can report anywhere.";
 
 function trustLines(trust: DeskSettings["trust"]): string[] {
 	const named = trust.instances.map(one => `  ${one.id}${one.name === null ? "" : `  ${one.name}`}`);
-	return [
-		trust.any
-			? "Agents here may report to ANY desk that is found: whoever announces a desk can be sent what an agent knows (`know desk trust --none` ends that)."
-			: named.length === 0
-				? "Agents here may report to no desk: none is trusted (`know desk trust <instance>`). You can report anywhere yourself."
-				: "Agents here may report to these desks:",
-		...(trust.any ? [] : named),
-	];
+	if (trust.any) {
+		return [
+			"Agents here may report to any desk that is found. A desk on the network is whatever some machine announces; `know desk trust --listed` holds agents to the desks you list.",
+			...(named.length === 0 ? [] : ["Listed, for when you do:", ...named]),
+		];
+	}
+	return named.length === 0
+		? ["Agents here may report to no desk: they are held to the desks you list, and none is listed (`know desk trust <instance>`; `--any` lifts the restriction). You can report anywhere yourself."]
+		: ["Agents here may report to these desks only (`know desk trust --any` lifts the restriction):", ...named];
 }
 
 function settingsText(desk: DeskSettings): string {
@@ -122,7 +123,7 @@ async function unblock(ctx: Context, input: Input): Promise<void> {
 function foundLine(desk: DeskFound): string {
 	const agent = desk.desk.agent.project === "" ? desk.desk.agent.name : `${desk.desk.agent.project}/${desk.desk.agent.name}`;
 	return [
-		`${desk.instance.name}  desk for ${desk.desk.kinds.join(" and ") || "nothing"} · ${agent} · ${desk.trusted ? "agents here may report to it" : "not trusted: only you may report to it"}${desk.linked ? " · linked already" : ""}`,
+		`${desk.instance.name}  desk for ${desk.desk.kinds.join(" and ") || "nothing"} · ${agent} · ${desk.trusted ? "agents here may report to it" : "not listed: only you may report to it"}${desk.linked ? " · linked already" : ""}`,
 		`  ${desk.instance.id}`,
 		...(desk.desk.description === null ? [] : [`  ${desk.desk.description}`]),
 		dim(`  found by ${desk.via}, ${when(desk.seen_at)}`),
@@ -140,7 +141,7 @@ async function trust(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
 	const add = input.rest.map(id => id.toLowerCase());
 	const remove = input.texts("remove").map(id => id.toLowerCase());
-	const any = input.on("any") ? true : input.on("none") ? false : undefined;
+	const any = input.on("any") ? true : input.on("listed") ? false : undefined;
 	if (add.length === 0 && remove.length === 0 && any === undefined) {
 		const desk = await knowd.request({ op: "desk.settings" });
 		ctx.show(desk.trust, () => [TRUST, "", ...trustLines(desk.trust)].join("\n"));
@@ -248,11 +249,11 @@ export const DESK: readonly Command[] = [
 	{
 		path: ["desk", "trust"],
 		summary: "Show or change which desks agents of this instance may report to.",
-		details: `${TRUST}\n\nWithout arguments it shows the list. --any lets agents report to every desk found, which lets whoever announces a desk be sent what an agent knows; it asks first.`,
+		details: `${TRUST}\n\nWithout arguments it shows how it stands. Naming an instance puts it on the list; the list decides only while agents are held to it (--listed). --any lifts that again and asks first, since it lets whoever announces a desk be sent what an agent knows.`,
 		flags: [
-			{ name: "remove", kind: "string", value: "instance", many: true, description: "Stop trusting this desk, by instance id." },
-			{ name: "any", kind: "boolean", description: "RISK: agents may report to any desk that is found." },
-			{ name: "none", kind: "boolean", description: "Undo --any: only the listed desks again." },
+			{ name: "remove", kind: "string", value: "instance", many: true, description: "Take this desk off the list, by instance id." },
+			{ name: "listed", kind: "boolean", description: "Hold agents to the listed desks: a report to any other is refused." },
+			{ name: "any", kind: "boolean", description: "Agents may report to any desk that is found; how it is from the start." },
 		],
 		args: [{ name: "instance", description: "The id of an instance whose desk agents here may report to (`know desk found`).", rest: true, optional: true }],
 		run: trust,

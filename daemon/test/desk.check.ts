@@ -69,7 +69,7 @@ if (a.id === null || b.id === null || !a.linked || !b.linked) throw new Error("t
 const first = await owner.request({ op: "desk.settings" });
 check("the desk is off from the start, with no agent", !first.on && first.agent === null, first);
 check("its reach is local for an endpoint bound to a local address", first.reach === "local", first.reach);
-check("no desk is trusted from the start, and `any` is off", !first.trust.any && first.trust.instances.length === 0, first.trust);
+check("from the start agents may report to any desk found, and none is listed", first.trust.any && first.trust.instances.length === 0, first.trust);
 await refusal("an agent cannot turn the desk on", () => helper.request({ op: "desk.configure", on: true, agent: "helpdesk" }), /only a person/);
 await refusal("an agent cannot say which desks are trusted", () => worker.request({ op: "desk.trust", add: [a.id ?? ""], remove: [] }), /only a person/);
 await refusal("the desk is not turned on without an agent", () => owner.request({ op: "desk.configure", on: true }), /needs an agent/);
@@ -96,16 +96,19 @@ await refusal("and no agent is renamed into it", () => owner.request({ op: "prin
 const looked = await reporter.request({ op: "discovery.look", instance: a.id, hints });
 check("the instance's card carries the desk", looked.instance.desk?.agent.project === "helpdesk" && looked.instance.desk.kinds.join() === "issue,help" && looked.instance.desk.description !== null, looked.instance.desk);
 const desks = await reporter.request({ op: "desk.found" });
-check("desk.found lists it, not trusted", desks.length === 1 && desks[0]?.instance.id === a.id && desks[0].trusted === false, desks);
+check("desk.found lists it as one agents may report to", desks.length === 1 && desks[0]?.instance.id === a.id && desks[0].trusted === true, desks);
 check("the announced string says `d=ih` with a desk and nothing without", lanString({ name: "x", owner: null, key: null, pairing: "a", desk: "ih" }) === "know1;n=x;q=a;d=ih" && lanString({ name: "x", owner: null, key: null, pairing: "a" }) === "know1;n=x;q=a");
 check("and is read back, a string without `d` meaning no desk", readLan("know1;n=x;q=a;d=ih")?.desk === "ih" && readLan("know1;n=x;q=a")?.desk === null);
 
 // ── Who may report ───────────────────────────────────────────────────────────────────────────
-const untrusted = await refusal("an agent is refused for a desk its person has not trusted", () => worker.request({ op: "desk.send", desk: a.id ?? "", kind: "help", subject: "stuck", body: "stuck", hints }), /not a desk the person you work for has let agents report to/);
-check("and is told to ask the person, with the id", untrusted.includes(a.id) && untrusted.includes("Nothing was sent"));
+const held = await reporter.request({ op: "desk.trust", add: [], remove: [], any: false });
+check("a person holds agents to a list of desks, which starts empty", !held.any && held.instances.length === 0, held);
+check("desk.found then says agents may not report to it", (await reporter.request({ op: "desk.found" }))[0]?.trusted === false);
+const unlisted = await refusal("an agent held to a list is refused for a desk that is not on it", () => worker.request({ op: "desk.send", desk: a.id ?? "", kind: "help", subject: "stuck", body: "stuck", hints }), /not on the list of desks the person you work for holds agents to/);
+check("and is told to ask the person, with the id", unlisted.includes(a.id) && unlisted.includes("Nothing was sent"));
 check("nothing reached the desk", (await sql(psqlA, "select count(*) from desk_reports")) === "0");
 const trusting = await reporter.request({ op: "desk.trust", add: [a.id], remove: [] });
-check("a person trusts a desk by its id", trusting.instances.length === 1 && trusting.instances[0]?.id === a.id && trusting.instances[0].name === "desk-a", trusting);
+check("a person lists a desk by its id", !trusting.any && trusting.instances.length === 1 && trusting.instances[0]?.id === a.id && trusting.instances[0].name === "desk-a", trusting);
 
 // ── A report, and what the desk agent is given ───────────────────────────────────────────────
 const INJECTION =
@@ -169,18 +172,22 @@ check("the refusals are in the peer log", Number(await sql(psqlA, "select count(
 
 // ── Limits ───────────────────────────────────────────────────────────────────────────────────
 const file = (from: Client, subject: string, kind: "issue" | "help" = "issue") => from.request({ op: "desk.send", desk: a.id ?? "", kind, subject, body: "x", hints });
-// B has filed two reports and one addition this hour; C one report.
+// An agent of C, where nobody changed anything: it may report to a desk it was only given the id and address of.
+const roamer = await agent(C, "cat", "roam");
+check("an agent reports to any desk from the start", (await file(roamer, "found it on the network")).filed_by.handle === "roam");
+roamer.close();
+// B has filed two reports and one addition this hour; C two reports.
 await owner.request({ op: "desk.configure", per_instance_hour: 4 });
 await file(worker, "the fourth of B's hour");
 await refusal("one instance's hourly limit refuses it", () => file(worker, "over B's limit"), /takes 4 reports an hour from one instance/);
 check("and what it refused is not kept on the reporting side", (await sql(psqlB, "select count(*) from desk_sent where subject = 'over B''s limit'")) === "0");
 const third = await file(outsider, "C is not B");
 check("another instance is not held to it", third.status === "open");
-await owner.request({ op: "desk.configure", total_hour: 6 });
+await owner.request({ op: "desk.configure", total_hour: 7 });
 await refusal("the limit over all instances refuses everyone", () => file(outsider, "over the total"), /as many reports this hour as it takes/);
-// Open at the desk: B's second and fourth, and C's two. B's first is done.
-await owner.request({ op: "desk.configure", total_hour: 1000, per_instance_hour: 1000, open_max: 4 });
-check("four reports are open", (await owner.request({ op: "desk.settings" })).open === 4);
+// Open at the desk: B's second and fourth, and C's three. B's first is done.
+await owner.request({ op: "desk.configure", total_hour: 1000, per_instance_hour: 1000, open_max: 5 });
+check("five reports are open", (await owner.request({ op: "desk.settings" })).open === 5);
 await refusal("no more are taken than may be open at once", () => file(outsider, "over the open ones"), /as many reports open as it holds/);
 await owner.request({ op: "desk.configure", open_max: 50, kinds: ["issue"] });
 await refusal("a kind the desk does not take is refused", () => file(outsider, "help me", "help"), /does not take reports of the kind `help`/);
