@@ -8,13 +8,15 @@ import { useEntry, useEntryHistory } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { typeHref } from "../../route.ts";
 import { isPublic, ScopeChips } from "../../scope.tsx";
-import { BranchMark, QueryNote, Score, Time } from "../../ui.tsx";
+import { BranchMark, isNote, NoteMark, QueryNote, Score, Time } from "../../ui.tsx";
 import { EntryData, RawData } from "./data.tsx";
+import { ImportedBanner } from "./elsewhere.tsx";
 import {
 	AccessRequest,
 	Assessments,
 	BranchBanner,
 	EntryFacts,
+	EntryPane,
 	Referrers,
 	RelatedScopes,
 	Retire,
@@ -24,6 +26,7 @@ import {
 } from "./entry.tsx";
 import { SendToChannel, SharedCount, SharedIn } from "../channels/share.tsx";
 import { MeaningFound, Similarity } from "./meaning.tsx";
+import { EntryNotes, NoteBody } from "./notes.tsx";
 import { type TopicToggles, TopicTree } from "./parts.tsx";
 import { useNav } from "./place.ts";
 import { meaningText, QUERY_MAX, useEntryList, useTopics } from "./queries.ts";
@@ -48,7 +51,8 @@ export function WikiMode() {
 			<nav className="knowledge-pane knowledge-side knowledge-topics" aria-label="Topics">
 				<QueryNote query={topics} empty={roots.length === 0 && "No entries match, so there are no topics."} />
 				{roots.length > 0 &&
-					(spot.entry === null ? (
+					// The tree is this instance's: an entry of a linked instance has no place in it.
+					(spot.entry === null || spot.at !== null ? (
 						<TopicTree {...tree} selected={find.topic.trim()} />
 					) : (
 						<PageTopicTree id={spot.entry} revision={spot.revision} tree={tree} />
@@ -57,6 +61,11 @@ export function WikiMode() {
 			<section className="knowledge-pane knowledge-reading">
 				{spot.entry === null ? (
 					<WikiIndex roots={roots} counted={topics.data !== undefined} topicLink={topicLink} />
+				) : spot.at !== null ? (
+					// Read where it is kept, with what can be done to it from here: the same as beside a list.
+					<div className="knowledge-page">
+						<EntryPane key={`${spot.at} ${spot.entry}`} id={spot.entry} revision={spot.revision} at={spot.at} />
+					</div>
 				) : (
 					<WikiPage key={spot.entry} id={spot.entry} revision={spot.revision} topicLink={topicLink} />
 				)}
@@ -100,8 +109,8 @@ function PageItem({ entry }: { entry: EntryResult }) {
 		<li>
 			<span className="knowledge-page-link">
 				<a href={nav.entry(entry.id)}>{entry.restricted ? "Restricted entry" : entry.title}</a>
-				<span className="hint">{entry.type}</span>
-				{entry.retired && <span className="knowledge-retired">retired</span>}
+				{isNote(entry) ? <NoteMark resolved={entry.retired} /> : <span className="hint">{entry.type}</span>}
+				{entry.retired && !isNote(entry) && <span className="knowledge-retired">retired</span>}
 				{entry.similarity !== undefined && <Similarity value={entry.similarity} />}
 				<Time at={entry.revised_at} />
 			</span>
@@ -213,6 +222,11 @@ function WikiPage({ id, revision, topicLink }: { id: string; revision: number | 
 			{detail.data &&
 				(detail.data.restricted ? (
 					<StubPage entry={detail.data} topicLink={topicLink} />
+				) : isNote(detail.data) ? (
+					<>
+						<Crumbs topic={detail.data.topic} topicLink={topicLink} />
+						<NoteBody entry={detail.data} heading={title => <h1>{title}</h1>} />
+					</>
 				) : (
 					<Page entry={detail.data} topicLink={topicLink} />
 				))}
@@ -258,6 +272,7 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 				{entry.branch !== null && <BranchMark branch={entry.branch} />}
 			</p>
 			<SendToChannel entry={entry.id} />
+			<ImportedBanner entry={entry} />
 			<RevisionBanner entry={entry} />
 			<BranchBanner entry={entry} />
 			{entry.summary !== null && <p className="knowledge-lead">{entry.summary}</p>}
@@ -267,6 +282,10 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 			<section className="knowledge-section">
 				<h2>Referenced by</h2>
 				<Referrers id={entry.id} />
+			</section>
+			<section className="knowledge-section">
+				<h2>Notes</h2>
+				<EntryNotes entry={entry} />
 			</section>
 			<section className="knowledge-section">
 				<h2>

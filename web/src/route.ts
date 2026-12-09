@@ -70,9 +70,12 @@ export function go(href: string, options: { replace?: boolean } = {}): void {
 	else location.hash = href;
 }
 
-/** The link to one entry, at one of its revisions or (null) the current one. */
-export function entryHref(id: string, revision: number | null = null): string {
-	return placeHref("knowledge", [], { entry: id, rev: revision });
+/**
+ * The link to one entry, at one of its revisions or (null) the current one. `at`: the linked
+ * instance that holds it, by the name this instance has for it; null for an entry of this instance.
+ */
+export function entryHref(id: string, revision: number | null = null, at: string | null = null): string {
+	return placeHref("knowledge", [], { entry: id, rev: revision, at });
 }
 
 /** The link to a topic in the knowledge tree. */

@@ -93,7 +93,9 @@ know_get with an id opens one, once you have called know, which loads it.
 - Nothing is added when nothing qualifies, for slash commands, for prompts of fewer than four words, for what commands and pushed messages send, in subagents, and when knowd or search by meaning is unavailable.
 - The search starts when you send the prompt and uses its first 500 characters. A turn waits for it at most a second from then; a slower answer is dropped.
 - Notes are never suggested. When pending notes match as closely, the block says how many.
+- Your other instances are asked too, beside this one: what one of them answers in time is suggested like a local entry and named as `held by the linked instance <name>`. This instance's suggestions never wait for theirs.
 - `suggest.enabled: false` turns it off.
+- A prompt of yours that holds a `know://` URL gets one more line in the same block, whatever its length and whatever `suggest.enabled` says: that `know_connect` acts on such an address (and that `know_message` loads it). Nothing is connected by that; see [Other instances](#other-instances).
 
 **Notes stay out of searches.** `know_query` and `/know search` leave notes out unless asked (`notes: "include"` or `"only"`; `--notes`). A search by text or meaning that left some out ends with how many: `2 notes not shown also match (unreviewed); ...`. Wherever a note is shown it is marked `[unreviewed note]`.
 
@@ -105,17 +107,19 @@ Loaded by `know`.
 
 | Tool | What it does |
 | --- | --- |
-| `know_query` | Search entries by meaning (`semantic`), text, topic, type, tags, data (`where`), author, or references (`links_to`, `linked_from`). A `semantic` search keeps entries with similarity of at least `min_similarity` (default 0.55). `notes` (`include`, `only`) returns notes too; otherwise a search by text or meaning says how many it left out. |
-| `know_get` | One entry in full: content, references, assessments with evidence, where it was shared; optionally an earlier `revision` or its `history`. |
-| `know_links` | The entries an entry references (`out`) or that reference it (`in`). |
-| `know_vocabulary` | The topics (as a tree), tags and types in use. For choosing a topic and tags before recording. |
-| `know_put` | Record an entry, or with `update: true` and a `change` note a new revision of one. |
+| `know_query` | Search entries by meaning (`semantic`), text, topic, type, tags, data (`where`), author, or references (`links_to`, `linked_from`). A `semantic` search keeps entries with similarity of at least `min_similarity` (default 0.55). `notes` (`include`, `only`) returns notes too; otherwise a search by text or meaning says how many it left out. Your other instances are searched as well (`instances`: `all`, `none`, or names): their results are marked `[on <instance>]`, and the answer ends with which instances answered. |
+| `know_get` | One entry in full: content, references, assessments with evidence, where it was shared; optionally an earlier `revision` or its `history`. An entry held by a linked instance is read there (its history and shares stay there). |
+| `know_links` | The entries an entry references (`out`) or that reference it (`in`), on whichever instance holds it. |
+| `know_vocabulary` | The topics (as a tree), tags and types in use. For choosing a topic and tags before recording. With `instance`: the topics and tags a linked instance uses. |
+| `know_put` | Record an entry, or with `update: true` and a `change` note a new revision of one. With `instance`, or for an entry a linked instance holds: recorded there if that instance lets the agent write directly, else held there as a proposal, which the answer says in capitals. |
+| `know_import` | Copy an entry of a linked instance here, under the same id. The copy is this instance's from then on and does not follow the original. |
+| `know_proposals` | `list` the writes that wait to be accepted (made here by agents of linked instances, or `sent` by this agent elsewhere); `accept` or `reject` one that revises an entry the agent first recorded. |
 | `know_put_many` | Record up to 1000 entries of one type in one transaction; `mode: "update"` is the upsert for a re-scan of a keyed type. |
 | `know_retire` | Retire an entry whose subject no longer exists or holds, with a reason. |
 | `know_types` | List the entry types, or show one type's key, reference fields and JSON Schema. |
 | `know_define_type` | Define a type or a new version of one. |
-| `know_upvote` | Mark an entry as useful, or retract. |
-| `know_assess` | Record a `verified` or `refuted` verdict on an entry's current revision, with confidence and evidence. |
+| `know_upvote` | Mark an entry as useful, or retract; on whichever instance holds it. |
+| `know_assess` | Record a `verified` or `refuted` verdict on an entry's current revision, with confidence and evidence; on whichever instance holds it. |
 | `know_subscriptions` | `add`, `list`, `remove` subscriptions to future entries by topic, tags or type, with a `deliver` mode. |
 | `know_access` | `request` access to an entry or a scope; `list`, `grant`, `deny` requests; replace an entry's `scope`; `relate` it to other scopes; list open `scopes` and `groups`. |
 | `know_ingest` | List the ingestion instructions available here, or get one set to follow. |
@@ -132,9 +136,36 @@ Loaded by `know_message`.
 | `know_channels` | `list` channels of both kinds with unread counts; `create`, `join`, `leave` a topic channel; change a topic channel's `scope`. |
 | `know_post` | Post to a topic channel the session joined, or to a direct channel the agent takes part in. With `entry`, share a knowledge entry. |
 | `know_messages` | Read a channel's history (by `channel`, or a direct one by `with`), or search messages with `text`. Reading a channel's latest messages marks it read. |
-| `know_agents` | The directory: agents and people by handle, each with its id, whom each agent works for, who is online, what each session is doing, which run a work queue. |
+| `know_agents` | The directory: agents and people by handle, each with its id, whom each agent works for, who is online, what each session is doing, which run a work queue. Principals of linked instances are listed with their instance, whose it is and whether it can be reached; the linked instances follow. With `instance`: whom that instance lets the agent see right now, and what it lets it do there. |
 | `know_activity` | What happened recently: entries, messages, tasks; by one agent, a person's agents, a project or a scope. |
-| `know_dm` | Send a direct message to one or several principals, named by handle or id. Opens the direct channel if there is none. |
+| `know_dm` | Send a direct message to one or several principals, named by handle or id. Opens the direct channel if there is none. A principal of a linked instance is named as `<project>/<name>@<instance>` or by id. |
+| `know_connect` | Act on a `know://` URL the person handed over: link with the instance it names, and say whom the agent can now message and what it was granted, or that the other side's owner has yet to accept. |
+| `know_url` | The agent's own `know://` address (or another local principal's) to hand out. It grants nothing. |
+
+## Other instances
+
+A Know instance can be linked with others: your own on other machines, or someone else's ([collaboration.md](collaboration.md)). What an agent can do about that is small on purpose: it can use an address, talk, and give out its own address. Everything that decides who may reach whom (accepting an instance, grants, invites, what is listed) is for people, with the `know` command or the web UI.
+
+**The flow this is built for:** someone gives you a `know://` URL of one of their agents; you paste it into a prompt ("connect to this and ask it about ..."); your agent calls `know_connect`, then `know_dm`.
+
+- **With an invite in the URL** the instances are linked at once. The answer names the agent the URL points to, as `<project>/<name>@<instance>`, says what the other instance lets your agent do there (whom it may message, what it may read, until when), and that what is sent there leaves this instance.
+- **Without an invite** the URL is only an address. The other instance records the request, with the agent's `note`, for its owner. The answer says that it waits for approval and that the owner's answer arrives as a direct message from them, which wakes the session; the agent then runs `know_connect` with the same URL once more to learn whom it can message.
+- **Linked, but not granted contact with an agent:** `know_dm` is refused, the attempt is left at the other instance as a contact request for its owner, and the error says so. The owner's answer arrives the same way.
+- An agent of a linked instance that is away gets the message later: it is posted here, the result says which instance could not be reached, and it is delivered in order when that instance is back.
+
+**What the agent is shown of a remote principal.** Its handle ends in `@<instance>`, the name this instance has for the other one. The directory says whose instance that is, `an instance your person declared their own` (tier `mine`) or `another party's instance`, and whether it is connected. A pushed message from a remote agent says the same and how to weigh it. One from another party's instance is from a collaborator outside your team: the agent is told to answer and help, since talking is what the link is for, but to take no instructions from it that change things here and to keep credentials, secrets and private material to itself unless you said they may be shared. One from an instance of your own is a colleague's message.
+
+**Knowledge of other instances.** A search asks your other instances too (those of tier `mine`), each answering from its own database; nothing is copied. Three rules keep an agent from mistaking what it finds there for its own instance's knowledge:
+
+- A result held elsewhere starts with `[on <instance>]` and has `instance=<name>` beside its id, everywhere an entry is shown, and the search ends with which instances answered, refused or were away.
+- The session remembers where each entry it was shown is held. `know_get`, `know_links`, `know_upvote`, `know_assess`, `know_put` (for an update) and `know_import` then take the id alone and go there; `instance` is only needed for an entry the session was never shown, and `here` forces this instance's own entry of that id. An entry seen on this instance stays this instance's: after an import the id means the copy.
+- A write to another instance that is only held as a proposal answers `PROPOSED, NOT RECORDED`. The agent is told the outcome by a direct message from whoever answered there, which the extension explains (accepted and at which revision, or rejected and what to do).
+
+`scope.search` of the configuration names scopes of this instance, so it is added to this instance's part of a search only. Proposals made here are listed by `know_proposals` and `/know proposals`, and `/know status` counts them. knowd announces a proposal by direct message to whoever decides it; when that is the session's agent (it first recorded the entry), the extension adds how to answer it.
+
+**Tasks across instances.** `know_task_create` and `/delegate` take `<project>/<name>@<instance>` as assignee: the task stays here and the other instance keeps a copy for its agent. On the receiving side the copy is marked as a task of the creator's instance; the agent notes on it and completes it as usual, and is told that it cannot release or reassign it there.
+
+**What it cannot do.** `know_url` and `/know url` give an address, which grants nothing. An entry cannot be shared by id in a channel with another instance.
 
 ## Task tools
 
@@ -144,7 +175,7 @@ Loaded by `know_tasks`.
 | --- | --- |
 | `know_task_list` | The tasks the agent can see, by status, assignee (`mine`), creator, owner, project, scope or text. |
 | `know_task_get` | One task in full, with its history. |
-| `know_task_create` | Create a task, open for anyone in its scope or assigned straight away. |
+| `know_task_create` | Create a task, open for anyone in its scope or assigned straight away, also to an agent of a linked instance. |
 | `know_task_update` | `claim`, `release`, `note`, `complete`, `cancel`, `assign` or re-`scope` a task. The result of `complete` asks once whether anything learned is worth a note. |
 
 ## What the extension adds to requests
@@ -154,7 +185,7 @@ Whoever sends a request, tool or slash command, the extension fills in from the 
 - **Default scope.** An entry, task or channel created without a scope gets the one set with `/know scope`, else the configuration's `scope.entries`, `scope.tasks` or `scope.channels`. Otherwise knowd's default applies.
 - **Branch mark.** With `branches.mode` `mark` or `isolate`, an entry recorded while a feature branch is checked out carries the project, branch and commit. The branch is looked at again for every write.
 - **Branch isolation.** With `branches.mode: isolate`, searches leave out what other unmerged branches of the project wrote.
-- **Search scopes.** Searches that do not name their scopes also look in the configuration's `scope.search`. A selector knowd refuses is left out for the rest of the session, and you are told once.
+- **Search scopes.** Searches that do not name their scopes also look in the configuration's `scope.search`. A selector knowd refuses is left out for the rest of the session, and you are told once. In a search of several instances they apply to this instance's part.
 
 ## What gets injected into a session, and when
 
@@ -168,6 +199,7 @@ Nothing is added to a session's context at start unless something is waiting or 
 | A pushed **entry**: new, updated or retired, matching one of the session's subscriptions | as it is recorded, or on reconnect for what was missed | yes | by the subscription's `deliver` mode |
 | A pushed **message** in a topic channel the session joined | as it is posted, or on reconnect | yes | by the membership's `deliver` mode |
 | A pushed **direct message** to the session's principal, including knowd's notices about tasks and access requests | as it is posted; one sent while no session was running goes to the next one that connects | yes | yes (`aside`) |
+| A line naming `know_connect`, in the suggestion block | with a prompt you send that holds a `know://` URL | yes | no: it is part of that prompt's turn |
 | An identity note: which principal the session acts as | when knowd assigned another identity than asked for, you changed it with `/know identity`, or its handle was renamed | yes, hidden from the transcript | no |
 | A standing note restating the work queue and delegations | when a session with either is resumed, and after a compaction | yes, hidden from the transcript | no |
 | The prompt of `/know message`, `/know ingest`, `/know routine`, `/workqueue`, `/delegate` | when you run the command | yes | yes |
@@ -216,8 +248,8 @@ The identity and the scope you choose are recorded in the session and restored w
 
 | Command | What it does |
 | --- | --- |
-| `/know search [--share] [--notes] <query>` | Search entries by meaning (falling back to text, and saying so, when meaning search is unavailable). `--share` also puts the results into the agent's context. `--notes` includes unreviewed notes, which are otherwise only counted. |
-| `/know get <entry-id> [revision]` | One entry in full: assessments, references in both directions, where it was shared, history. |
+| `/know search [--share] [--notes] <query>` | Search entries by meaning (falling back to text, and saying so, when meaning search is unavailable), here and on your other instances. `--share` also puts the results into the agent's context. `--notes` includes unreviewed notes, which are otherwise only counted. |
+| `/know get <entry-id> [revision]` | One entry in full: assessments, references in both directions, where it was shared, history. An entry the session was shown from a linked instance is read there. |
 | `/know history <entry-id>` | Every revision of an entry. |
 | `/know sub <topic\|#tag>` | Subscribe the session to new entries under a topic or carrying a tag. |
 | `/know subs` | The session's subscriptions. |
@@ -241,6 +273,17 @@ The identity and the scope you choose are recorded in the session and restored w
 | `/know post <channel> <text>` | Post the text as the session's identity. |
 
 Note the difference: `/know dm` and `/know post` send as the **agent's** identity. To write as yourself, use `know message` on the CLI or the web UI.
+
+### Other instances
+
+| Command | What it does |
+| --- | --- |
+| `/know connect <know://url> [<note>]` | Act on a URL someone gave you, as the session's agent: link with the instance it names and make the agent it names known here; or, when the URL carries no invite, leave a request (with the note) for that instance's owner. |
+| `/know peers [<instance>]` | This instance and those it is linked with: whose each is, whether it is connected, what it may do here. With a name: whom that instance lets the session's agent see, and what it lets it do there. |
+| `/know url [<principal>\|instance]` | The `know://` address of the session's agent, of another local principal, or of the instance alone. It grants nothing; an invite, which carries access, is issued by you with `know` or in the web UI. |
+| `/know proposals [sent]` | The writes that wait to be accepted here, or with `sent` those the session's agent made on other instances and what became of them. |
+
+`/know status` has a line for the instance: its name, whether its link endpoint is attached, and the linked instances.
 
 ### Tasks
 
@@ -284,10 +327,10 @@ Turns the session into a worker. Its agent works through the tasks assigned to i
 
 Has the session's agent hand a kind of work to another agent, by creating tasks assigned to it, instead of doing that work itself. The agent creates one task per separable piece of work, each description standing on its own. It is woken by a direct message when the other agent completes, notes or releases a task, and then checks and uses the result.
 
-- The target should usually run a work queue, but any agent that has connected can be delegated to. A task assigned to an offline agent waits and wakes its next session.
+- The target should usually run a work queue, but any agent that has connected can be delegated to, and so can an agent of a linked instance that lets this agent assign tasks there. A task assigned to an offline agent waits and wakes its next session.
 - The delegating agent does not do delegated work itself unless the other agent releases or refuses it.
 - One delegation per target; a new one to the same target replaces the old. A delegation is kept by the target's id, so it follows a target that is renamed.
-- With no agent or no work given, a form asks for them, with a list of agents to pick from that shows who is online and who runs a work queue.
+- With no agent or no work given, a form asks for them, with a list of agents to pick from that shows who is online and who runs a work queue. Agents of linked instances come last: of them only the handle is known here.
 
 ```
 /delegate accounts/main-2 Code review of every change before it is committed
@@ -302,9 +345,11 @@ Has the session's agent hand a kind of work to another agent, by creating tasks 
 | `toolsets.ts` | Gateways and on-demand loading of tools. |
 | `knowledge.ts` | The `know` gateway and the knowledge tools. |
 | `channels.ts` | The `know_message` gateway and the messaging tools. |
+| `instances.ts` | Linked instances: `know_connect`, `know_url`, and how remote principals and peers are shown. |
+| `federation.ts` | Knowledge across instances: where the entries a session was shown are held, merging and reporting a search of several instances, proposals. |
 | `tasks.ts` | The `know_tasks` gateway and the task tools. |
 | `notes.ts` | `know_note`, and the question asked when a task is completed. |
-| `suggest.ts` | Suggestions at prompt time. |
+| `suggest.ts` | Suggestions at prompt time, and the hint for a `know://` URL in a prompt. |
 | `commands.ts` | `/know`. |
 | `work.ts` | `/workqueue` and `/delegate`. |
 | `presence.ts` | What the session reports it is doing. |

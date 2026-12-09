@@ -6,7 +6,7 @@ import { SHARED_LIMIT, useChannelChanged, useChannels, useEntry, useEntryShared,
 import { count } from "../../format.ts";
 import { useConnectionState, useKnowd } from "../../knowd.tsx";
 import { channelHref, entryHref } from "../../route.ts";
-import { Problem, QueryNote, Score, Time } from "../../ui.tsx";
+import { isNote, NoteMark, Problem, QueryNote, Score, Time } from "../../ui.tsx";
 import { CLOSENESS } from "../knowledge/place.ts";
 import { entryLabel } from "../knowledge/queries.ts";
 import { Avatar, ConversationAvatar, conversationMatches, conversationTitle, principalLabel, Role, unknownTitle } from "./people.tsx";
@@ -50,9 +50,9 @@ export function EntryCard({ id }: { id: string }) {
 				<>
 					<span className="channels-entry-title">{entry.restricted ? "Restricted entry" : entry.title}</span>
 					<span className="channels-entry-meta">
-						<span>{entry.type}</span>
+						{isNote(entry) ? <NoteMark resolved={entry.retired} /> : <span>{entry.type}</span>}
 						<span className="topic">{entry.topic}</span>
-						{entry.retired && <span className="retired">retired</span>}
+						{entry.retired && !isNote(entry) && <span className="retired">retired</span>}
 						{entry.restricted && (
 							<span className="pill" title="Outside your scope: its title and data cannot be read. Access can be requested from the entry.">
 								restricted

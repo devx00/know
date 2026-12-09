@@ -1,4 +1,5 @@
 /** The Knowledge view's part of the URL: `#/knowledge[/<mode>]?<filters>&entry=<id>[&rev=<n>]`. */
+import type { NotesMode } from "@know/protocol";
 import { createContext, useContext } from "react";
 import { readList, readWho, type Who, whoParams } from "../../filters.tsx";
 import { type Place, placeHref } from "../../route.ts";
@@ -53,7 +54,17 @@ export interface Find {
 	limit: number;
 	/** Retired entries too. */
 	retired: boolean;
+	/** What is done with notes, which are unreviewed: left out, listed with the entries, or listed alone. */
+	notes: NotesMode;
+	/**
+	 * Where the list searches: `here` (this instance), `mine` (the linked instances that are the
+	 * person's own), `all` (every linked instance), or the name of one. Never empty.
+	 */
+	instances: string[];
 }
+
+/** Where a search looks unless said otherwise: here and on the person's other instances. */
+export const DEFAULT_INSTANCES: readonly string[] = ["here", "mine"];
 
 export interface Spot {
 	mode: Mode;
@@ -61,6 +72,8 @@ export interface Spot {
 	entry: string | null;
 	/** Which revision of the entry to show; null for the current one. */
 	revision: number | null;
+	/** The linked instance that holds the entry, by the name this instance has for it; null for an entry of this instance. */
+	at: string | null;
 	group: Grouping;
 	nodes: number;
 }
@@ -77,6 +90,9 @@ export function readSpot(place: Place): Spot {
 	const nodes = Number(params.get("nodes"));
 	const entry = params.get("entry") || null;
 	const close = params.get("close");
+	const notes = params.get("notes");
+	// Nothing ticked would search nowhere, so that reads as this instance alone.
+	const instances = params.has("in") ? readList(params.get("in")) : [...DEFAULT_INSTANCES];
 	return {
 		mode: MODES.find(mode => mode === place.path[0]) ?? "list",
 		find: {
@@ -90,9 +106,12 @@ export function readSpot(place: Place): Spot {
 			order: order === "newest" || order === "top" ? order : "default",
 			limit: LIMITS.includes(limit) ? limit : DEFAULT_LIMIT,
 			retired: params.get("retired") === "1",
+			notes: notes === "include" || notes === "only" ? notes : "exclude",
+			instances: instances.length === 0 ? ["here"] : instances,
 		},
 		entry,
 		revision: entry === null ? null : positive(params.get("rev")),
+		at: entry === null ? null : params.get("at") || null,
 		group: params.get("group") === "topic" ? "topic" : "type",
 		nodes: GRAPH_LIMITS.includes(nodes) ? nodes : DEFAULT_NODES,
 	};
@@ -101,6 +120,7 @@ export function readSpot(place: Place): Spot {
 /** The link to a spot; defaults are left out so equal spots give equal links. */
 export function spotHref(spot: Spot): string {
 	const { find } = spot;
+	const usual = find.instances.length === DEFAULT_INSTANCES.length && DEFAULT_INSTANCES.every(where => find.instances.includes(where));
 	return placeHref("knowledge", spot.mode === "list" ? [] : [spot.mode], {
 		...whoParams(find.who),
 		meaning: find.meaning,
@@ -112,10 +132,13 @@ export function spotHref(spot: Spot): string {
 		order: find.order === "default" ? null : find.order,
 		limit: find.limit === DEFAULT_LIMIT ? null : find.limit,
 		retired: find.retired,
+		notes: find.notes === "exclude" ? null : find.notes,
+		in: usual ? null : find.instances.join(",") || "here",
 		group: spot.group === "type" ? null : spot.group,
 		nodes: spot.nodes === DEFAULT_NODES ? null : spot.nodes,
 		entry: spot.entry,
 		rev: spot.entry === null ? null : spot.revision,
+		at: spot.entry === null ? null : spot.at,
 	});
 }
 
@@ -126,16 +149,23 @@ export interface Nav {
 	to(change: Partial<Spot>): string;
 	/** The link to this spot with its filters changed. */
 	narrowed(change: Partial<Find>): string;
-	/** The link to an entry's current revision, in the same mode and with the same filters. */
-	entry(id: string): string;
+	/**
+	 * The link to an entry's current revision, in the same mode and with the same filters. `at`:
+	 * the linked instance that holds it; left out, the instance this navigation is in (`home`).
+	 */
+	entry(id: string, at?: string | null): string;
+	/** Null in the view itself; within an entry of a linked instance, that instance: what it refers to is there too. */
+	home: string | null;
 }
 
-export function navFrom(spot: Spot): Nav {
+/** `home`: see `Nav.home`. */
+export function navFrom(spot: Spot, home: string | null = null): Nav {
 	return {
 		spot,
+		home,
 		to: change => spotHref({ ...spot, ...change }),
 		narrowed: change => spotHref({ ...spot, find: { ...spot.find, ...change } }),
-		entry: id => spotHref({ ...spot, entry: id, revision: null }),
+		entry: (id, at = home) => spotHref({ ...spot, entry: id, revision: null, at }),
 	};
 }
 

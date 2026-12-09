@@ -156,7 +156,7 @@ function Fields({ fields, refs }: { fields: readonly Field[]; refs: Refs }): Rea
 export function EntryData({ entry, layout }: { entry: EntryDetail; layout: "facts" | "document" }) {
 	const nav = useNav();
 	const type = useType(entry.type, entry.version);
-	const linked = useOutLinks(entry.id);
+	const linked = useOutLinks(entry.id, entry.home);
 	const refs = useMemo<Refs>(
 		() => ({
 			types: new Map<string, string>(entry.links.map(link => [`${link.via}\n${link.id.toLowerCase()}`, link.type])),
@@ -179,8 +179,9 @@ export function EntryData({ entry, layout }: { entry: EntryDetail; layout: "fact
 					<Value value={field.value} schema={field.schema} path={field.path} refs={refs} />
 				</section>
 			))}
-			{/* The data is still laid out, by its values alone; only the schema's titles and order are missing. */}
-			<Problem error={type.error} />
+			{/* The data is still laid out, by its values alone; only the schema's titles and order are missing. An
+			    entry of a linked instance may be of a type this one does not have, which is nothing to report. */}
+			{entry.home === null && <Problem error={type.error} />}
 		</>
 	);
 }

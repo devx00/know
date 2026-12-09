@@ -8,6 +8,7 @@ import { useKnowd } from "../../knowd.tsx";
 import { go } from "../../route.ts";
 import { ScopeChips, ScopeEditor } from "../../scope.tsx";
 import { Problem, QueryNote, Time } from "../../ui.tsx";
+import { instanceLabel, usePeerNames } from "../instances/queries.ts";
 import { Person, Presence, PrincipalSelect } from "./people.tsx";
 import type { Act, Links } from "./place.ts";
 
@@ -33,8 +34,13 @@ export function TaskPanel({ id, ...rest }: PanelProps & { id: string }) {
 	);
 }
 
-/** The forms a task in this state takes; none once it is finished. */
+/**
+ * The forms a task in this state takes; none once it is finished. The copy of a task that lives
+ * on a linked instance takes a note and the result, from its assignee or a person here (which the
+ * page always is); assigning and cancelling are its home's.
+ */
 function actsFor(task: Task): Act[] {
+	if (task.home !== null) return task.status === "claimed" ? ["note", "complete"] : [];
 	if (task.status === "open") return ["assign", "note", "cancel"];
 	if (task.status === "claimed") return ["assign", "note", "complete", "cancel"];
 	return [];
@@ -43,6 +49,7 @@ function actsFor(task: Task): Act[] {
 function TaskBody({ task, act, links, directory, now }: PanelProps & { task: TaskDetail }) {
 	const { connection } = useKnowd();
 	const changed = useTaskChanged();
+	const names = usePeerNames();
 	const { id, status } = task;
 	const acts = actsFor(task);
 	const open = act !== null && acts.includes(act) ? act : null;
@@ -52,9 +59,17 @@ function TaskBody({ task, act, links, directory, now }: PanelProps & { task: Tas
 			kind === "claim" ? connection.request({ op: "task.claim", id }) : connection.request({ op: "task.release", id }),
 		onSuccess: changed,
 	});
+	const home = task.home === null ? null : instanceLabel(task.home, names);
 	return (
 		<>
 			<h2>{task.title}</h2>
+			{home !== null && (
+				<p className="tasks-elsewhere" role="status">
+					<span className="pill remote">from {home}</span> This task lives on the linked instance {home} and was assigned to
+					a principal of this one: what is here is a copy. Notes and the result, from its assignee or a person here, are
+					carried there; assigning, releasing, cancelling and its scope are decided there.
+				</p>
+			)}
 			<p className="tasks-prose">{task.description}</p>
 			<dl className="tasks-facts">
 				<dt>Status</dt>
@@ -87,14 +102,35 @@ function TaskBody({ task, act, links, directory, now }: PanelProps & { task: Tas
 				<dt>Id</dt>
 				<dd className="tasks-id">{id}</dd>
 			</dl>
-			<p className="hint">
-				Only the principals in the scope, its creator and people can see this task; to everyone else it does not exist.
-			</p>
-			<ScopeEditor scope={task.scope} save={async scope => changed(await connection.request({ op: "task.scope", id, scope }))} />
+			{home === null ? (
+				<>
+					<p className="hint">
+						Only the principals in the scope, its creator and people can see this task; to everyone else it does not exist.
+						An assignee of a linked instance sees a copy on its own instance, whatever the scope.
+					</p>
+					<ScopeEditor scope={task.scope} save={async scope => changed(await connection.request({ op: "task.scope", id, scope }))} />
+				</>
+			) : (
+				<p className="hint">Here only its assignee and people see it.</p>
+			)}
 
 			<section className="tasks-actions" aria-label="Actions">
 				{acts.length === 0 ? (
-					<p className="hint">This task is {status === "done" ? "done" : "cancelled"}: only its scope can still change.</p>
+					<p className="hint">
+						{status === "open" || status === "claimed"
+							? `Nothing can be done to it from here: that is ${home ?? "its home"}'s to do.`
+							: `This task is ${status === "done" ? "done" : "cancelled"}${home === null ? ": only its scope can still change" : ""}.`}
+					</p>
+				) : home !== null ? (
+					<div className="tasks-buttons">
+						<nav className="segmented" aria-label="Forms">
+							{acts.map(other => (
+								<a key={other} href={links.task(id, other === open ? null : other)} aria-current={other === open ? "true" : undefined}>
+									{ACT_LABELS[other]}
+								</a>
+							))}
+						</nav>
+					</div>
 				) : (
 					<div className="tasks-buttons">
 						{status === "open" ? (
@@ -238,7 +274,10 @@ function AssignForm({ task, directory, onDone }: { task: Task; directory: Readon
 					{current === null ? "Assign" : "Reassign"}
 				</button>
 			</div>
-			<p className="hint">The assignee must be in the task's scope, and is told by direct message.</p>
+			<p className="hint">
+				An assignee of this instance must be in the task's scope. One of a linked instance needs that instance's leave to be
+				given tasks, and then works on a copy there. Either is told by direct message.
+			</p>
 			<Problem error={assign.error} />
 		</form>
 	);

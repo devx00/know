@@ -117,25 +117,39 @@ function entryMarks(entry: EntryHead): string {
 // Restated from @know/protocol (`NOTE_TYPE`), which the CLI takes only types from.
 const NOTE_TYPE = "note";
 
-/** A search result or list row: enough to decide whether to `know get` it. */
-export function entryBlock(entry: EntryResult): string {
+/** The name each linked instance has here, by its id: what `home` and `imported` of an entry and `home` of a task are printed with. */
+export type Instances = ReadonlyMap<string, string>;
+const NO_INSTANCES: Instances = new Map();
+
+/**
+ * A search result or list row: enough to decide whether to `know get` it. An entry held by a
+ * linked instance is marked with it, and its id is printed as `<id>@<instance>`, which is how the
+ * commands that read it take it.
+ */
+export function entryBlock(entry: EntryResult, instances: Instances = NO_INSTANCES): string {
+	// An instance whose name is not at hand is still named exactly, by its id.
+	const home = entry.home === null ? null : (instances.get(entry.home) ?? entry.home);
 	// A note is nobody's checked knowledge yet, and must not be read as such among entries.
 	const title = entry.restricted ? `[restricted] ${entry.summary ?? "(no public summary)"}` : entry.type === NOTE_TYPE ? `[note, unreviewed] ${entry.title}` : entry.title;
 	const lines = [
-		bold(title),
-		`  ${entry.id}  ${entry.type} · ${entry.topic}${entry.tags.length > 0 ? ` · #${entry.tags.join(" #")}` : ""}`,
-		`  ${entryMarks(entry)} · scope ${entry.scope.join(", ")} · revision ${entry.revision} by ${entry.revised_by.handle}, ${when(entry.revised_at)}`,
+		bold(home === null ? title : `[on ${home}] ${title}`),
+		`  ${entry.id}${home === null ? "" : `@${home}`}  ${entry.type} · ${entry.topic}${entry.tags.length > 0 ? ` · #${entry.tags.join(" #")}` : ""}`,
+		`  ${entryMarks(entry)} · scope ${entry.scope.join(", ")}${home === null ? "" : " there"} · revision ${entry.revision} by ${entry.revised_by.handle}, ${when(entry.revised_at)}`,
 	];
 	if (entry.branch !== null) {
 		lines.push(`  on branch ${entry.branch.branch} of ${entry.branch.project}, not merged: it may describe code the main line does not have`);
 	}
+	if (entry.imported !== null) {
+		const from = instances.get(entry.imported.instance) ?? entry.imported.instance;
+		lines.push(`  a copy of ${entry.id}@${from} as of its revision ${entry.imported.revision}, imported ${when(entry.imported.at)}; it does not follow the original (\`know import ${entry.id} --from ${from}\` brings it up to date)`);
+	}
 	if (entry.related_scopes.length > 0) lines.push(`  related knowledge in: ${entry.related_scopes.join(", ")} (search there with --add-scope)`);
-	if (entry.restricted) lines.push(`  to read it: know access request --entry ${entry.id} --reason "..."`);
+	if (entry.restricted) lines.push(home === null ? `  to read it: know access request --entry ${entry.id} --reason "..."` : `  ${home} does not let you read it: its owner decides what this instance may read there`);
 	return lines.join("\n");
 }
 
-export function entryDetail(entry: EntryDetail): string {
-	const parts = [entryBlock(entry)];
+export function entryDetail(entry: EntryDetail, instances: Instances = NO_INSTANCES): string {
+	const parts = [entryBlock(entry, instances)];
 	if (entry.revision !== entry.latest_revision) parts.push(`This is revision ${entry.revision}; the current one is ${entry.latest_revision}.`);
 	parts.push(
 		`  type ${entry.type} v${entry.version} · created by ${entry.created_by.handle}, ${when(entry.created_at)}${entry.summary === null ? "" : `\n  public summary: ${entry.summary}`}`,
@@ -244,8 +258,15 @@ export function stateText(state: SessionInfo["state"], timed: boolean): string {
  */
 export function principalBlock(principal: PrincipalInfo, owner: string | null, ids: boolean): string {
 	const worksFor = `${owner === null ? "" : ` · works for ${owner}`}${principal.curator ? " · curator: reads and resolves every note" : ""}`;
-	const lines = [`${bold(principal.handle)}  ${principal.online ? "online" : `offline, last seen ${when(principal.last_seen)}`}${worksFor}`];
-	if (ids) lines.push(`  ${dim(`id ${principal.id}`)}`);
+	// Of a linked instance only what it told is known here: `know peers agents` asks it what the principal is doing now.
+	const presence =
+		principal.home !== null
+			? `of the linked instance ${principal.handle.slice(principal.handle.lastIndexOf("@") + 1)}, last heard of ${when(principal.last_seen)}`
+			: principal.online
+				? "online"
+				: `offline, last seen ${when(principal.last_seen)}`;
+	const lines = [`${bold(principal.handle)}  ${presence}${worksFor}`];
+	if (ids) lines.push(`  ${dim(`id ${principal.id}${principal.home === null ? "" : ` · instance ${principal.home}`}`)}`);
 	for (const session of principal.sessions) {
 		lines.push(`  ${stateText(session.state, true)}`);
 		const facts = [session.title ?? "(untitled session)"];
@@ -302,30 +323,33 @@ export function hintLines(hints: readonly VocabularyHint[], fix: string): string
 	return [...lines, `If so, change it: ${fix}.`].join("\n");
 }
 
-export function taskLine(task: Task): string {
+export function taskLine(task: Task, instances: Instances = NO_INSTANCES): string {
 	const who = task.assignee === null ? "unassigned" : `assigned to ${task.assignee.handle}`;
-	return `${bold(task.title)}\n  ${task.id}  ${task.status} · ${who} · scope ${task.scope.join(", ")} · by ${task.created_by.handle} · updated ${when(task.updated_at)}`;
+	const line = `${bold(task.title)}\n  ${task.id}  ${task.status} · ${who} · scope ${task.scope.join(", ")} · by ${task.created_by.handle} · updated ${when(task.updated_at)}`;
+	if (task.home === null) return line;
+	const home = instances.get(task.home) ?? `the instance ${task.home.slice(0, 10)}…`;
+	return `${line}\n  the copy here of a task that lives on ${home}: its assignee, or a person here, notes on it and completes it here, and ${home} is told; assigning, releasing, cancelling and its scope are decided there`;
 }
 
 /** One committed thing, as `know activity` lists it and `know watch` prints it when it happens. `shared`: see `messageLine`. */
-export function activityBlock(item: Activity | Exclude<ActivityPush, { kind: "presence" }>, shared: ReadonlyMap<string, string>): string {
+export function activityBlock(item: Activity | Exclude<ActivityPush, { kind: "presence" }>, shared: ReadonlyMap<string, string>, instances: Instances = NO_INSTANCES): string {
 	switch (item.kind) {
 		case "entry":
-			return `${dim("entry")} ${entryBlock(item.entry)}`;
+			return `${dim("entry")} ${entryBlock(item.entry, instances)}`;
 		case "message":
 			return messageLine(item.message, shared);
 		case "task":
-			return `${dim(`task ${item.task.status}`)} ${taskLine(item.task)}`;
+			return `${dim(`task ${item.task.status}`)} ${taskLine(item.task, instances)}`;
 	}
 }
 
-export function taskDetail(task: TaskDetail): string {
+export function taskDetail(task: TaskDetail, instances: Instances = NO_INSTANCES): string {
 	const events = task.events.map(event => {
 		const head = `  ${dim(when(event.at))} ${event.kind} by ${event.by.handle}`;
 		if (event.assignee !== null) return `${head}: ${event.assignee.handle}`;
 		return event.body === null ? head : `${head}\n${indent(event.body)}`;
 	});
-	return [taskLine(task), indent(task.description, "  "), `History:\n${events.join("\n")}`].join("\n\n");
+	return [taskLine(task, instances), indent(task.description, "  "), `History:\n${events.join("\n")}`].join("\n\n");
 }
 
 export function requestBlock(request: AccessRequest): string {

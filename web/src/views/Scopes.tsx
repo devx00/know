@@ -15,8 +15,9 @@ export function Scopes() {
 	const principals = usePrincipals("");
 	const groups = useGroups();
 	const list = scopes.data ?? [];
-	// People read everything already, so only agents can gain anything from a grant.
-	const agents = principals.data?.filter(principal => principal.kind !== "user") ?? [];
+	// People read everything already, so only agents can gain anything from a grant; and a scope
+	// cannot be granted to a principal of a linked instance, whose access is that instance's grants.
+	const agents = principals.data?.filter(principal => principal.kind !== "user" && principal.home === null) ?? [];
 	return (
 		<section className="stream">
 			<p className="hint">

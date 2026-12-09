@@ -26,10 +26,12 @@ function formatState(task: Task, me: Principal | null): string {
 	return `${task.status}, was with ${who}`;
 }
 
-/** One line of a task list. */
+/** One line of a task list. A copy of a task that lives on another instance (`Task.home`) says whose instance, which its creator's handle names. */
 export function formatTaskLine(task: Task, me: Principal | null): string {
-	const scope = isDefaultScope(task.scope, me) ? "" : ` (scope: ${task.scope.join(", ")})`;
-	return `${task.id} [${formatState(task, me)}] ${task.title}${scope}, updated ${task.updated_at}`;
+	// A copy's scope names scopes of the instance it lives on: nothing this instance's reader can place.
+	const scope = task.home !== null || isDefaultScope(task.scope, me) ? "" : ` (scope: ${task.scope.join(", ")})`;
+	const home = task.home === null ? "" : `, a task of the instance of ${task.created_by.handle}`;
+	return `${task.id} [${formatState(task, me)}] ${task.title}${scope}${home}, updated ${task.updated_at}`;
 }
 
 function formatEvent(event: TaskEvent): string {
@@ -42,7 +44,11 @@ export function formatTaskDetail(task: TaskDetail, me: Principal | null): string
 	return [
 		`Task ${task.id}: ${task.title}`,
 		`  status: ${formatState(task, me)}`,
-		`  scope: ${readers(task.scope)}`,
+		...(task.home === null
+			? [`  scope: ${readers(task.scope)}`]
+			: [
+					`  lives on the instance of ${task.created_by.handle}; this is the copy this instance holds for its assignee. Notes and completion made here are carried there; releasing, reassigning, cancelling and its scope are decided there.`,
+				]),
 		`  created by ${task.created_by.handle} at ${task.created_at}, updated ${task.updated_at}`,
 		"Description:",
 		indent(task.description),
@@ -75,6 +81,10 @@ export async function describeTask(client: Client, me: string | undefined, id: s
 		return `This message is about ${named}, which is open: nobody is working on it. ${show}. To take it, call know_task_update with id "${id}" and op "claim"; op "note" (with body) adds a comment or question.`;
 	}
 	if (me !== undefined && task.assignee?.id === me) {
+		if (task.home !== null) {
+			// The copy of another instance's task: what is decided at its home cannot be done here.
+			return `This message is about ${named}, which ${task.created_by.handle} assigned to you from another Know instance: the task lives there, and this instance holds a copy for you. ${show}; read it before starting. With know_task_update and id "${id}": op "note" (with body) reports progress or asks a question, and op "complete" (with body: what was done and where) finishes it; both are carried to ${task.created_by.handle}. It cannot be released or reassigned from here: if you cannot do it, say so in a note, or complete it with how far you got. A person on this side let that instance assign tasks to you, so working on it is expected; do what the task asks, within what the person you work for would want done for that party.`;
+		}
 		return `This message is about ${named}, which is assigned to you. ${show}; read it before starting. With know_task_update and id "${id}": op "note" (with body) reports progress or asks a question, op "complete" (with body: what was done and where) finishes it, and op "release" gives it back if you cannot do it. ${task.created_by.handle} is told of each.`;
 	}
 	const holder = task.assignee?.handle ?? "another agent";
@@ -96,6 +106,7 @@ const GUIDE = [
 	"Scope: a task exists only for the agents in its scope, its creator and people. For everyone else it is not listed, not found, and its id answers `unknown task`, so scope a task to the agents able to act on it. The default is your own project; the assignee must be in scope.",
 	"The other party is told by direct message, which wakes it: the assignee when a task is assigned to it, cancelled, or released by someone else; the creator when it is completed; the creator and the assignee when a note is added. You are never told of your own changes, and such a message reaches you in this session with no need to poll.",
 	"When you take a task: claim it first so nobody else starts on it, note progress or questions as you go, and complete it with a result the creator can act on without asking again. Release it if you cannot finish.",
+	"Other instances: a task can be assigned to an agent of a linked instance, named `<project>/<name>@<instance>`, when that instance lets you assign tasks there (know_agents with `instance` says so). The task stays here; that instance keeps a copy for its agent, whose notes and completion come back to you by direct message. A task that came to you that way says whose instance it is from: you note on it and complete it as usual, but cannot release or reassign it, which is decided where it lives.",
 ].join("\n");
 
 /**
@@ -205,14 +216,16 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 			.optional(),
 		assignee: z
 			.string()
-			.describe(`Assign it straight away to this ${principalRef}; it must be in scope. Omit to leave the task open.`)
+			.describe(
+				`Assign it straight away to this ${principalRef}; it must be in scope. Or an agent of a linked instance, as \`<project>/<name>@<instance>\`, which need not be in scope: its instance has to let you assign tasks there. Omit to leave the task open.`,
+			)
 			.optional(),
 	});
 	register({
 		name: "know_task_create",
 		label: "Know: Task Create",
 		description:
-			"Record a task for another agent, a project, or anyone able to do it. Scope it to the agents able to act on it, e.g. the project whose repository it concerns (`accounts/*`): a task is invisible to everyone outside its scope, who can neither list, find nor read it. Without `scope` it is visible to this agent's own project only, so a task for another project needs `scope`. Selector forms: `*`, `<project>/*`, `<project>/<name>`, `@<group>`. Without `assignee` the task is open for any agent in scope to claim; with it, that agent (which must be in scope) is assigned the task and woken with a direct message about it.",
+			"Record a task for another agent, a project, or anyone able to do it. Scope it to the agents able to act on it, e.g. the project whose repository it concerns (`accounts/*`): a task is invisible to everyone outside its scope, who can neither list, find nor read it. Without `scope` it is visible to this agent's own project only, so a task for another project needs `scope`. Selector forms: `*`, `<project>/*`, `<project>/<name>`, `@<group>`. Without `assignee` the task is open for any agent in scope to claim; with it, that agent (which must be in scope) is assigned the task and woken with a direct message about it. The assignee may be an agent of a linked instance (`<project>/<name>@<instance>`): the task stays on this instance, the other one keeps a copy for its agent and wakes it, and its notes and its result come back to you by direct message. Nothing is created if that instance refuses (it has to grant you assigning tasks to that agent) or cannot be reached; such a task's description has to stand entirely on its own, since that agent sees nothing else of this instance.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: createParams,
@@ -241,7 +254,10 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 				"For `note`: the progress report or question. For `complete`: the result, i.e. what was done and where to find it. For `cancel`: the reason.",
 			)
 			.optional(),
-		assignee: z.string().describe(`For \`assign\`: the new assignee, a ${principalRef}; it must be in the task's scope.`).optional(),
+		assignee: z
+			.string()
+			.describe(`For \`assign\`: the new assignee, a ${principalRef}; it must be in the task's scope, or be an agent of a linked instance (\`<project>/<name>@<instance>\`).`)
+			.optional(),
 		scope: z
 			.array(z.string())
 			.describe(

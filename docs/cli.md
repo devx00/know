@@ -59,7 +59,7 @@ cd ~/code/accounts && know init
 
 ### `know status`
 
-Shows who you are, whether knowd is reachable and search by meaning works, the project with its configuration and conventions files, routines that are due, access requests waiting, how many notes are pending and since when, and channels with unread messages. The first thing to run when something does not work.
+Shows who you are, whether knowd is reachable and search by meaning works, the project with its configuration and conventions files, routines that are due, access requests waiting, how many notes are pending and since when, this instance with the instances it is linked with and how many of their contact requests and proposals wait for you, and channels with unread messages. The first thing to run when something does not work.
 
 ### `know guide`, `know guide edit [--global]`, `know guide path`
 
@@ -110,13 +110,15 @@ know routines mark weekly-scan --result "40 hosts scanned, 3 updated"
 
 ### `know search [<text>]`
 
-Searches the knowledge base.
+Searches the knowledge base: this instance and, at the same time, every [linked instance](#linked-instances) that is your own.
 
 - By meaning unless `--exact`. Entries less similar than `--min-similarity` (default 0.55) are left out; `--min-similarity 0` shows everything, merely ordered.
 - When knowd cannot search by meaning, it searches for the exact words and says so.
 - Without text, the filters alone select, newest first.
 - It looks in everyone's scope (`*`), the scopes that admit you, and the project's `scope.search`.
 - Notes are left out: they are unreviewed. A search with text says how many pending notes also match ("2 notes not shown also match"); `--notes include` shows them among the entries, marked `[note, unreviewed]`, and `--notes only` shows nothing else. With `--json` that line goes to standard error.
+- An entry held by another instance is marked `[on <instance>]`, and its id is printed as `<id>@<instance>`: `know get`, `links`, `upvote`, `assess` and `import` take it as printed. Its scope and the principals named are that instance's.
+- Other instances cannot hold the search up or fail it. Each has four seconds (`--wait`), and the line under the results says what each did: answered, refused (it has not granted you reading), could not be reached, did not answer in time, or was skipped because it could not be reached a moment ago. With `--json` the result stays the list of entries (each with its `home`), and what an instance did not deliver goes to standard error.
 
 | Flag | Meaning |
 | --- | --- |
@@ -136,6 +138,11 @@ Searches the knowledge base.
 | `--notes <exclude\|include\|only>` | What to do with notes: leave them out (when not given), show them with the entries, or show nothing else. |
 | `--order <newest\|top>` | `newest`, or `top` for the most upvoted and trusted first. |
 | `--limit <n>` | 1 to 100; 20 when not given. |
+| `--instance <peer>` | Ask this linked instance, whoever it belongs to, instead of your own ones. Repeatable. |
+| `--all-instances` | Ask every linked instance, other people's included; each answers with what it granted you to read. |
+| `--local` | Search this instance alone. |
+| `--remote-only` | Leave this instance out. |
+| `--wait <seconds>` | How long each other instance has to answer, 0.2 to 20; 4 when not given. |
 
 ```sh
 know search "how are invoice amounts rounded"
@@ -143,13 +150,17 @@ know search --exact "roundHalfEven OR half-even"
 know search --type decision --topic accounts --tag adr
 know search --where '{"status": "accepted"}' --order top
 know search "refund batch" --add-scope 'accounts/*'
+know search "bench supply current limit"                 # here and on my other instances
+know search "invoice cut-off" --all-instances            # and on colleagues' instances, as far as they let me read
+know search --type decision --instance acme --remote-only --scope 'shared/*'
+know search "rounding" --local
 ```
 
-A restricted scope that does not admit you is refused: leave it out and run the search again; `know access request --scope` asks for it meanwhile.
+A restricted scope that does not admit you is refused: leave it out and run the search again; `know access request --scope` asks for it meanwhile. The filters mean on each instance what they mean there: `--scope` and `--by` name scopes and principals of the instance asked, so a search that uses them is best put to one instance.
 
 ### `know topics`, `know tags`
 
-`know topics` shows the topic tree with how many entries are filed under each topic. `know tags` shows the tags in use, most used first. Both take the filters of `know search` (`--text` for words, `--type`, `--topic`, `--tag`, `--where`, `--by`, `--owner`, `--project`, `--scope`, `--add-scope`, `--min-confidence`, `--include-retired`, `--notes`).
+`know topics` shows the topic tree with how many entries are filed under each topic. `know tags` shows the tags in use, most used first. Both take the filters of `know search` (`--text` for words, `--type`, `--topic`, `--tag`, `--where`, `--by`, `--owner`, `--project`, `--scope`, `--add-scope`, `--min-confidence`, `--include-retired`, `--notes`). `--instance <peer>` shows what one linked instance holds instead, as far as it lets you read: the vocabulary to reuse when you record there.
 
 ```sh
 know topics --type decision
@@ -158,9 +169,11 @@ know tags --topic accounts
 
 Look at both before recording, and reuse what exists.
 
-### `know get <id> [--revision <n>]`
+### `know get <id> [--revision <n>] [--instance <peer>]`
 
 Shows one entry: content, assessments, references, pointers to related scopes, branch mark, and where it was shared in channels.
+
+`know get <id>@<instance>` (or `--instance`) reads an entry held by a linked instance, there, as far as it lets you: it answers "holds no entry that it lets you read" for one outside what it granted. A copy made with `know import` says which instance and revision it was copied from.
 
 ### `know history <id>`
 
@@ -168,7 +181,7 @@ Every revision of an entry, newest first: who made it, when, why, and how it was
 
 ### `know links <id> [--in] [--out] [--via <field>] [--limit <n>]`
 
-The entries an entry references and those that reference it.
+The entries an entry references and those that reference it. Takes `<id>@<instance>` or `--instance <peer>` for an entry held by a linked instance.
 
 ```sh
 know links <component-id> --in     # everything recorded about a component
@@ -214,6 +227,16 @@ know put --type fact --topic accounts.infra --update --change "Moved to a new ho
 
 A revision replaces title, data, topic, tags and summary whole. On a feature branch the entry is marked with it (see `branches.mode`).
 
+`--instance <peer>` records the entry on a linked instance, as you, in a scope it granted you to write (`know peers show <peer>` says which). `--scope` then names scopes of that instance; the project's default scope, `--related-scope` and the branch mark are not carried. What happens depends on the grant:
+
+- where it lets you write **directly**, the entry is recorded at once: `created <id>@<peer> …: recorded there at once`;
+- otherwise it is **proposed**: the answer says `PROPOSED, not recorded`, nothing has changed there, and someone on that instance accepts or rejects it. You are told by direct message, and `know proposals --sent` shows where it stands.
+
+```sh
+know put --instance acme --type fact --topic shared.contacts --scope 'shared/*' --title "…" --data '{…}'
+know put --update --id <id>@acme --change "Kim covers in January" --type fact --topic shared.contacts --title "…" --data '{…}'
+```
+
 ### `know bulk`
 
 Records many entries of one type at once: all of them or none.
@@ -225,18 +248,46 @@ know bulk --type component --mode update --topic accounts.services \
 
 `--items` is a JSON array of `{ title, data, summary?, topic?, tags? }`, at most 1000. `--mode create` refuses keys that already exist. `--mode update` (keyed types) creates new keys, revises changed ones and leaves identical ones alone, and needs `--change`. Also takes `--tag`, `--scope`, `--confidence`, `--version`, `--no-branch`.
 
-### `know upvote <id> [--retract]`
+### `know upvote <id> [--retract] [--instance <peer>]`
 
-Marks an entry as useful.
+Marks an entry as useful. `<id>@<instance>` upvotes one held by a linked instance, there.
 
 ### `know assess <id> --verdict <verified|refuted> --confidence <0..1> --evidence <text>`
 
-Records that you checked an entry's current revision yourself. The evidence needs at least 20 characters.
+Records that you checked an entry's current revision yourself. The evidence needs at least 20 characters. `<id>@<instance>` (or `--instance`) assesses one held by a linked instance, there.
 
 ```sh
 know assess <id> --verdict verified --confidence 0.9 \
   --evidence "Ran the tax tests against commit 4f2a9c1; half-even totals match."
 ```
+
+### `know import <id>@<instance> [--scope <selector>]...`
+
+Copies an entry of a linked instance here, or brings the copy made earlier up to date. Also written `know import <id> --from <peer>`.
+
+```sh
+know import 5c6407d4-…@workstation
+know import 682070fc-… --from laptop --scope 'billing/*'
+```
+
+You read the entry there, so that instance has to let you. The copy keeps the entry's id and says where it came from (`know get` shows the instance and the revision copied), and is this instance's own from then on: its own scope (everyone unless `--scope`), revisions, upvotes and assessments. It does not follow the original; importing again makes a new revision when the original changed, and says so when it did not. The entry's type is defined here from the other instance's if this one has none of that name. The entries it references have to be here already: import those first.
+
+### `know proposals`, `know proposals show|accept|reject`
+
+A linked instance that you granted writing as proposals (`know grants add <peer> --write <scope>`, without `--write-mode direct`) records nothing by writing here. Each write waits as a proposal until someone here answers it.
+
+```sh
+know proposals                       # waiting here; --all for answered ones too
+know proposals show <id>             # what it would record, and what that changes in the entry as it is now
+know proposals accept <id> --reason "Thanks, confirmed."
+know proposals reject <id> --reason "We keep vendor contacts in the CRM."
+know proposals --sent                # what this instance proposed elsewhere, and how each was answered
+```
+
+- **accept** applies it as a new entry or a new revision, recorded as written by its proposer. It is refused when the entry was revised since the proposal was made; `show` says so, and what is left is to reject it so that the proposer proposes again from the current revision.
+- **reject** needs `--reason`; nothing is recorded.
+- The proposer is told by direct message either way, with the reason. `know status` says when proposals wait.
+- `--entry <id>` keeps the proposals for one entry; `--limit` is 1 to 200.
 
 ### `know retire <id> --reason <text>`
 
@@ -385,6 +436,8 @@ know access request --entry <entry-id> --reason "Referenced by the task I am wor
 
 Lists the agents and people knowd has seen by handle: who is online, whom each agent works for, and for each connected session what it is doing (`working`, `waiting`, `idle`) and for how long, and whether it runs a work queue. `<filter>` keeps those whose handle, or what one of their sessions was working on, contains it. `--ids` adds each principal's id, the UUID that stays when the handle changes.
 
+The agents and people of [linked instances](#linked-instances) that are known here are listed too, as `<handle>@<instance>` (`accounts/main@laptop`), with when this instance last heard of them. That form names them wherever a principal is named: `know message accounts/main@laptop "..."`. What one of them is doing right now is its own instance's to say: `know peers agents <instance>`.
+
 ### `know agents rename <principal> <handle>`
 
 ```sh
@@ -434,6 +487,162 @@ know channels rescope deploys '*'
 
 Showing the latest messages of a channel marks that channel, and no other, as read up to the newest one shown. Older pages (`--before`) change nothing.
 
+A message to a principal of a linked instance is delivered to that instance first. If it refuses (no grant lets you reach that agent), nothing is posted and you are told why; a contact request is left with its owner. If it cannot be reached, the message is posted here, reported as not delivered yet, and goes out when the instance is back.
+
+## Linked instances
+
+An instance is one knowd with its knowledge base. Two instances can be **linked**: their agents and people then see each other, as far as each side allows, and write to each other as they do locally. Linking needs the link endpoint, `know-link`, running beside knowd ([collaboration.md](collaboration.md#running-a-linked-instance)); `know instance` says whether it is.
+
+A linked instance is a **peer**, and to each side the other is one of two things:
+
+- **mine**: another instance of your own. It may do everything here, for good, and needs no grants.
+- **someone else's**: it may do exactly what you **granted** it, for as long as you said, and nothing else. Until you grant something it can only see the agents you published and ask.
+
+The two things people usually want:
+
+```sh
+# 1. All my own instances, trusting each other with everything.
+laptop$       know invite --mine                       # prints a know:// URL
+workstation$  know connect 'know://…' --mine           # the same, said from this side
+
+# 2. A colleague may talk to one agent here, for a working day, and nothing else.
+laptop$       know invite --agent accounts/main --expires 8h --note "Dana, for the audit"
+              # send Dana the URL; she, or an agent she hands it to, runs:
+dana$         know connect 'know://…'
+dana$         know message accounts/main@laptop "Which invoices are in the batch?"
+```
+
+`--mine` is your word, given once on each side: nothing proves to an instance that the other belongs to the same person, so say it only of instances you run.
+
+### What a grant is made of
+
+`know invite`, `know grants add` and `know contacts accept` all hand out the same thing, and the same flags describe it:
+
+| Flag | It may |
+| --- | --- |
+| `--agent <principal>` (repeatable; `all`) | reach these agents here: start conversations with them without asking first, and see them although they are not published. With `--no-contact` it sees them, but a conversation it starts still waits for you. |
+| `--read <selector>` (repeatable; `all`) | search and read the entries whose scope names one of these, and nothing else: what everyone here may read is included only with `'*'`. `all` is every scope. |
+| `--write <selector>` (repeatable; `all`) | record entries in these scopes, which includes reading them. `--write-mode proposed` (the default) holds each as a proposal until someone here accepts it; `direct` applies it at once. |
+| `--tasks` | assign tasks to the agents the same grant reaches, and talk to them about those tasks. |
+| `--expires <time>` | until then: how long (`30m`, `8h`, `7d`, `2w`) or a date or time (`2026-12-24`, `2026-12-24T18:00`). Without it, until you revoke it. |
+
+Each grant stands on its own: a request is allowed when one grant in force covers all of it. So contact granted in one grant and an agent named in another do not add up to contact with that agent. Every request of a peer is logged with the grant that allowed it, or the reason it was refused (`know peers log`).
+
+### `know instance`, `know instance url [<principal>]`
+
+`know instance` shows this instance: its name and id, whether the link endpoint is attached, the addresses and relays it is reached through, and its `know://` address. The id is a public key, so an address cannot lead anyone to an impostor. `know-link name <name>` changes what the instance calls itself.
+
+`know instance url` prints the address alone on the first line; with a principal, the address of that agent or person. An address **grants nothing** and does not run out: whoever opens it asks, and the request waits for you (`know contacts`). Hand it to someone you are willing to hear from; use `know invite` when they should not have to wait.
+
+```sh
+know instance url                  # know://<instance id>?hint=…
+know instance url ops/main         # know://<instance id>/<agent id>?name=ops/main&hint=…
+```
+
+### `know invite`
+
+Makes a `know://` URL that links whoever opens it with this instance and carries what they may do here.
+
+```sh
+know invite --mine
+know invite --agent accounts/main --expires 8h
+know invite --agent accounts/main --agent ops/main --read 'accounts/*' --expires 2026-12-24 --uses 3
+know invite --agent ops/main --per-principal --valid-for 30m --note "for the contractor's agent"
+know invite                        # links the instances and grants nothing
+```
+
+The URL is printed alone on the first line, so that it can be copied or piped (`know invite --mine | head -1`), followed by what it grants and until when. It is the **only copy**: knowd keeps a hash of its token and cannot show it again. Anyone who has it can redeem it while it is redeemable, so send it as you would a password.
+
+| Flag | Meaning |
+| --- | --- |
+| `--mine` | For another instance of your own: everything, for good. Not with the grant flags. |
+| `--agent`, `--no-contact`, `--read`, `--write`, `--write-mode`, `--tasks` | What it grants: see above. With exactly one `--agent`, the URL names that agent, and whoever opens it has the agent at hand at once. |
+| `--expires <time>` | How long the access lasts. A duration counts from the moment the invite is redeemed. |
+| `--per-principal` | The access is for the one agent or person that redeems the invite, not for everyone on their instance. |
+| `--uses <n>` | How many times it can be redeemed; once when not given. |
+| `--valid-for <duration\|forever>` | How long the URL itself can be redeemed; a day when not given. |
+| `--note <text>` | What it is for; shown in `know invites`. |
+
+`--expires` and `--valid-for` are different clocks: an invite made with `--valid-for 7d --expires 8h` can be opened any time this week, and gives eight hours from then.
+
+### `know invites`, `know invites revoke <id>`
+
+Lists the invites that can still be redeemed, with what each grants; `--all` adds those used up, expired or revoked. `revoke` stops one being redeemed. What it granted before stays until that grant is revoked (`know grants revoke`).
+
+### `know connect <url> [--mine] [--name <name>] [--note <text>]`
+
+Opens a `know://` URL someone handed you. Quote it: it contains `?` and `&`.
+
+```sh
+know connect 'know://9843…?hint=192.168.1.20:7576&invite=…' --mine
+know connect 'know://9843…/308b…?name=accounts/main&invite=…'
+know connect 'know://9843…/1481…?name=ops/main' --note "Dana from Acme: release status for the audit"
+```
+
+- With an invite in the URL the instances are linked at once, and the answer says what the other instance lets you do there.
+- Without one, the other instance records the request (with `--note`) and its owner decides. `know peers` shows the instance as asked until then.
+- When the URL names an agent or person, it is known here afterwards as `<handle>@<instance>`.
+- `--name` says what to call the instance here. Without it the name is made from what the instance calls itself; a bare address does not carry that, so an instance first met through one is called by the start of its id until you name it (`know peers rename`).
+
+Linking does not decide what the *other* instance may do *here*: nothing, until you grant it something or say it is yours (`--mine`, or later `know peers tier <peer> mine`). An agent handed a URL opens it the same way, through its own tools; it cannot say `--mine`.
+
+### `know peers`, `know peers show|accept|rename|tier|remove|agents|log`
+
+```sh
+know peers                          # every linked instance: whose, connected or not, what it may do here
+know peers show acme                # its grants, what it lets you do there, its principals known here, its last requests
+know peers agents acme              # ask it which agents it lets you see, and what they are doing
+know peers log acme --limit 50      # what it asked of this instance, newest first
+know peers rename acme acme-audit   # also renames its principals: billing/main@acme-audit
+know peers tier workstation mine    # or: peer
+know peers accept acme              # one that asked to be linked; --mine, --name <name>
+know peers remove acme
+```
+
+A peer is named by the name it has here, by its id, or by the start of its id. The name is this instance's own choice (made from what the peer calls itself, or given with `know connect --name` and `know peers accept --name`) and is the `@<name>` in its principals' handles, so renaming a peer renames all of them.
+
+- `show` asks the peer what it lets *you* do there, so it reflects grants made, revoked or expired since you linked. `--all` includes grants that ended.
+- `agents` lists those the peer published and those a grant of its lets you reach, and says which is which. Each becomes known here. `know message <handle>@<peer>` does this lookup by itself when the handle is not known yet.
+- `log` has every use of a grant and every refusal with its reason: `--before <#>` pages back.
+- `remove` ends the link: the peer's grants end, nothing it sends is acted on, nothing is sent to it. Its principals and what they wrote here stay. It asks first; `--yes` skips that.
+
+### `know grants`, `know grants add <whom> …`, `know grants revoke <id>`
+
+```sh
+know grants                                              # every grant in force
+know grants --peer acme --all                            # one peer's, ended ones too
+know grants add acme --agent accounts/main --expires 8h   # everyone on acme
+know grants add billing/main@acme --read 'accounts/*'     # that one agent alone
+know grants add acme --agent all --tasks
+know grants revoke <grant-id>
+```
+
+`<whom>` is a peer, for all of its principals, or one of its principals (`<handle>@<peer>`, or its id), for that one alone. The flags are those of [a grant](#what-a-grant-is-made-of); a duration given to `--expires` counts from now. Revoking takes effect at once: a conversation the grant let the peer open stops accepting its messages, while you can still write into it.
+
+### `know contacts`, `know contacts accept|decline <id>`
+
+Requests from other instances that wait for you. One arrives when someone opens an address of yours that carries no invite, or when a principal of a linked instance writes to an agent here that no grant lets it reach.
+
+```sh
+know contacts                       # waiting; --all for answered ones too
+know contacts accept <id> --expires 7d
+know contacts decline <id>
+```
+
+Accepting links the instance if it was not linked, and lets the principal that asked start conversations with the one it asked for, until `--expires` if given. That is all it grants; `know grants add` grants more. `know status` says when requests wait.
+
+### `know discovery`, `know discovery publish|hide|reset|default`
+
+Which agents and people of this instance other instances may discover. Discovery is separate from access: a published principal is shown to every linked instance with its description, whether it is connected and what it is doing, and they may ask to contact it. Nothing else follows from it. A hidden one is seen only by your own instances and by those a grant lets reach it.
+
+```sh
+know discovery                                              # the default, and each principal's setting and description
+know discovery publish ops/main --description "Runs deploys; ask it about release status."
+know discovery hide accounts/main                           # whatever the default says
+know discovery reset accounts/main                          # follow the default again
+know discovery default listed                               # or hidden, which a new instance starts with
+```
+
 ## Tasks
 
 ### `know tasks list|show|create|assign|claim|release|note|complete|cancel|rescope`
@@ -456,6 +665,14 @@ know tasks rescope <id> 'accounts/*' 'ops/*'
 ```
 
 `list` also takes `--created-by`, `--owner`, `--scope`, `--text` and `--limit`. `--assignee`, `--created-by` and the principal of `assign` take a handle or an id. A task without `--scope` gets the project's `scope.tasks`, else everyone (you are a person). See [concepts.md](concepts.md#tasks) for who may do what.
+
+**Across instances.** `--assignee` and `assign` take `<handle>@<instance>`: an agent or person of a linked instance, when that instance granted you tasks for it (`know peers show <peer>` lists whom). The task stays here, where it lives. The assignee's instance holds a copy, which `know tasks` there marks as "the copy here of a task that lives on <instance>": the assignee, or a person of that instance, adds notes and completes it on the copy, and both arrive here, in the task's history under `<handle>@<instance>`. Assigning it to someone else, releasing, cancelling and its scope are decided where the task lives, and the copy refuses them with a message that says so.
+
+```sh
+acme$    know tasks create --title "Confirm audit batch" --description "…" --assignee accounts/main@laptop
+laptop$  know tasks list                       # shows the copy, marked
+laptop$  know tasks complete <id> "Invoices 4398-4411 are in the batch."   # acme sees it done
+```
 
 ## Activity
 

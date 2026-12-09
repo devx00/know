@@ -1,13 +1,13 @@
 import type { PrincipalInfo, SessionInfo } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { useChannelChanged, useHandles, usePrincipalRenamed, usePrincipals } from "../data.ts";
+import { useChannelChanged, useHandles, usePrincipalChanged, usePrincipalRenamed, usePrincipals } from "../data.ts";
 import { FilterBar, NO_WHO, readWho, type Who, whoParams } from "../filters.tsx";
 import { count, elapsed, fullTime } from "../format.ts";
 import { nameProblem, storeName } from "../identity.ts";
 import { useConnectionState, useKnowd } from "../knowd.tsx";
 import { channelHref, directHref, go, placeHref, taskHref, usePlace } from "../route.ts";
-import { Avatar, Problem, principalRole, QueryNote, Time, useNow, worksFor } from "../ui.tsx";
+import { Avatar, homeName, Problem, principalRole, QueryNote, Time, useNow, worksFor } from "../ui.tsx";
 
 /** What a principal can be listed by: whether it is connected, or what one of its sessions is doing. */
 const STATUSES = ["all", "online", "working", "waiting", "idle", "offline"] as const;
@@ -79,8 +79,12 @@ export function Agents() {
 	const narrowed = all.filter(principal => matches(principal, who, handles));
 	const list = narrowed
 		.filter(principal => hasStatus(principal, status))
-		// Connected principals first; within each half by handle, so a change of state does not reshuffle the page.
-		.sort((a, b) => Number(b.online) - Number(a.online) || a.handle.localeCompare(b.handle));
+		// Connected principals first, then this instance's before those of linked ones; within each by
+		// handle, so a change of state does not reshuffle the page.
+		.sort(
+			(a, b) =>
+				Number(b.online) - Number(a.online) || Number(a.home !== null) - Number(b.home !== null) || a.handle.localeCompare(b.handle),
+		);
 	const sessions = all.flatMap(principal => principal.sessions);
 	const href = (next: Who, shown: Status) =>
 		placeHref("agents", [], {
@@ -127,6 +131,7 @@ function PrincipalCard({ principal, own, role, now }: { principal: PrincipalInfo
 	const [renaming, setRenaming] = useState(false);
 	const { connection } = useKnowd();
 	const changed = useChannelChanged();
+	const updated = usePrincipalChanged();
 	const open = useMutation({
 		mutationFn: () => connection.request({ op: "channel.direct", with: [principal.id] }),
 		onSuccess: channel => {
@@ -134,6 +139,12 @@ function PrincipalCard({ principal, own, role, now }: { principal: PrincipalInfo
 			go(channelHref(channel.name));
 		},
 	});
+	const curate = useMutation({
+		mutationFn: () => connection.request({ op: "note.curator", principal: principal.id, curator: !principal.curator }),
+		onSuccess: updated,
+	});
+	// A principal of a linked instance: this instance does not see its sessions, and only its home changes it.
+	const home = homeName(principal);
 	return (
 		<article className="card agents-card">
 			<header className="agents-head">
@@ -145,7 +156,22 @@ function PrincipalCard({ principal, own, role, now }: { principal: PrincipalInfo
 						{own && " (you)"}
 					</span>
 				</span>
-				<span className={principal.online ? "pill online" : "pill offline"}>{principal.online ? "online" : "offline"}</span>
+				{principal.curator && (
+					<span className="pill working" title="A curator: it may read and resolve every note, whatever its scope, to turn notes into entries">
+						curator
+					</span>
+				)}
+				{home === null ? (
+					<span className={principal.online ? "pill online" : "pill offline"}>{principal.online ? "online" : "offline"}</span>
+				) : (
+					<a
+						className="pill remote"
+						href={placeHref("config", ["instances"])}
+						title={`A principal of the linked instance ${home}. What it may do here is what that instance was granted`}
+					>
+						on {home}
+					</a>
+				)}
 			</header>
 			{principal.sessions.length > 0 ? (
 				<ul className="agents-sessions">
@@ -158,7 +184,7 @@ function PrincipalCard({ principal, own, role, now }: { principal: PrincipalInfo
 				</ul>
 			) : (
 				<p className="hint">
-					Last seen <Time at={principal.last_seen} />
+					{home === null ? "Last seen" : "Last heard of here"} <Time at={principal.last_seen} />
 					{principal.last_title !== null && <>, working on: {principal.last_title}</>}
 				</p>
 			)}
@@ -169,22 +195,43 @@ function PrincipalCard({ principal, own, role, now }: { principal: PrincipalInfo
 					</button>
 				)}
 				<a href={directHref(principal.handle)}>Direct channels</a>
-				{principal.kind === "agent" && <a href={placeHref("tasks", [], { agent: principal.handle })}>Tasks</a>}
+				{principal.kind === "agent" && home === null && <a href={placeHref("tasks", [], { agent: principal.handle })}>Tasks</a>}
 				<a href={placeHref("activity", [], { agent: principal.handle })}>Activity</a>
-				<button type="button" className="quiet" aria-expanded={renaming} onClick={() => setRenaming(shown => !shown)}>
-					Rename
-				</button>
+				{home === null && (
+					<button type="button" className="quiet" aria-expanded={renaming} onClick={() => setRenaming(shown => !shown)}>
+						Rename
+					</button>
+				)}
+				{home === null && principal.kind === "agent" && (
+					<button
+						type="button"
+						className="quiet"
+						disabled={curate.isPending}
+						onClick={() => curate.mutate()}
+						title={
+							principal.curator
+								? "It goes back to reading only the notes its scopes admit it to"
+								: "A curator may read and resolve every note, whatever its scope, and read the entries a waiting note is about. For the agent that turns notes into entries"
+						}
+					>
+						{principal.curator ? "End curating" : "Make curator"}
+					</button>
+				)}
 			</div>
 			<Problem error={open.error} />
+			<Problem error={curate.error} />
 			{/* Keyed by the handle, so the form starts from the new one after a rename by anyone. */}
 			{renaming && <RenameForm key={principal.handle} principal={principal} own={own} onDone={() => setRenaming(false)} />}
-			<PrincipalId id={principal.id} />
+			<PrincipalId id={principal.id} home={principal.home} />
 		</article>
 	);
 }
 
-/** The id everything stored refers to: not what anyone calls the principal, but what stays when the handle changes. */
-function PrincipalId({ id }: { id: string }) {
+/**
+ * The id everything stored refers to: not what anyone calls the principal, but what stays when the
+ * handle changes. `home`: the id of the instance that issued it, for a principal of a linked one.
+ */
+function PrincipalId({ id, home }: { id: string; home: string | null }) {
 	const [copied, setCopied] = useState(false);
 	return (
 		<p className="agents-id" title="This principal's id. It never changes; the handle above can be renamed.">
@@ -201,6 +248,14 @@ function PrincipalId({ id }: { id: string }) {
 				>
 					{copied ? "Copied" : "Copy"}
 				</button>
+			)}
+			{home !== null && (
+				<>
+					<span title="The instance this principal belongs to, by its id. Only that instance vouches for it">instance</span>
+					<code className="mono" title={home}>
+						{home.slice(0, 12)}…
+					</code>
+				</>
 			)}
 		</p>
 	);

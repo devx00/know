@@ -14,11 +14,15 @@
  * prompt clearly better than the one it was suggested with. What was suggested is read from the
  * session's branch for every prompt, where each block keeps what it named: the branch is the one
  * record that survives resumes, compactions and moves in the session tree alike.
+ *
+ * The same block tells the agent what to do with a `know://` address the person put in a prompt:
+ * it names the tool that acts on one, and connects nothing.
  */
 import type { Entry, EntryResult } from "@know/protocol";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { oneLine } from "./channels.ts";
 import type { Client } from "./client.ts";
+import { KNOW_URL } from "./instances.ts";
 import type { Toolset, Toolsets } from "./toolsets.ts";
 
 /** `customType` of the block a turn is given; its details ({@link Shown}) say what it named. */
@@ -49,7 +53,14 @@ const TITLE_MAX = 100;
 const PENDING_MAX = 4;
 
 interface Found {
+	/** What this instance has. */
 	entries: EntryResult[];
+	/**
+	 * What the person's other instances have. Asked beside this instance, not through one federated
+	 * search: this instance's answer must not wait for theirs, and theirs is used only if it is
+	 * there in time. Empty when it is not, and when none is linked.
+	 */
+	elsewhere: Promise<EntryResult[]>;
 	/** Pending notes that match as closely: counted, never named. */
 	notes: Promise<number>;
 }
@@ -57,8 +68,10 @@ interface Found {
 interface Pending {
 	prompt: string;
 	asked: number;
-	/** Null when there is nothing to suggest or the search could not be made. */
+	/** Null when there is nothing to suggest, the prompt was not searched with, or the search could not be made. */
 	found: Promise<Found | null>;
+	/** Whether the prompt holds a `know://` address. */
+	address: boolean;
 }
 
 /** What a block keeps of an entry it named: enough to tell later whether to name it again. */
@@ -87,24 +100,30 @@ export interface SuggestDeps {
 	toolsets: Toolsets;
 	/** The toolset that has know_get: the block says how to open an entry while it is not loaded. */
 	knowledge: Toolset;
+	/** The toolset that has know_connect, likewise. */
+	messaging: Toolset;
 }
 
-/** The block for `named`, the closest of `total` entries (`more`: there may be others beyond those counted). */
-function block(named: readonly Suggestion[], total: number, more: boolean, notes: number, loaded: boolean): string {
+/**
+ * The block for `named`, the closest of `total` entries (`more`: there may be others beyond those
+ * counted). An entry of another instance says so: `where` names the instance that holds it.
+ */
+function block(named: readonly Suggestion[], total: number, more: boolean, notes: number, loaded: boolean, where: (home: string) => string): string {
 	const count = `${more ? "at least " : ""}${total} knowledge base ${total === 1 ? "entry" : "entries"}`;
 	const head = named.length < total ? `${count} may bear on this prompt; the closest ${named.length}, by title only:` : `${count} may bear on this prompt, by title only:`;
 	const open = loaded ? "know_get with an id opens one." : "know_get with an id opens one, once you have called know, which loads it.";
 	const hidden = notes === 0 ? "" : ` ${notes} unreviewed note${notes === 1 ? "" : "s"} also match${notes === 1 ? "es" : ""} (know_query with notes: "include").`;
-	const lines = named.map(
-		({ entry, changed }) =>
-			`- ${oneLine(entry.title, TITLE_MAX)} (${entry.type}, id=${entry.id}${changed ? "; changed since it was last suggested" : ""})`,
-	);
+	const lines = named.map(({ entry, changed }) => {
+		const held = entry.home === null ? "" : `, held by the linked instance ${where(entry.home)}`;
+		return `- ${oneLine(entry.title, TITLE_MAX)} (${entry.type}, id=${entry.id}${held}${changed ? "; changed since it was last suggested" : ""})`;
+	});
 	return [`[know] ${head}`, ...lines, `${open}${hidden}`].join("\n");
 }
 
 /** Makes one session's `pi` add suggestions to the prompts its person sends. */
 export function registerSuggestions(pi: ExtensionAPI, deps: SuggestDeps): void {
-	const { client, toolsets, knowledge } = deps;
+	const { client, toolsets, knowledge, messaging } = deps;
+	const isLoaded = (wanted: Toolset): boolean => toolsets.state().some(toolset => toolset.id === wanted.id && toolset.loaded);
 	let pending: Pending[] = [];
 	const z = pi.zod;
 	const shown = z.object({
@@ -135,9 +154,14 @@ export function registerSuggestions(pi: ExtensionAPI, deps: SuggestDeps): void {
 	};
 
 	const search = async (prompt: string, minSimilarity: number): Promise<Found | null> => {
-		const query = { semantic: prompt.slice(0, SEARCHED_MAX), min_similarity: minSimilarity };
+		const query = { semantic: prompt.slice(0, SEARCHED_MAX), min_similarity: minSimilarity, limit: COUNTED };
+		// Started first: it runs while this instance answers.
+		const elsewhere = client.search({ ...query, local: false }).then(
+			found => found.entries,
+			() => [],
+		);
 		try {
-			const entries = await client.request({ op: "entry.query", ...query, limit: COUNTED });
+			const entries = await client.request({ op: "entry.query", ...query });
 			// Counting embeds the prompt a second time: asked only when there is something to suggest.
 			const notes = entries.some(entry => !entry.restricted)
 				? client.request({ op: "note.matching", ...query }).then(
@@ -145,7 +169,7 @@ export function registerSuggestions(pi: ExtensionAPI, deps: SuggestDeps): void {
 						() => 0,
 					)
 				: Promise.resolve(0);
-			return { entries, notes };
+			return { entries, elsewhere, notes };
 		} catch {
 			// knowd is not reachable, or cannot search by meaning right now: the prompt goes on as it is.
 			return null;
@@ -159,9 +183,13 @@ export function registerSuggestions(pi: ExtensionAPI, deps: SuggestDeps): void {
 		client.bind(ctx);
 		const { suggest } = client.project.config;
 		const prompt = event.text.trim();
-		if (!suggest.enabled || prompt.startsWith("/") || prompt.startsWith("!")) return;
-		if (prompt.length < MIN_CHARS || prompt.split(/\s+/).length < MIN_WORDS) return;
-		pending = [...pending.slice(1 - PENDING_MAX), { prompt, asked: Date.now(), found: search(prompt, suggest.min_similarity) }];
+		if (prompt.startsWith("/") || prompt.startsWith("!")) return;
+		// An address the person hands over is theirs to have acted on, however short the prompt and whatever `suggest.enabled` says.
+		const address = KNOW_URL.test(prompt);
+		const searched = suggest.enabled && prompt.length >= MIN_CHARS && prompt.split(/\s+/).length >= MIN_WORDS;
+		if (!address && !searched) return;
+		const found = searched ? search(prompt, suggest.min_similarity) : Promise.resolve(null);
+		pending = [...pending.slice(1 - PENDING_MAX), { prompt, asked: Date.now(), found, address }];
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
@@ -176,10 +204,15 @@ export function registerSuggestions(pi: ExtensionAPI, deps: SuggestDeps): void {
 		const timer = setTimeout(() => late.resolve(null), Math.max(0, WAIT_MS - (Date.now() - asked.asked)));
 		try {
 			const found = await Promise.race([asked.found, late.promise]);
-			if (found === null) return undefined;
 			const { seen, turn } = view(ctx);
 			const { suggest } = client.project.config;
-			const fresh = found.entries.flatMap((entry): Suggestion[] => {
+			const here = found?.entries ?? [];
+			const others = found === null ? [] : ((await Promise.race([found.elsewhere, late.promise])) ?? []);
+			// A copy held here stands for its original; the closest come first, wherever they are held.
+			const candidates = [...here, ...others.filter(entry => !here.some(local => local.id === entry.id))].sort(
+				(a, b) => (b.similarity ?? 0) - (a.similarity ?? 0),
+			);
+			const fresh = candidates.flatMap((entry): Suggestion[] => {
 				// A stub has no title to show.
 				if (entry.restricted) return [];
 				const similarity = entry.similarity ?? 0;
@@ -190,10 +223,18 @@ export function registerSuggestions(pi: ExtensionAPI, deps: SuggestDeps): void {
 				return again ? [{ entry, similarity, changed }] : [];
 			});
 			const named = fresh.slice(0, suggest.max);
-			if (named.length === 0) return undefined;
-			// An aside to the entries: they are named without it when it is not there in time.
-			const notes = (await Promise.race([found.notes, late.promise])) ?? 0;
-			const loaded = toolsets.state().some(toolset => toolset.id === knowledge.id && toolset.loaded);
+			const parts: string[] = [];
+			if (found !== null && named.length > 0) {
+				// An aside to the entries: they are named without it when it is not there in time.
+				const notes = (await Promise.race([found.notes, late.promise])) ?? 0;
+				parts.push(block(named, fresh.length, candidates.length >= COUNTED, notes, isLoaded(knowledge), home => client.homes.nameOf(home)));
+			}
+			if (asked.address) {
+				parts.push(
+					`[know] This prompt holds a know:// address: that of another Know instance, usually of one agent on it. know_connect with the whole URL links this instance with that one and says whom you can then message with know_dm${isLoaded(messaging) ? "" : "; call know_message first, which loads both"}. Nothing was connected: do it if that is what the prompt asks for.`,
+				);
+			}
+			if (parts.length === 0) return undefined;
 			const details: Shown = {
 				turn,
 				entries: named.map(({ entry, similarity }) => ({ id: entry.id, revision: entry.revision, similarity })),
@@ -201,7 +242,7 @@ export function registerSuggestions(pi: ExtensionAPI, deps: SuggestDeps): void {
 			return {
 				message: {
 					customType: SUGGEST_TYPE,
-					content: block(named, fresh.length, found.entries.length === COUNTED, notes, loaded),
+					content: parts.join("\n"),
 					display: true,
 					details,
 					// Know's words, not the person's.

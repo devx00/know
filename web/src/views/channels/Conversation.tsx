@@ -5,10 +5,19 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { conversation, useChannelChanged, useHistory, useMarkRead } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { useConnectionState, useKnowd, useLiveActivity } from "../../knowd.tsx";
-import { accessHref, taskHref } from "../../route.ts";
+import { accessHref, placeHref, taskHref } from "../../route.ts";
 import { ScopeChips, ScopeEditor } from "../../scope.tsx";
 import { Problem, QueryNote } from "../../ui.tsx";
-import { Avatar, ConversationAvatar, conversationTitle, principalLabel, Role, unknownTitle, Who } from "./people.tsx";
+import {
+	Avatar,
+	ConversationAvatar,
+	conversationHomes,
+	conversationTitle,
+	principalLabel,
+	Role,
+	unknownTitle,
+	Who,
+} from "./people.tsx";
 import { type ChannelsPlace, channelsHref } from "./place.ts";
 import { type Attached, EntryCard, EntryPicker } from "./share.tsx";
 import { clock, dayLabel, sameDay } from "./time.ts";
@@ -21,6 +30,7 @@ const PINNED_WITHIN_PX = 32;
 const OLDER_WITHIN_PX = 120;
 /** Messages from one sender further apart than this are not shown as one run. */
 const RUN_GAP_MS = 10 * 60_000;
+const NO_HOMES: ReadonlyMap<string, string> = new Map();
 
 /** `summary`: the channel as the list knows it, which one opened by link may not be yet. */
 export function Conversation({
@@ -43,7 +53,7 @@ export function Conversation({
 			) : (
 				<>
 					<Chain name={name} summary={summary} me={me} />
-					<Compose channel={name} />
+					<Compose channel={name} homes={summary ? conversationHomes(summary) : NO_HOMES} />
 				</>
 			)}
 		</>
@@ -53,6 +63,7 @@ export function Conversation({
 function Head({ name, summary, me, place }: { name: string; summary: ChannelSummary | undefined; me: string | null; place: ChannelsPlace }) {
 	const { connection } = useKnowd();
 	const changed = useChannelChanged();
+	const homes = summary ? [...conversationHomes(summary).values()] : [];
 	return (
 		<header className="channels-head">
 			<div className="channels-head-top">
@@ -68,6 +79,15 @@ function Head({ name, summary, me, place }: { name: string; summary: ChannelSumm
 					{summary.participants.map(principal => (
 						<Who key={principal.id} principal={principal} me={me} />
 					))}
+				</p>
+			)}
+			{homes.length > 0 && (
+				<p className="channels-head-line channels-head-remote">
+					<span className="pill remote">across instances</span>
+					<span>
+						Part of this conversation is on the linked instance {homes.join(", ")}: what is posted here is delivered there, and
+						what its participants post arrives here. <a href={placeHref("config", ["instances"])}>Linked instances</a>
+					</span>
 				</p>
 			)}
 			{summary?.kind === "topic" && (
@@ -344,7 +364,7 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
  * message itself comes back as activity, like anyone's, and that alone is what adds it to the
  * chain, so it is there once.
  */
-function Compose({ channel }: { channel: string }) {
+function Compose({ channel, homes }: { channel: string; homes: ReadonlyMap<string, string> }) {
 	const { connection } = useKnowd();
 	const name = useConnectionState().principal?.name;
 	const [text, setText] = useState("");
@@ -409,6 +429,12 @@ function Compose({ channel }: { channel: string }) {
 				{post.isPending ? "Sending" : "Send"}
 			</button>
 			<Problem error={post.error} />
+			{post.data?.undelivered !== undefined && (
+				<p className="hint channels-compose-note" role="status">
+					Posted here, but {post.data.undelivered.map(id => homes.get(id) ?? "the other instance").join(", ")} could not be reached.
+					It is delivered, in order, once that instance is back.
+				</p>
+			)}
 		</form>
 	);
 }

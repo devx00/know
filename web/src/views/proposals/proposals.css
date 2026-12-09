@@ -1,0 +1,129 @@
+/* Proposals: writes of linked instances that wait for acceptance. */
+
+.proposals-fields {
+	display: grid;
+	gap: 6px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	/* A grid item is as wide as its longest word unless told otherwise. */
+	min-width: 0;
+}
+
+.proposals-field {
+	display: grid;
+	gap: 2px;
+	min-width: 0;
+	padding-left: 10px;
+	border-left: 2px solid var(--line);
+}
+
+.proposals-field.added {
+	border-left-color: var(--good);
+}
+
+.proposals-field.removed {
+	border-left-color: var(--bad);
+}
+
+.proposals-field.changed {
+	border-left-color: var(--warn);
+}
+
+.proposals-field-name {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 8px;
+	color: var(--muted);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+
+.proposals-field-name > :first-child {
+	color: var(--text);
+	font-weight: 600;
+}
+
+.proposals-sides {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+	gap: 6px 10px;
+	min-width: 0;
+}
+
+.proposals-side {
+	display: grid;
+	gap: 2px;
+	align-content: start;
+	min-width: 0;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.proposals-value {
+	min-width: 0;
+	max-height: 260px;
+	margin: 0;
+	padding: 4px 8px;
+	border-radius: 4px;
+	background: var(--code);
+	color: var(--text);
+	font-size: 13px;
+	overflow: auto;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.proposals-value.mono {
+	font-size: 12px;
+	line-height: 1.5;
+}
+
+.proposals-value.old {
+	background: var(--bad-soft);
+}
+
+.proposals-value.new {
+	background: var(--good-soft);
+}
+
+.proposals-stale {
+	padding: 6px 8px;
+	border-radius: 4px;
+	background: var(--warn-soft);
+	color: var(--warn);
+	overflow-wrap: anywhere;
+}
+
+.proposals-answer {
+	display: grid;
+	gap: 6px;
+	min-width: 0;
+}
+
+.proposals-answer textarea {
+	color: var(--text);
+}
+
+.proposals-status.accepted {
+	color: var(--good);
+}
+
+.proposals-status.rejected {
+	color: var(--bad);
+}
+
+.proposals-title {
+	overflow-wrap: anywhere;
+}
+
+.proposals-content > summary {
+	color: var(--muted);
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.proposals-content > .proposals-fields {
+	margin-top: 6px;
+}

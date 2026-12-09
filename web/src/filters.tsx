@@ -7,6 +7,7 @@ import { useGroups, usePrincipals, useScopes } from "./data.ts";
 import { count, splitTags } from "./format.ts";
 import type { Params } from "./route.ts";
 import { selectorsProblem } from "./scope.tsx";
+import { homeName } from "./ui.tsx";
 
 /** The filters every data view shares. An empty list or text is "not set"; several values in a list are alternatives. */
 export interface Who {
@@ -303,8 +304,12 @@ function useChoices(): Record<ListField, Choice[]> {
 	const principals = usePrincipals("").data ?? [];
 	const groups = useGroups().data ?? [];
 	const scopes = useScopes().data ?? [];
-	const projects = [...new Set(principals.flatMap(principal => (principal.project === null ? [] : [principal.project])))].sort();
-	const people = principals.filter(principal => principal.kind === "user").sort((a, b) => a.name.localeCompare(b.name));
+	// Projects and their `<project>/*` scopes are this instance's: no scope selector matches a principal of a linked one.
+	const local = principals.filter(principal => principal.home === null);
+	const projects = [...new Set(local.flatMap(principal => (principal.project === null ? [] : [principal.project])))].sort();
+	const people = principals
+		.filter(principal => principal.kind === "user")
+		.sort((a, b) => Number(a.home !== null) - Number(b.home !== null) || a.handle.localeCompare(b.handle));
 	const scope: Choice[] = [
 		{ value: "*", hint: "everyone" },
 		...projects.map((project): Choice => ({ value: `${project}/*`, hint: "a project's agents" })),
@@ -317,15 +322,25 @@ function useChoices(): Record<ListField, Choice[]> {
 	}
 	return {
 		scope,
-		owner: people.map((person): Choice => ({
-			value: person.name,
-			hint: count(principals.filter(principal => principal.owner === person.id).length, "agent"),
-		})),
+		owner: people.map((person): Choice => {
+			const home = homeName(person);
+			return {
+				// A bare name is a person of this instance; one of a linked instance goes by the whole handle.
+				value: home === null ? person.name : person.handle,
+				label: home === null ? person.name : `${person.name}@${home}`,
+				hint: count(principals.filter(principal => principal.owner === person.id).length, "agent"),
+			};
+		}),
 		agent: principals
-			.map((principal): Choice => ({ value: principal.handle, group: principal.project ?? "People" }))
-			// Projects in order, people after them.
-			.sort((a, b) => Number(a.group === "People") - Number(b.group === "People") || a.value.localeCompare(b.value)),
-		project: projects.map((project): Choice => ({ value: project, hint: count(principals.filter(principal => principal.project === project).length, "agent") })),
+			.map((principal): Choice & { rank: number } => {
+				const home = homeName(principal);
+				return home === null
+					? { value: principal.handle, group: principal.project ?? "People", rank: principal.project === null ? 1 : 0 }
+					: { value: principal.handle, group: `On ${home}`, rank: 2 };
+			})
+			// Projects in order, people after them, then each linked instance's principals.
+			.sort((a, b) => a.rank - b.rank || (a.group ?? "").localeCompare(b.group ?? "") || a.value.localeCompare(b.value)),
+		project: projects.map((project): Choice => ({ value: project, hint: count(local.filter(principal => principal.project === project).length, "agent") })),
 	};
 }
 

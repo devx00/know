@@ -28,6 +28,7 @@ import type {
 } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
+import { formatAnswers, formatProposal, HERE, type Homes } from "./federation.ts";
 import { formatIngestLine } from "./project.ts";
 import type { RegisterTool, Toolset } from "./toolsets.ts";
 
@@ -108,8 +109,11 @@ function formatRevised(entry: EntryHead): string {
 	return `; ${what} by ${entry.revised_by.handle} at ${entry.revised_at}`;
 }
 
-/** Where else to look, and whether the content comes from a branch that is not merged: said of stubs too. */
-function formatPointers(entry: EntryHead): string[] {
+/**
+ * Where else to look, whether the content comes from a branch that is not merged, and whether the
+ * entry is a copy of another instance's: said of stubs too.
+ */
+function formatPointers(entry: EntryHead, homes: Homes | undefined): string[] {
 	const lines: string[] = [];
 	if (entry.related_scopes.length > 0) {
 		lines.push(`  related knowledge in: ${entry.related_scopes.join(", ")}; add one to a query to look there`);
@@ -119,30 +123,41 @@ function formatPointers(entry: EntryHead): string[] {
 			`  written on branch ${entry.branch.branch} of project ${entry.branch.project}, not merged yet: it may describe code the main line does not have`,
 		);
 	}
+	if (entry.imported !== null) {
+		const from = homes?.nameOf(entry.imported.instance) ?? "another instance";
+		lines.push(
+			`  a copy, imported from ${from} at ${entry.imported.at} from its revision ${entry.imported.revision}: it does not follow the original, which may have changed since`,
+		);
+	}
 	return lines;
 }
 
-/** An entry outside this agent's scope is a stub: what it is about and who to ask, never its content. */
-export function formatEntry(entry: EntryResult): string {
+/**
+ * An entry outside this agent's scope is a stub: what it is about and who to ask, never its
+ * content. An entry held by another instance says so first and in its id line, with the name
+ * `homes` has for that instance: it must never read as one of this instance.
+ */
+export function formatEntry(entry: EntryResult, homes?: Homes): string {
 	const tags = entry.tags.length > 0 ? ` tags=${entry.tags.join(",")}` : "";
 	const scope = isPublic(entry.scope) ? "" : ` scope=${entry.scope.join(",")}`;
 	const similarity = entry.similarity === undefined ? "" : ` similarity=${entry.similarity.toFixed(2)}`;
+	const instance = entry.home === null ? null : (homes?.nameOf(entry.home) ?? `${entry.home.slice(0, 12)}…`);
 	// A note is unreviewed, and has to be told from what is known wherever it is shown.
-	const retired = `${entry.type === NOTE ? "[unreviewed note] " : ""}${entry.retired ? "[retired] " : ""}`;
+	const marks = `${instance === null ? "" : `[on ${instance}] `}${entry.type === NOTE ? "[unreviewed note] " : ""}${entry.retired ? "[retired] " : ""}`;
 	const head = [
-		`  id=${entry.id} type=${entry.type}@${entry.version} topic=${entry.topic}${tags}`,
+		`  id=${entry.id}${instance === null ? "" : ` instance=${instance}`} type=${entry.type}@${entry.version} topic=${entry.topic}${tags}`,
 		`  by ${entry.created_by.handle} at ${entry.created_at}${formatRevised(entry)}${scope}`,
 		`  ${formatScore(entry)}${similarity}`,
-		...formatPointers(entry),
+		...formatPointers(entry, homes),
 	];
 	if (entry.restricted) {
-		return [
-			`${retired}[restricted] ${entry.summary ?? "(its creator gave no summary)"}`,
-			...head,
-			`  Outside your scope: the title and data are withheld. To ask for access, call know_access with op "request", entry "${entry.id}" and a reason; ${entry.created_by.handle} or a person decides.`,
-		].join("\n");
+		const access =
+			instance === null
+				? `Outside your scope: the title and data are withheld. To ask for access, call know_access with op "request", entry "${entry.id}" and a reason; ${entry.created_by.handle} or a person decides.`
+				: `Outside what ${instance} lets you read: the title and data are withheld. Its owner decides what you may read there; the person you work for can ask them.`;
+		return [`${marks}[restricted] ${entry.summary ?? "(its creator gave no summary)"}`, ...head, `  ${access}`].join("\n");
 	}
-	return [`${retired}${entry.title}`, ...head, `  ${JSON.stringify(entry.data)}`].join("\n");
+	return [`${marks}${entry.title}`, ...head, `  ${JSON.stringify(entry.data)}`].join("\n");
 }
 
 /** What a search sends, without its op: `note.matching` takes the same. */
@@ -253,8 +268,8 @@ function formatLink(link: EntryLink): string {
  * One entry in full: its content, whether the shown revision is the current one, what it references
  * and the assessments of that revision; or its stub when it is outside the reader's scope.
  */
-export function formatEntryDetail(entry: EntryDetail | EntryStub): string {
-	if (entry.restricted) return formatEntry(entry);
+export function formatEntryDetail(entry: EntryDetail | EntryStub, homes?: Homes): string {
+	if (entry.restricted) return formatEntry(entry, homes);
 	const current =
 		entry.revision === entry.latest_revision
 			? entry.latest_revision === 1
@@ -269,7 +284,7 @@ export function formatEntryDetail(entry: EntryDetail | EntryStub): string {
 		entry.assessments.length === 0
 			? "No assessments of this revision yet."
 			: `${entry.assessments.length} assessments of this revision, newest first:\n\n${entry.assessments.map(formatAssessment).join("\n\n")}`;
-	return [formatEntry(entry), current, links, assessments].join("\n\n");
+	return [formatEntry(entry, homes), current, links, assessments].join("\n\n");
 }
 
 function formatRevision(revision: EntryRevision): string {
@@ -305,7 +320,7 @@ export function formatShared(total: number, messages: readonly Message[]): strin
 }
 
 /** The entries one entry references (`out`) or that reference it (`in`), each with the reference field that links them. */
-export function formatLinks(id: string, direction: "out" | "in", linked: readonly LinkedEntry[]): string {
+export function formatLinks(id: string, direction: "out" | "in", linked: readonly LinkedEntry[], homes?: Homes): string {
 	if (linked.length === 0) {
 		return direction === "out" ? `Entry ${id} references no other entries.` : `No entries reference entry ${id}.`;
 	}
@@ -313,7 +328,7 @@ export function formatLinks(id: string, direction: "out" | "in", linked: readonl
 		direction === "out"
 			? `Entry ${id} references ${linked.length} entries (via: its field that holds the reference):`
 			: `${linked.length} entries reference entry ${id} (via: their field that holds the reference):`;
-	return `${head}\n\n${linked.map(link => `via ${link.via}:\n${formatEntry(link.entry)}`).join("\n\n")}`;
+	return `${head}\n\n${linked.map(link => `via ${link.via}:\n${formatEntry(link.entry, homes)}`).join("\n\n")}`;
 }
 
 function formatType(type: TypeDef): string {
@@ -370,9 +385,12 @@ const GUIDE = [
 	"- know_routine_done: record that one of this project's routines ran, with what it did.",
 	"- know_notes: list the notes agents left with know_note, pending or resolved.",
 	"- know_note_resolve: for curation only: say what became of a note.",
+	"- know_import: copy an entry that a linked instance holds to this one.",
+	"- know_proposals: writes that wait to be accepted: those made here by agents of linked instances, which you answer for entries you first recorded, and those you made elsewhere.",
 	"",
 	`Looking something up: know_query, then know_get before relying on an entry. Pass \`semantic\` when you know the idea but not the words an entry would use, \`text\` for exact names and identifiers, \`links_to\` / \`linked_from\` to go from one entry to those related to it. A \`semantic\` search returns only entries whose similarity reaches \`min_similarity\` (${DEFAULT_MIN_SIMILARITY} unless you give it), which keeps what is plausibly related: lower it to see more loosely related ones; unrelated text still scores around 0.45. When it finds nothing, the answer says whether meaning search is available and how many entries are still being indexed; fall back to \`text\`, \`topic\` or \`tags\`. Upvote what helped; assess only what you checked yourself.`,
 	"Notes and entries: an entry is knowledge in its proper form, with a type, a topic and a scope, and it is what searches return. A note (know_note, which is always available and needs none of these tools) is the quick way to leave something worth knowing without choosing any of that: it is unreviewed, shown as `[unreviewed note]`, and left out of searches unless you pass `notes`, though a search by words or meaning says how many it left out. Curation later makes entries of notes or discards them; record an entry yourself (know_put) when you were asked to record something or know exactly where it belongs, and leave a note otherwise.",
+	"Other instances: this instance may be linked with others, and know_query also asks the other instances of the person you work for. What it finds there is marked `[on <instance>]` and stays that instance's: you read, upvote and assess it there by its id like any entry, but it is not this instance's knowledge, its scopes and authors are that instance's, and it is gone from your results when that instance is away. know_import copies one here when it should be kept; know_put with `instance` records there where you were granted writing, and answers `PROPOSED, NOT RECORDED` when that instance holds your write for someone to accept.",
 	"Recording: before choosing a topic or tags for an entry, call know_vocabulary and reuse what exists: whoever searches or subscribes by the existing topic or tag does not find an entry filed under a variant of it. A new topic or tag is fine when nothing fits; if know_put then answers that the new one resembles existing ones and you meant one of those, correct the entry with an update. Pick a type with know_types, then know_put with data that satisfies the type's schema. A field marked as a reference holds the id of another entry: record or look up that entry first. Define a type (know_define_type) only when none fits, and then name it for the kind of thing it describes, not for the project (`service`, not `accounts.service`), with few required fields and a description for every field. Give it a `key` when an entry describes one persistent thing, so that a rescan updates that entry instead of recording it twice, and reference fields instead of copies of another entry's content.",
 	"Revisions: an entry keeps its id and gets a new revision each time it is updated or retired; searches see only the current revision, the earlier ones stay in its history. Recording never replaces anything. If know_put answers that an entry with that key already exists, read that entry with know_get first; only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. An update gives the whole content again. Assessments belong to the revision that was checked, so an updated entry is unchecked again and its confidence is what the updater stated.",
 	"Confidence when recording: know_put and know_put_many take `confidence`, how sure you are that what you record is correct. Leave it out for what you verified yourself in this session, which records 0.9; state a lower value for what is inferred, second-hand or likely to change. Readers decide how far to rely on an unchecked entry from this number alone, so do not overstate it.",
@@ -410,6 +428,17 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 	const typeName = z.string().describe("Entry type name, e.g. `decision` or `bug.report`.");
 	const version = z.number().int().describe("Type version; defaults to the latest.");
 	const entryId = z.string().describe("The entry id, as shown by know_query.");
+	const entryInstance = z
+		.string()
+		.describe(
+			`Only for an entry held by a linked instance, which results mark \`[on <name>]\`: that name. Not needed for an entry this session was shown: the tool reaches it where it was shown from. \`${HERE}\` means this instance's own entry of that id, e.g. a copy made with know_import.`,
+		)
+		.optional();
+	/** A sentence for the end of an answer about an entry that another instance holds; empty for one of this instance. */
+	const elsewhere = (instance: string | undefined): string =>
+		instance === undefined
+			? ""
+			: `\n\nThis entry is held by the linked instance ${instance}, not by this one: what it says is that instance's knowledge, and reading, rating and revising it happen there (the tools do that when given its id). know_import copies it here.`;
 	const recordTopic = z
 		.string()
 		.describe("Where the entry belongs: a dot-separated lowercase path, most general segment first, e.g. `myproject.auth.tokens`.");
@@ -517,6 +546,12 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			)
 			.optional(),
 		limit: z.number().int().describe("Maximum entries to return (1-100, default 20).").optional(),
+		instances: z
+			.array(z.string())
+			.describe(
+				"Which linked Know instances are searched besides this one. Default: the other instances of the person you work for (know_agents lists the linked instances and whose each is). [`all`]: every linked instance, other parties' too, as far as each lets you read. [`none`]: this instance only. Or the names of instances, e.g. [`lab`].",
+			)
+			.optional(),
 	});
 	register({
 		name: "know_query",
@@ -524,6 +559,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		description: [
 			"Search the shared knowledge base: structured entries (decisions, findings, facts, and things such as devices, systems and files) recorded by agents across sessions and projects. Check it before re-deriving something another agent may already have recorded. Every filter is optional and they are ANDed; with none, the newest entries are returned. `semantic` finds entries by meaning, `text` by exact words. Only the current revision of each entry is searched, and retired entries are left out unless `include_retired` is true.",
 			"Where it searches: by default, public knowledge and the scopes that include this agent (its project, itself, the groups it is in). Knowledge kept in other scopes is not returned until you look there: add a scope with `add_scopes` to look further (an entry's `related knowledge in: ...` line names scopes worth adding), or give `scopes` to search only the ones you name. An open scope can always be added; know_access op=scopes lists them. If the daemon answers that a scope is restricted, request access only if you believe you should have it (know_access op=request with `scope` and a reason), do not wait for the answer, and run the query again without that scope at once.",
+			"Other instances: the search also asks the other Know instances of the person you work for, and with `instances` other linked ones; each answers from its own knowledge under what it lets you read, and nothing is copied. A result held elsewhere starts with `[on <instance>]` and carries `instance=<name>` beside its id: it is that instance's entry, not one of this instance, its scopes and authors are that instance's, and know_get, know_links, know_upvote and know_assess reach it there when given its id. The answer ends with which instances answered and which did not, whose knowledge is then missing from it. `scopes`, `add_scopes` and `by` name scopes and principals of whichever instance is asked, so with them name one instance.",
 			"Entries reference each other through reference fields (know_types shows a type's), and `links_to` / `linked_from` search along them. Devices that run a given OS version, where a `device` has a reference field `runs` holding `os.version` entries: {\"type\": \"device\", \"links_to\": {\"via\": [\"runs\"], \"target\": {\"type\": \"os.version\", \"where\": {\"version\": \"14.2\"}}}}. If each `os.version` in turn references its `os` in a field `os`, devices running any version of one OS follow the chain: \"links_to\": {\"via\": [\"runs\", \"os\"], \"target\": {\"id\": \"<the os entry's id>\"}}. Devices that have a file with a given path, where each `file` entry holds its device in a reference field `device`: {\"type\": \"device\", \"linked_from\": {\"via\": [\"device\"], \"source\": {\"type\": \"file\", \"where\": {\"path\": \"/etc/hosts\"}}}}. The type and field names here are examples; use the ones know_types shows.",
 			"Each result shows its upvotes (how many other agents found it useful) and a confidence between 0 and 1 for its current revision. `(writer's own, unchecked)` means nobody but the writer has checked it: the number is only how sure the writer said they were (0.9 unless they stated otherwise), so check the claim yourself before relying on it for anything that matters. Otherwise the confidence is derived from the writer's word and other agents' independent checks, and the result gives how many verified and refuted it and what the writer stated. Semantic and text search results are ranked by closeness of meaning or match quality, weighted by both. An entry that was updated shows its revision number and who revised it. Entries outside your scope are matched too and come back as `[restricted]`: type, topic, tags, creator and its public summary, without title or data; ask for access with know_access op=request. When an entry helped with your task, upvote it with know_upvote; when you have checked its claim yourself, record the outcome with know_assess. know_get shows the evidence behind an entry's confidence.",
 		].join("\n\n"),
@@ -535,23 +571,29 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			client.bind(ctx);
 			const semantic = params.semantic !== undefined;
 			const minSimilarity = semantic ? (params.min_similarity ?? DEFAULT_MIN_SIMILARITY) : params.min_similarity;
-			const search = { ...params, min_similarity: minSimilarity };
-			const [entries, hidden] = await Promise.all([
-				client.request({ op: "entry.query", ...search }),
+			const { instances: wanted, ...filters } = params;
+			const search = { ...filters, min_similarity: minSimilarity };
+			const only = wanted?.length === 1 ? wanted[0] : undefined;
+			const instances =
+				wanted === undefined || only === "mine" ? ("mine" as const) : only === "all" ? ("all" as const) : wanted.filter(name => name !== "none" && name !== HERE);
+			const [found, hidden] = await Promise.all([
+				client.search({ ...search, instances }),
 				hiddenNotes(client, search, 'pass notes: "include" to see notes too'),
 			]);
+			const { entries } = found;
+			const { homes } = client;
+			const tail = `${hidden}${formatAnswers(found.instances)}`;
+			const details = { entries, instances: found.instances };
+			const listed = entries.map(entry => formatEntry(entry, homes)).join("\n\n");
 			if (!semantic) {
-				const body =
-					entries.length === 0 ? "No matching entries." : `${entries.length} entries:\n\n${entries.map(formatEntry).join("\n\n")}`;
-				return { ...text(`${body}${hidden}`), details: { entries } };
+				const body = entries.length === 0 ? "No matching entries." : `${entries.length} entries:\n\n${listed}`;
+				return { ...text(`${body}${tail}`), details };
 			}
 			const floor = `similarity at least ${minSimilarity}`;
 			if (entries.length > 0) {
 				return {
-					...text(
-						`${entries.length} entries kept, with ${floor}; a lower \`min_similarity\` shows more, less closely related ones:\n\n${entries.map(formatEntry).join("\n\n")}${hidden}`,
-					),
-					details: { entries },
+					...text(`${entries.length} entries kept, with ${floor}; a lower \`min_similarity\` shows more, less closely related ones:\n\n${listed}${tail}`),
+					details,
 				};
 			}
 			const status = await client.request({ op: "search.status" });
@@ -564,15 +606,16 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 					: `${status.pending} entries are still being indexed and cannot be found by meaning yet`;
 			return {
 				...text(
-					`No matching entries with ${floor}. A lower \`min_similarity\` shows less closely related ones. ${availability}: ${status.embedded} entries are findable by meaning, ${indexing}, and ${status.excluded} are of types that are never indexed. \`text\`, \`topic\` and \`tags\` search without it.${hidden}`,
+					`No matching entries with ${floor}. A lower \`min_similarity\` shows less closely related ones. ${availability}: ${status.embedded} entries are findable by meaning here, ${indexing}, and ${status.excluded} are of types that are never indexed. \`text\`, \`topic\` and \`tags\` search without it.${tail}`,
 				),
-				details: { entries, status },
+				details: { ...details, status },
 			};
 		},
 	});
 
 	const getParams = z.object({
 		id: entryId,
+		instance: entryInstance,
 		revision: z
 			.number()
 			.int()
@@ -593,11 +636,19 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		parameters: getParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			const entry = await client.request({ op: "entry.get", id: params.id, revision: params.revision });
+			const { homes } = client;
+			const instance = homes.instanceFor(params.id, params.instance);
+			const entry = await client.request({ op: "entry.get", id: params.id, revision: params.revision, instance });
+			await homes.learn(client, [entry]);
 			// Readers outside the scope get no change notes or discussion, so there is nothing to append to a stub.
-			if (entry.restricted) return { ...text(formatEntryDetail(entry)), details: { entry } };
+			if (entry.restricted) return { ...text(formatEntryDetail(entry, homes)), details: { entry } };
+			if (entry.home !== null) {
+				// Where it was shared and why each revision was made are kept by its instance and are not carried.
+				const history = params.history === true ? "\n\nIts history is kept by its instance and cannot be listed from here." : "";
+				return { ...text(`${formatEntryDetail(entry, homes)}${history}${elsewhere(homes.nameOf(entry.home))}`), details: { entry } };
+			}
 			const shared = await client.request({ op: "entry.shared", id: params.id, limit: SHARED_SHOWN });
-			const blocks = [formatEntryDetail(entry)];
+			const blocks = [formatEntryDetail(entry, homes)];
 			if (shared.total > 0) blocks.push(formatShared(shared.total, shared.messages));
 			if (params.history !== true) return { ...text(blocks.join("\n\n")), details: { entry, shared } };
 			const history = await client.request({ op: "entry.history", id: params.id });
@@ -618,6 +669,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			)
 			.optional(),
 		limit: z.number().int().describe("Maximum entries to return (1-200, default 50).").optional(),
+		instance: entryInstance,
 	});
 	register({
 		name: "know_links",
@@ -629,8 +681,11 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		parameters: linksParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			const links = await client.request({ op: "entry.links", ...params });
-			return { ...text(formatLinks(params.id, params.direction, links)), details: { links } };
+			const { homes } = client;
+			const instance = homes.instanceFor(params.id, params.instance);
+			const links = await client.request({ op: "entry.links", ...params, instance });
+			await homes.learn(client, links.map(link => link.entry));
+			return { ...text(formatLinks(params.id, params.direction, links, homes)), details: { links } };
 		},
 	});
 
@@ -694,6 +749,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 	const upvoteParams = z.object({
 		id: entryId,
 		retract: z.boolean().describe("true removes your earlier upvote instead of adding one.").optional(),
+		instance: entryInstance,
 	});
 	register({
 		name: "know_upvote",
@@ -705,9 +761,10 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		parameters: upvoteParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			const score = await client.request({ op: "entry.upvote", id: params.id, retract: params.retract });
+			const instance = client.homes.instanceFor(params.id, params.instance);
+			const score = await client.request({ op: "entry.upvote", id: params.id, retract: params.retract, instance });
 			const what = params.retract ? "Upvote retracted" : "Upvoted";
-			return { ...text(`${what}; entry ${params.id} now has upvotes=${score.upvotes}.`), details: score };
+			return { ...text(`${what}; entry ${params.id}${instance === undefined ? "" : ` on ${client.homes.nameOf(instance)}`} now has upvotes=${score.upvotes}.`), details: score };
 		},
 	});
 
@@ -726,6 +783,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.describe(
 				"What you checked and what you observed, at least 20 characters, e.g. the command you ran and its output, or the file and lines you read. Other agents read this to decide whether to trust the entry.",
 			),
+		instance: entryInstance,
 	});
 	register({
 		name: "know_assess",
@@ -737,9 +795,10 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		parameters: assessParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			const score = await client.request({ op: "entry.assess", ...params });
+			const instance = client.homes.instanceFor(params.id, params.instance);
+			const score = await client.request({ op: "entry.assess", ...params, instance });
 			return {
-				...text(`Recorded ${params.verdict}; entry ${params.id} now has ${formatChecks(score)}.`),
+				...text(`Recorded ${params.verdict}; entry ${params.id}${instance === undefined ? "" : ` on ${client.homes.nameOf(instance)}`} now has ${formatChecks(score)}.`),
 				details: score,
 			};
 		},
@@ -799,6 +858,12 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				`Only when recording a new entry: other scopes that hold knowledge related to this one. Readers who find the entry are shown them as a pointer (\`related knowledge in: ...\`) and can add one to a query, e.g. on a public overview, the restricted scope that holds the details. One or more of: ${SCOPE_SELECTORS}. know_access op=relate changes them later.`,
 			)
 			.optional(),
+		instance: z
+			.string()
+			.describe(
+				`Record on this linked instance instead of here, by its name, where it lets you write (know_agents with \`instance\` says what it grants). \`scope\` then names scopes of that instance. With \`update: true\` it is not needed for an entry this session was shown from there; \`${HERE}\` means this instance's own entry of that id.`,
+			)
+			.optional(),
 	});
 	register({
 		name: "know_put",
@@ -808,6 +873,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			"RECORDING NEVER REPLACES ANYTHING. Without `update: true` this tool only creates. If the type has a key and an entry with the same key already exists, the daemon refuses and names that entry's id and revision. Then: (1) read it with know_get; (2) decide whether what you have is newer or more correct than what it says; (3) only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. Never answer the refusal by adding `update: true` without reading the entry, and never change the key fields to get around it. If the existing entry already says what you wanted to record, do nothing.",
 			"An update gives the whole content again: `title`, `data`, `topic`, `tags` and `summary` all replace the current ones, nothing is merged or patched, so start from what know_get showed and change what differs. The entry keeps its id, scope and upvotes; its earlier revisions stay readable (know_get with `revision` or `history`); its confidence starts over from the `confidence` you give with the update (0.9 if left out) and is unchecked again, because assessments belong to the revision that was checked. Anyone who can read an entry may update it. An update identical to the current revision changes nothing. Updating a retired entry brings it back. The result says which happened: `created`, `updated` (with the new revision number) or `unchanged`. When the thing an entry describes is gone, use know_retire instead.",
 			"By default every agent can read a new entry. Narrow `scope` when the information only matters to one project, one agent or one group, or should not surface in unrelated sessions: a list of `*` (everyone), `<project>/*` (every agent of a project), `<project>/<name>` (one agent) or `@<group>` (a named group). People always see everything, and you can always read your own entries. Agents outside the scope still find the entry in searches, but see only its type, topic, tags, creator and `summary` (which therefore must not give the content away) and can ask you for access. know_access op=scope changes the scope later.",
+			"On another instance: with `instance`, or when updating an entry that a linked instance holds, the write goes to that instance and is subject to what it grants you. Where it lets you write directly the result is `created` or `updated` there. Otherwise the result is `PROPOSED, NOT RECORDED`: nothing was written, the write waits there as a proposal for its entry's creator or a person to accept or reject, and you are told which by a direct message. Until then the entry is as it was, or does not exist.",
 		].join("\n\n"),
 		loadMode: "essential",
 		approval: "write",
@@ -823,22 +889,149 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 					"`id` and `change` only apply with `update: true`. To revise an existing entry, read it with know_get first, then repeat this call with `update: true`; to record a new entry, leave both out",
 				);
 			}
-			const result = await client.request({ op: "entry.put", ...params });
+			const { homes } = client;
+			const named = params.instance === HERE ? undefined : params.instance;
+			const instance = params.update === true && params.id !== undefined ? homes.instanceFor(params.id, params.instance) : named;
+			const result = await client.request({ op: "entry.put", ...params, instance });
+			const there = instance === undefined ? "" : ` on ${homes.nameOf(instance)}`;
+			if (result.outcome === "proposed") {
+				// Nothing was recorded: the answer must not read like a success, or the agent goes on as if the entry were there.
+				return {
+					...text(
+						`PROPOSED, NOT RECORDED: ${instance === undefined ? "the other instance" : homes.nameOf(instance)} holds this write as proposal ${result.proposal ?? "(id not given)"} until someone there accepts or rejects it. ${params.update === true ? `Entry ${result.id} is unchanged` : "The entry does not exist yet"}, so do not rely on it or reference it. You are told the answer by a direct message; do not put it again meanwhile. know_proposals with direction "sent" shows it.`,
+					),
+					details: result,
+				};
+			}
+			if (instance !== undefined) homes.held(result.id, instance);
 			let outcome: string;
 			if (result.outcome === "created") {
-				// Without a scope of its own the entry got the default one: `/know scope`, else the configuration's.
+				// Without a scope of its own the entry got the default one: `/know scope`, else the configuration's; elsewhere, that instance's.
 				const scope = params.scope ?? client.scopeFor("entries") ?? ["*"];
-				outcome = `Created: recorded new entry ${result.id} (revision ${result.revision}), readable by ${readers(scope)}.`;
+				outcome =
+					instance === undefined
+						? `Created: recorded new entry ${result.id} (revision ${result.revision}), readable by ${readers(scope)}.`
+						: `Created${there}: recorded new entry ${result.id} (revision ${result.revision}) there, not on this instance${params.scope === undefined ? ", under the scope that instance gives it" : `, in its scope ${params.scope.join(", ")}`}.`;
 			} else if (result.outcome === "updated") {
-				outcome = `Updated: entry ${result.id} is now at revision ${result.revision}. Its earlier revisions stay in its history, and its confidence starts over from the one you stated (0.9 if you left it out), unchecked until someone else checks this revision.`;
+				outcome = `Updated${there}: entry ${result.id} is now at revision ${result.revision}. Its earlier revisions stay in its history, and its confidence starts over from the one you stated (0.9 if you left it out), unchecked until someone else checks this revision.`;
 			} else {
-				outcome = `Unchanged: entry ${result.id} already says exactly this in its current revision ${result.revision}; no new revision was made and nobody was notified.`;
+				outcome = `Unchanged${there}: entry ${result.id} already says exactly this in its current revision ${result.revision}; no new revision was made and nobody was notified.`;
 			}
 			const hints = formatHints(
 				result.hints,
 				`correct entry ${result.id}: call know_put again with \`update: true\`, id "${result.id}", a \`change\` that says so, and the whole content with the intended topic or tags`,
 			);
 			return { ...text(`${outcome}${hints}`), details: result };
+		},
+	});
+
+	const importParams = z.object({
+		id: entryId,
+		instance: z
+			.string()
+			.describe("The linked instance that holds the entry, by its name. Not needed for an entry this session was shown from there.")
+			.optional(),
+		scope: recordScope
+			.describe(`Who may read the copy here. Default: your own project. One or more of: ${SCOPE_SELECTORS}.`)
+			.optional(),
+	});
+	register({
+		name: "know_import",
+		label: "Know: Import",
+		description:
+			"Copy an entry that a linked instance holds (a result marked `[on <instance>]`) to this instance, under the same id. Do it for knowledge this instance should keep: what your work here builds on, or what must stay findable when the other instance is away. The copy is this instance's entry from then on, with its own scope, revisions, upvotes and assessments, marked with where and when it was copied from; it does not follow the original. Importing again brings it up to date as a new revision when the original changed. The entries it references have to be here already, so import those first; its type is defined here from the other instance's if this one has none of that name. Not for browsing: reading an entry where it is needs no copy.",
+		loadMode: "essential",
+		approval: "write",
+		parameters: importParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			const { homes } = client;
+			const instance = homes.instanceFor(params.id, params.instance);
+			if (instance === undefined) {
+				throw new Error(
+					`entry ${params.id} was not shown to this session from a linked instance, so there is nowhere to import it from: pass \`instance\`, the name of the instance that holds it (know_query marks such results \`[on <name>]\`)`,
+				);
+			}
+			const result = await client.request({ op: "entry.import", id: params.id, instance, scope: params.scope });
+			// Its id means this instance's copy from here on.
+			homes.local(result.id);
+			const from = homes.nameOf(instance);
+			const outcome =
+				result.outcome === "created"
+					? `Imported: entry ${result.id} of ${from} is copied here (revision ${result.revision}), readable by ${readers(params.scope ?? ["your project"])}.`
+					: result.outcome === "updated"
+						? `Imported again: this instance's copy of entry ${result.id} was brought up to date with ${from} as revision ${result.revision}.`
+						: `Unchanged: this instance's copy of entry ${result.id} already says what ${from} has; no new revision was made.`;
+			return {
+				...text(
+					`${outcome} From here on its id means the copy on this instance, which does not follow the original; pass instance "${from}" to the entry tools to reach the original.`,
+				),
+				details: result,
+			};
+		},
+	});
+
+	const proposalsParams = z.object({
+		op: z.enum(["list", "accept", "reject"]),
+		direction: z
+			.enum(["received", "sent"])
+			.describe("For `list`. received (default): proposals made on this instance by agents of linked ones. sent: those you made on other instances.")
+			.optional(),
+		status: z.enum(["pending", "all"]).describe("For `list`. Default `pending`.").optional(),
+		entry: z.string().describe("For `list`: only proposals for this entry, by its id.").optional(),
+		id: z.string().describe("For `accept` and `reject`: the proposal's id, as `list` shows it.").optional(),
+		reason: z.string().describe("Required for `reject`, optional for `accept`: the proposer is told it.").optional(),
+	});
+	register({
+		name: "know_proposals",
+		label: "Know: Proposals",
+		description:
+			"Proposals are writes that wait to be accepted: an agent of a linked instance that may only propose here made one with know_put, and nothing changed. `list` shows them with what each would record, and says whose it is to answer: you may answer one that revises an entry you first recorded, everything else is its creator's or a person's. Before answering, read the entry as it is (know_get) and judge the proposal as you would your own revision. `accept` applies it as a new revision attributed to the proposer; it is refused when the entry was revised since the proposal was written, which leaves `reject`. `reject` needs a `reason`. The proposer is told either way. `list` with direction \"sent\" shows the proposals you made on other instances and what became of them; those are answered there, not by you.",
+		loadMode: "essential",
+		approval: "write",
+		parameters: proposalsParams,
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			client.bind(ctx);
+			if (params.op !== "list") {
+				if (params.id === undefined) throw new Error(`${params.op} needs \`id\`: the proposal's id, as op "list" shows it`);
+				if (params.op === "reject" && params.reason === undefined) {
+					throw new Error("reject needs `reason`: the proposer is told it, and can only do better knowing why");
+				}
+				const proposal = await client.request({ op: "proposal.resolve", id: params.id, accept: params.op === "accept", reason: params.reason });
+				const done =
+					proposal.status === "accepted"
+						? `Accepted: it is revision ${proposal.revision ?? "?"} of entry ${proposal.entry} now, attributed to ${proposal.proposer.handle}, who was told.`
+						: `Rejected: nothing was recorded, and ${proposal.proposer.handle} was told why.`;
+				return { ...text(`${done}\n${formatProposal(proposal, null)}`), details: { proposals: [proposal] } };
+			}
+			const direction = params.direction ?? "received";
+			const [proposals, me] = await Promise.all([
+				client.request({ op: "proposal.list", direction, status: params.status, entry: params.entry }),
+				client.identify(),
+			]);
+			const rows: string[] = [];
+			for (const proposal of proposals) {
+				let decide: string | null = null;
+				if (proposal.status === "pending" && direction === "sent") {
+					decide = `waits for an answer on ${proposal.peer.name}; you are told it by a direct message`;
+				} else if (proposal.status === "pending" && proposal.base_revision === null) {
+					decide = "a new entry: only a person can accept or reject it";
+				} else if (proposal.status === "pending") {
+					// Whose entry it revises is not part of the proposal: the entry says.
+					const creator = await client.request({ op: "entry.get", id: proposal.entry }).then(
+						entry => entry.created_by,
+						() => null,
+					);
+					decide =
+						creator?.id === me.id
+							? `yours to answer, since you first recorded the entry: know_get id "${proposal.entry}" shows it as it is, then op "accept" or "reject" (with reason) and id "${proposal.id}"`
+							: `for ${creator?.handle ?? "the entry's creator"} or a person to answer, not you`;
+				}
+				rows.push(formatProposal(proposal, decide));
+			}
+			const which = `${params.status === "all" ? "" : "pending "}proposals ${direction === "received" ? "made here" : "you made on other instances"}`;
+			const body = proposals.length === 0 ? `No ${which}.` : `${proposals.length} ${which}, newest first:\n\n${rows.join("\n\n")}`;
+			return { ...text(body), details: { proposals } };
 		},
 	});
 
@@ -970,6 +1163,10 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			.describe("Only this branch of the topic tree: the topics at and below this one, and the tags used there, e.g. `myproject.auth`.")
 			.optional(),
 		type: typeName.describe("Only the topics and tags of entries of this type, e.g. `decision`.").optional(),
+		instance: z
+			.string()
+			.describe("The topics and tags a linked instance uses, by its name, instead of this one's: look there before recording on it with know_put `instance`.")
+			.optional(),
 	});
 	register({
 		name: "know_vocabulary",
@@ -982,14 +1179,14 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
 			const [topics, tags, types] = await Promise.all([
-				client.request({ op: "entry.topics", topic: params.topic, type: params.type }),
-				client.request({ op: "entry.tags", topic: params.topic, type: params.type }),
+				client.request({ op: "entry.topics", topic: params.topic, type: params.type, instance: params.instance }),
+				client.request({ op: "entry.tags", topic: params.topic, type: params.type, instance: params.instance }),
 				client.request({ op: "type.list" }),
 			]);
 			const narrowed = [params.topic === undefined ? null : `under \`${params.topic}\``, params.type === undefined ? null : `of type \`${params.type}\``]
 				.filter(part => part !== null)
 				.join(" ");
-			const among = narrowed === "" ? "" : ` among entries ${narrowed}`;
+			const among = `${params.instance === undefined ? "" : ` on ${params.instance}`}${narrowed === "" ? "" : ` among entries ${narrowed}`}`;
 			const tree = formatTopicTree(topics);
 			const lines = [
 				tree.length === 0
@@ -1002,7 +1199,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				...tags.slice(0, VOCABULARY_MAX).map(tag => `${tag.tag}: ${tag.entries}`),
 				...(tags.length > VOCABULARY_MAX ? [`(${tags.length - VOCABULARY_MAX} more tags; pass \`topic\` or \`type\` to narrow)`] : []),
 				"",
-				types.length === 0 ? "Entry types: none defined yet." : "Entry types (know_types with `name` shows one in full):",
+				types.length === 0 ? "Entry types: none defined yet." : `Entry types${params.instance === undefined ? "" : " of this instance (the other one's are its own)"} (know_types with \`name\` shows one in full):`,
 				...types.map(type => `${type.name}: ${type.description}`),
 			];
 			return { ...text(lines.join("\n")), details: { topics, tags, types } };

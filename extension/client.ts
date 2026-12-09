@@ -15,6 +15,7 @@ import type {
 	SessionState,
 } from "@know/protocol";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { Homes, merged, type SearchInput } from "./federation.ts";
 import { Project } from "./project.ts";
 
 const GIT_TIMEOUT_MS = 5_000;
@@ -261,6 +262,8 @@ export class Client {
 	readonly project: Project;
 	/** The `scope.search` selectors knowd refused in this session, each with its reason: no longer sent. */
 	readonly #refusedSearch = new Map<string, string>();
+	/** Where the entries this session was shown are held; see `federation.ts`. */
+	readonly homes = new Homes();
 
 	constructor(pi: ExtensionAPI, handlers: PushHandlers) {
 		this.#pi = pi;
@@ -281,6 +284,7 @@ export class Client {
 		if (this.#session?.id === id && this.#session.cwd === ctx.cwd) return;
 		this.project.load(ctx);
 		this.#refusedSearch.clear();
+		this.homes.clear();
 		this.#session = { id, cwd: ctx.cwd, agentName: ctx.agent.name, main: ctx.agent.kind === "main", derived: null };
 		this.#lastHello = null;
 		this.#self = null;
@@ -672,6 +676,8 @@ export class Client {
 	async request<R extends RequestInput>(req: R): Promise<Results[R["op"]]> {
 		await this.#connect();
 		const scoped = this.#scoped(req);
+		// What another instance is asked is asked as it stands: what follows adds this instance's scopes, branch and marks.
+		if ("instance" in req && req.instance !== undefined) return this.#send(scoped);
 		// The vocabulary in use, and the notes a search left out, are counted where the session's searches look.
 		if (req.op === "entry.query" || req.op === "entry.topics" || req.op === "entry.tags" || req.op === "note.matching") {
 			return this.#query(scoped);
@@ -696,6 +702,8 @@ export class Client {
 		if ("scope" in req && req.scope !== undefined) return req;
 		// A revision keeps its entry's scope: `entry.put` takes one only when creating.
 		if ("update" in req && req.update === true) return req;
+		// What is recorded on another instance is scoped by that instance: these defaults name scopes of this one.
+		if ("instance" in req && req.instance !== undefined) return req;
 		return { ...req, scope: [...scope] };
 	}
 
@@ -733,6 +741,29 @@ export class Client {
 	searchScopes(): { added: string[]; refused: ReadonlyMap<string, string> } {
 		const configured = [...new Set(this.project.config.scope.search)];
 		return { added: configured.filter(selector => !this.#refusedSearch.has(selector)), refused: this.#refusedSearch };
+	}
+
+	/**
+	 * A search of this instance and of linked ones (`entry.search`), with what the session adds to
+	 * every search. `scope.search` names scopes of this instance, which another one would refuse or
+	 * read as its own: where the configuration adds any, this instance is asked by itself with them
+	 * and the others without, and the two answers are merged as knowd merges them.
+	 */
+	async search(search: SearchInput): Promise<Results["entry.search"]> {
+		await this.#connect();
+		const { added } = this.searchScopes();
+		const federated = await this.#isolated({ op: "entry.search" as const, ...search });
+		let result: Results["entry.search"];
+		if (added.length === 0 || search.scopes !== undefined || search.add_scopes !== undefined || search.local === false) {
+			result = await this.#send(federated);
+		} else {
+			const { instances: _instances, local: _local, wait_ms: _wait, ...filters } = search;
+			const [here, elsewhere] = await Promise.all([this.request({ op: "entry.query", ...filters }), this.#send({ ...federated, local: false })]);
+			result = { entries: merged(search, here, elsewhere.entries), instances: elsewhere.instances };
+		}
+		this.homes.named(result.instances.map(answer => ({ id: answer.instance, name: answer.name })));
+		this.homes.see(result.entries);
+		return result;
 	}
 
 	/**

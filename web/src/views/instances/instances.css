@@ -1,0 +1,161 @@
+/* Config > Instances */
+
+.instances-head {
+	display: grid;
+	gap: 6px;
+	max-width: 900px;
+	padding: 12px 12px 10px;
+}
+
+.instances-id {
+	overflow-wrap: anywhere;
+}
+
+/* Something the person should not miss, short of an error. */
+.instances-warning {
+	padding: 6px 10px;
+	border-radius: var(--radius);
+	background: var(--warn-soft);
+	color: var(--warn);
+}
+
+/* One part of the section: its blocks under each other. */
+.instances-part {
+	display: grid;
+	gap: 14px;
+	max-width: 900px;
+	padding: 10px 12px 28px;
+}
+
+.instances-part > section {
+	display: grid;
+	gap: 8px;
+}
+
+.instances-part h3 {
+	margin: 0;
+}
+
+/* The part pads already. */
+.instances-part .cards {
+	padding: 0;
+}
+
+.instances-form {
+	display: grid;
+	gap: 8px;
+	max-width: 640px;
+}
+
+.instances-fields {
+	display: grid;
+	gap: 8px;
+}
+
+.instances-form fieldset,
+.instances-part fieldset {
+	align-items: center;
+}
+
+/* A read-only address or invite link, wide enough to see what it is. */
+input.instances-url {
+	flex: 1 1 320px;
+	width: 100%;
+	font-family: var(--mono);
+	font-size: 12px;
+}
+
+/* The answer to something just done, kept until dismissed. */
+.instances-result {
+	display: grid;
+	gap: 6px;
+	max-width: 640px;
+	padding: 8px 10px;
+	border: 1px solid var(--accent);
+	border-radius: var(--radius);
+	background: var(--accent-soft);
+}
+
+.instances-confirm {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+	padding: 3px 8px;
+	border-radius: var(--radius);
+	background: var(--warn-soft);
+	font-size: 13px;
+}
+
+/* A block inside a peer's card: what it may do here, what this instance may do there, its agents. */
+.instances-grants {
+	display: grid;
+	gap: 6px;
+	padding-top: 8px;
+	border-top: 1px solid var(--line);
+}
+
+.instances-direction {
+	margin: 0;
+	font-size: 13px;
+}
+
+.instances-grant {
+	display: grid;
+	gap: 6px;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: 4px;
+}
+
+.instances-grant.ended {
+	margin-top: 6px;
+	color: var(--muted);
+}
+
+.instances-fold {
+	width: max-content;
+	color: var(--accent);
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.instances-mine {
+	color: var(--muted);
+}
+
+.instances-summary {
+	display: grid;
+	gap: 2px;
+	margin: 0;
+	padding: 0 0 0 16px;
+}
+
+/* Between two of them, not before the punctuation that follows the last. */
+.instances-summary :is(.tag, .who) + :is(.tag, .who) {
+	margin-left: 6px;
+}
+
+.instances-agents,
+.instances-log {
+	display: grid;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.instances-agents > li,
+.instances-log > li {
+	display: grid;
+	gap: 4px;
+	padding: 6px 0;
+	border-top: 1px solid var(--line);
+}
+
+.instances-log.stale {
+	opacity: 0.55;
+}
+
+.instances-narrow {
+	max-width: 260px;
+}

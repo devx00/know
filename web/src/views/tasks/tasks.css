@@ -292,10 +292,12 @@
 
 /* People */
 
+/* The role goes under a handle the card has no room for beside it, rather than squeezing it to a few letters a line. */
 .tasks-person {
 	display: inline-flex;
+	flex-wrap: wrap;
 	align-items: baseline;
-	gap: 5px;
+	gap: 0 5px;
 	min-width: 0;
 }
 
@@ -363,6 +365,16 @@
 .tasks-prose {
 	overflow-wrap: anywhere;
 	white-space: pre-wrap;
+}
+
+/* On the copy of a task that lives on a linked instance. */
+.tasks-elsewhere {
+	margin: 8px 0;
+	padding: 8px 10px;
+	border: 1px solid var(--accent);
+	border-radius: 4px;
+	background: var(--accent-soft);
+	font-size: 13px;
 }
 
 .tasks-facts {

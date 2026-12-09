@@ -5,7 +5,7 @@ import { FilterBar, MultiSelect, readList, readWho, type Who, whoParams, whoRequ
 import { useLiveActivity } from "../knowd.tsx";
 import { type ActivityItem, activityKey } from "../live.ts";
 import { channelHref, entryHref, go, placeHref, taskHref, usePlace } from "../route.ts";
-import { Avatar, Problem, QueryNote, refersTo, Time, worksFor } from "../ui.tsx";
+import { Avatar, isNote, NoteMark, Problem, QueryNote, refersTo, Time, worksFor } from "../ui.tsx";
 import { SharedTitle } from "./channels/share.tsx";
 
 const KINDS = ["entry", "message", "task"] as const;
@@ -192,13 +192,15 @@ function ActivityRow({ item, channels }: { item: ActivityItem; channels: Readonl
 					<span className="activity-body">
 						<span className="row-meta">
 							<span className="who">{entry.revised_by.handle}</span>
-							{entry.retired ? (
+							{isNote(entry) ? (
+								<span>{entry.retired ? "resolved a note" : "left a note"}</span>
+							) : entry.retired ? (
 								<span className="retired">retired an entry</span>
 							) : (
 								<span>{entry.revision === 1 ? "recorded an entry" : `made revision ${entry.revision} of an entry`}</span>
 							)}
 							<span className="topic">{entry.topic}</span>
-							<span>{entry.type}</span>
+							{isNote(entry) ? <NoteMark resolved={entry.retired} /> : <span>{entry.type}</span>}
 						</span>
 						<span className="row-title">{entry.title}</span>
 					</span>

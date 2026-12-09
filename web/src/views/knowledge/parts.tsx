@@ -2,17 +2,20 @@
 import type { EntryResult } from "@know/protocol";
 import type { ReactNode } from "react";
 import { isPublic, ScopeChips } from "../../scope.tsx";
-import { BranchMark, QueryNote, Score, Time } from "../../ui.tsx";
+import { BranchMark, isNote, NoteMark, QueryNote, Score, Time } from "../../ui.tsx";
+import { instanceLabel, usePeers } from "../instances/queries.ts";
+import { Answers } from "./elsewhere.tsx";
 import { EntryPane } from "./entry.tsx";
 import { MeaningFound, Similarity } from "./meaning.tsx";
 import { type Find, useNav } from "./place.ts";
-import { meaningText, useEntryList } from "./queries.ts";
+import { meaningText, searchWhere, useEntryList, useEntrySearch } from "./queries.ts";
 import { isWithin, type TopicNode } from "./topics.ts";
 
 /** With this many top-level topics or fewer, they start out open. */
 const OPEN_ROOTS = 8;
 
-function EntryRow({ entry, selected, to }: { entry: EntryResult; selected: boolean; to: string }) {
+/** `where`: the name of the linked instance the entry is kept on; null for an entry of this instance. */
+function EntryRow({ entry, selected, to, where }: { entry: EntryResult; selected: boolean; to: string; where: string | null }) {
 	return (
 		<a className={selected ? "row current" : "row"} href={to} aria-current={selected || undefined}>
 			<span className="row-head">
@@ -24,10 +27,18 @@ function EntryRow({ entry, selected, to }: { entry: EntryResult; selected: boole
 			</span>
 			{entry.summary !== null && <span className="knowledge-excerpt">{entry.summary}</span>}
 			<span className="row-meta">
+				{where !== null && (
+					<span className="pill remote" title={`Kept on the linked instance ${where} and read there`}>
+						on {where}
+					</span>
+				)}
+				{entry.imported !== null && <span title="A copy of an entry of a linked instance, imported here">imported</span>}
 				<span className="mono">{entry.topic}</span>
-				<span>{entry.type}</span>
-				{entry.revision > 1 && <span title={`Last revised by ${entry.revised_by.handle}`}>revision {entry.revision}</span>}
-				{entry.retired && <span className="knowledge-retired">retired</span>}
+				{isNote(entry) ? <NoteMark resolved={entry.retired} /> : <span>{entry.type}</span>}
+				{entry.revision > 1 && !isNote(entry) && (
+					<span title={`Last revised by ${entry.revised_by.handle}`}>revision {entry.revision}</span>
+				)}
+				{entry.retired && !isNote(entry) && <span className="knowledge-retired">retired</span>}
 				{entry.tags.map(tag => (
 					<span key={tag} className="tag">
 						{tag}
@@ -38,28 +49,44 @@ function EntryRow({ entry, selected, to }: { entry: EntryResult; selected: boole
 			<span className="row-meta">
 				<span className="who">{entry.created_by.handle}</span>
 				{!isPublic(entry.scope) && <ScopeChips scope={entry.scope} />}
-				<Score score={entry} terse />
+				{/* A note's confidence is nobody's judgement yet. */}
+				{!isNote(entry) && <Score score={entry} terse />}
 			</span>
 		</a>
 	);
 }
 
-/** The entries the filters match, each a link that selects it. */
-export function Results({ find }: { find: Find }) {
+/**
+ * The entries the filters match, each a link that selects it. `federated`: the search also goes
+ * to the linked instances the filters name, and says what each of them did.
+ */
+export function Results({ find, federated = false }: { find: Find; federated?: boolean }) {
 	const nav = useNav();
-	const results = useEntryList(find);
-	const entries = results.data ?? [];
+	const peers = usePeers().data ?? [];
+	const where = federated ? searchWhere(find, peers) : null;
+	const here = useEntryList(find, find.limit, where === null);
+	const far = useEntrySearch(find, where);
+	const results = where === null ? here : far;
+	const entries = where === null ? (here.data ?? []) : (far.data?.entries ?? []);
+	const names = new Map(peers.map(peer => [peer.id, peer.name]));
+	const { spot } = nav;
 	return (
 		<>
+			{where !== null && far.data && <Answers answers={far.data.instances} local={where.local} />}
 			{/* A search by meaning that finds nothing says so itself, with the ways out. */}
 			<QueryNote query={results} empty={entries.length === 0 && meaningText(find) === null && "No entries match."} />
 			<MeaningFound query={results} found={entries.length} />
 			<ul className={results.isPlaceholderData ? "rows knowledge-stale" : "rows"}>
-				{entries.map(entry => (
-					<li key={entry.id}>
-						<EntryRow entry={entry} selected={entry.id === nav.spot.entry} to={nav.entry(entry.id)} />
-					</li>
-				))}
+				{entries.map(entry => {
+					const home = entry.home === null ? null : instanceLabel(entry.home, names);
+					// An imported copy has the id of its original, so the two can be in one list.
+					const at = entry.home === null ? null : (names.get(entry.home) ?? entry.home);
+					return (
+						<li key={`${entry.home ?? ""} ${entry.id}`}>
+							<EntryRow entry={entry} selected={entry.id === spot.entry && at === spot.at} to={nav.entry(entry.id, at)} where={home} />
+						</li>
+					);
+				})}
 			</ul>
 			{entries.length >= find.limit && (
 				<p className="note">Showing the first {find.limit}. Narrow the filters or raise the limit to see more.</p>
@@ -80,7 +107,7 @@ export function EntrySide() {
 					<a className="knowledge-back" href={to({ entry: null, revision: null })}>
 						Back to the entries
 					</a>
-					<EntryPane key={spot.entry} id={spot.entry} revision={spot.revision} />
+					<EntryPane key={`${spot.at ?? ""} ${spot.entry}`} id={spot.entry} revision={spot.revision} at={spot.at} />
 				</>
 			)}
 		</section>

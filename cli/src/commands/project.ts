@@ -29,7 +29,7 @@ import {
 	resolveKey,
 	unsetValue,
 } from "@know/config";
-import type { AccessRequest, NoteStatus, Principal, SearchStatus } from "@know/protocol";
+import type { AccessRequest, InstanceInfo, NoteStatus, PeerInfo, Principal, SearchStatus } from "@know/protocol";
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import { Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
@@ -348,6 +348,12 @@ type DaemonStatus =
 			access_requests: AccessRequest[];
 			/** The pending notes you may read, which as a person is all of them. */
 			notes: NoteStatus;
+			/** This instance, the instances it is linked with, and how many of their requests wait for an answer. */
+			instance: InstanceInfo;
+			peers: Pick<PeerInfo, "id" | "name" | "tier" | "status" | "connected" | "undelivered">[];
+			contact_requests: number;
+			/** Writes from linked instances that wait for someone here to accept them. */
+			proposals: number;
 			/** The channels with messages you have not read. */
 			unread: { channel: string; kind: "topic" | "direct"; participants: Principal[]; unread: number }[];
 	  }
@@ -369,6 +375,10 @@ async function status(ctx: Context): Promise<void> {
 			search: await knowd.request({ op: "search.status" }),
 			access_requests: await knowd.request({ op: "access.list", status: "pending" }),
 			notes: await knowd.request({ op: "note.status" }),
+			instance: await knowd.request({ op: "instance.get" }),
+			peers: (await knowd.request({ op: "peer.list" })).map(({ id, name, tier, status, connected, undelivered }) => ({ id, name, tier, status, connected, undelivered })),
+			contact_requests: (await knowd.request({ op: "contact.list", status: "pending" })).length,
+			proposals: (await knowd.request({ op: "proposal.list", direction: "received", status: "pending", limit: 200 })).length,
 			unread: channels
 				.filter(channel => channel.unread > 0)
 				.map(channel => ({
@@ -438,6 +448,19 @@ async function status(ctx: Context): Promise<void> {
 					? "Notes: none pending"
 					: `Notes: ${daemon.notes.pending} pending${daemon.notes.oldest === null ? "" : `, the oldest since ${when(daemon.notes.oldest)}`} (\`know notes\` lists them; \`know curate\` turns them into entries)`,
 			);
+			const { instance, peers } = daemon;
+			lines.push(
+				"",
+				instance.id === null
+					? "Instance: cannot be linked with others (no link endpoint has attached; `know instance` says how)"
+					: `Instance: ${bold(instance.name ?? "(unnamed)")}, link endpoint ${instance.linked ? "attached" : bold("NOT attached")} · ${
+							peers.length === 0
+								? "linked with no other"
+								: `linked with ${peers.map(peer => `${peer.name} (${peer.tier === "mine" ? "mine" : "someone else's"}, ${peer.status === "accepted" ? (peer.connected === true ? "connected" : "not connected") : peer.status === "pending" ? "asked, waits for you" : "asked by you"})`).join(", ")}`
+						} (\`know peers\`)`,
+			);
+			if (daemon.contact_requests > 0) lines.push(`  ${bold(count(daemon.contact_requests, "request"))} from other instances ${daemon.contact_requests === 1 ? "waits" : "wait"} for your answer (\`know contacts\`)`);
+			if (daemon.proposals > 0) lines.push(`  ${bold(count(daemon.proposals, "proposal"))} from other instances ${daemon.proposals === 1 ? "waits" : "wait"} to be accepted or rejected (\`know proposals\`)`);
 			lines.push("");
 			if (daemon.unread.length === 0) lines.push("Messages: none unread");
 			else {

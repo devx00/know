@@ -12,6 +12,8 @@ import type { AccessRequest, EntryResult, Filter, Principal, Subscription } from
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { Ingest, RoutineStatus } from "../config/index.ts";
 import { describePrincipals, formatChannel, formatMessage, indent } from "./channels.ts";
+import { formatAnswers, formatProposal } from "./federation.ts";
+import { connect, formatPeer, linkedPeers, reachability, remoteDirectory, undeliveredNote } from "./instances.ts";
 import {
 	type AgentIdentity,
 	type Assignment,
@@ -55,6 +57,9 @@ const SLUG_MAX = 80;
 /** `PrincipalHandle`. */
 const PRINCIPAL_HANDLE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const PRINCIPAL_HANDLE_MAX = 170;
+/** A handle as a command may name one: a local one, or with `@<instance>` that of a linked instance's principal. */
+const NAMED_HANDLE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(@[a-z0-9][a-z0-9._-]*)?$/;
+const NAMED_HANDLE_MAX = 260;
 /** `ScopeSelector`; a `Scope` holds 1 to `SCOPE_MAX` of them. */
 const SCOPE_SELECTOR = /^(\*|@[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*\/(\*|[a-z0-9][a-z0-9._-]*))$/;
 const SELECTOR_MAX = 170;
@@ -233,9 +238,9 @@ function parseScope(value: string): string[] {
 export function principalArg(value: string): string {
 	if (value === "") throw new UsageError("name a principal by its handle, <project>/<name>, or by its id");
 	if (UUID.test(value)) return value;
-	if (value.length > PRINCIPAL_HANDLE_MAX || !PRINCIPAL_HANDLE.test(value)) {
+	if (value.length > NAMED_HANDLE_MAX || !NAMED_HANDLE.test(value)) {
 		throw new UsageError(
-			`"${value}" names no principal; expected a handle, <project>/<name>, e.g. accounts/main, or an id (/know agents lists both)`,
+			`"${value}" names no principal; expected a handle, <project>/<name>, e.g. accounts/main (with @<instance> for one of a linked instance), or an id (/know agents lists both)`,
 		);
 	}
 	return value;
@@ -536,13 +541,19 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				...local,
 			].join("\n");
 		}
-		const [subscriptions, channelList, requests, tasks, branch] = await Promise.all([
+		const [subscriptions, channelList, requests, tasks, branch, instance, peers, proposals] = await Promise.all([
 			client.request({ op: "sub.list" }),
 			client.request({ op: "channel.list" }),
 			client.request({ op: "access.list" }),
 			client.request({ op: "task.list", assignee: me.id }),
 			describeBranch(),
+			client.request({ op: "instance.get" }),
+			linkedPeers(client),
+			client.request({ op: "proposal.list" }),
 		]);
+		const linked = [...peers.values()].map(
+			peer => `${peer.name} (${peer.status === "accepted" ? (peer.connected === false ? "not connected" : "linked") : peer.status})`,
+		);
 		const joined = channelList
 			.filter(channel => channel.kind === "topic" && channel.joined)
 			.map(channel => `#${channel.name}${channel.unread > 0 ? ` (${channel.unread} unread)` : ""}`);
@@ -563,6 +574,9 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		return [
 			`Identity: ${describeIdentity(declared, me.handle)}${person === null ? "" : `; it works for ${person}`}`,
 			`  id ${me.id}: this is the principal whatever its handle becomes (/know rename changes the handle)`,
+			instance.id === null
+				? "Instance: not set up to be linked with others (no know-link endpoint has attached to knowd)"
+				: `Instance: ${instance.name ?? "unnamed"} (${instance.id.slice(0, 12)}…), its link endpoint ${instance.linked ? "attached" : "NOT attached: nothing reaches or leaves it"}; linked instances: ${linked.length > 0 ? linked.join(", ") : "none"} (/know peers)`,
 			`State: ${state.status}${state.detail === undefined ? "" : `: ${state.detail}`}${state.task === undefined ? "" : ` (task ${state.task})`}; the directory shows it to other agents, and is told when it changes`,
 			wasConnected
 				? `Connection: connected to ${client.url}`
@@ -577,6 +591,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				"Access requests to answer",
 				answerable.map(request => describeRequest(request, me)),
 			),
+			...(proposals.length === 0 ? [] : [`Proposals waiting here: ${proposals.length} writes by agents of linked instances (/know proposals)`]),
 			section(
 				`Active tasks assigned to ${me.handle}`,
 				tasks.map(task => formatTaskLine(task, me)),
@@ -705,25 +720,31 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		const byMeaning = { semantic: query, min_similarity: DEFAULT_MIN_SIMILARITY, ...wanted };
 		const byText = { text: query, ...wanted };
 		const seeNotes = share ? 'know_query with notes: "include" shows notes too' : "/know search --notes shows notes too";
-		let entries: EntryResult[];
-		let hidden: string;
 		let how = `closest in meaning first, kept with similarity at least ${DEFAULT_MIN_SIMILARITY} (know_query with a lower \`min_similarity\` shows more)`;
 		let fallback = "";
+		// Like know_query: this instance and the person's other ones.
+		const ask = async (filters: typeof byMeaning | typeof byText): Promise<{ entries: EntryResult[]; tail: string }> => {
+			const [found, hidden] = await Promise.all([client.search(filters), hiddenNotes(client, filters, seeNotes)]);
+			return { entries: found.entries, tail: `${hidden}${formatAnswers(found.instances)}` };
+		};
+		let found: { entries: EntryResult[]; tail: string };
 		try {
-			[entries, hidden] = await Promise.all([client.request({ op: "entry.query", ...byMeaning }), hiddenNotes(client, byMeaning, seeNotes)]);
+			found = await ask(byMeaning);
 		} catch (err) {
 			if (!/semantic search is unavailable/i.test(errorText(err))) throw err;
-			[entries, hidden] = await Promise.all([client.request({ op: "entry.query", ...byText }), hiddenNotes(client, byText, seeNotes)]);
+			found = await ask(byText);
 			how = "best text match first";
 			fallback = `Searched by text instead of by meaning, because knowd answered: ${errorText(err)}\n\n`;
 		}
+		const { entries } = found;
 		known.entries = entries.map(entry => entry.id);
 		let results: string;
-		if (entries.length > 0) results = `${entries.length} entries for "${query}", ${how}:\n\n${entries.map(formatEntry).join("\n\n")}`;
-		else if (fallback !== "") results = `No entries match "${query}".`;
+		if (entries.length > 0) {
+			results = `${entries.length} entries for "${query}", ${how}:\n\n${entries.map(entry => formatEntry(entry, client.homes)).join("\n\n")}`;
+		} else if (fallback !== "") results = `No entries match "${query}".`;
 		else
 			results = `No entries match "${query}" with similarity at least ${DEFAULT_MIN_SIMILARITY}; know_query with a lower \`min_similarity\` shows less closely related ones.`;
-		results = `${results}${hidden}`;
+		results = `${results}${found.tail}`;
 		if (!share) return `${fallback}${results}`;
 		await toolsets.load(deps.knowledge);
 		pi.sendMessage(
@@ -798,9 +819,12 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		await toolsets.load(deps.messaging);
 		// The replies are pushed: stay connected to receive them.
 		client.start();
-		const presence = recipient.online
-			? "online now"
-			: `offline, last seen ${recipient.last_seen}; a message wakes its next session`;
+		const presence =
+			recipient.home !== null
+				? `on another Know instance; ${reachability(recipient.home, await linkedPeers(client))}`
+				: recipient.online
+					? "online now"
+					: `offline, last seen ${recipient.last_seen}; a message wakes its next session`;
 		const prompt = [
 			`Exchange direct messages through Know with ${to} (${presence}) about this. You act as ${me.handle} there; that is who ${to} sees the messages come from.${person === null ? "" : ` I am in that channel too, as ${person}, and can read along.`}`,
 			"",
@@ -1118,15 +1142,26 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 							if (!/^[1-9]\d*$/.test(word)) throw new UsageError(`"${word}" is not a revision number (1 is the entry as first recorded)`);
 							revision = Number(word);
 						}
-						const entry = await client.request({ op: "entry.get", id, revision });
+						const { homes } = client;
+						const entry = await client.request({ op: "entry.get", id, revision, instance: homes.instanceFor(id, undefined) });
+						await homes.learn(client, [entry]);
 						// Outside the scope there is only the stub: no references or change notes to show.
-						if (entry.restricted) return formatEntryDetail(entry);
+						if (entry.restricted) return formatEntryDetail(entry, homes);
+						if (entry.home !== null) {
+							const referrers = await client.request({ op: "entry.links", id, direction: "in", instance: entry.home });
+							await homes.learn(client, referrers.map(link => link.entry));
+							return [
+								formatEntryDetail(entry, homes),
+								formatLinks(id, "in", referrers, homes),
+								`This entry is held by the linked instance ${homes.nameOf(entry.home)}, not by this one; its history and where it was shared are kept there.`,
+							].join("\n\n");
+						}
 						const [referrers, history, shared] = await Promise.all([
 							client.request({ op: "entry.links", id, direction: "in" }),
 							client.request({ op: "entry.history", id }),
 							client.request({ op: "entry.shared", id, limit: SHARED_SHOWN }),
 						]);
-						const blocks = [formatEntryDetail(entry), formatLinks(id, "in", referrers)];
+						const blocks = [formatEntryDetail(entry, homes), formatLinks(id, "in", referrers, homes)];
 						if (shared.total > 0) blocks.push(formatShared(shared.total, shared.messages));
 						blocks.push(formatHistory(history));
 						return blocks.join("\n\n");
@@ -1263,7 +1298,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 						client.start();
 						const me = client.principal;
 						const others = channel.participants.filter(participant => participant.id !== me?.id).map(participant => participant.handle);
-						return `Sent as ${me?.handle ?? "this session"} in the direct channel #${channel.name}, which ${others.join(", ")} can read (seq=${result.seq}). A reply is pushed into this session as a direct message, where the agent sees it.`;
+						return `Sent as ${me?.handle ?? "this session"} in the direct channel #${channel.name}, which ${others.join(", ")} can read (seq=${result.seq}).${await undeliveredNote(client, result.undelivered)} A reply is pushed into this session as a direct message, where the agent sees it.`;
 					},
 					complete: principals,
 				},
@@ -1343,9 +1378,92 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 						const result = await client.request({ op: "channel.post", channel, body });
 						// Replies in a direct channel are pushed without a membership: stay connected to receive them.
 						client.start();
-						return `Posted to #${channel} as ${client.principal?.handle ?? "this session"} (seq=${result.seq}).`;
+						return `Posted to #${channel} as ${client.principal?.handle ?? "this session"} (seq=${result.seq}).${await undeliveredNote(client, result.undelivered)}`;
 					},
 					complete: channels,
+				},
+			],
+		},
+		{
+			title: "Other instances",
+			commands: [
+				{
+					name: "connect",
+					usage: "<know://url> [<note>]",
+					description:
+						"act on a know:// URL someone gave you, as this session's agent: link this instance with the one it names and make the agent it names known here, or leave a request (with the note) for that instance's owner when the URL carries no invite",
+					run: async args => {
+						const [url, note] = shift(args);
+						if (url === "") throw new UsageError("give the know:// URL");
+						const { body } = await connect(client, url, note === "" ? undefined : note, "/know connect");
+						// Replies from the other instance are pushed: stay connected to receive them.
+						client.start();
+						return body;
+					},
+				},
+				{
+					name: "peers",
+					usage: "[<instance>]",
+					description:
+						"this instance and the instances it is linked with: whose each is, whether it is connected and what it may do here; with a name, the agents and people that instance lets this session's agent see",
+					run: async args => {
+						const [name, extra] = shift(args);
+						if (extra !== "") throw new UsageError("give one instance name, or nothing");
+						const peers = await linkedPeers(client);
+						if (name !== "") {
+							const { body, cards } = await remoteDirectory(client, name, undefined);
+							known.principals = [...new Set([...(known.principals ?? []), ...cards.map(card => card.handle)])];
+							return `As ${client.principal?.handle ?? "this session's agent"} sees it:\n${body}`;
+						}
+						const instance = await client.request({ op: "instance.get" });
+						const own =
+							instance.id === null
+								? "This instance is not set up to be linked: no know-link endpoint has attached to knowd. docs/collaboration.md, \"Running a linked instance\", says how."
+								: `This instance: ${instance.name ?? "unnamed"}, id ${instance.id}; its link endpoint is ${instance.linked ? "attached" : "NOT attached, so nothing reaches or leaves it"}.`;
+						const listed = [...peers.values()];
+						if (listed.length === 0) return `${own}\nLinked with no other instance. /know connect <know://url> redeems a URL; /know url prints this agent's own address.`;
+						return [
+							own,
+							section("Instances", listed.map(formatPeer)),
+							"Who may do what is a person's to decide: granting, accepting and removing are done as yourself, with the `know` command or the web UI; /know peers <instance> shows whom one lets this agent see.",
+						].join("\n");
+					},
+				},
+				{
+					name: "url",
+					usage: "[<principal>|instance]",
+					description:
+						"the know:// address of this session's agent (or of another local principal, or of the instance alone) to hand to someone on another instance; it grants nothing: whoever uses it asks, and a person here accepts",
+					run: async args => {
+						const [word, extra] = shift(args);
+						if (extra !== "") throw new UsageError("give one principal, `instance`, or nothing");
+						const invite = "A URL that carries access is an invite, which you issue as yourself (the `know` command or the web UI).";
+						if (word === "instance") {
+							const { url } = await client.request({ op: "peer.url" });
+							return `${url}\nThe address of this instance alone. It grants nothing: an instance that connects with it asks to be linked, and a person here accepts or not. ${invite}`;
+						}
+						const who = word === "" ? await client.identify() : await client.find(principalArg(word));
+						const { url } = await client.request({ op: "peer.url", principal: who.id });
+						return `${url}\nThe address of ${who.handle} on this instance. It grants nothing: an agent that connects with it leaves a request that a person here accepts or not. ${invite}`;
+					},
+					complete: principals,
+				},
+				{
+					name: "proposals",
+					usage: "[sent]",
+					description:
+						"writes that wait to be accepted: those agents of linked instances made here (pending ones, which the agent's know_proposals or you, as yourself, answer), or with `sent` those this session's agent made on other instances and what became of them",
+					run: async args => {
+						const which = args.trim();
+						if (which !== "" && which !== "sent") throw new UsageError("give `sent`, or nothing");
+						const proposals =
+							which === "sent"
+								? await client.request({ op: "proposal.list", direction: "sent", status: "all" })
+								: await client.request({ op: "proposal.list", direction: "received" });
+						if (proposals.length === 0) return which === "sent" ? "This session's agent made no proposals on other instances." : "No proposals wait here.";
+						return `${proposals.length} ${which === "sent" ? "proposals made on other instances" : "pending proposals made here"}, newest first:\n\n${proposals.map(proposal => formatProposal(proposal, null)).join("\n\n")}`;
+					},
+					complete: index => (index === 0 ? ["sent"] : []),
 				},
 			],
 		},

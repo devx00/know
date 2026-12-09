@@ -81,7 +81,10 @@ export function NewTask({ directory, onCreated }: { directory: ReadonlyMap<strin
 						none="Nobody: open for anyone in scope to claim"
 					/>
 				</label>
-				<p className="hint">An assignee must be in the scope, and is told by direct message.</p>
+				<p className="hint">
+					An assignee of this instance must be in the scope. One of a linked instance needs that instance's leave to be given
+					tasks, and then works on a copy there. Either is told by direct message.
+				</p>
 				<div className="tasks-buttons">
 					<button type="submit" disabled={problem !== null || create.isPending}>
 						Create task
