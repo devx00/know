@@ -593,6 +593,7 @@ export async function introduce(ctx: Peering, caller: Caller, req: Req<"hub.intr
 	const listed: FoundRow[] = await sql`${sql.unsafe(FOUND)} where f.id = ${req.instance} and f.via = 'hub' and f.hub = ${hub.id}`;
 	const [one] = listed;
 	if (!one) throw new KnowError(`${hub.name} does not list ${req.instance.slice(0, 12)}…; discovery.found shows what it lists`);
+	const askedAt = new Date();
 	try {
 		await link.send(
 			hub.id,
@@ -610,9 +611,11 @@ export async function introduce(ctx: Peering, caller: Caller, req: Req<"hub.intr
 	} catch (err) {
 		throw explain(err, hub.name, "the request for an introduction");
 	}
-	// It may now answer: recorded as asked, so that its acceptance is let in when it comes.
+	// It may now answer: recorded as asked, so that its acceptance is let in when it comes. What the
+	// introduction says of the link is true of the moment it was asked for: an acceptance that
+	// arrived since is newer and stands (`asOf`).
 	const where = { hints: one.addrs, relays: [] };
-	await sql.begin(tx => peers.recordPeer(tx, { id: req.instance, status: "requested", where, unlinked: true }));
+	await sql.begin(tx => peers.recordPeer(tx, { id: req.instance, status: "requested", where, unlinked: true, asOf: askedAt }));
 	await peers.recordAsk(sql, { peer: req.instance, principal: caller.principal.id, target: null });
 	// The endpoint has to let that instance in before it answers: it dials this one to say yes.
 	ctx.link.peers(await peers.gateList(sql));

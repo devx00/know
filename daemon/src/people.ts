@@ -420,8 +420,9 @@ async function takeInstance(sql: SQL, peer: PeerRow, said: unknown): Promise<voi
 	const speaks = speaksIn(said);
 	if (name === undefined && speaks === undefined) return;
 	if (peer.status === "removed") return;
-	const status = peer.status;
-	await sql.begin(tx => peers.recordPeer(tx, { id: peer.id, status, givenName: name, speaks, unlinked: status !== "accepted" }));
+	// Only what it says about itself: its standing here is decided elsewhere, and this runs after a
+	// round trip, so the status read with `peer` may be older than an acceptance that arrived since.
+	await sql.begin(tx => peers.recordPeer(tx, { id: peer.id, status: "pending", givenName: name, speaks, details: true }));
 }
 
 /** Tells one peer who this instance's people are and takes its answer; a peer that cannot be reached hears it when it connects. */
