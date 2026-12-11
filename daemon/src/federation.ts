@@ -757,7 +757,8 @@ function toProposal(r: ProposalRow): Proposal {
 		put: {
 			type: r.put.type,
 			topic: r.put.topic,
-			tags: r.put.tags,
+			// An update that left them out keeps the entry's: the proposal states no tags of its own.
+			tags: r.put.tags ?? [],
 			title: r.put.title,
 			data: r.put.data,
 			summary: r.put.summary ?? null,

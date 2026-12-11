@@ -9,7 +9,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Config, ConfigError, curationInstructions, DEFAULT_CURATION, durationMs, loadConfig, requireUser } from "@know/config";
-import type { Note, NoteStatus } from "@know/protocol";
+import { NOTE_TYPE, type Note, type NoteStatus } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import { Client, Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
@@ -29,13 +29,16 @@ const NO_PROGRESS_MS = [15 * 60_000, 6 * 3_600_000] as const;
 /** How often `--watch` looks at the configuration again while nothing happens, so that a change applies without a restart. */
 const RECHECK_MS = 60_000;
 const REPORT_MAX = 6000;
+/** Why a pass did not run: the knowledge base has no type a note could be promoted to. */
+export const NO_TYPES =
+	"the knowledge base has no entry type a note could be promoted to, and a note is never discarded for want of one. Define the starter types with `know types starter` (or your own with `know types define`), then curate again; until then the notes stay pending";
 
 const PROVIDERS: Record<Config["inference"]["provider"], Provider> = { omp: runOmp, openai: runOpenai };
 
 type Outcome = "promoted" | "merged" | "discarded" | "pending";
 
 /** What one pass did, as `--json` prints it. */
-interface PassResult {
+export interface PassResult {
 	started: string;
 	took_ms: number;
 	provider: string;
@@ -138,7 +141,7 @@ function takeTurn(home: string): (() => void) | number {
 	throw new ConfigError(`Cannot take ${path}: it keeps reappearing. Remove it if no \`know curate\` is running.`);
 }
 
-interface PassOptions {
+export interface PassOptions {
 	/** The most notes to take. */
 	limit: number;
 	/** Notes earlier passes of this run left pending, by id: taken last, so that they do not hold up the others. */
@@ -148,7 +151,7 @@ interface PassOptions {
 }
 
 /** Runs one pass as `curator`. Null when no note is pending. */
-async function runPass(ctx: Context, curator: Client, options: PassOptions): Promise<PassResult | null> {
+export async function runPass(ctx: Context, curator: Client, options: PassOptions): Promise<PassResult | null> {
 	const { attempts, log } = options;
 	// Read anew for each pass: what `--watch` was started with may have changed since.
 	const { config, paths } = loadConfig({ cwd: ctx.cwd });
@@ -161,6 +164,21 @@ async function runPass(ctx: Context, curator: Client, options: PassOptions): Pro
 	const instructions = curationInstructions(paths);
 	const provider = config.inference.provider;
 	const started = Date.now();
+	// A note is never discarded for want of a type, so a pass that has none to promote to is not run
+	// at all: a model given no choice discards good notes, and a resolution cannot be taken back.
+	const types = (await curator.request({ op: "type.list" })).filter(type => type.name !== NOTE_TYPE);
+	if (types.length === 0) {
+		const result: PassResult = {
+			started: new Date(started).toISOString(),
+			took_ms: 0,
+			provider,
+			notes: notes.map(note => ({ id: note.id, outcome: "pending" as const, entries: [], reason: null })),
+			problem: NO_TYPES,
+			report: "",
+		};
+		result.report = reportText(result);
+		return result;
+	}
 	log(
 		`Pass over ${count(notes.length, "note")}${pending.length > notes.length ? ` of ${pending.length} pending` : ""} with ${provider}, as ${curator.hello.principal.handle}${instructions.path === null ? "" : `, by the instructions in ${instructions.path}`}.`,
 	);

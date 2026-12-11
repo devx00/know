@@ -409,10 +409,13 @@ export async function putDraft(sql: SQL, req: Req<"entry.put">, as: PutAs = {}):
 				title: req.title,
 				data: req.data,
 				topic: req.topic,
-				tags: req.tags,
-				summary: req.summary ?? null,
+				tags: req.tags ?? [],
+				// An empty summary is how one is cleared; left out it is null here and kept below.
+				summary: req.summary === undefined || req.summary === "" ? null : req.summary,
 			}),
 			createAs: as.createAs,
+			// What an update does not mention it does not change: a revision that gives neither keeps both.
+			keep: req.update ? { summary: req.summary === undefined, tags: req.tags === undefined } : undefined,
 		},
 	};
 }

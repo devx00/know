@@ -334,6 +334,11 @@ async function put(ctx: Context, input: Input): Promise<void> {
 	if (!update && (input.text("id") !== undefined || input.text("change") !== undefined)) {
 		throw new UsageError("--id and --change belong to --update, which records a new revision of an existing entry.");
 	}
+	const tags = given(input.texts("tag"));
+	if (input.on("no-tags")) {
+		if (!update) throw new UsageError("--no-tags clears the tags of an entry being revised; an entry recorded without --tag has none anyway.");
+		if (tags !== undefined) throw new UsageError("--no-tags and --tag say different things: leave --no-tags out to set the tags given.");
+	}
 	// `--id <id>@<instance>` says where the entry to revise is, as `--instance` does.
 	const named = input.text("id");
 	const { id, instance } = named === undefined ? { id: undefined, instance: input.text("instance") } : entryRef(named, input.text("instance"));
@@ -343,7 +348,8 @@ async function put(ctx: Context, input: Input): Promise<void> {
 		type: input.need("type"),
 		version: input.number("version"),
 		topic: topicOf(ctx, input),
-		tags: input.texts("tag"),
+		// Left out by an update, the entry keeps its tags; --no-tags is how an update clears them.
+		tags: update ? (input.on("no-tags") ? [] : tags) : (tags ?? []),
 		title: input.need("title"),
 		data: asObject(input.json("data"), "--data"),
 		summary: input.text("summary"),
@@ -665,21 +671,22 @@ export const KNOWLEDGE: readonly Command[] = [
 		path: ["put"],
 		summary: "Record an entry, or with --update a new revision of one; with --instance on a linked instance.",
 		details:
-			`A revision replaces title, data, topic, tags and summary whole. On a feature branch the entry is marked with it until \`know branches sync\` (or \`merge\`) finds the branch merged; see \`branches.mode\`.\n\nWith --instance the entry is recorded on that linked instance, as you, in a scope it granted you to write. Where it granted direct writing the entry is recorded at once. Otherwise it is PROPOSED: nothing is recorded until someone there accepts it, and you are told by direct message (\`know proposals --sent\` lists yours). --scope then names scopes of that instance.\n\n${CONFIDENCE_NOTE}`,
+			`A revision replaces title, data and topic whole. What it leaves out it keeps: without --tag the entry keeps its tags (--no-tags clears them), without --summary it keeps its summary (\`--summary ""\` clears it). On a feature branch the entry is marked with it until \`know branches sync\` (or \`merge\`) finds the branch merged; see \`branches.mode\`.\n\nWith --instance the entry is recorded on that linked instance, as you, in a scope it granted you to write. Where it granted direct writing the entry is recorded at once. Otherwise it is PROPOSED: nothing is recorded until someone there accepts it, and you are told by direct message (\`know proposals --sent\` lists yours). --scope then names scopes of that instance.\n\n${CONFIDENCE_NOTE}`,
 		flags: [
 			{ name: "type", kind: "string", value: "name", required: true, description: "The entry's type (`know types list`)." },
 			{ name: "topic", kind: "string", value: "topic", description: "Where it is filed, e.g. know.daemon.schema; the project's `topics.root` when not given." },
 			{ name: "title", kind: "text", value: "text", required: true, description: "One line that says what it is." },
 			{ name: "data", kind: "json", value: "json", required: true, description: "The content: a JSON object matching the type's schema." },
-			{ ...TAG_FLAG, description: "A tag." },
+			{ ...TAG_FLAG, description: "A tag. With --update: the tags the revision has, replacing the entry's; left out, the entry keeps them." },
 			scopeFlag("Who may read it; the project's `scope.entries`, else everyone, when not given."),
-			{ name: "summary", kind: "text", value: "text", description: "Shown to readers who cannot read the entry. Must not give the content away." },
+			{ name: "summary", kind: "text", value: "text", description: 'Shown to readers who cannot read the entry. Must not give the content away. With --update, left out it is kept; `--summary ""` clears it.' },
 			STATED_FLAG,
 			{ name: "related-scope", kind: "string", value: "selector", many: true, description: "Another scope that holds related knowledge: a pointer for readers." },
 			{ name: "version", kind: "integer", value: "n", description: "The type version; the latest when not given." },
 			{ name: "update", kind: "boolean", description: "Revise an existing entry: named by --id, or for a keyed type found by the key in the data." },
 			{ name: "id", kind: "string", value: "id", description: "With --update: the entry to revise; `<id>@<instance>` for one held by a linked instance." },
 			{ name: "change", kind: "text", value: "text", description: "With --update, required: what changed and why." },
+			{ name: "no-tags", kind: "boolean", description: "With --update: the revision has no tags, clearing the entry's." },
 			NO_BRANCH,
 			{ name: "instance", kind: "string", value: "peer", description: `Record it on this linked instance instead of here: ${INSTANCE_FORMS}.` },
 		],

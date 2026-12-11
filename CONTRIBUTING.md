@@ -55,11 +55,12 @@ There is no broad automated test suite, and the pull request that adds one is we
 ```sh
 bunx tsc --noEmit            # protocol, config, daemon, extension, cli
 bunx tsc --noEmit -p web     # the web UI
-bun test cli/test            # CLI argument parsing and the setup wizard (27 tests)
+bun test cli/test            # CLI argument parsing, the setup wizard and a curation pass (29 tests)
 cargo test --manifest-path link/Cargo.toml   # the link endpoint (59 tests, 4 of them ignored)
+KNOWD=ws://127.0.0.1:7621/ws bun daemon/test/update.check.ts   # what an entry update keeps, against a scratch knowd
 ```
 
-`bun run typecheck` runs the first two. The CLI tests run the setup wizard against a fake machine (`cli/test/fake-host.ts`) in a temporary directory: they touch neither your `~/.know` nor a live daemon.
+`bun run typecheck` runs the first two. The CLI tests run the setup wizard against a fake machine (`cli/test/fake-host.ts`) and a curation pass against a stand-in knowd, in a temporary directory: they touch neither your `~/.know` nor a live daemon. The check scripts in `daemon/test/` need a daemon on a scratch database and change what they are pointed at; their heads say what they need.
 
 The daemon, the web UI and the extension have no tests. They are checked by typechecking and by running the stack: bring knowd up, use the CLI or the web UI against it, and watch the logs. `know setup --check` reports the state of a machine without changing it.
 

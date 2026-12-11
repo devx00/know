@@ -41,6 +41,8 @@ Either way the note is resolved (`note.resolve { id, outcome, entries?, reason }
 
 Curation is an agent loop: it has to search, read and write. It runs automatically, as `know curate --watch`, a long-running process that starts a pass when enough notes are pending or the oldest has waited long enough (`curation.min_notes`, `curation.max_wait`), and `know curate` runs one pass by hand. What a pass did is reported to the person as a message and kept as an activity record.
 
+A note is never discarded for want of a type: a note nothing can be recorded as stays pending. An instance whose knowledge base has no entry type at all (a fresh install that has not run `know types starter`) runs no pass: the notes stay pending and the pass says to define the types, so that `--watch` does not spend them on a model that has nothing to promote them to.
+
 ### 5. A prompt at a natural boundary
 
 When an agent completes a Know task or finishes delegated work, the completion step asks once whether it learned anything that passes the test, and offers the note tool. Ordinary sessions are not prompted.

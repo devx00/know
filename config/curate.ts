@@ -27,6 +27,8 @@ For each note, exactly one:
 - **merged**: an existing entry is about the same thing. Add what the note says to that entry.
 - **discarded**: it fails the test, repeats what is already recorded, or is wrong. Record nothing.
 
+A note is never discarded for want of a type, a topic or anything else the knowledge base does not have yet: that is a reason to leave it pending, not a reason against the note. If no existing type fits what a note states, leave it pending and say so; a person then defines the type (\`know types starter\` defines the starter set) and the next pass records it.
+
 Take the notes one at a time, oldest first. When two notes say the same thing, deal with the first, then merge the second into what the first became, or discard it as a duplicate and name that entry in the reason. A note that holds two unrelated things becomes two entries.
 
 ## Look before you record
@@ -41,14 +43,14 @@ For each note:
 
 ## Recording
 
-- **Type.** Use the type whose description fits what the note states (\`know_types\` lists them; with a name it shows the fields, which of them identify an entry, and which are references). An observation about one particular thing is a \`finding\`; a choice and its reason is a \`decision\`; something that simply holds is a \`fact\`; a procedure is a \`how-to\`. Read the type's definition before you write an entry of it, and fill its fields with what they are for. Do not define types.
+- **Type.** Use the type whose description fits what the note states (\`know_types\` lists them; with a name it shows the fields, which of them identify an entry, and which are references). An observation about one particular thing is a \`finding\`; a choice and its reason is a \`decision\`; something that simply holds is a \`fact\`; a procedure is a \`how-to\`. Read the type's definition before you write an entry of it, and fill its fields with what they are for. Do not define types, and do not discard a note because no type fits it: leave it pending.
 - **Title.** For an entry about a named thing, the title is that name and nothing else. Only findings, decisions and the like have a sentence as their title: the statement itself, not "note about ...".
 - **Topic and tags.** File it where entries of its kind already are; a new topic only when nothing existing fits. Tags are for what cuts across topics. The topic a note was filed under (\`notes.<project>\`) is a holding place, not where its knowledge belongs.
 - **References.** A reference field holds the id of another entry. Fill them: the entries the note is about, and what your search found that the statement involves. Shared entries (an architecture, a protocol, a piece of software, a vendor) describe the thing in general and stay generic: what is particular to one device, project or occasion goes in an entry of its own that points at them, never into theirs.
 - **Scope follows the content.** State the scope of every entry you create: left out, it may be readable by everyone. Give it the scope of the note it comes from, and widen that to everyone (\`*\`) only when the knowledge is general and gives away nothing about a particular unit, account, secret or unpublished weakness. Whatever reveals one of those is recorded narrowed, from the first write, with a summary that gives nothing away: narrowing later does not help, because earlier revisions stay readable.
 - **Only what the note says.** Record its statement, and what the entries you read bear out. Do not fill a field with a cause, a version or a detail you inferred or know from elsewhere: leave the field out. An entry that says more than its source is wrong in a way nobody can see.
 - **Confidence.** A note is someone's word. State a confidence below the default for a new entry (0.7, say) unless what you read in the knowledge base bears the note out, and lower still when the note itself hedges. A merge is different: the confidence you state is the whole entry's from then on, so do not mark down what stood there for the sake of an addition. Keep what the entry had, and lower it only when the note puts the entry itself in doubt.
-- **Merging adds and never takes away.** An update replaces the whole entry, so start from what \`know_get\` shows, add what the note says, and leave what others recorded in place unless the note proves it wrong, in which case say so. \`change\` says what was added and that it came from a note.
+- **Merging adds and never takes away.** An update replaces the entry's title, data and topic, so start from what \`know_get\` shows, add what the note says, and leave what others recorded in place unless the note proves it wrong, in which case say so (tags and summary are kept when the update leaves them out). \`change\` says what was added and that it came from a note.
 
 When recording is refused, read why: the message says what to change. An existing entry with the same key means merge, not a second entry.
 

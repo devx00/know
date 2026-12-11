@@ -740,9 +740,11 @@ export const Request = z.discriminatedUnion("op", [
 	 * Updating is always explicit. Without `update`, recording a key that already has a live entry
 	 * is refused, so that nobody replaces an entry they did not know existed. With `update`, the
 	 * entry is named by `id`, or for a keyed type found by the key in `data`; anyone who can read it
-	 * may revise it, and the previous revisions stay retrievable. The whole content is given again:
-	 * a revision replaces title, data, topic, tags and summary, never patches them. A revision
-	 * identical to the current one changes nothing.
+	 * may revise it, and the previous revisions stay retrievable. The content is given again:
+	 * a revision replaces title, data and topic, never patches them. `tags` and `summary` are
+	 * kept as they are when an update leaves them out, and replaced when it gives them, so that
+	 * an update that does not mention them cannot lose them; an empty list or an empty string
+	 * clears them. A revision identical to the current one changes nothing.
 	 *
 	 * With `instance` the entry is recorded on that linked instance, as the caller, under what that
 	 * instance grants it to write (`Granted.write`): at once when the grant says `direct`, and
@@ -757,13 +759,17 @@ export const Request = z.discriminatedUnion("op", [
 		/** Defaults to the latest version of `type`. */
 		version: z.number().int().positive().optional(),
 		topic: Topic,
-		tags: z.array(Tag).max(20).default([]),
+		/** Left out by an update: the entry keeps its tags. An empty list clears them. */
+		tags: z.array(Tag).max(20).optional(),
 		title: z.string().min(1).max(300),
 		data: JsonObject,
 		/** Who may read the title and data. Only when creating; `entry.scope` changes it later. Default: everyone. */
 		scope: Scope.optional(),
-		/** Shown to readers who cannot read the entry, in place of the title and data. Must not give the content away. */
-		summary: z.string().min(1).max(300).optional(),
+		/**
+		 * Shown to readers who cannot read the entry, in place of the title and data. Must not give
+		 * the content away. Left out by an update: the entry keeps its summary. An empty string clears it.
+		 */
+		summary: z.string().max(300).optional(),
 		/**
 		 * How sure the writer is that this revision is correct, in [0, 1]: what the entry's confidence
 		 * starts from until others assess it. Default 0.9 for an agent, 1 for a person. State less when

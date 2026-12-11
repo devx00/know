@@ -230,15 +230,16 @@ Records an entry, or with `--update` a new revision of one.
 | `--title <text>` | One line that says what it is. Required. |
 | `--data <json>` | A JSON object matching the type's schema. Required. |
 | `--topic <topic>` | Where it is filed; the project's `topics.root` when not given. |
-| `--tag <tag>` | A tag. Repeatable. |
+| `--tag <tag>` | A tag. Repeatable. With `--update`: the tags the revision has; left out, the entry keeps its own. |
 | `--scope <selector>` | Who may read it; the project's `scope.entries`, else everyone. Repeatable. |
-| `--summary <text>` | Shown to readers who cannot read the entry. Must not give the content away. |
+| `--summary <text>` | Shown to readers who cannot read the entry. Must not give the content away. With `--update`: left out it is kept, `--summary ""` clears it. |
 | `--confidence <0..1>` | How sure you are. 1 for a person when not given. |
 | `--related-scope <selector>` | Another scope that holds related knowledge. Repeatable. |
 | `--version <n>` | The type version; the latest when not given. |
 | `--update` | Revise an existing entry: named by `--id`, or for a keyed type found by the key in the data. |
 | `--id <id>` | With `--update`: the entry to revise. |
 | `--change <text>` | With `--update`, required: what changed and why. |
+| `--no-tags` | With `--update`: the revision has no tags, clearing the entry's. |
 | `--no-branch` | Record it as main-line content even though a feature branch is checked out. |
 
 ```sh
@@ -258,7 +259,7 @@ know put --type fact --topic accounts.infra --update --change "Moved to a new ho
   --data '{"subject": "staging database address", "statement": "The staging database listens on db-staging-2.example:6432.", "source": "infra/hosts.yaml"}'
 ```
 
-A revision replaces title, data, topic, tags and summary whole. On a feature branch the entry is marked with it (see `branches.mode`).
+A revision replaces title, data and topic whole. What it leaves out it keeps: without `--tag` the entry keeps its tags (`--no-tags` clears them), without `--summary` it keeps its summary (`--summary ""` clears it). On a feature branch the entry is marked with it (see `branches.mode`).
 
 `--instance <peer>` records the entry on a linked instance, as you, in a scope it granted you to write (`know peers show <peer>` says which). `--scope` then names scopes of that instance; the project's default scope, `--related-scope` and the branch mark are not carried. What happens depends on the grant:
 
@@ -410,6 +411,7 @@ know curate --instructions   # print what the model is told
 - **Which model.** `inference.provider`. `omp` (the default) starts a headless session of the omp harness on this machine, which brings its own model and the Know extension; `inference.command` names the program and `inference.model`, when set, the model. `openai` calls a service with an OpenAI-compatible chat-completions API and tool calling (`inference.url`, `inference.model`, and a key) and runs the agent loop in the `know` process. See [configuration.md](configuration.md#inference-and-curation).
 - **What it reports.** After a pass that resolved something the curator sends you a direct message: how many notes it promoted, merged and discarded, and the ids of the resulting entries (`know channels list --direct`; it is also in `know activity`). `know curate` prints the same with one line per note and its reason, and exits with 1 when the pass stopped early. A pass that resolved nothing says why where it ran; `--watch` also tells you by message, once per cause. `know notes --resolved` shows each note with what became of it and why.
 - **One pass at a time.** A pass takes the turn for this machine (`~/.know/curate.lock`); a second `know curate` is refused while one runs, and `--watch` waits.
+- **Nothing to promote to.** A note is never discarded for want of a type. When the knowledge base has no entry type at all — a fresh install where `know types starter` has not been run — no pass is started: the notes stay pending and the answer says to define the types. `--watch` holds off as after any pass that resolved nothing, and starts passing once a type exists.
 - **The instructions** are built in. An ingestion called `curate` replaces them whole: `know curate --instructions` prints the ones in effect, to start from; `know ingest new curate --global` creates the file.
 
 `know curate --watch` stays up and follows the pending notes as knowd reports them. It starts a pass once `curation.min_notes` are pending, or once the oldest has waited `curation.max_wait`, and not while `curation.enabled` is false. It reads the configuration again before each decision, reconnects when knowd goes away and comes back, and logs what each pass did on standard output (with `--json`: one object per pass, the log on standard error). After a pass that resolved nothing it holds off, 15 minutes at first and longer each time, so a note nobody can decide does not start pass after pass.

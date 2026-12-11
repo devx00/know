@@ -94,7 +94,8 @@ An entry has:
 Recording never replaces anything.
 
 - Without an explicit update flag, recording only creates. If the type has a key and an entry with that key exists, the write is refused and names the existing entry.
-- An update (`know put --update`, `update: true`) makes a new revision. It needs a `change` note that says what changed and why. The whole content is given again: title, data, topic, tags and summary replace the previous ones; nothing is merged.
+- An update (`know put --update`, `update: true`) makes a new revision. It needs a `change` note that says what changed and why. The content is given again: title, data and topic replace the previous ones; nothing is merged.
+- An update keeps the tags and the summary it does not mention, so that a write about something else cannot lose them. Giving them replaces them; an empty list or an empty string clears them.
 - The entry is named by its id, or for a keyed type found by the key in the data.
 - Anyone who can read an entry may revise it.
 - An update identical to the current revision changes nothing (`unchanged`).

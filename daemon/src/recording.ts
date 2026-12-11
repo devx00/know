@@ -35,6 +35,12 @@ export interface Draft extends Content {
 	links: DataLink[];
 	/** The id the entry gets if this draft creates one, when it is not a fresh one: an import keeps the original's, an accepted proposal the one it was promised. */
 	createAs?: string;
+	/**
+	 * Fields an update left out, which keep the values of the revision it revises. An update that
+	 * does not mention them must not lose them; giving them empty clears them. Ignored when the
+	 * draft creates an entry.
+	 */
+	keep?: { summary?: boolean; tags?: boolean };
 }
 
 export interface Recording {
@@ -82,6 +88,9 @@ interface ExistingRow {
 	type_version: number;
 	retired: boolean;
 	readable: boolean;
+	/** What this revision holds, for the fields an update may leave out: see {@link Draft.keep}. */
+	summary: string | null;
+	tags: string[];
 	/** Whether the draft repeats this revision exactly, a confidence the request states included. */
 	same: boolean;
 }
@@ -142,6 +151,16 @@ async function checkReferences(sql: SQL, drafts: Draft[]): Promise<void> {
 	throw new Error(`reference ${first.id} failed the check but belongs to no draft`);
 }
 
+/** The draft as it is recorded: the fields its update left out take the values of the revision it revises. */
+function kept(draft: Draft, current: ExistingRow): Draft {
+	if (draft.keep === undefined) return draft;
+	return {
+		...draft,
+		summary: draft.keep.summary === true ? current.summary : draft.summary,
+		tags: draft.keep.tags === true ? current.tags : draft.tags,
+	};
+}
+
 /**
  * What to do with a draft, given the current revision of the entry it names (`named`) and of the
  * entry holding its key (`keyed`). Throws when the draft may neither create nor revise.
@@ -199,7 +218,7 @@ function decide(rec: Recording, draft: Draft, named: ExistingRow | undefined, ke
 		return { draft, id: target.id, revision: target.revision, outcome: "unchanged", seq: Number(target.seq), rekey: false };
 	}
 	return {
-		draft,
+		draft: kept(draft, target),
 		id: target.id,
 		revision: target.revision + 1,
 		outcome: "updated",
@@ -227,6 +246,8 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 		topic: d.topic,
 		tags: d.tags,
 		summary: d.summary,
+		keep_tags: d.keep?.tags === true,
+		keep_summary: d.keep?.summary === true,
 	}));
 	const recorded: Recorded[] = await sql.begin(async tx => {
 		// Besides ordering the log, this makes the decisions hold until they are written: nothing
@@ -235,7 +256,8 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 		const existing: ExistingRow[] = await tx`
 			with v as materialized (
 				select * from jsonb_to_recordset(${JSON.stringify(lookup)}::text::jsonb)
-					as v (i int, id uuid, key jsonb, title text, data jsonb, topic text, tags text[], summary text)
+					as v (i int, id uuid, key jsonb, title text, data jsonb, topic text, tags text[], summary text,
+						keep_tags boolean, keep_summary boolean)
 			), found as (
 				select v.i, 'id' as found_by, en.id
 				from v join entries en on en.id = v.id
@@ -244,11 +266,11 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 				from v join entries en
 					on en.type_name = ${type.name} and md5(en.key::text) = md5(v.key::text) and en.key = v.key
 			)
-			select f.i, f.found_by, en.id, en.type_name, r.seq, r.revision, r.type_version, r.retired,
+			select f.i, f.found_by, en.id, en.type_name, r.seq, r.revision, r.type_version, r.retired, r.summary, r.tags,
 				know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${me}) as readable,
 				(r.type_version = ${type.version}::int and not r.retired and r.title = v.title and r.data = v.data
-					and r.topic = v.topic and r.tags @> v.tags and r.tags <@ v.tags
-					and r.summary is not distinct from v.summary
+					and r.topic = v.topic and (v.keep_tags or (r.tags @> v.tags and r.tags <@ v.tags))
+					and (v.keep_summary or r.summary is not distinct from v.summary)
 					and (${rec.confidence}::float8 is null or r.stated = ${rec.confidence}::float8)) as same
 			from found f
 			join v on v.i = f.i

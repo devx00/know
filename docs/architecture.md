@@ -2,7 +2,7 @@
 
 This page is for people changing Know. It describes the wire protocol, how the daemon is put together, how pushes work, and what to touch when you add an operation.
 
-What is tested automatically is narrow: `bun test cli/test` covers the CLI's argument parsing and `know setup` against a sandboxed home, and `cargo test` in `link/` covers the endpoint against a stand-in knowd (with `-- --ignored` for the tests that need a network). Everything else is checked by `bun run typecheck` and by running the stack.
+What is tested automatically is narrow: `bun test cli/test` covers the CLI's argument parsing, `know setup` against a sandboxed home and a curation pass against a stand-in knowd, and `cargo test` in `link/` covers the endpoint against a stand-in knowd (with `-- --ignored` for the tests that need a network). `daemon/test/*.check.ts` are scripts run by hand against scratch databases. Everything else is checked by `bun run typecheck` and by running the stack.
 
 ## The pieces
 
