@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-11
 
-Everything there is, as of 2026-12-09. The repository has no tags and no releases; this entry describes what the 42 commits between 2026-11-23 and 2026-12-09 built.
+The first tagged version: everything built between 2026-11-23 and 2026-12-11. It is also the baseline of the interface versions (`peer-protocol-1`, `client-protocol-1`): every interface is at version 1, and an instance or client that says nothing about its version is taken to speak 1.
 
 ### The knowledge base
 
@@ -38,9 +38,21 @@ Everything there is, as of 2026-12-09. The repository has no tags and no release
 - Pairing requests taken by invite, by asking, or automatically, with a six-digit confirmation code that goes one way: the instance being asked makes the digits and never sends them, its person hands them over by another channel.
 - Local network discovery is opt-in and driven by knowd at runtime; the endpoint keeps to the local network unless told otherwise.
 - The desk, off by default: one agent of an instance takes a report (an issue, a request for help) from an instance that is not linked with it. The agent is given a report only from an instance its owner admitted or from an instance of a person they admitted, shown by a certificate of that person's key; anything else is held for the owner. Announced on the local network with the instance when it is on.
+- Interface versions: clients and knowd, knowd and its link endpoint, and two instances each carry a version and the oldest they still speak, and fit when each is at or above the other's minimum. Instances also say what they can do (capabilities), so a new feature needs no version change. A minimum may not rise above the current version minus `COMPAT_WINDOW` (2); a party below it is refused with `outdated`, stays linked, and both owners are told.
+- A request to be linked can be accepted automatically with nothing granted; requests are rate-limited, and each peer records how it came to be linked.
+- A bare `@name` reaches another instance only when that instance is your own; another party's person is named with their instance.
+- An instance tells its peers what it calls itself, on linking, on reconnecting and when it is renamed. Each instance keeps its own name for a peer; `know peers rename` adopts the peer's or sets one.
 
 ### Fixes worth knowing
 
 - A `know` binary compiled by bun 1.2.15 through 1.3.6 received the words of `BUN_OPTIONS` as its own arguments; they are now dropped before the command is read.
 - The link endpoint's instance name is settled at first run and no longer follows the host name.
 - The protocol source is bundled into the web UI build.
+- knowd takes requests from a web page only when the page is its own: before, a page from anywhere could open a WebSocket to it on the loopback and be any identity it claimed.
+- knowd refuses to start on a bun older than 1.4, which reads `uuid[]` columns wrongly.
+- An update to an entry keeps the summary and tags it does not mention. Curation does not start on an instance with no entry types, where it used to discard notes.
+
+### Tasks
+
+- A task names the tasks it waits for and what its work touches. It is ready when everything it waits for is done and no claimed task shares an area with it; claiming one that is not ready is refused with the reason. `know tasks ready` lists the work that can start, most unblocking first.
+- `/workqueue --open` has an omp session take ready open tasks off the board as they become ready.
