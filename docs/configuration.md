@@ -258,6 +258,21 @@ What runs on your machine beside knowd: how `know notify` tells you that somethi
 | `notify.command` | a command | none | `KNOW_NOTIFY_COMMAND` | Run through `sh -c` for each notification, with `KNOW_NOTIFY_TITLE`, `KNOW_NOTIFY_BODY`, `KNOW_NOTIFY_KIND`, `KNOW_NOTIFY_FROM` and `KNOW_NOTIFY_ID` in its environment and the whole notification as JSON on standard input. A non-zero exit counts as not delivered. |
 | `handoff.command` | a command | `omp` | `KNOW_HANDOFF_COMMAND` | Run through `sh -c` with the brief appended as one argument, in the directory the hand-off names: `omp "<brief>"`. It gets `KNOW_HANDOFF_ID`, `KNOW_HANDOFF_BRIEF`, `KNOW_HANDOFF_CWD` and `KNOW_HANDOFF_PROJECT`. Under launchd, name the harness by its path, and wrap it in something that opens a terminal when it needs one. |
 
+### `work.*`
+
+The pool of worker sessions `/workers` starts, and how their work reaches the main line ([extension.md](extension.md#workers)). `work.command` is global configuration only — a repository must not choose a program that runs on your machine; the other two belong to a project.
+
+| Key | Type | Default | Environment | Meaning |
+| --- | --- | --- | --- | --- |
+| `work.command` | a command | `omp` | `KNOW_WORK_COMMAND` | Run through `sh -c` once per session, with that session's brief appended as one argument, in the pool's directory. It gets `KNOW_WORK_ROLE`, `KNOW_WORK_INDEX`, `KNOW_WORK_PROJECT`, `KNOW_WORK_SCOPE`, `KNOW_WORK_MODEL`, `KNOW_WORK_CWD`, `KNOW_WORK_ORCHESTRATOR`, `KNOW_WORK_INTEGRATION`, `KNOW_WORK_BASE`, `KNOW_PROJECT` and `KNOW_AGENT`. Wrap it when a session needs a terminal of its own, and pass the model on. Grant these sessions no more than you would grant yourself: they act unattended on task text written by other agents. |
+| `work.integration` | `merge` or `pr` | detected | — | How a branch handed to the orchestrator reaches the main line. `merge`: rebase or merge, run the checks again, fast-forward. `pr`: push the branch, open a pull request, and leave the task claimed until it is merged. Unset: `pr` when the repository has a GitHub remote and `gh` works, else `merge`. |
+| `work.base` | a branch name | `branches.main`, else detected | — | The branch workers branch from and the orchestrator integrates into. |
+
+```sh
+know config set --global work.command "$HOME/.local/bin/know-work-tern"
+know config set work.integration pr
+```
+
 ### `routines.<name>`
 
 Recurring work, due again once `every` has passed since it last ran. A keyed map: one entry per routine. Names are lowercase letters, digits, `_` or `-`.
@@ -294,7 +309,7 @@ See [Routines](#routines).
 | `KNOW_INFERENCE_PROVIDER`, `KNOW_INFERENCE_COMMAND`, `KNOW_INFERENCE_URL`, `KNOW_INFERENCE_MODEL`, `KNOW_INFERENCE_KEY_FILE` | the `inference.*` key of that name | CLI |
 | `KNOW_INFERENCE_KEY` | the key of an `openai` inference service, unless `inference.key_env` names another variable | CLI |
 | `KNOW_CURATION_ENABLED`, `KNOW_CURATION_MIN_NOTES`, `KNOW_CURATION_MAX_WAIT`, `KNOW_CURATION_AGENT` | the `curation.*` key of that name | CLI |
-| `KNOW_NOTIFY_BACKEND`, `KNOW_NOTIFY_COMMAND`, `KNOW_HANDOFF_COMMAND` | the `notify.*` or `handoff.*` key of that name | CLI |
+| `KNOW_NOTIFY_BACKEND`, `KNOW_NOTIFY_COMMAND`, `KNOW_HANDOFF_COMMAND`, `KNOW_WORK_COMMAND` | the `notify.*`, `handoff.*` or `work.*` key of that name | CLI |
 | `VISUAL`, `EDITOR` | the editor `know config edit` and `know guide edit` open | CLI |
 | `NO_COLOR` | turns off coloured CLI output | CLI |
 

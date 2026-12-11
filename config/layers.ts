@@ -23,6 +23,9 @@ import {
 	DEFAULT_DAEMON_URL,
 	DEFAULT_INFERENCE,
 	DEFAULT_SUGGEST,
+	DEFAULT_WORK,
+	INTEGRATIONS,
+	type Integration,
 	describeKeys,
 	entryFields,
 	isRecord,
@@ -151,6 +154,8 @@ export interface Config {
 	notify: { backend: NotifyBackend; command: string | null };
 	/** What `know handoff --watch` starts a session with. */
 	handoff: { command: string };
+	/** What `/workers` starts sessions with, and how a project takes their work in; see the `work.*` keys. Null: not set, and the project decides. */
+	work: { command: string; integration: Integration | null; base: string | null };
 	routines: Record<string, Routine>;
 }
 
@@ -342,6 +347,11 @@ function buildConfig(entries: readonly ConfigEntry[]): Config {
 		},
 		notify: { backend: pick(NOTIFY_BACKENDS, text("notify.backend"), DEFAULT_NOTIFY.backend), command: text("notify.command") },
 		handoff: { command: text("handoff.command") ?? DEFAULT_HANDOFF.command },
+		work: {
+			command: text("work.command") ?? DEFAULT_WORK.command,
+			integration: INTEGRATIONS.find(candidate => candidate === text("work.integration")) ?? null,
+			base: text("work.base"),
+		},
 		routines: {},
 	};
 	for (const { key, value } of entries) {

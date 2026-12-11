@@ -178,6 +178,15 @@ export class Hub {
 		return [...ids];
 	}
 
+	/** The principals that have a connected session running a work queue: whom a task may be handed to. */
+	queues(): Set<string> {
+		const ids = new Set<string>();
+		for (const session of this.#sessions) {
+			if (session.workqueue !== null) ids.add(session.caller.principal.id);
+		}
+		return ids;
+	}
+
 	/** Whether anyone would receive what {@link announce} sends. */
 	watched(): boolean {
 		for (const session of this.#sessions) {

@@ -275,6 +275,8 @@ function deed(event: TaskEvent): string {
 			return "released it";
 		case "assigned":
 			return event.assignee === null ? "assigned it" : `assigned it to ${event.assignee.handle}`;
+		case "handed":
+			return event.assignee === null ? "handed it on" : `handed it to ${event.assignee.handle}`;
 		case "note":
 			return "added a note";
 		case "completed":

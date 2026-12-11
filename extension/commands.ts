@@ -68,8 +68,8 @@ const PRINCIPAL_REF_MAX = 400;
 const PRINCIPAL_USAGE =
 	"a handle (accounts for a project's main agent, accounts/review, user/sam), an address (@sam — this instance and instances of your own only; @sam:laptop for a person of another instance; @sam:laptop/accounts, @accounts/review) or an id; /know agents lists who exists";
 /** `ScopeSelector`; a `Scope` holds 1 to `SCOPE_MAX` of them. */
-const SCOPE_SELECTOR = /^(\*|@[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*(\/(\*|[a-z0-9][a-z0-9._-]*))?)$/;
-const SELECTOR_MAX = 170;
+export const SCOPE_SELECTOR = /^(\*|@[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*(\/(\*|[a-z0-9][a-z0-9._-]*))?)$/;
+export const SELECTOR_MAX = 170;
 const SCOPE_MAX = 20;
 /** What an id looks like, a principal's among them: it is what tells one from a handle. */
 export const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;

@@ -88,6 +88,12 @@ export interface Work {
 	describe(): string[];
 	/** Adds what this session's queue or delegations say about the task a pushed message is about. */
 	annotate(push: MessagePush, text: string): Promise<string>;
+	/**
+	 * Makes `instructions` this session's work queue without prompting the agent again: for a
+	 * session started by `/workers`, which was given the same text as its brief. Does nothing when
+	 * the session already runs a queue, so a resume keeps the one it restored.
+	 */
+	adoptQueue(instructions: string, open: boolean): Promise<void>;
 }
 
 /** One line of at most `CLIP` characters: titles and instructions are written by other sessions. */
@@ -574,6 +580,15 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 					state.delegations.map(delegation => `to ${delegation.handle}:\n${indent(delegation.what)}`),
 				),
 			];
+		},
+		adoptQueue: async (instructions, open) => {
+			if (state.queues[0] !== undefined) return;
+			const queue: Queue = { instructions, open };
+			save({ ...state, queues: [queue] });
+			announce(queue);
+			await toolsets.load(deps.tasks);
+			// Assignments, hand-overs and tasks that become ready are pushed: stay connected to receive them.
+			client.start();
 		},
 		annotate: async (push, text) => {
 			const { message } = push;

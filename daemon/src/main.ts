@@ -606,6 +606,11 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return settleTask(caller, await tasklink.relay(crossing, caller, await tasks.releaseTask(sql, caller, req.id)));
 		case "task.assign":
 			return settleTask(caller, await tasklink.assignTask(crossing, caller, req));
+		// Local only, and the task stays claimed: nothing is relayed and nothing becomes ready.
+		case "task.hand": {
+			const taking = hub.queues();
+			return settleTask(caller, await tasks.handTask(sql, caller, req, principal => taking.has(principal)));
+		}
 		case "task.note":
 			return settleTask(caller, await tasklink.relay(crossing, caller, await tasks.noteTask(sql, caller, req)));
 		case "task.complete":

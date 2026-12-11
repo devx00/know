@@ -17,6 +17,7 @@ import {
 	DEFAULT_DAEMON_URL,
 	DEFAULT_INFERENCE,
 	DEFAULT_SUGGEST,
+	DEFAULT_WORK,
 	type Guide,
 	type Ingest,
 	type LoadedConfig,
@@ -54,6 +55,7 @@ const UNCONFIGURED: Config = {
 	curation: { ...DEFAULT_CURATION, enabled: false },
 	notify: { backend: "none", command: null },
 	handoff: { ...DEFAULT_HANDOFF },
+	work: { ...DEFAULT_WORK, integration: null, base: null },
 	routines: {},
 };
 

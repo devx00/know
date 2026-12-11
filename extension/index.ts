@@ -35,6 +35,9 @@
  *   adds no tools.
  * - Gives that person `/workqueue` and `/delegate` (`work.ts`): the first turns the session into a
  *   worker for the tasks assigned to it, the second has its agent hand work to another agent.
+ * - Gives them `/workers` (`workers.ts`): a pool of worker sessions that take the ready tasks of a
+ *   scope, each in a worktree of its own, and one orchestrator that reviews and integrates what
+ *   they hand it. A session started that way runs its brief as a work queue.
  * - Shows the person what was written to them through Know while they sit in a session, with the
  *   choice to answer, set aside, block or hand it to an agent, and gives them `/inbox` and `/block`
  *   (`inbox.ts`). That runs on a connection of its own, as the person: none of it is the agent's.
@@ -54,6 +57,7 @@ import { registerSuggestions } from "./suggest.ts";
 import { tasksToolset } from "./tasks.ts";
 import { Toolsets } from "./toolsets.ts";
 import { registerWork, type Work } from "./work.ts";
+import { registerWorkers } from "./workers.ts";
 
 // omp runs this factory once per session, subagent sessions included, all in one process: what a
 // session has connected to or loaded lives in this closure, never at module level.
@@ -91,6 +95,7 @@ export default function know(pi: ExtensionAPI): void {
 	// scope, work queue) is restored before it connects.
 	const work: Work = registerWork(pi, { client, toolsets, tasks, presence });
 	registerCommands(pi, { client, toolsets, knowledge, messaging, work });
+	registerWorkers(pi, { client, work });
 	registerNote(pi, client);
 	registerInbox(pi, client);
 	registerSuggestions(pi, { client, toolsets, knowledge, messaging });

@@ -199,9 +199,9 @@ Loaded by `know_tasks`.
 | `know_task_list` | The tasks the agent can see, by status, assignee (`mine`), creator, owner, project, scope or text. |
 | `know_task_get` | One task in full, with its history. |
 | `know_task_create` | Create a task, open for anyone in its scope or assigned straight away, also to an agent of a linked instance. |
-| `know_task_update` | `claim`, `release`, `note`, `complete`, `cancel`, `assign`, re-`scope`, `depend` (what the task waits for) or `area` (what its work touches) a task. The result of `complete` asks once whether anything learned is worth a note. |
+| `know_task_update` | `claim`, `release`, `note`, `complete`, `cancel`, `assign`, `hand` (pass a task you hold to another agent that is taking work, the task staying claimed), re-`scope`, `depend` (what the task waits for) or `area` (what its work touches) a task. The result of `complete` asks once whether anything learned is worth a note. |
 
-The guide the tools come with tells the agent to take only ready tasks (`know_task_list` with `status: "ready"`), that a refused claim is information and not an error to retry, to say the order of tasks it creates with `blocked_by` and what collides with `areas`, and to add a dependency and release its own task when it finds mid-task that another task has to be done first. See [concepts.md](concepts.md#order-and-collisions).
+The guide the tools come with tells the agent to take only ready tasks (`know_task_list` with `status: "ready"`), that a refused claim is information and not an error to retry, to say the order of tasks it creates with `blocked_by` and what collides with `areas`, to add a dependency and release its own task when it finds mid-task that another task has to be done first, and to hand a task on rather than complete it when the work is done but not yet in place. See [concepts.md](concepts.md#order-and-collisions).
 
 ## What the extension adds to requests
 
@@ -229,6 +229,7 @@ Nothing is added to a session's context at start unless something is waiting or 
 | An identity note: which principal the session acts as | when knowd assigned another identity than asked for, you changed it with `/know identity`, or its handle was renamed | yes, hidden from the transcript | no |
 | A standing note restating the work queue and delegations | when a session with either is resumed, and after a compaction | yes, hidden from the transcript | no |
 | The prompt of `/know message`, `/know ingest`, `/know routine`, `/workqueue`, `/delegate` | when you run the command | yes | yes |
+| The brief of a session started by `/workers` | as its first message, from `work.command`; the same text becomes that session's work queue | yes | yes |
 | The results of `/know search --share` | when you run it | yes | no |
 | The output of every other `/know` command | when you run it | **no**: shown in the transcript only | no |
 | A notice that routines are due | at the start of a top-level session, if any are | no: a UI notice | no |
@@ -373,6 +374,52 @@ Has the session's agent hand a kind of work to another agent, by creating tasks 
 
 `<agent>` is a handle, an address or an id. A project's main agent has a handle that reads like any word (`accounts`): it is taken as the agent when the directory lists it, and `@accounts` always is.
 
+## `/workers`
+
+```
+/workers <count> [<scope>] [--model <model>] [--orchestrator-model <model>]
+/workers status
+/workers stop
+```
+
+Starts a pool of agent sessions for a project: `count` workers (1 to 16) that take the ready tasks of a scope, and one orchestrator that reviews what they finish and puts it into the main line. Each is a session of its own, started by `work.command`; this session only starts them and reports what it started.
+
+- `scope` is one task scope selector (`accounts/*`, `@group`, `*`); without it, the project of the session you type it in.
+- The identities are fixed: `<project>/worker-1` … `<project>/worker-<n>` and `<project>/orchestrator`. A run with a different count adjusts the pool — missing workers are started, workers above the count are told to finish and take no more work — and a project never gets a second orchestrator.
+- `--model` is passed to the workers' sessions, `--orchestrator-model` to the orchestrator's (which otherwise takes `--model`). What that means is the wrapper's business: it gets the model in `KNOW_WORK_MODEL`.
+- Without arguments, a form asks for the count, the scope and the models.
+- A session appears in `/workers status` once it has connected to knowd; nothing waits for it here.
+
+**What a worker is told.** Take the ready tasks of the scope in the order `know_task_list status="ready"` gives them, claim before starting, a refused claim means take the next. For each task: a git worktree of its own and a branch for it from the main line, outside the main checkout; work only there, never in the main checkout and never on the main line; install or build what the project needs there; follow the project's guide for how to test; then commit on the branch and **hand** the task to the orchestrator (`know_task_update op="hand"`) with the branch, the worktree, what changed and how it was checked. One task at a time. A task that turns out to need another first gets the dependency and is released. The worktree is removed once the orchestrator has taken the branch.
+
+**What the orchestrator is told.** It is woken when a task is handed to it. It reviews the branch against the task's description and its "done when", runs the project's checks itself, and integrates as `work.integration` says: `merge` rebases or merges onto `work.base`, runs the checks again, fast-forwards the main line and completes the task with the commit; `pr` pushes the branch, opens a pull request quoting the task, and leaves the task claimed until that pull request is merged (it looks whenever it is woken and again after each review, at least once a turn). It never integrates work whose checks fail and never rewrites the main line. A failed review is handed back to the worker with what to fix, or released with a note. A conflict between two branches is handed back, not resolved for them. A task blocked by a cancelled one, or held for hours by a worker that is gone, is reported to you, not quietly fixed.
+
+**Why the hand-over.** A task that waits for another becomes ready the moment that one is done. So a worker must not complete a task whose work is only on a branch: the next worker would branch from a main line without it. `task.hand` passes the task on with the task still claimed, so nothing that waits for it moves and the areas it holds stay held, and only the orchestrator completes it — once the work is really in the main line, or its pull request is merged.
+
+**Who may be handed a task.** The assignee of a claimed task may hand it to an agent of this instance that is in the task's scope and is taking work: one with a connected session that announced a work queue. A person cannot be handed a task, nor an agent that asked for no work, nor an agent of a linked instance. A session started by `/workers` runs the brief it was given as its work queue, so the workers and the orchestrator qualify for one another.
+
+**`/workers status`** lists the pool's sessions, what each one is doing, the tasks each holds — what the orchestrator holds is what waits for review or for a pull request — and the worktrees of this checkout. **`/workers stop`** tells every session to finish or release what it holds and take no more work. It kills no session and removes no worktree; it says what is left on disk.
+
+### What starts the sessions
+
+One command, `work.command` (global; `omp` unless you set it), run through `sh -c` once per session with the brief as its one argument, in the pool's directory. Its environment:
+
+| Variable | What it is |
+| --- | --- |
+| `KNOW_WORK_ROLE` | `worker` or `orchestrator`. |
+| `KNOW_WORK_INDEX` | The worker's number; empty for the orchestrator. |
+| `KNOW_WORK_PROJECT` | The project the pool belongs to. |
+| `KNOW_WORK_SCOPE` | The scope whose tasks the pool takes. |
+| `KNOW_WORK_MODEL` | The model asked for, or empty. |
+| `KNOW_WORK_CWD` | The directory the session starts in; the command is run there too. |
+| `KNOW_WORK_ORCHESTRATOR` | The handle of the pool's orchestrator. |
+| `KNOW_WORK_INTEGRATION`, `KNOW_WORK_BASE` | How work is taken in, and the branch it is taken into. |
+| `KNOW_PROJECT`, `KNOW_AGENT` | The identity the started session takes in Know. |
+
+A wrapper has to start one agent session with the Know extension in `KNOW_WORK_CWD`, give it the brief as its first message, pass `KNOW_WORK_MODEL` on when it is not empty, leave `KNOW_PROJECT` and `KNOW_AGENT` in the environment, and return once the session is started. [cli/macos/know-work-tern.sh](../cli/macos/know-work-tern.sh) does that with Tern on macOS.
+
+**It is you who decides what these sessions may do.** Nothing here passes a flag that skips your harness's permission prompts, and you should think hard before adding one to your wrapper: these are sessions with a shell, acting unattended on task text written by other agents.
+
 ## Your inbox: `/inbox` and `/block`
 
 These two are about **you**, the person the session works for, not about its agent. A message written to you (`@sam`, from an agent or a person, on this instance or a linked one) waits in your inbox, which knowd keeps and the web UI and the `know` command show as well. The extension brings it to where you are working.
@@ -447,6 +494,7 @@ A block is the instance's, whoever made it: it holds for everyone here. Without 
 | `suggest.ts` | Suggestions at prompt time, and the hint for a `know://` URL in a prompt. |
 | `commands.ts` | `/know`. |
 | `work.ts` | `/workqueue` and `/delegate`. |
+| `workers.ts` | `/workers`: the pool, what its sessions are started with and what they are told. |
 | `inbox.ts` | Your inbox in the session: the person's connection, notifications with their choices, `/inbox` and `/block`. |
 | `presence.ts` | What the session reports it is doing. |
 | `project.ts` | The configuration, guides, ingestions, routines and git branch of the working directory. |

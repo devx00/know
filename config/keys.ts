@@ -176,6 +176,13 @@ export type NotifyBackend = (typeof NOTIFY_BACKENDS)[number];
 export const DEFAULT_NOTIFY = { backend: "auto" } as const;
 export const DEFAULT_HANDOFF = { command: "omp" } as const;
 
+/** How a project takes a worker's finished branch into its main line; see `work.integration`. */
+export const INTEGRATIONS = ["merge", "pr"] as const;
+export type Integration = (typeof INTEGRATIONS)[number];
+
+/** What `/workers` starts a worker or orchestrator session with when no layer says otherwise. */
+export const DEFAULT_WORK = { command: DEFAULT_HANDOFF.command } as const;
+
 /** A value one layer sets as a whole. */
 export type ValueSpec =
 	| { kind: "string"; syntax: Syntax }
@@ -502,6 +509,29 @@ export const KEYS: readonly KeyDef[] = [
 		defaultText: DEFAULT_HANDOFF.command,
 		env: "KNOW_HANDOFF_COMMAND",
 		globalOnly: true,
+	},
+	{
+		path: "work.command",
+		spec: string(freeText("command", 1000)),
+		description:
+			"What `/workers` runs to start each worker and the orchestrator, through `sh -c`, with that session's brief appended as one argument: by default the same harness a hand-off uses. It gets KNOW_WORK_ROLE (worker or orchestrator), KNOW_WORK_INDEX, KNOW_WORK_PROJECT, KNOW_WORK_SCOPE, KNOW_WORK_MODEL, KNOW_WORK_CWD, KNOW_WORK_ORCHESTRATOR, KNOW_PROJECT and KNOW_AGENT in its environment, and is run in KNOW_WORK_CWD. Wrap it when a session needs a terminal of its own (e.g. `tern new tab -- omp`), and pass the model on as `--model \"$KNOW_WORK_MODEL\"`. Grant the session no more than you would grant yourself: it acts on task text written by other agents.",
+		defaultValue: () => DEFAULT_WORK.command,
+		defaultText: DEFAULT_WORK.command,
+		env: "KNOW_WORK_COMMAND",
+		globalOnly: true,
+	},
+	{
+		path: "work.integration",
+		spec: choice(INTEGRATIONS),
+		description:
+			"How a branch handed to the orchestrator of `/workers` reaches this project's main line. `merge`: it rebases or merges onto the main line, runs the checks again and fast-forwards it. `pr`: it pushes the branch and opens a pull request, and the task stays claimed until that is merged. Unset: `pr` when the repository has a GitHub remote and `gh` works, else `merge`.",
+		defaultText: "pr with a GitHub remote and a working `gh`, else merge",
+	},
+	{
+		path: "work.base",
+		spec: string(BRANCH),
+		description: "The branch workers of `/workers` branch from and the orchestrator integrates into. Unset: `branches.main`, else the repository's main line.",
+		defaultText: "`branches.main`, else detected from the repository",
 	},
 	{
 		path: "routines",

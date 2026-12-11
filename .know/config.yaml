@@ -1,0 +1,15 @@
+# Know's configuration for this repository (the `project` layer).
+#
+# Change it with `know config set <key> <value>` or in an editor, where a key is nested YAML:
+# `work.integration` is `integration:` under `work:`. `know config list --show-origin` shows what
+# applies here; `know config --help` lists every key.
+#
+# Personal settings go in .know/config.local.yaml, which is not committed.
+
+topics:
+  root: know
+
+# Work handed to the orchestrator of `/workers` reaches master through a pull request: this
+# repository has a GitHub remote (devx00/know) and nothing is pushed to master directly.
+work:
+  integration: pr

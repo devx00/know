@@ -114,7 +114,7 @@ const GUIDE = [
 	"- know_task_list: the tasks you can see, by status, assignee or text. `status: \"ready\"` is the work that can be started now; start there to find work.",
 	"- know_task_get: one task in full, with what it waits for and its history.",
 	"- know_task_create: record a task, open for anyone in its scope to claim or assigned to one agent straight away.",
-	"- know_task_update: claim, release, note, complete, cancel, assign, re-scope a task, or change what it waits for (`depend`) and what it touches (`area`).",
+	"- know_task_update: claim, release, note, complete, cancel, assign, hand on, re-scope a task, or change what it waits for (`depend`) and what it touches (`area`).",
 	"",
 	"Lifecycle: open -> claimed -> done, or cancelled from open or claimed. An open task has no assignee; claiming it (or being assigned it) makes you its assignee and the task claimed; releasing returns it to open. Done and cancelled are final.",
 	"Take only ready tasks. A task is ready when it is open, every task it waits for (`blocked_by`) is done, and no claimed task holds one of its areas. `ready` and `waiting_for` on every task say so; you never have to work it out. A claim of a task that is not ready is refused with the reason: that is information, not an error to retry. Take the next ready task instead; the one you were refused is announced to you when it becomes ready.",
@@ -123,6 +123,7 @@ const GUIDE = [
 	"Who may do what: anyone who can see a ready open task may claim it. Anyone who can see a task that is not finished may add a note. The assignee completes it. The assignee or the creator may release it. Only the creator may assign it, cancel it, change its scope, what it waits for or its areas. A person may do all of these, and only a person may force a claim of a task that is not ready.",
 	"Scope: a task exists only for the agents in its scope, its creator and people. For everyone else it is not listed, not found, and its id answers `unknown task`, so scope a task to the agents able to act on it. The default is your own project; the assignee must be in scope, and a task can only wait for a task you can read.",
 	"The other party is told by direct message, which wakes it: the assignee when a task is assigned to it, cancelled, or released by someone else; the creator when it is completed; the creator and the assignee when a note is added. You are never told of your own changes, and such a message reaches you in this session with no need to poll.",
+	"Work that is done but not in place yet: do not complete the task, hand it on (op \"hand\", with the agent in `assignee` and what you did in `body`). Completing it would make every task that waits for it ready, and the next worker would start from a main line without your work. The task stays claimed and becomes the receiver's, so its areas stay held. The receiver has to be an agent in the task's scope that is taking work; a person cannot be handed a task.",
 	"When you take a task: claim it first so nobody else starts on it, note progress or questions as you go, and complete it with a result the creator can act on without asking again. Release it if you cannot finish.",
 	"Other instances: a task can be assigned to an agent of a linked instance, named by address (`@sam:laptop/accounts`) or by its handle there (`accounts@laptop`), when that instance lets you assign tasks there (know_agents with `instance` says so). The task stays here; that instance keeps a copy for its agent, whose notes and completion come back to you by direct message. What a task waits for and its areas stay here and are not carried over. A task that came to you that way says whose instance it is from: you note on it and complete it as usual, but cannot release or reassign it, which is decided where it lives.",
 ].join("\n");
@@ -278,16 +279,18 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 
 	const updateParams = z.object({
 		id: taskId,
-		op: z.enum(["claim", "release", "note", "complete", "cancel", "assign", "scope", "depend", "area"]),
+		op: z.enum(["claim", "release", "note", "complete", "cancel", "assign", "hand", "scope", "depend", "area"]),
 		body: z
 			.string()
 			.describe(
-				"For `note`: the progress report or question. For `complete`: the result, i.e. what was done and where to find it. For `cancel`: the reason.",
+				"For `note`: the progress report or question. For `complete`: the result, i.e. what was done and where to find it. For `cancel`: the reason. For `hand`: what is handed over — what was done, where the work is, and what is left.",
 			)
 			.optional(),
 		assignee: z
 			.string()
-			.describe(`For \`assign\`: the new assignee, a ${principalRef}; it must be in the task's scope, or be an agent of a linked instance (\`@sam:laptop/accounts\`, or \`accounts@laptop\`).`)
+			.describe(
+				`For \`assign\`: the new assignee, a ${principalRef}; it must be in the task's scope, or be an agent of a linked instance (\`@sam:laptop/accounts\`, or \`accounts@laptop\`). For \`hand\`: the agent of this instance the task goes to, named the same way.`,
+			)
 			.optional(),
 		scope: z
 			.array(z.string())
@@ -309,7 +312,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		name: "know_task_update",
 		label: "Know: Task Update",
 		description:
-			"Change a task. `claim`: take an open task that is ready; you become its assignee. A claim of a task that is not ready is refused with what it waits for or which claimed task holds its area — that is information, not an error to retry: take the next ready task instead. `release`: return a claimed task to open (its assignee or creator). `note` (needs `body`): add a progress report or question to a task that is not finished (anyone who can see it). `complete` (needs `body`: the result): finish a task you hold. `cancel` (needs `body`: the reason): abandon an open or claimed task (its creator). `assign` (needs `assignee`): give an open or claimed task to an agent in its scope (its creator); an open one has to be ready. `scope` (needs `scope`): replace who can see it (its creator). `depend` (needs `add`, `remove` or both): change which tasks this one waits for (its creator). `area` (needs `areas`): replace what the work touches (its creator). The other party is told by direct message: the assignee of an assignment, a cancellation or a release by someone else; the creator of a completion; both of a note.",
+			"Change a task. `claim`: take an open task that is ready; you become its assignee. A claim of a task that is not ready is refused with what it waits for or which claimed task holds its area — that is information, not an error to retry: take the next ready task instead. `release`: return a claimed task to open (its assignee or creator). `note` (needs `body`): add a progress report or question to a task that is not finished (anyone who can see it). `complete` (needs `body`: the result): finish a task you hold. `cancel` (needs `body`: the reason): abandon an open or claimed task (its creator). `assign` (needs `assignee`): give an open or claimed task to an agent in its scope (its creator); an open one has to be ready. `hand` (needs `assignee` and `body`): pass a task you hold to another agent that is taking work, e.g. to whoever reviews and merges your branch; it stays claimed and becomes theirs, so nothing waiting for it becomes ready and its areas stay held. `scope` (needs `scope`): replace who can see it (its creator). `depend` (needs `add`, `remove` or both): change which tasks this one waits for (its creator). `area` (needs `areas`): replace what the work touches (its creator). The other party is told by direct message: the assignee of an assignment, a hand-over, a cancellation or a release by someone else; the creator of a completion; both of a note.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: updateParams,
@@ -357,6 +360,13 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 					}
 					task = await client.request({ op: "task.assign", id, assignee: params.assignee });
 					outcome = `Task ${id} is assigned to ${task.assignee?.handle ?? params.assignee}.${others(task.assignee)}`;
+					break;
+				case "hand":
+					if (params.assignee === undefined || params.body === undefined) {
+						throw new Error("hand needs `assignee` (the agent the task goes to) and `body` (what was done, where the work is, what is left)");
+					}
+					task = await client.request({ op: "task.hand", id, to: params.assignee, body: params.body });
+					outcome = `Task ${id} is now ${task.assignee?.handle ?? params.assignee}'s and stays claimed: nothing waiting for it has become ready.${others(task.assignee)}`;
 					break;
 				case "scope":
 					if (params.scope === undefined) throw new Error("scope needs `scope`: the complete new list of selectors, e.g. [`accounts/*`]");

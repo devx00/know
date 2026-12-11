@@ -1491,6 +1491,16 @@ export const Request = z.discriminatedUnion("op", [
 	 * it regardless.
 	 */
 	z.object({ op: z.literal("task.assign"), id: z.uuid(), assignee: PrincipalRef, force: z.boolean().optional() }),
+	/**
+	 * Hands a claimed task to another principal of this instance, which becomes its assignee while
+	 * the task stays claimed: the work is not finished, so nothing that waits for it becomes ready
+	 * and the areas it holds stay held. Its assignee or a person may, and `body` says what is
+	 * handed over. The receiver has to be in the task's scope and to be taking work — an agent with
+	 * a connected session that announced a work queue (`session.update`) — so that a task cannot be
+	 * pushed onto a person or onto an agent that never asked for any. Recorded in the history as
+	 * `handed`; the receiver is told by direct message as for an assignment.
+	 */
+	z.object({ op: z.literal("task.hand"), id: z.uuid(), to: PrincipalRef, body: z.string().min(1).max(8000) }),
 	/** Adds a progress note or question to a task that is not finished. Anyone who can see it may. */
 	z.object({ op: z.literal("task.note"), id: z.uuid(), body: z.string().min(1).max(8000) }),
 	/** Finishes a claimed task. Its assignee or a person may. */
@@ -2459,14 +2469,15 @@ export interface Task {
 }
 
 export interface TaskEvent {
-	kind: "created" | "claimed" | "released" | "assigned" | "note" | "completed" | "cancelled" | "scope" | "depends" | "area";
+	kind: "created" | "claimed" | "released" | "assigned" | "handed" | "note" | "completed" | "cancelled" | "scope" | "depends" | "area";
 	by: Principal;
 	/**
-	 * The note, result or reason; what was added to or removed from `blocked_by` (`depends`) or the
-	 * areas as they now stand (`area`); why a claim was forced. Null for the other kinds.
+	 * The note, result or reason; what was handed over (`handed`); what was added to or removed
+	 * from `blocked_by` (`depends`) or the areas as they now stand (`area`); why a claim was
+	 * forced. Null for the other kinds.
 	 */
 	body: string | null;
-	/** `assigned`: whom the task was given to. Null for the other kinds. */
+	/** `assigned`, `handed`: whom the task was given to. Null for the other kinds. */
 	assignee: Principal | null;
 	at: string;
 }
@@ -3136,6 +3147,7 @@ export interface Results {
 	"task.claim": Task;
 	"task.release": Task;
 	"task.assign": Task;
+	"task.hand": Task;
 	"task.note": Task;
 	"task.complete": Task;
 	"task.cancel": Task;

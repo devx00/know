@@ -412,7 +412,7 @@ async function change(
 				await tx`
 					insert into task_events (id, task, kind, by_principal, body, assignee, at)
 					values (${event.id}::uuid, ${id}::uuid, ${event.kind}, ${caller.principal.id}::uuid, ${event.body}::text,
-						${event.kind === "assigned" ? assignee : null}::uuid, ${event.at}::timestamptz)`;
+						${event.kind === "assigned" || event.kind === "handed" ? assignee : null}::uuid, ${event.at}::timestamptz)`;
 				// Not through the scope check: the caller made this change and is owed its outcome.
 				return tx`select * from task_details where id = ${id}::uuid`;
 			});
@@ -842,6 +842,62 @@ export async function assignTask(sql: SQL, caller: Caller, req: Req<"task.assign
 				{
 					to: [previous],
 					text: `${me.handle} reassigned ${label(task)} to ${assignee.handle}: it is no longer assigned to you.`,
+				},
+			],
+		};
+	});
+}
+
+/**
+ * Hands a claimed task on: the assignee changes, the task stays claimed. Work that is finished
+ * but not yet in the main line is handed to whoever integrates it instead of being completed, so
+ * that nothing waiting for it becomes ready and its areas stay held until the work is really
+ * there. `taking` says whether a principal has a connected session that announced a work queue:
+ * only such an agent can be handed a task, so that none is pushed onto a person or onto an agent
+ * that never asked for work.
+ */
+export async function handTask(sql: SQL, caller: Caller, req: Req<"task.hand">, taking: (principal: string) => boolean): Promise<TaskChange> {
+	const me = caller.principal;
+	const to = await resolvePrincipal(sql, req.to);
+	return change(sql, caller, req.id, async task => {
+		requireHome(task, "handing it on");
+		if (task.status !== "claimed") {
+			throw new KnowError(
+				task.status === "open"
+					? `${standing(task)}: nobody holds it, so there is nothing to hand on. Claim it first, or ask its creator ${task.created_by.handle} to assign it`
+					: `${standing(task)}; only a claimed task can be handed on. Create a new task if more work is needed`,
+			);
+		}
+		const holder = task.assignee;
+		if (!isPerson(caller) && holder?.id !== me.id) {
+			throw new KnowError(
+				`${standing(task)}; only ${holder?.handle} or a person can hand it on. Add a note to the task with what you have instead`,
+			);
+		}
+		if (to.id === holder?.id) throw new KnowError(`${standing(task)} already; nothing to hand on`);
+		if (to.kind === "user") {
+			throw new KnowError(
+				`${to.handle} is a person, and a task is work for an agent: nobody can have one pushed on them. Complete the task with your result or add a note, and write to ${to.handle} directly`,
+			);
+		}
+		if (to.home !== null) {
+			throw new KnowError(
+				`${to.handle} is an agent of another instance; a task is handed on within this one. Its creator ${task.created_by.handle} can assign it there (task.assign)`,
+			);
+		}
+		await requireAssignable(sql, task.scope, task.created_by.id, to);
+		if (!taking(to.id)) {
+			throw new KnowError(
+				`${to.handle} is not taking work: it has no connected session that announced a work queue, so a task cannot be handed to it. Keep the task, say in a note (task.note) that it waits for ${to.handle}, and hand it on when ${to.handle} is there again`,
+			);
+		}
+		return {
+			assignee: to.id,
+			event: { kind: "handed", body: req.body },
+			notices: [
+				{
+					to: [to.id],
+					text: `${me.handle} handed you ${label(task)}, which stays claimed and is now yours:\n${req.body}\nNothing that waits for it has become ready and its areas are still held; complete it when the work is really done, or hand it back.`,
 				},
 			],
 		};

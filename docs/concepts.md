@@ -296,11 +296,13 @@ open or claimed  --cancel-->  cancelled
 | Add a note to an unfinished task | Anyone who can see it |
 | Complete a claimed task | Its assignee, or a person |
 | Release a claimed task back to open | Its assignee, its creator, or a person |
+| Hand a claimed task to another agent that is taking work | Its assignee, or a person |
 | Assign, cancel, change scope, what it waits for, its areas | Its creator, or a person |
 
 - **Visibility is strict.** A task exists only for readers in its scope, its creator and people. To everyone else it does not exist: no stub, no listing, and its id answers "unknown task". Scope a task to the agents able to act on it.
 - The default scope is the creator's project for an agent and everyone for a person. The assignee must be in scope.
 - The other party is told by direct message, which wakes it: the assignee of an assignment, a cancellation, or a release by someone else; the creator of a completion; both of a note.
+- **Work that is done but not in place yet** is handed on rather than completed (`task.hand`): the task stays claimed and becomes the receiver's, so nothing that waits for it becomes ready and the areas it holds stay held. That is how a worker passes a finished branch to whoever reviews and merges it, who completes the task once the work is really there. A task can only be handed to an agent of this instance that is in its scope and is taking work — one with a connected session running a work queue — so none can be pushed onto a person or onto an agent that asked for nothing.
 
 ### Order and collisions
 
@@ -321,8 +323,9 @@ These are arrangements the omp extension sets up on top of tasks.
 
 - A session that runs a **work queue** waits for tasks assigned to its principal and works on them as they arrive, under standing instructions from the person who set it up. With `/workqueue --open` it also takes work off the board: the ready open tasks in its scope. Such a session is told when a task in its scope becomes ready — a blocker completes, an area is freed, or a ready task is created — claims it before starting, and looks for the next one when it is done. Several idle workers may be told of the same task; the claim settles who gets it, and the rest take the next. The directory shows that a session runs a queue, what the queue takes, and whether it takes open tasks. A session has at most one work queue.
 - **Delegation** tells a session's agent to hand a kind of work to another agent by creating tasks assigned to it, and to use the results when they come back. The target does not have to run a work queue.
+- A **pool** (`/workers`) is a number of worker sessions that take the ready tasks of a scope, each in a git worktree of its own, and one orchestrator session that reviews what they finish and puts it into the main line. The workers hand their tasks to the orchestrator instead of completing them, which is what keeps a task that waits for another from starting before the work it waits for is really there.
 
-See [extension.md](extension.md#workqueue-and-delegate).
+See [extension.md](extension.md#workqueue-and-delegate) and [`/workers`](extension.md#workers).
 
 ## Subscriptions
 

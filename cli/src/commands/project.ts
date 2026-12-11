@@ -404,6 +404,7 @@ async function status(ctx: Context): Promise<void> {
 			root: loaded.paths.root,
 			repository: head === null ? null : { branch: head.branch, main },
 			branches: { mode: config.branches.mode, last_sync: lastBranchSync(loaded.paths) },
+			work: { ...config.work, base: config.work.base ?? config.branches.main ?? main },
 		},
 		config: { files: loaded.files, problems: loaded.problems },
 		guides: listGuides(loaded.paths).map(({ layer, path, exists, text }) => ({ layer, path, exists, applies: text !== "" })),
@@ -430,6 +431,9 @@ async function status(ctx: Context): Promise<void> {
 		if (head === null) lines.push("  not in a git repository");
 		else lines.push(`  on ${head.branch === null ? "a detached HEAD" : `branch ${head.branch}`}; main line: ${main ?? "not found (set `branches.main`)"}`);
 		lines.push(`  branches: mode ${config.branches.mode}, last synced ${report.project.branches.last_sync === null ? "never" : when(report.project.branches.last_sync)}`);
+		lines.push(
+			`  work: ${config.work.integration === null ? "integration not set (pull request where the repository has a GitHub remote and `gh` works, else merge)" : `integration ${config.work.integration}`}, workers branch from ${report.project.work.base ?? "the main line"}; /workers starts sessions with \`${config.work.command}\``,
+		);
 		lines.push("", "Configuration:", table(loaded.files.map(file => [`  ${file.layer}`, file.path, file.exists ? "" : "(not there)"])));
 		for (const problem of loaded.problems) lines.push(`  problem: ${problem.key === null ? "" : `\`${problem.key}\` in `}${problem.source}: ${problem.message}`);
 		lines.push("", "Conventions for agents (`know guide`):", table(listGuides(loaded.paths).map(file => [`  ${file.layer}`, file.path, `(${guideState(file)})`])));

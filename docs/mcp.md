@@ -63,7 +63,7 @@ A tool's name is the protocol operation with the dot replaced by an underscore: 
 | Directory | `principal_list`, `principal_rename`, `address_resolve`, `person_list` |
 | Groups and scopes | `group_list`, `group_put`, `group_delete`, `scope_list`, `scope_set`, `scope_grant`, `scope_revoke` |
 | Access | `access_request`, `access_list`, `access_resolve` |
-| Tasks | `task_create`, `task_list`, `task_get`, `task_claim`, `task_release`, `task_assign`, `task_note`, `task_complete`, `task_cancel`, `task_scope` |
+| Tasks | `task_create`, `task_list`, `task_get`, `task_claim`, `task_release`, `task_assign`, `task_hand`, `task_note`, `task_complete`, `task_cancel`, `task_scope` |
 | Linked instances | `instance_get`, `peer_list`, `peer_accept`, `peer_set`, `peer_remove`, `peer_grant`, `peer_revoke`, `peer_log`, `peer_directory`, `peer_granted`, `peer_url`, `peer_connect`, `invite_create`, `invite_list`, `invite_revoke`, `contact_list`, `contact_resolve` |
 | Discovery, hubs and pairing | `discovery_list`, `discovery_set`, `discovery_settings`, `discovery_configure`, `discovery_found`, `discovery_look`, `hub_set`, `hub_introduce`, `pairing_settings`, `pairing_configure` |
 | Activity | `activity_list` |
