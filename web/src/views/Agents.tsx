@@ -1,4 +1,4 @@
-import { MAIN_AGENT, type PrincipalInfo, type SessionInfo } from "@know/protocol";
+import { MAIN_AGENT, type PrincipalInfo, readsMessages, sessionRoleText, type SessionInfo } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useChannelChanged, useHandles, usePrincipalChanged, usePrincipalRenamed, usePrincipals } from "../data.ts";
@@ -166,7 +166,13 @@ function PrincipalCard({ principal, own, role, now }: { principal: PrincipalInfo
 					</span>
 				)}
 				{home === null ? (
-					<span className={principal.online ? "pill online" : "pill offline"}>{principal.online ? "online" : "offline"}</span>
+					<span
+						className={principal.online ? "pill online" : "pill offline"}
+						// Writing here reaches nobody: say so where the reader decides whether to message.
+						title={principal.online && !readsMessages(principal) ? "A service: nothing connected here reads messages" : undefined}
+					>
+						{principal.online ? (readsMessages(principal) ? "online" : "online · reads no messages") : "offline"}
+					</span>
 				) : (
 					<a
 						className="pill remote"
@@ -326,14 +332,19 @@ function Session({ session, now }: { session: SessionInfo; now: number }) {
 	const { state } = session;
 	return (
 		<>
-			<span className="agents-state">
-				<span className={`pill ${state.status}`}>{state.status}</span>
-				{state.detail !== null && <span className="agents-detail">{state.detail}</span>}
-				<span className="time" title={`Since ${fullTime(state.since)}`}>
-					for {elapsed(state.since, now)}
+			{sessionRoleText(session) === null ? (
+				<span className="agents-state">
+					<span className={`pill ${state.status}`}>{state.status}</span>
+					{state.detail !== null && <span className="agents-detail">{state.detail}</span>}
+					<span className="time" title={`Since ${fullTime(state.since)}`}>
+						for {elapsed(state.since, now)}
+					</span>
+					{state.task !== null && <a href={taskHref(state.task)}>Task</a>}
 				</span>
-				{state.task !== null && <a href={taskHref(state.task)}>Task</a>}
-			</span>
+			) : (
+				// A service says what it does: its status says less about it than the work it runs on its own.
+				<span className="agents-state">{sessionRoleText(session)}</span>
+			)}
 			<span className="agents-facts">
 				<span className={session.title === null ? "agents-untitled" : undefined}>{session.title ?? "untitled session"}</span>
 				{session.cwd !== null && <span className="mono">{session.cwd}</span>}

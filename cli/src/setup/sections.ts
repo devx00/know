@@ -4,6 +4,7 @@
  * its id in `plan.ts`, what its answers turn into. A feature that needs setting up is added here.
  */
 import { join } from "node:path";
+import { FAILURES_TOLD, failingText, readFailing } from "../curate/pass.ts";
 import { STARTER_TYPES } from "../starter.ts";
 import { AnswerError, type AnswerKey, type Answers, type AutoGrant, DISCOVERY_METHODS, type ServiceChoice, type Shows, setAnswer, showsText } from "./answers.ts";
 import { autoGrantOf, commandLine, KNOW_SERVICES, linkFlags, missingStarterTypes, SERVICE_ANSWER, Secret, type Secrets, switchesAfter, wantedReach } from "./plan.ts";
@@ -447,7 +448,18 @@ const CURATION: Section = {
 	check: state => {
 		const { curation } = state.config;
 		if (!curation.enabled) return [off("Curation is off: notes wait until someone runs `know curate` or resolves them by hand.")];
-		return [ok(`Curation is on: a pass starts when ${curation.min_notes} notes wait, or when one has waited ${curation.max_wait}; it acts as ${curation.agent}.`)];
+		// What `know curate --watch` left in `~/.know` when its passes stopped working: without
+		// this, a curator that has failed every pass for days looks like one with nothing to do.
+		const failing = readFailing(state.knowHome);
+		if (failing === null) {
+			return [ok(`Curation is on: a pass starts when ${curation.min_notes} notes wait, or when one has waited ${curation.max_wait}; it acts as ${curation.agent}.`)];
+		}
+		const text = `${failingText(failing)} The notes stay pending until it works again.`;
+		const fix = failing.down
+			? "Check that the service in `inference.url` can be reached from here (a VPN that is not up is the usual cause); the curator starts a pass as soon as it answers."
+			: "`know curate` runs a pass here and shows what goes wrong.";
+		// A first failure may be a service restarting; by the third the people have been told, and it is not passing by itself.
+		return [failing.passes < FAILURES_TOLD ? warn(text, fix) : problem(text, fix)];
 	},
 	ask: async (state, ui, answers) => {
 		const { curation } = state.config;

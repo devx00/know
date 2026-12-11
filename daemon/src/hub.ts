@@ -7,11 +7,15 @@ import type {
 	NotesPush,
 	NotifyPush,
 	Principal,
+	Request,
 	ServerPush,
 	SessionInfo,
+	SessionRole,
 	SessionState,
 } from "@know/protocol";
 import type { Caller } from "./caller.ts";
+
+type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
 const BATCH = 100;
 
@@ -96,6 +100,24 @@ export function sessionState(
 		detail: said?.detail ?? null,
 		task: said?.task ?? null,
 		since: before !== null && before.status === status ? before.since : now,
+	};
+}
+
+/**
+ * What the session said it is, with what it left out filled in: a client that names no role is an
+ * agent or a person by its principal's kind, and everything but a service reads messages.
+ */
+export function sessionClient(said: Req<"hello">["client"], kind: Principal["kind"]): SessionInfo["client"] {
+	if (said === undefined) return null;
+	const role: SessionRole = said.role ?? (kind === "agent" ? "agent" : "person");
+	return {
+		kind: said.kind,
+		protocol: said.protocol,
+		version: said.version ?? null,
+		role,
+		does: said.does ?? null,
+		reads_messages: said.reads_messages ?? role !== "service",
+		instead: said.instead ?? null,
 	};
 }
 

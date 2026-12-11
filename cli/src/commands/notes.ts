@@ -1,6 +1,7 @@
 /** Notes: free text left in passing, unreviewed until curation or a person resolves it. */
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
+import { failingText, readFailing } from "../curate/pass.ts";
 import { count, dim, listing, noteBlock } from "../format.ts";
 import { choice, given, idByPrefix, limitFlag, ownerFlags, ownerOf, PRINCIPAL_FORMS, scopeFlag } from "./shared.ts";
 
@@ -39,11 +40,15 @@ async function notes(ctx: Context, input: Input): Promise<void> {
 		entry: input.text("entry"),
 		limit: input.number("limit"),
 	});
+	// Why the pending ones are not being turned into knowledge, when that is what is happening:
+	// `know curate --watch` runs elsewhere, and its failures are read here or in `know setup --check`.
+	const failing = readFailing(ctx.loaded.paths.home);
 	ctx.show(found, () => {
 		const which = status === "all" ? "" : `${status} `;
 		return [
 			listing(found.map(noteBlock), status === "pending" ? "No notes are pending." : "No notes match.", "\n"),
 			dim(`${count(found.length, `${which}note`)}, most recently written or resolved first.`),
+			...(failing === null ? [] : [failingText(failing)]),
 		].join("\n\n");
 	});
 }

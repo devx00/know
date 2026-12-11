@@ -129,7 +129,7 @@ export class Connection {
 				op: "hello",
 				session: login.session,
 				identity: { kind: "user", name: login.name },
-				client: { kind: "web", protocol: CLIENT_PROTOCOL },
+				client: { kind: "web", protocol: CLIENT_PROTOCOL, role: "person" },
 			});
 			await this.#send({ op: "watch" });
 			await this.#send({ op: "note.watch" });
