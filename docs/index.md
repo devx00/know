@@ -25,16 +25,17 @@ A reading order, not a catalogue. Each page answers one question.
 ## Link two instances
 
 12. [collaboration.md](collaboration.md) — peers, grants, invites, discovery, pairing, federated search, proposals, and running the link endpoint.
-13. [desk.md](desk.md) — the desk: one agent that takes a report from an instance that is not linked, whose reports reach it, and what that opens.
+13. [replication.md](replication.md) — replication between linked instances: the design, not built, awaiting approval.
+14. [desk.md](desk.md) — the desk: one agent that takes a report from an instance that is not linked, whose reports reach it, and what that opens.
 
 ## Keep it running
 
-14. [backups.md](backups.md) — what to back up, how to restore it, and how to upgrade.
-15. [troubleshooting.md](troubleshooting.md) — failures with a known cause and a fix.
+15. [backups.md](backups.md) — what to back up, how to restore it, and how to upgrade.
+16. [troubleshooting.md](troubleshooting.md) — failures with a known cause and a fix.
 
 ## Extend it
 
-16. [architecture.md](architecture.md) — the wire protocol, the daemon's modules, migrations, feeds and pushes, and what to touch to add an operation.
-17. [../CONTRIBUTING.md](../CONTRIBUTING.md) — running it from source, the checks, and the style rules.
+17. [architecture.md](architecture.md) — the wire protocol, the daemon's modules, migrations, feeds and pushes, and what to touch to add an operation.
+18. [../CONTRIBUTING.md](../CONTRIBUTING.md) — running it from source, the checks, and the style rules.
 
 `know help` and `know <command> --help` are always current for the CLI; `protocol/index.ts` is the authority for the protocol.
