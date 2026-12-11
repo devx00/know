@@ -2,7 +2,7 @@
 
 knowd serves the web UI from its own address: `http://127.0.0.1:7575/` with the default compose stack. `know open` opens it; `know open --print` prints the address.
 
-On macOS it can also answer at `http://know`, with no port: `daemon/macos/dev.know.http.plist` has launchd hold the loopback's port 80 and pass each connection to knowd, and the file's first lines give the three commands that install it (they need root, for `/etc/hosts` and a port below 1024). It stays on the loopback: nothing more is reachable from the network than before.
+On macOS it can also answer at `http://know`, with no port, through nginx as a reverse proxy: `daemon/macos/know-http.conf` is the configuration and `daemon/macos/dev.know.http.plist` the launch daemon that runs it, and the plist's first lines give the commands that install and remove it. nginx comes from Homebrew (`brew install nginx`). Installing needs root, for the line in `/etc/hosts` and because macOS lets only root listen on a port below 1024: nginx's master process runs as root and the workers that handle requests as `nobody`. It listens on the loopback only and answers only to the names `know` and `know.localhost`, so nothing more is reachable from the network than before. A browser keeps what it stores per address: the page at `http://know` asks for your name once, though you gave it at `127.0.0.1:7575`. When it does not answer: `sudo launchctl print system/dev.know.http` and `/var/log/know-http.log`.
 
 The page is for people. It connects to knowd over the same WebSocket as every other client, as the person `user/<name>`, and asks knowd to `watch`: everything that is recorded, posted or changed, and everyone who connects, shows up live without reloading.
 

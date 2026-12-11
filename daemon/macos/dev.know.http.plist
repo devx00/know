@@ -1,54 +1,47 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-	Makes the web UI answer at http://know on this machine.
+	The web UI at http://know: nginx as a reverse proxy from the loopback's port 80 to knowd.
 
-	knowd is published on 127.0.0.1:7575. A browser asks port 80 for a URL without a port, and
-	macOS lets only root listen on a loopback port below 1024, so launchd holds 127.0.0.1:80 and
-	hands each connection to `nc`, which passes it to knowd unchanged (WebSockets included). `nc`
-	runs as `nobody`; nothing else runs as root, and the port is the loopback's only: the web UI
-	is no more reachable from the network than before.
+	This is a system daemon because macOS lets only root listen on a loopback port below 1024.
+	nginx's master process is root; its workers, which handle the requests, are nobody. It
+	listens on the loopback only (daemon/macos/know-http.conf says why).
 
-	Install, as root, with the name in /etc/hosts:
+	nginx comes from Homebrew, which needs no root: brew install nginx
 
+	Install (from the repository's directory):
 		echo '127.0.0.1 know' | sudo tee -a /etc/hosts
+		sudo mkdir -p /usr/local/etc/know
+		sudo cp daemon/macos/know-http.conf /usr/local/etc/know/http.conf
 		sudo cp daemon/macos/dev.know.http.plist /Library/LaunchDaemons/
+		sudo chown root:wheel /usr/local/etc/know/http.conf /Library/LaunchDaemons/dev.know.http.plist
 		sudo launchctl bootstrap system /Library/LaunchDaemons/dev.know.http.plist
 
+	The configuration is copied to a place only root can write, so that what root runs cannot
+	be changed by editing the repository. After changing it there: sudo launchctl kickstart -k system/dev.know.http
+
 	Remove:
-
 		sudo launchctl bootout system/dev.know.http
-		sudo rm /Library/LaunchDaemons/dev.know.http.plist
-		sudo sed -i '' '/^127\.0\.0\.1 know$/d' /etc/hosts
-
-	knowd takes a page's requests only from its own names, of which `know` is one (docs/security.md).
+		sudo rm -r /Library/LaunchDaemons/dev.know.http.plist /usr/local/etc/know
+		and the `know` line in /etc/hosts
 -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
 	<string>dev.know.http</string>
-	<key>UserName</key>
-	<string>nobody</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/bin/nc</string>
-		<string>127.0.0.1</string>
-		<string>7575</string>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>for nginx in /opt/homebrew/bin/nginx /usr/local/bin/nginx; do [ -x "$nginx" ] &amp;&amp; exec "$nginx" -c /usr/local/etc/know/http.conf -g 'daemon off;'; done; echo 'dev.know.http: nginx is not installed (brew install nginx)' >&amp;2; exit 78</string>
 	</array>
-	<key>inetdCompatibility</key>
-	<dict>
-		<key>Wait</key>
-		<false/>
-	</dict>
-	<key>Sockets</key>
-	<dict>
-		<key>Listeners</key>
-		<dict>
-			<key>SockNodeName</key>
-			<string>127.0.0.1</string>
-			<key>SockServiceName</key>
-			<string>80</string>
-		</dict>
-	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>StandardErrorPath</key>
+	<string>/var/log/know-http.log</string>
 </dict>
 </plist>
