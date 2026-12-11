@@ -34,6 +34,8 @@ services:
       # knowd does not wait for ollama: without it everything but semantic search works.
       EMBED_URL: http://ollama:11434
       EMBED_MODEL: nomic-embed-text
+      # Further names the web UI is opened under, comma-separated (docs/security.md); none by default.
+      KNOW_HOSTS: ${KNOW_HOSTS:-}
     ports:
       - "127.0.0.1:7575:7575"
     depends_on:

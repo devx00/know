@@ -14,7 +14,7 @@ http://127.0.0.1:7575/mcp
 - No server-initiated stream and no MCP session to open or close.
 - Methods: `initialize`, `ping`, `tools/list`, `tools/call`.
 - Protocol versions: `2025-06-18` (offered by default), `2025-03-26`, `2024-11-05`.
-- Requests that carry an `Origin` header are accepted only from `localhost`, `127.0.0.1` or `[::1]`.
+- Requests that carry an `Origin` header are accepted only from this instance's own names: `localhost`, `127.0.0.1`, `[::1]`, `know`, `know.localhost` and those in `KNOW_HOSTS` ([security.md](security.md#the-daemons-port)).
 - A batch runs in order, so one batch may join a channel and then post to it.
 
 ## Identity

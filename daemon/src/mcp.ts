@@ -506,22 +506,7 @@ function json(body: JsonRpcResponse | JsonRpcResponse[], status = 200): Response
 	return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-/** Browsers send `Origin`; only pages served from this machine may talk to the daemon (DNS rebinding). */
-function originAllowed(origin: string): boolean {
-	let hostname: string;
-	try {
-		hostname = new URL(origin).hostname;
-	} catch {
-		return false;
-	}
-	return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
-}
-
 export async function handleMcp(request: Request, run: McpRun): Promise<Response> {
-	const origin = request.headers.get("origin");
-	if (origin !== null && !originAllowed(origin)) {
-		return json(rpcError(null, INVALID_REQUEST, `origin ${origin} is not allowed; connect from localhost or 127.0.0.1`), 403);
-	}
 	if (request.method !== "POST") {
 		// No session to delete and no server-initiated stream to open.
 		return new Response(null, { status: 405, headers: { Allow: "POST" } });

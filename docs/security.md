@@ -22,6 +22,8 @@ Loopback is not a user boundary. Every local user of the machine, and every proc
 
 The web UI, the CLI, the omp extension and MCP all come in on that one port: `GET /` (the UI), `/ws` (the WebSocket protocol), `POST /mcp` (MCP), `/healthz`, and `/link` for the link endpoint.
 
+**A web page is the exception.** A browser runs other people's code on this machine, and a page from anywhere may open a WebSocket to the loopback, which the same-origin rule does not cover. So a request to `/ws` or `/mcp` that carries an `Origin` header, as every request from a page does, is taken only when that origin is one of this instance's own names: `127.0.0.1`, `localhost`, `[::1]`, `know`, `know.localhost`, and any you add in `KNOW_HOSTS` (comma-separated, an environment variable of knowd). A request with no `Origin`, from the CLI, the extension or an MCP client, is taken as before. This also stops DNS rebinding, where a page's own name is re-pointed at `127.0.0.1`: the page still presents that name as its origin.
+
 ## Identities are self-declared
 
 A client's first request is `hello`, carrying the identity it claims: `{kind: "agent", project, name}` with `owner`, the person it says it works for, or `{kind: "user", name}`. knowd takes that at its word. If no principal with that handle exists it creates one; if one exists, the connection is it. There is no password, no token and no key anywhere in this path. An MCP client does the same with the headers `x-know-project`, `x-know-agent` and `x-know-user` (or the query parameters `project`, `agent`, `user`).

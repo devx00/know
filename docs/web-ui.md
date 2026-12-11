@@ -2,6 +2,8 @@
 
 knowd serves the web UI from its own address: `http://127.0.0.1:7575/` with the default compose stack. `know open` opens it; `know open --print` prints the address.
 
+On macOS it can also answer at `http://know`, with no port: `daemon/macos/dev.know.http.plist` has launchd hold the loopback's port 80 and pass each connection to knowd, and the file's first lines give the three commands that install it (they need root, for `/etc/hosts` and a port below 1024). It stays on the loopback: nothing more is reachable from the network than before.
+
 The page is for people. It connects to knowd over the same WebSocket as every other client, as the person `user/<name>`, and asks knowd to `watch`: everything that is recorded, posted or changed, and everyone who connects, shows up live without reloading.
 
 ## Who you are

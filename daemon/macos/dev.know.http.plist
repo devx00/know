@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+	Makes the web UI answer at http://know on this machine.
+
+	knowd is published on 127.0.0.1:7575. A browser asks port 80 for a URL without a port, and
+	macOS lets only root listen on a loopback port below 1024, so launchd holds 127.0.0.1:80 and
+	hands each connection to `nc`, which passes it to knowd unchanged (WebSockets included). `nc`
+	runs as `nobody`; nothing else runs as root, and the port is the loopback's only: the web UI
+	is no more reachable from the network than before.
+
+	Install, as root, with the name in /etc/hosts:
+
+		echo '127.0.0.1 know' | sudo tee -a /etc/hosts
+		sudo cp daemon/macos/dev.know.http.plist /Library/LaunchDaemons/
+		sudo launchctl bootstrap system /Library/LaunchDaemons/dev.know.http.plist
+
+	Remove:
+
+		sudo launchctl bootout system/dev.know.http
+		sudo rm /Library/LaunchDaemons/dev.know.http.plist
+		sudo sed -i '' '/^127\.0\.0\.1 know$/d' /etc/hosts
+
+	knowd takes a page's requests only from its own names, of which `know` is one (docs/security.md).
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.know.http</string>
+	<key>UserName</key>
+	<string>nobody</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/nc</string>
+		<string>127.0.0.1</string>
+		<string>7575</string>
+	</array>
+	<key>inetdCompatibility</key>
+	<dict>
+		<key>Wait</key>
+		<false/>
+	</dict>
+	<key>Sockets</key>
+	<dict>
+		<key>Listeners</key>
+		<dict>
+			<key>SockNodeName</key>
+			<string>127.0.0.1</string>
+			<key>SockServiceName</key>
+			<string>80</string>
+		</dict>
+	</dict>
+</dict>
+</plist>
