@@ -25,7 +25,16 @@ set -eu
 brief=$1
 cwd=${KNOW_WORK_CWD:-$PWD}
 
-set -- omp
+# A Tern tab is started by Tern's session daemon, not by this script, so nothing of this
+# environment reaches it: the variables are handed over by name.
+set -- /usr/bin/env \
+	"KNOW_PROJECT=${KNOW_PROJECT:-}" "KNOW_AGENT=${KNOW_AGENT:-}" \
+	"KNOW_WORK_ROLE=${KNOW_WORK_ROLE:-}" "KNOW_WORK_INDEX=${KNOW_WORK_INDEX:-}" \
+	"KNOW_WORK_PROJECT=${KNOW_WORK_PROJECT:-}" "KNOW_WORK_SCOPE=${KNOW_WORK_SCOPE:-}" \
+	"KNOW_WORK_MODEL=${KNOW_WORK_MODEL:-}" "KNOW_WORK_CWD=$cwd" \
+	"KNOW_WORK_ORCHESTRATOR=${KNOW_WORK_ORCHESTRATOR:-}" \
+	"KNOW_WORK_INTEGRATION=${KNOW_WORK_INTEGRATION:-}" "KNOW_WORK_BASE=${KNOW_WORK_BASE:-}" \
+	omp
 if [ -n "${KNOW_WORK_MODEL:-}" ]; then
 	set -- "$@" --model "$KNOW_WORK_MODEL"
 fi
