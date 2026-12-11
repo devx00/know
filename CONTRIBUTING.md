@@ -50,19 +50,34 @@ bun run --cwd web dev
 
 ## The checks
 
-There is no broad automated test suite, and the pull request that adds one is welcome. What exists:
+What exists:
 
 ```sh
 bunx tsc --noEmit            # protocol, config, daemon, extension, cli
 bunx tsc --noEmit -p web     # the web UI
 bun test cli/test            # CLI argument parsing, the setup wizard and a curation pass (29 tests)
 cargo test --manifest-path link/Cargo.toml   # the link endpoint (59 tests, 4 of them ignored)
-KNOWD=ws://127.0.0.1:7621/ws bun daemon/test/update.check.ts   # what an entry update keeps, against a scratch knowd
+DATABASE_URL=postgres://know:know@127.0.0.1:5432/postgres bun daemon/test/run.mjs   # the daemon suites
 ```
 
-`bun run typecheck` runs the first two. The CLI tests run the setup wizard against a fake machine (`cli/test/fake-host.ts`) and a curation pass against a stand-in knowd, in a temporary directory: they touch neither your `~/.know` nor a live daemon. The check scripts in `daemon/test/` need a daemon on a scratch database and change what they are pointed at; their heads say what they need.
+`bun run typecheck` runs the first two. The CLI tests run the setup wizard against a fake machine (`cli/test/fake-host.ts`) and a curation pass against a stand-in knowd, in a temporary directory: they touch neither your `~/.know` nor a live daemon.
 
-The daemon, the web UI and the extension have no tests. They are checked by typechecking and by running the stack: bring knowd up, use the CLI or the web UI against it, and watch the logs. `know setup --check` reports the state of a machine without changing it.
+`daemon/test/run.mjs` is the daemon's own suite and the one command to run it. Each suite boots the daemons it needs from the working tree, each on a database it creates in the Postgres `DATABASE_URL` names and drops again (`know_test_<suite>_<letter>`), and attaches a stand-in for `know-link` to each; `LINK=real` runs them over real endpoints instead, which needs `cargo build --release` in `link/`. Nothing of an instance in use is touched, and Ollama is not needed: none of these checks uses semantic search. What it runs, with what each counts when it passes:
+
+| suite | checks | what it covers |
+| --- | --- | --- |
+| `people` | 148 | addresses, person keys, one conversation over a person's instances, the inbox, blocks, notifications, hand-offs |
+| `finding` | 61 | what an instance is found by, cards, the local network, hubs, pairing codes |
+| `confirm` | 56 | the one-way confirmation code, in both orders |
+| `names` | 24 | a bare `@name` across instances, and how an instance is named in an address |
+| `harden` | 18 | `auto` with no grant, the pairing rate limit, `accepted_by`, the client protocol door |
+| `decline` | 6 | a declined request told to an asker that was away |
+| `checks` | 76 | the single-daemon check scripts beside it: `tasks` (42), `workers` (26), `update` (8) |
+| `compat` | 22 | this working tree against the baseline tag `peer-protocol-1`, both ways |
+
+`bun daemon/test/run.mjs people finding` runs only those. `compat` is left out unless it is named or `KNOW_TEST_COMPAT=1` is set: it makes a working tree of the tag and installs its dependencies first. `daemon/test/desk.check.ts` (117 checks) is not in the runner and not in CI: it needs four daemons each with a real `know-link` endpoint on the local network; its head says how to run it.
+
+The web UI and the extension have no tests. They are checked by typechecking and by running the stack: bring knowd up, use the CLI or the web UI against it, and watch the logs. `know setup --check` reports the state of a machine without changing it.
 
 New tests are worth writing where a mistake would be silent and a test would be deterministic — argument parsing, the wizard's plan, the link endpoint's state handling. Tests that assert wiring, echo source text, or need a live stack are not.
 
