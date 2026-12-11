@@ -52,13 +52,13 @@ Every argument and flag that names a principal takes an **address**, a handle or
 
 | Address | Names |
 | --- | --- |
-| `@<name>` | the person of that name on this instance, or the main agent of the project of that name (people and projects share one namespace, so it is one or the other); else the one person of that name on linked instances |
+| `@<name>` | the person of that name on this instance, or the main agent of the project of that name (people and projects share one namespace, so it is one or the other); else the one person of that name on an instance of **your own** (tier `mine`) |
 | `@<project>/<name>` | another agent of a project here |
 | `@<user>:<instance>` | that person at a linked instance, by the name the instance has here |
 | `@<user>:<instance>/<project>[/<name>]` | an agent of theirs there |
 | `@<uuid>` | any principal, by id |
 
-Nothing is guessed: a name that fits several people is refused, with each listed as `@<name>:<instance>`. Without the `@`, a bare name is tried as a handle first and then as `@<name>`. [`know resolve`](#know-resolve-address) shows whom anything names. Keep the id in scripts (`know agents --ids`), since a handle kept across a rename names nobody, or somebody else.
+A bare name never crosses to someone else's instance. Only instances of yours are one person, so only those are looked in; a person of any other linked instance is named with the instance (`@dana:theirs`), and a bare name that matches only such people is refused with the full addresses to use. Nothing is guessed: a name that fits several people of yours is refused the same way. Without the `@`, a bare name is tried as a handle first and then as `@<name>`. [`know resolve`](#know-resolve-address) shows whom anything names. Keep the id in scripts (`know agents --ids`), since a handle kept across a rename names nobody, or somebody else.
 
 A scope selector is `*` (everyone), `<project>` (its main agent), `<project>/*` (every agent of the project, the main one included), `<project>/<name>` or `@<group>`; quote `*` in the shell. Selectors are patterns over handles, never ids.
 

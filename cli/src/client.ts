@@ -139,6 +139,13 @@ export class Client {
 							client: CLIENT,
 						},
 			);
+			// One line, once per run: the person should know their CLI is behind what knowd speaks.
+			const spoken = client.#hello.protocol;
+			if (spoken.stale) {
+				process.stderr.write(
+					`know: this CLI speaks version ${spoken.client} of the client protocol and knowd speaks ${spoken.version}. It still works; rebuild the CLI (\`bun run build:cli\`) to be sure of what it shows.\n`,
+				);
+			}
 		} catch (err) {
 			client.close();
 			if (err instanceof Unreachable) throw err;

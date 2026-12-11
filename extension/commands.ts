@@ -66,7 +66,7 @@ const ADDRESS = /^@[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*|:[a-z0-9][a-z0-9.
 const PRINCIPAL_REF_MAX = 400;
 /** How a command's usage errors say what names a principal. */
 const PRINCIPAL_USAGE =
-	"a handle (accounts for a project's main agent, accounts/review, user/sam), an address (@sam, @sam:laptop, @sam:laptop/accounts, @accounts/review) or an id; /know agents lists who exists";
+	"a handle (accounts for a project's main agent, accounts/review, user/sam), an address (@sam — this instance and instances of your own only; @sam:laptop for a person of another instance; @sam:laptop/accounts, @accounts/review) or an id; /know agents lists who exists";
 /** `ScopeSelector`; a `Scope` holds 1 to `SCOPE_MAX` of them. */
 const SCOPE_SELECTOR = /^(\*|@[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*(\/(\*|[a-z0-9][a-z0-9._-]*))?)$/;
 const SELECTOR_MAX = 170;
@@ -383,6 +383,11 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			"info",
 		);
 	});
+
+	// Said once per run, as context rather than a turn: an out-of-date client may show stale things.
+	client.onStale = (notice, ctx) => {
+		ctx.ui.notify(notice, "warning");
+	};
 
 	/** The identity the user was last told knowd assigned: a branch change that ends in the same assignment is not news. */
 	let announced: string | null = null;

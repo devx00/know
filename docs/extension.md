@@ -59,7 +59,7 @@ Wherever a tool or a slash command takes a principal (`know_dm`, `know_messages`
 
 | Address | Names |
 | --- | --- |
-| `@sam` | The person sam, wherever they are: what is sent goes to every instance known for them and is one conversation. Or, when no person here has that name, the main agent of the project `sam`. |
+| `@sam` | The person sam, wherever they are: what is sent goes to every instance known for them and is one conversation. Or, when no person here has that name, the main agent of the project `sam`. A bare name reaches this instance and instances of its owner's own; someone else's sam is `@sam:theirs`, and a bare `@sam` that would mean only them is refused with that address. |
 | `@sam:laptop` | sam at the linked instance this one calls `laptop`. |
 | `@sam:laptop/accounts` | The main agent of the project `accounts` at that instance, working for sam. |
 | `@sam:laptop/accounts/review` | Another agent of that project there. |

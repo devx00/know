@@ -251,9 +251,41 @@ function linkState(peer: PeerInfo): string {
 	return `linked since ${peer.accepted_at === null ? "?" : when(peer.accepted_at)}${now}`;
 }
 
+/** How the link came about, as a phrase for the first line of a peer's block. */
+function cameAbout(peer: PeerInfo): string {
+	switch (peer.accepted_by) {
+		case "person":
+			return "a person accepted it";
+		case "invite":
+			return "it redeemed an invite";
+		case "code":
+			return "it redeemed a pairing code";
+		case "auto":
+			return `${bold("accepted automatically")}: this instance takes requests without asking (\`know pairing\`)`;
+		case "auto_accept":
+			return `${bold("accepted automatically")} for an agent that takes contact unasked (\`know discovery\`)`;
+		default:
+			return "not recorded (linked before this was kept)";
+	}
+}
+
 function peerBlock(peer: PeerInfo): string {
 	const lines = [`${bold(peer.name)}  ${peer.tier === "mine" ? "mine" : "someone else's"} · ${linkState(peer)}`];
 	lines.push(`  ${dim(`${peer.id}${peer.given_name === peer.name ? "" : ` · calls itself ${peer.given_name}`}${peer.last_seen === null ? "" : ` · last heard from ${when(peer.last_seen)}`}`)}`);
+	// The first thing to know about a peer that no longer fits: nothing of it works until one side is updated.
+	if (peer.outdated !== null) {
+		const old = peer.outdated.side === "them" ? peer.name : "this instance";
+		lines.push(
+			`  ${bold("OUT OF DATE")}: it speaks version ${peer.outdated.their_protocol} of the instance protocol and answers ${peer.outdated.their_min} and up, this instance speaks ${peer.outdated.our_protocol} and answers ${peer.outdated.our_min} and up. Requests between the two are refused until Know on ${old} is updated; the link and its grants stand (docs/backups.md)`,
+		);
+	}
+	if (peer.status === "accepted") lines.push(`  ${dim(`how it came about: ${cameAbout(peer)}`)}`);
+	if (peer.given_name !== peer.name && peer.name !== undefined && !peer.id.startsWith(peer.name)) {
+		lines.push(`  ${dim(`\`know peers rename ${peer.name}\` would call it ${peer.given_name} here, the name it calls itself`)}`);
+	}
+	if (peer.outdated === null && peer.missing.length > 0) {
+		lines.push(`  ${dim(`it does not do ${peer.missing.map(what => `\`${what}\``).join(", ")}: an older build of Know than this one${peer.speaks === null ? ", which reports nothing of what it can do" : ""}`)}`);
+	}
 	if (peer.person !== null) lines.push(`  an instance of @${peer.person.name}, shown by a certificate of their person key${peer.proven ? ": yours by that, not by your word alone" : ""}`);
 	else if (peer.tier === "mine") lines.push(`  ${dim("yours by your word alone: it showed no certificate of your person key (`know person certify` makes one)")}`);
 	if (peer.wants_code) {
@@ -460,7 +492,21 @@ async function peersConfirm(ctx: Context, input: Input): Promise<void> {
 
 async function peersRename(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
-	const peer = await knowd.request({ op: "peer.set", peer: input.arg("peer"), name: input.arg("name") });
+	const ref = input.arg("peer");
+	let name = input.optionalArg("name");
+	if (name === undefined) {
+		// No name given: take over what the instance calls itself now.
+		const [before] = (await knowd.request({ op: "peer.list" })).filter(candidate => candidate.id === ref || candidate.name === ref || candidate.id.startsWith(ref));
+		if (before === undefined) throw new UsageError(`No linked instance is ${ref}; \`know peers\` lists them with the names to use.`);
+		if (before.missing.includes("instance.name")) {
+			throw new UsageError(
+				`${before.name} does not do \`instance.name\`: it runs an older build of Know, which never says what it calls itself, so there is nothing to take over. Give the name to use, or update that instance.`,
+			);
+		}
+		if (before.given_name === before.name) throw new UsageError(`${before.name} already has the name it calls itself by. Give a name to change it to something else.`);
+		name = before.given_name;
+	}
+	const peer = await knowd.request({ op: "peer.set", peer: ref, name });
 	ctx.show(peer, () => `It is called ${peer.name} here now, and its people and agents are named with it (\`@<user>:${peer.name}\`, \`<project>@${peer.name}\`).\n${peerBlock(peer)}`);
 }
 
@@ -866,7 +912,9 @@ export const LINKING: readonly Command[] = [
 	{
 		path: ["peers", "rename"],
 		summary: "Change what a linked instance is called here, and with it the `@<name>` of its principals' handles.",
-		args: [PEER, { name: "name", description: "The new name: lowercase letters, digits, `.`, `_` or `-`." }],
+		details:
+			"The name is yours, not the other instance's: it never changes because that instance renamed itself, so an address that resolves here goes on resolving to the same instance. Left out, the name becomes what the instance calls itself now (`know peers` shows both when they differ), which is also how you take over a name after it renamed itself. A name another linked instance already has is refused: rename that one first.",
+		args: [PEER, { name: "name", description: "The new name: lowercase letters, digits, `.`, `_` or `-`. Left out: what the instance calls itself now.", optional: true }],
 		run: peersRename,
 	},
 	{

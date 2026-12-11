@@ -120,7 +120,10 @@ class CardPane extends Pane {
 				for (const session of principal.sessions) {
 					doc.line([seg(session.title ?? "(untitled session)", st.bold)]);
 					doc.text(stateText(session.state, true), session.state.status === "working" ? st.good : session.state.status === "waiting" ? st.warn : st.plain, 2);
-					doc.text(`${session.cwd === null ? "" : `${session.cwd} · `}connected for ${elapsed(session.connected_at)}`, st.dim, 2);
+					const client = session.client === null ? (session.stale ? " · a client from before clients said what they are" : "") : ` · ${session.client.kind}${session.client.version === null ? "" : ` ${session.client.version}`}`;
+					doc.text(`${session.cwd === null ? "" : `${session.cwd} · `}connected for ${elapsed(session.connected_at)}${client}`, st.dim, 2);
+					// A client behind the daemon may show what the daemon no longer means.
+					if (session.stale) doc.text("its client protocol is behind this daemon's: update it", st.warn, 2);
 					if (session.workqueue !== null) doc.text(`runs a work queue: ${session.workqueue}`, st.accent, 2);
 					const task = session.state.task;
 					if (task !== null) doc.link("Open the task it is working on", () => app.go({ view: "tasks", task }), `task:${task}`);

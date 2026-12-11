@@ -272,6 +272,9 @@ export function principalBlock(principal: PrincipalInfo, owner: string | null, i
 		const facts = [session.title ?? "(untitled session)"];
 		if (session.cwd !== null) facts.push(session.cwd);
 		facts.push(`connected for ${elapsed(session.connected_at)}`);
+		// What client a session runs, and whether it is behind this knowd: an old client may show stale things.
+		if (session.client !== null) facts.push(`${session.client.kind}${session.client.version === null ? "" : ` ${session.client.version}`}${session.stale ? ", OUT OF DATE" : ""}`);
+		else if (session.stale) facts.push("a client from before clients said what they are, OUT OF DATE");
 		lines.push(`    ${dim(facts.join(" · "))}`);
 		if (session.workqueue !== null) lines.push(`    runs a work queue: ${session.workqueue}`);
 	}

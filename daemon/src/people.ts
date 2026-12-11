@@ -30,11 +30,12 @@ import {
 	type Request,
 	type ResolvedAddress,
 	type Results,
+	type Speaks,
 } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { rekeyDirect } from "./channels.ts";
-import { type Peering, tell } from "./crossing.ts";
+import { type Peering, speaksIn, tell } from "./crossing.ts";
 import * as peers from "./peers.ts";
 import { PeerError, type PeerRow } from "./peers.ts";
 import { resolvePrincipal } from "./scopes.ts";
@@ -402,18 +403,42 @@ async function takeIdentities(sql: SQL, peer: PeerRow, people: PeerIdentity[]): 
 	});
 }
 
+/**
+ * What this instance says about itself when it says who its people are: the name it calls itself
+ * by now and what it speaks. The receiver keeps it as the peer's `given_name`; the name it has
+ * for the peer is its own and is never touched by this.
+ */
+async function ownInstance(sql: SQL): Promise<{ name: string } & Speaks> {
+	const own = await peers.requireInstance(sql);
+	return { name: own.name, ...peers.ownSpeaks() };
+}
+
+/** What a peer said about itself, recorded: the name it calls itself now, and what it speaks. */
+async function takeInstance(sql: SQL, peer: PeerRow, said: unknown): Promise<void> {
+	if (typeof said !== "object" || said === null) return;
+	const name = "name" in said && typeof said.name === "string" ? said.name : undefined;
+	const speaks = speaksIn(said);
+	if (name === undefined && speaks === undefined) return;
+	if (peer.status === "removed") return;
+	const status = peer.status;
+	await sql.begin(tx => peers.recordPeer(tx, { id: peer.id, status, givenName: name, speaks, unlinked: status !== "accepted" }));
+}
+
 /** Tells one peer who this instance's people are and takes its answer; a peer that cannot be reached hears it when it connects. */
 export async function exchangeIdentity(ctx: Peering, peer: PeerRow): Promise<void> {
 	const { sql, link } = ctx;
 	let answer: unknown;
 	try {
-		answer = await link.send(peer.id, "link", { op: "peer.identity", people: await ownIdentities(sql) }, peer, 8000);
+		answer = await link.send(peer.id, "link", { op: "peer.identity", people: await ownIdentities(sql), instance: await ownInstance(sql) }, peer, 8000);
 	} catch (err) {
 		// An instance that does not answer this yet, or is away: nothing is lost, it is said again.
 		console.warn(`could not exchange identities with ${peer.name}:`, err instanceof Error ? err.message : err);
 		return;
 	}
-	const theirs = (answer as Partial<PeerResults["peer.identity"]> | null)?.people;
+	const said = answer as Partial<PeerResults["peer.identity"]> | null;
+	// What it calls itself travels with this, so a rename on either side is current after one exchange.
+	await takeInstance(sql, peer, said?.instance);
+	const theirs = said?.people;
 	if (!Array.isArray(theirs)) return;
 	try {
 		if (await takeIdentities(sql, peer, theirs)) await announce(ctx, peer.id);
@@ -421,6 +446,17 @@ export async function exchangeIdentity(ctx: Peering, peer: PeerRow): Promise<voi
 	} catch (err) {
 		console.warn(`${peer.name} described its people in a way this instance cannot accept:`, err instanceof Error ? err.message : err);
 	}
+}
+
+/**
+ * Tells every linked instance who this instance is now: its people, the name it calls itself by
+ * and what it speaks. Called when this instance is renamed, so that `given_name` on the other
+ * side is current without waiting for a reconnect. A peer that does not do `instance.name` is
+ * left out: it would record nothing and the request would be spent for nothing.
+ */
+export async function tellPeersOfUs(ctx: Peering): Promise<void> {
+	const linked = await peers.linkedPeers(ctx.sql, null);
+	await Promise.all(linked.filter(peer => peers.speaksOf(peer).capabilities.includes("instance.name")).map(peer => exchangeIdentity(ctx, peer)));
 }
 
 /** Tells every linked instance (but `except`) who this instance's people are now. */
@@ -431,11 +467,12 @@ async function announce(ctx: Peering, except?: string): Promise<void> {
 
 export async function answerIdentity(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.identity">): Promise<PeerResults["peer.identity"]> {
 	const { sql } = ctx;
+	await takeInstance(sql, peer, req.instance);
 	const news = await takeIdentities(sql, peer, req.people);
 	await peers.logUse(sql, { peer: peer.id, principal: null, op: req.op, detail: `${req.people.length} people`, allowed: true });
 	// Not awaited: the peer waits for this answer, and the others can hear of a revocation a moment later.
 	if (news) void announce(ctx, peer.id).catch(err => console.error("passing a revocation on failed:", err));
-	return { people: await ownIdentities(sql) };
+	return { people: await ownIdentities(sql), instance: await ownInstance(sql) };
 }
 
 export async function answerCertificate(ctx: Peering, me: peers.Instance, peer: PeerRow, req: PeerReq<"peer.certificate">): Promise<PeerResults["peer.certificate"]> {

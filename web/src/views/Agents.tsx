@@ -338,6 +338,15 @@ function Session({ session, now }: { session: SessionInfo; now: number }) {
 				<span className={session.title === null ? "agents-untitled" : undefined}>{session.title ?? "untitled session"}</span>
 				{session.cwd !== null && <span className="mono">{session.cwd}</span>}
 				<span title={`Connected ${fullTime(session.connected_at)}`}>connected for {elapsed(session.connected_at, now)}</span>
+				{/* What client a session runs, and whether it is behind this knowd: an old client may show stale things. */}
+				{session.client !== null && (
+					<span className={session.stale ? "status denied" : undefined} title={session.stale ? "Its client protocol is behind this daemon's" : undefined}>
+						{session.client.kind}
+						{session.client.version !== null && ` ${session.client.version}`}
+						{session.stale && " · out of date"}
+					</span>
+				)}
+				{session.client === null && session.stale && <span className="status denied">a client from before clients said what they are · out of date</span>}
 			</span>
 			{session.workqueue !== null && (
 				<span className="agents-facts">

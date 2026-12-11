@@ -672,7 +672,14 @@ async function linkRequest(ctx: Peering, conn: LinkConn, raw: unknown): Promise<
 	}
 	if (!conn.attached) throw new LinkRefusal("unauthorized", "send link.hello first");
 	if (req.op === "link.update") {
+		const before = await peers.getInstance(sql);
 		await peers.reportInstance(sql, req);
+		// The name is part of the line announced on the local network and of what linked instances
+		// call this one, so a rename travels at once instead of waiting for someone to toggle mdns.
+		if (req.name !== undefined && req.name !== before.name) {
+			await discovery.applyLocal(ctx);
+			void people.tellPeersOfUs(ctx).catch(err => console.error("telling linked instances of the new name failed:", err));
+		}
 		return {};
 	}
 	await sql`update peers set last_seen = now() where id = ${req.from}`;
@@ -787,11 +794,17 @@ async function tellAnswer(ctx: Peering, caller: Caller, peerId: string, asker: s
 		principals: await peers.describePrincipals(sql, own.id, [me.id], true),
 	};
 	if (peer.status === "accepted") return tell(ctx, peer, answer);
-	// Declined to be linked: there is no link to say it over and nothing to queue it on, so it is
-	// said once, the way the request came.
+	// Declined to be linked: there is no link to say it over, so it goes on `know/pair/1`, the way
+	// the request came — and into the queue when the asker is away, so that a person who asked is
+	// not left waiting for an answer that was sent into nothing.
 	try {
 		await link.send(peer.id, "pair", answer, peer, FIRST_TRY_MS);
 	} catch (err) {
+		const later = err instanceof PeerRefusal ? err.code === "internal" : err instanceof LinkFailure && (err.code === "unreachable" || err.maybeDelivered);
+		if (later) {
+			await owe(ctx, peer.id, answer, "pair");
+			return;
+		}
 		console.warn(`could not tell ${peer.name} that its request was declined:`, err instanceof Error ? err.message : err);
 	}
 }

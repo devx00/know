@@ -11,6 +11,15 @@ import { Expiry, GrantedSummary, NO_POLICY, PolicyFields, PolicySummary, policyD
 import { Confirmed, durationWords, MessageButton, shortId } from "./parts.tsx";
 import { useContacts, useInstancesChanged, usePeers } from "./queries.ts";
 
+/** How a link came about, as the peer card shows it. */
+const CAME_ABOUT: Record<NonNullable<PeerInfo["accepted_by"]>, string> = {
+	person: "a person accepted it",
+	invite: "it redeemed an invite",
+	code: "it redeemed a pairing code",
+	auto: "accepted automatically: this instance takes requests without asking",
+	auto_accept: "accepted automatically for an agent that takes contact unasked",
+};
+
 type GrantRequest = Extract<RequestInput, { op: "peer.grant" }>;
 type ConnectRequest = Extract<RequestInput, { op: "peer.connect" }>;
 type ResolveRequest = Extract<RequestInput, { op: "contact.resolve" }>;
@@ -329,7 +338,7 @@ function PeerCard({ peer }: { peer: PeerInfo }) {
 		<article className="card">
 			<div className="byline">
 				<span className="who mono">{peer.name}</span>
-				{peer.given_name !== peer.name && <span>calls itself {peer.given_name}</span>}
+				{peer.given_name !== peer.name && <span title="The name here is this instance's own; a peer renaming itself never changes it">calls itself {peer.given_name}</span>}
 				<span className="mono" title={peer.id}>
 					{shortId(peer.id)}
 				</span>
@@ -392,7 +401,22 @@ function PeerCard({ peer }: { peer: PeerInfo }) {
 						{peer.undelivered === 1 ? "1 message waits" : `${peer.undelivered} messages wait`} to be delivered
 					</span>
 				)}
+				{peer.accepted_by !== null && <span title="How the link came about">{CAME_ABOUT[peer.accepted_by]}</span>}
 			</div>
+			{/* The first thing to know about a peer that no longer fits: nothing passes until one side is updated. */}
+			{peer.outdated !== null && (
+				<p className="status denied">
+					Out of date: it speaks version {peer.outdated.their_protocol} of the instance protocol and answers {peer.outdated.their_min} and
+					up, this instance speaks {peer.outdated.our_protocol} and answers {peer.outdated.our_min} and up. Requests between the two are
+					refused until Know on {peer.outdated.side === "them" ? peer.name : "this instance"} is updated; the link and its grants stand.
+				</p>
+			)}
+			{peer.outdated === null && peer.missing.length > 0 && (
+				<p className="muted">
+					It does not do {peer.missing.join(", ")}: an older build of Know than this one
+					{peer.speaks === null ? ", which reports nothing of what it can do" : ""}.
+				</p>
+			)}
 			{renaming ? (
 				<PeerName peer={peer} onDone={() => setRenaming(false)} />
 			) : (

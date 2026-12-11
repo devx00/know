@@ -4,7 +4,7 @@
  * the queue of requests a peer is owed while it cannot be reached.
  */
 
-import { PeerPrincipal, type PeerRequest, type Principal, Speaks } from "@know/protocol";
+import { type LinkAlpn, PeerPrincipal, type PeerRequest, type Principal, Speaks } from "@know/protocol";
 import type { SQL } from "bun";
 import * as channels from "./channels.ts";
 import type { Hub } from "./hub.ts";
@@ -144,6 +144,7 @@ interface OwedRow {
 	seq: string;
 	req: PeerRequest;
 	attempts: number;
+	alpn: LinkAlpn;
 }
 
 /**
@@ -159,14 +160,20 @@ const RETRY_MAX_MS = 5 * 60_000;
  * having been removed as a peer; the first passes within seconds, the second does not pass.
  */
 const TURNED_AWAY_TRIES = 6;
+/**
+ * How often what is owed to an instance that is not linked is tried. Only the answer to a request
+ * to be linked that was declined goes there, and only while the asker is away; an instance that
+ * does not come back within these tries is given up on rather than kept for ever.
+ */
+const PAIR_TRIES = 8;
 
 /** Peers whose outbox is being delivered, and the timer of the next attempt for those that could not be reached. */
 const delivering = new Set<string>();
 const retries = new Map<string, Timer>();
 
 /** Puts a request behind what a peer is already owed and starts delivering. */
-export async function owe(ctx: Peering, peer: string, req: PeerRequest): Promise<void> {
-	await ctx.sql`insert into peer_outbox (peer, req) values (${peer}, ${JSON.stringify(req)}::text::jsonb)`;
+export async function owe(ctx: Peering, peer: string, req: PeerRequest, alpn: LinkAlpn = "link"): Promise<void> {
+	await ctx.sql`insert into peer_outbox (peer, req, alpn) values (${peer}, ${JSON.stringify(req)}::text::jsonb, ${alpn})`;
 	deliverOwed(ctx, peer);
 }
 
@@ -203,13 +210,15 @@ async function deliver(ctx: Peering, peerId: string): Promise<void> {
 	const { sql, link } = ctx;
 	for (;;) {
 		const peer = await peers.peerById(sql, peerId);
-		if (!peer || peer.status !== "accepted") return;
+		if (!peer || peer.status === "removed") return;
 		const rows: OwedRow[] = await sql`
-			select seq, req, attempts from peer_outbox where peer = ${peerId} and refused_at is null order by seq limit 1`;
+			select seq, req, attempts, alpn from peer_outbox where peer = ${peerId} and refused_at is null order by seq limit 1`;
 		const [next] = rows;
 		if (!next) return;
+		// Everything but the answer to a declined request needs the link; that one goes the way it came.
+		if (next.alpn === "link" && peer.status !== "accepted") return;
 		try {
-			await link.send(peerId, "link", next.req, peer);
+			await link.send(peerId, next.alpn, next.req, peer);
 			await sql`delete from peer_outbox where seq = ${next.seq}`;
 		} catch (err) {
 			const why = err instanceof Error ? err.message : String(err);
@@ -219,6 +228,12 @@ async function deliver(ctx: Peering, peerId: string): Promise<void> {
 				err instanceof PeerRefusal
 					? err.code === "internal"
 					: !(err instanceof LinkFailure) || err.code !== "not_accepted" || next.attempts + 1 < TURNED_AWAY_TRIES;
+			// An instance that is not linked owes this instance nothing and may never come back.
+			if (again && next.alpn === "pair" && next.attempts + 1 >= PAIR_TRIES) {
+				console.warn(`${peer.name} could not be told that its request was declined after ${PAIR_TRIES} tries: ${why}`);
+				await sql`update peer_outbox set refused_at = now(), last_error = ${why}, attempts = attempts + 1 where seq = ${next.seq}`;
+				continue;
+			}
 			if (!again) {
 				// Kept so that what was not delivered can be seen.
 				console.warn(`${peer.name} refused a queued ${next.req.op}: ${why}`);

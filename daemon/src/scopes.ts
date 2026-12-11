@@ -9,6 +9,7 @@ import {
 	type Request,
 	type ScopeInfo,
 	Slug,
+	type Tier,
 } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
@@ -145,7 +146,7 @@ interface PrincipalRow extends PrincipalColumns {
 }
 
 /** A principal as the directory knows it; which of its sessions are connected is the hub's to say. */
-export type DirectoryRow = Omit<PrincipalInfo, "online" | "sessions">;
+export type DirectoryRow = Omit<PrincipalInfo, "online" | "presence" | "sessions">;
 
 interface PrincipalSelection {
 	/** Only principals whose handle, or what any of their sessions was working on, contains this. */
@@ -207,6 +208,8 @@ interface PrincipalMatch {
 	home?: string | null;
 	/** Only principals of linked instances. */
 	linked?: boolean;
+	/** Only principals of linked instances of this tier. */
+	tier?: Tier;
 }
 
 async function findPrincipals(sql: SQL, m: PrincipalMatch): Promise<(Principal & { person: string | null })[]> {
@@ -221,6 +224,7 @@ async function findPrincipals(sql: SQL, m: PrincipalMatch): Promise<(Principal &
 			and (${m.name ?? null}::text is null or p.name = ${m.name ?? null})
 			and (${anyHome}::boolean or p.home is not distinct from ${m.home ?? null}::text)
 			and (not ${m.linked ?? false}::boolean or pe.status = 'accepted')
+			and (${m.tier ?? null}::text is null or (pe.status = 'accepted' and pe.tier = ${m.tier ?? null}))
 		order by p.handle`;
 	return rows.map(row => ({ ...toPrincipal(row), person: row.person }));
 }
@@ -231,28 +235,44 @@ function unknownPrincipal(ref: string, hint = ""): KnowError {
 	);
 }
 
-/** `@<name>`: a person or the main agent of a project of this instance, else the one person of that name on linked instances. */
+/**
+ * `@<name>`: a person or the main agent of a project of this instance, else the one person of
+ * that name on an instance of tier `mine`.
+ *
+ * A bare name never crosses to another party's instance. Instances of tier `mine` are one
+ * person's own, so a person found there is the same person the name means here; a person of any
+ * other linked instance has to be named with the instance (`@dana:theirs`), and a bare name that
+ * matches only those is refused with the addresses to use. Otherwise linking with a colleague
+ * would quietly change whom `@dana` means on this machine.
+ */
 async function resolveName(sql: SQL, name: string, ref: string): Promise<Principal> {
 	// The two share a namespace, so at most one exists; where both do from before they did, the person.
 	const [person] = await findPrincipals(sql, { handle: `user/${name}` });
 	if (person) return person;
 	const [agent] = await findPrincipals(sql, { handle: name });
 	if (agent) return agent;
-	const elsewhere = await findPrincipals(sql, { kind: "user", name, linked: true });
+	const elsewhere = await findPrincipals(sql, { kind: "user", name, tier: "mine" });
 	// A person with a key is one person, on however many instances they were seen.
 	const people = new Map<string, Principal>();
 	for (const candidate of elsewhere) {
 		const who = candidate.person ?? candidate.id;
 		if (!people.has(who)) people.set(who, candidate);
 	}
+	const addressed = (candidate: Principal): string => `@${name}:${candidate.handle.slice(candidate.handle.lastIndexOf("@") + 1)}`;
 	const [only, ...more] = [...people.values()];
 	if (!only) {
-		throw unknownPrincipal(ref, `: there is no person and no project ${name} on this instance, and no person of that name on a linked one`);
+		// Known on an instance that is not this person's: say so, and say how to name them there.
+		const others = await findPrincipals(sql, { kind: "user", name, linked: true });
+		if (others.length > 0) {
+			throw new KnowError(
+				`${ref} is a person of ${others.length === 1 ? "a linked instance that is" : "linked instances that are"} not yours, and a bare name reaches only this instance and instances of your own (tier \`mine\`). Name them with their instance: ${[...new Set(others.map(addressed))].join(", ")}`,
+			);
+		}
+		throw unknownPrincipal(ref, `: there is no person and no project ${name} on this instance, and no person of that name on an instance of your own`);
 	}
 	if (more.length > 0) {
-		const candidates = [only, ...more].map(candidate => `@${name}:${candidate.handle.slice(candidate.handle.lastIndexOf("@") + 1)}`);
 		throw new KnowError(
-			`${ref} is ambiguous: several people of linked instances are called ${name}, and nothing says they are one person. Name the one you mean with their instance: ${candidates.join(", ")}`,
+			`${ref} is ambiguous: several people of your instances are called ${name}, and nothing says they are one person. Name the one you mean with their instance: ${[only, ...more].map(addressed).join(", ")}`,
 		);
 	}
 	return only;
@@ -260,14 +280,29 @@ async function resolveName(sql: SQL, name: string, ref: string): Promise<Princip
 
 /**
  * The instance an address names: a linked instance by the name this one has for it, else this
- * instance by its own name (null). A peer that happens to carry this instance's name wins: this
+ * instance by its own name (null), else a linked instance by what it currently calls itself,
+ * when exactly one does. A peer that happens to carry this instance's name wins: this
  * instance's principals need no instance to be named.
+ *
+ * The local name decides first and always. A peer renaming itself can therefore never take over
+ * an address that resolves here already; its given name only reaches an instance that has no
+ * better name here yet, or that nobody has renamed since it renamed itself.
  */
 async function resolveInstance(sql: SQL, name: string, ref: string): Promise<string | null> {
 	const peers: { id: string }[] = await sql`select id from peers where name = ${name} and status <> 'removed'`;
 	if (peers[0]) return peers[0].id;
 	const own: { name: string | null }[] = await sql`select name from instance`;
 	if (own[0]?.name && slugged(own[0].name) === name) return null;
+	const linked: { id: string; name: string; given_name: string }[] = await sql`
+		select id, name, given_name from peers where status = 'accepted'`;
+	const called = linked.filter(peer => slugged(peer.given_name) === name);
+	const one = called[0];
+	if (called.length === 1 && one !== undefined) return one.id;
+	if (called.length > 1) {
+		throw new KnowError(
+			`${ref} names the instance ${name}, and ${called.length} linked instances call themselves that while none is called ${name} here. Name the one you mean by what this instance calls it (${called.map(peer => peer.name).join(", ")}), or give one of them that name (peer.set)`,
+		);
+	}
 	throw new KnowError(
 		`${ref} names the instance ${name}, and this instance knows none by that name; the linked instances are listed with the names to use (peer.list)`,
 	);

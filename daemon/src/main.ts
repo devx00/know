@@ -223,6 +223,8 @@ function directoryRow(principal: scopes.DirectoryRow, sessions: Session[]): Prin
 	return {
 		...principal,
 		online: sessions.length > 0,
+		// A principal of a linked instance has its sessions there: nothing here knows whether it is up.
+		presence: principal.home !== null ? "unknown" : sessions.length > 0 ? "online" : "offline",
 		sessions: sessions.map(({ title, cwd, client, workqueue, state, connectedAt }) => ({
 			title,
 			cwd,
@@ -248,6 +250,18 @@ async function announcePresence(id: string): Promise<void> {
 	// The sessions are read after the lookup, not before: of two announcements under way, the one
 	// sent last then never shows an older state than the one sent first.
 	hub.announce({ push: "activity", kind: "presence", principal: directoryRow(principal, hub.online().get(id) ?? []) });
+}
+
+/**
+ * Runs an operation and then composes the local-network announcement again, because what it
+ * changed is part of the line (`LanCard`: the instance's name, its owner's name and the start of
+ * their key). Without this the endpoint went on announcing the old line until a person toggled
+ * the method off and on.
+ */
+async function announcing<T>(work: Promise<T>): Promise<T> {
+	const result = await work;
+	await discovery.applyLocal(crossing);
+	return result;
 }
 
 /**
@@ -605,18 +619,20 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return people.listPeople(sql, req);
 		case "person.status":
 			return people.personStatus(sql, caller);
+		// The line this instance announces on the local network carries its owner's name and the
+		// start of their key, so each of these changes what there is to announce.
 		case "person.create":
-			return people.createPerson(crossing, caller);
+			return announcing(people.createPerson(crossing, caller));
 		case "person.certify":
 			return people.certify(crossing, caller, req);
 		case "person.adopt":
-			return people.adopt(crossing, caller, req);
+			return announcing(people.adopt(crossing, caller, req));
 		case "person.revoke":
-			return people.revoke(crossing, caller, req);
+			return announcing(people.revoke(crossing, caller, req));
 		case "person.export":
 			return people.exportKey(sql, caller);
 		case "person.import":
-			return people.importKey(crossing, caller, req);
+			return announcing(people.importKey(crossing, caller, req));
 
 		case "inbox.list":
 			return inbox.listInbox(sql, caller, req);

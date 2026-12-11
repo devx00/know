@@ -2284,9 +2284,16 @@ export interface SessionInfo {
 /** A directory row. */
 export interface PrincipalInfo extends Principal {
 	last_seen: string;
-	/** Whether a session of this principal is connected right now. */
+	/** Whether a session of this principal is connected right now. Always false for a principal of a linked instance: see {@link PrincipalInfo.presence}. */
 	online: boolean;
-	/** Its connected sessions; empty when offline. */
+	/**
+	 * What is known of its presence. `online` and `offline` for a principal of this instance, which
+	 * knows its sessions; `unknown` for one of a linked instance, whose sessions are that
+	 * instance's and are not reported here — `peer.directory` asks it what its principals are doing
+	 * now. `online: false` and no sessions on such a row mean "not known here", never "offline".
+	 */
+	presence: "online" | "offline" | "unknown";
+	/** Its connected sessions; empty when offline, and always for a principal of a linked instance. */
 	sessions: SessionInfo[];
 	/** What its most recent titled session was working on; tells offline principals apart. */
 	last_title: string | null;

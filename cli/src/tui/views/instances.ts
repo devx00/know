@@ -13,6 +13,16 @@ import { oneLine } from "../term/text.ts";
 import { type Action, type DocBuilder, seg, st } from "../ui.ts";
 import { listPanes, type Section } from "./section.ts";
 
+/** How a link came about, as the peer pane shows it. */
+const CAME_ABOUT: Record<string, string> = {
+	person: "a person accepted it",
+	invite: "it redeemed an invite",
+	code: "it redeemed a pairing code",
+	auto: "accepted automatically: this instance takes requests without asking (Pairing)",
+	auto_accept: "accepted automatically for an agent that takes contact unasked (Discovery)",
+	unknown: "not recorded (linked before this was kept)",
+};
+
 type PolicyInput = Pick<Extract<RequestInput, { op: "peer.grant" }>, "contact" | "agents" | "read" | "write" | "write_mode" | "tasks" | "expires_in" | "expires">;
 
 const GROUP = "Instances";
@@ -325,8 +335,19 @@ function linkedSection(app: App): Section {
 			}
 			const { peer } = row;
 			doc.line([seg(peer.name, st.bold), seg(`  ${peer.tier === "mine" ? "one of your own instances" : "a peer"}`, st.dim)]);
-			doc.field("Calls itself", peer.given_name);
+			doc.field("Calls itself", `${peer.given_name}${peer.given_name === peer.name ? "" : " — the name here is this instance's own and does not change because it renamed itself"}`);
 			doc.field("Id", peer.id, st.dim);
+			// A peer that no longer fits comes first: nothing passes between the two until one side is updated.
+			if (peer.outdated !== null) {
+				doc.field(
+					"Out of date",
+					`it speaks version ${peer.outdated.their_protocol} of the instance protocol and answers ${peer.outdated.their_min} and up; this instance speaks ${peer.outdated.our_protocol} and answers ${peer.outdated.our_min} and up. Requests between the two are refused until Know on ${peer.outdated.side === "them" ? peer.name : "this instance"} is updated; the link and its grants stand.`,
+					st.bad,
+				);
+			} else if (peer.missing.length > 0) {
+				doc.field("Older build", `it does not do ${peer.missing.join(", ")}${peer.speaks === null ? ", and reports nothing of what it can do" : ""}`, st.dim);
+			}
+			if (peer.status === "accepted") doc.field("How it came about", CAME_ABOUT[peer.accepted_by ?? "unknown"] ?? CAME_ABOUT.unknown ?? "", peer.accepted_by === "auto" || peer.accepted_by === "auto_accept" ? st.warn : st.plain);
 			doc.field("Link", `${peer.status}${peer.accepted_at === null ? "" : ` since ${when(peer.accepted_at)}`} · ${peer.connected === true ? "connected now" : peer.connected === false ? "not connected now" : "connection not known"}`);
 			if (peer.code_closed) {
 				doc.field(

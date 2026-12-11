@@ -251,6 +251,10 @@ export class Client {
 	 * keeps that state records it and hands it back through `setIdentity`.
 	 */
 	onIdentified: ((self: Self, ctx: ExtensionContext) => void) | null = null;
+
+	/** Told once per run when this extension's client protocol is behind the daemon's. */
+	onStale: ((notice: string, ctx: ExtensionContext) => void) | null = null;
+	#toldStale = false;
 	/**
 	 * Called when this session's principal turns out to have another handle than the session knew
 	 * (`was`). Nothing about the session changes: it is still found by its id.
@@ -545,6 +549,19 @@ export class Client {
 			workqueue: workqueue ?? undefined,
 			client: { kind: "extension", protocol: CLIENT_PROTOCOL },
 		});
+		// One notice per run of the extension: the person should know their omp is behind knowd.
+		if (hello.protocol?.stale && !this.#toldStale) {
+			this.#toldStale = true;
+			const ctx = this.#ctx;
+			if (ctx) {
+				this.#guard(() =>
+					this.onStale?.(
+						`[know] This omp extension speaks version ${hello.protocol.client} of the Know client protocol and the daemon speaks ${hello.protocol.version}. Everything still works; update omp and start the session again (\`omp --continue\`) to be sure of what it shows.`,
+						ctx,
+					),
+				);
+			}
+		}
 		this.#sentTitle = title ?? "";
 		this.#sentWorkqueue = workqueue;
 		this.#sentState = stateKey(state);
