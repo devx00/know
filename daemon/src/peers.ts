@@ -305,6 +305,13 @@ interface Sighting {
 	where?: Whereabouts;
 	/** The instance itself said it does not hold this one as a peer: a link recorded here is no more. */
 	unlinked?: boolean;
+	/**
+	 * When what `unlinked` says was learnt. An answer is only as true as the moment it was given:
+	 * while this instance waited for one, the other may have accepted it, and that acceptance
+	 * arrives by itself (`peer.accepted`). An acceptance recorded after this moment therefore
+	 * stands, and the older answer does not undo it.
+	 */
+	asOf?: Date;
 	/** It wants the digits its person gave this one's person before anything it granted is in effect. */
 	wantsCode?: boolean;
 	/** It closed the request that asked for digits: nothing there waits for a code any more. */
@@ -313,6 +320,12 @@ interface Sighting {
 	acceptedBy?: PeerInfo["accepted_by"];
 	/** What it reported of its peer protocol and features, when it said. */
 	speaks?: Speaks;
+	/**
+	 * Only what the instance says about itself (the name it calls itself, what it speaks): its
+	 * standing here is whatever is recorded and is not touched. `status` is then only what to
+	 * record for an instance that is not known yet.
+	 */
+	details?: boolean;
 }
 
 /**
@@ -323,9 +336,13 @@ export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
 	const before: PeerRow[] = await tx`select * from peers where id = ${seen.id} for update`;
 	const [known] = before;
 	let status = seen.status;
+	// An answer that says "not linked" is kept only while nothing newer says otherwise.
+	const stale = seen.unlinked === true && seen.asOf !== undefined && known?.accepted_at != null && known.accepted_at > seen.asOf;
+	const unlinked = seen.unlinked === true && !stale;
+	if (seen.details === true) status = known === undefined || known.status === "removed" ? seen.status : known.status;
 	// A link is never inferred for an instance that is only known to have asked, when `unlinked` says so.
-	if (known?.status === "accepted") status = seen.unlinked ? seen.status : "accepted";
-	else if (known && !seen.unlinked && known.status !== "removed" && known.status !== seen.status) status = "accepted";
+	else if (known?.status === "accepted") status = unlinked ? seen.status : "accepted";
+	else if (known && !unlinked && known.status !== "removed" && known.status !== seen.status) status = "accepted";
 	const tier: Tier = seen.tier === "mine" || known?.tier === "mine" ? "mine" : "peer";
 	const given = seen.givenName ?? known?.given_name ?? seen.id.slice(0, 12);
 	// A name made from the id only stood in until the instance said what it calls itself; a name a
@@ -852,6 +869,9 @@ export async function acceptPeer(
 	requirePerson(caller, "accept another instance");
 	const ahead = InstanceId.safeParse(req.peer.toLowerCase());
 	return sql.begin(async tx => {
+		// What is read here is true of this moment: the other instance may accept this one while
+		// the rest of this runs, and that acceptance is newer than anything decided from this read.
+		const readAt = new Date();
 		const known = ahead.success ? await peerById(tx, ahead.data) : await findPeer(tx, req.peer);
 		if (!known && !ahead.success) throw new Error(`peer ${req.peer} was found and lost`);
 		const id = known?.id ?? (ahead.success ? ahead.data : "");
@@ -869,7 +889,14 @@ export async function acceptPeer(
 			where peer = ${id} and status in ('pending', 'accepted') and confirmation is not null and confirmed_at is null`;
 		const waitingCode = coded.length > 0 && known?.status !== "accepted";
 		let peer = waitingCode
-			? await recordPeer(tx, { id, status: known?.status === "requested" ? "requested" : "pending", tier: req.tier, givenName: known ? undefined : req.name, unlinked: true })
+			? await recordPeer(tx, {
+					id,
+					status: known?.status === "requested" ? "requested" : "pending",
+					tier: req.tier,
+					givenName: known ? undefined : req.name,
+					unlinked: true,
+					asOf: readAt,
+				})
 			: await recordPeer(tx, { id, status: "accepted", tier: req.tier, givenName: known ? undefined : req.name });
 		if (req.tier === "peer" && peer.tier === "mine") peer = await retier(tx, peer, "peer");
 		if (req.name !== undefined && req.name !== peer.name) peer = await renamePeer(tx, peer, req.name);

@@ -759,13 +759,29 @@ export async function linkClosed(ctx: Peering, conn: LinkConn): Promise<void> {
 
 // ─── Outbound ───────────────────────────────────────────────────────────────────────────────
 
-/** Tells an instance that had asked to be linked that it is; it can also find out by asking again, so a failure is only logged. */
+/**
+ * Tells an instance that had asked to be linked that it is. The asking side has nothing that makes
+ * it ask again, so this is the only word it gets: a refusal by this instance's own endpoint,
+ * because its peer list does not hold that instance yet, is answered by pushing the list again and
+ * sending once more. Anything else is only logged; it then learns when it connects again.
+ */
 async function tellAccepted(ctx: Peering, peer: PeerRow): Promise<void> {
-	try {
+	const say = async (): Promise<void> => {
 		const own = await peers.requireInstance(ctx.sql);
 		await ctx.link.send(peer.id, "link", { op: "peer.accepted", name: own.name, speaks: peers.ownSpeaks() }, peer);
+	};
+	try {
+		await say();
 	} catch (err) {
-		console.warn(`could not tell ${peer.name} that it was accepted (it learns when it connects again):`, err instanceof Error ? err.message : err);
+		// `bad_request`: this endpoint's list does not hold the peer. `not_accepted`: the other one's does not hold us.
+		const gate = err instanceof LinkFailure && (err.code === "bad_request" || err.code === "not_accepted");
+		try {
+			if (!gate) throw err;
+			await syncGate(ctx);
+			await say();
+		} catch (again) {
+			console.warn(`could not tell ${peer.name} that it was accepted (it learns when it connects again):`, again instanceof Error ? again.message : again);
+		}
 	}
 }
 
@@ -922,6 +938,8 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 	};
 	const label = url.name === null ? `the instance ${url.instance.slice(0, 12)}…` : `the instance of ${url.name}`;
 	let answer: unknown;
+	// What the answer says of the link is true of this moment: an acceptance recorded after it is newer.
+	const askedAt = new Date();
 	try {
 		answer = await link.send(
 			url.instance,
@@ -949,7 +967,7 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 		const wantsCode = err instanceof PeerRefusal && err.code === "code_pending";
 		const asked = await sql.begin(tx =>
 			// A new request supersedes whatever an earlier one closed: what is owed in digits is what this answer says.
-			peers.recordPeer(tx, { id: url.instance, status: "requested", tier: req.tier, where, unlinked: true, wantsCode, codeClosed: false }),
+			peers.recordPeer(tx, { id: url.instance, status: "requested", tier: req.tier, where, unlinked: true, asOf: askedAt, wantsCode, codeClosed: false }),
 		);
 		await peers.recordAsk(sql, { peer: asked.id, principal: caller.principal.id, target: url.principal });
 		await syncGate(ctx);
@@ -982,6 +1000,7 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 			tier: req.tier,
 			where,
 			unlinked: owed !== undefined,
+			asOf: askedAt,
 			codeClosed: false,
 			speaks: speaksIn(result.speaks),
 			acceptedBy: url.invite !== null ? "invite" : req.code !== undefined ? "code" : "person",
