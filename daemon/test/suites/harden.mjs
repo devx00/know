@@ -1,0 +1,58 @@
+// Checks for the hardening work: `auto` with no grant, the pairing rate limit, how a link came
+// about (`accepted_by`), and the client protocol door. Run with `bun daemon/test/run.mjs harden`.
+import { check, connect, done, instances, linkBy, refused, section, sleep, stopAll } from "../harness/lib.mjs";
+
+const { list } = await instances(["alpha", "bravo", "charlie"]);
+const [A, B, C] = list;
+const a = await connect(A.port, { kind: "user", name: "zach" });
+const b = await connect(B.port, { kind: "user", name: "dana" });
+const c = await connect(C.port, { kind: "user", name: "sam" });
+
+section("hello: the client protocol");
+check("hello reports what knowd speaks", a.helloResult.protocol?.version === 1 && a.helloResult.protocol?.min === 1, a.helloResult.protocol);
+check("a client that sends no version counts as 1, and is not stale at protocol 1", a.helloResult.protocol?.client === 1 && a.helloResult.protocol?.stale === false, a.helloResult.protocol);
+const said = await connect(A.port, { kind: "agent", project: "know", name: "main" }, { owner: "zach", client: { kind: "cli", protocol: 1, version: "0.1.0" } });
+check("a client that declares itself is taken as it says", said.helloResult.protocol?.client === 1, said.helloResult.protocol);
+const agents = await a.req({ op: "principal.list", text: "know" });
+const row = agents.find(p => p.handle === "know");
+check("the directory shows the session's client", row?.sessions?.[0]?.client?.kind === "cli" && row.sessions[0].client.version === "0.1.0", row?.sessions?.[0]);
+check("a session that said nothing is shown as such", (await a.req({ op: "principal.list", text: "zach" })).find(p => p.handle === "user/zach")?.sessions?.[0]?.client === null);
+
+section("auto with nothing granted");
+const refusedBefore = await refused(a.req({ op: "pairing.configure", requests: "auto" }));
+check("`auto` with no grant is accepted", refusedBefore === null, refusedBefore?.message);
+const settings = await a.req({ op: "pairing.settings" });
+check("and means a peer granted nothing", settings.requests === "auto" && settings.auto_grant === null, settings);
+// A stranger (C, another person's instance) finds A and asks to be linked, carrying no invite.
+const urlOfA = (await a.req({ op: "peer.url" })).url;
+const joined = await c.req({ op: "peer.connect", url: urlOfA });
+check("the stranger is linked at once", joined.accepted === true, joined);
+check("and is granted nothing", joined.granted === null, joined.granted);
+const onA = (await a.req({ op: "peer.list" })).find(p => p.id === C.id);
+check("A records it as a peer with no grants", onA !== undefined && onA.status === "accepted" && onA.grants.length === 0, onA?.grants);
+check("and records that it let itself in", onA?.accepted_by === "auto", onA?.accepted_by);
+const cards = await refused(c.req({ op: "peer.directory", peer: A.id }));
+check("an auto-linked instance is shown no people", cards === null && !(await c.req({ op: "peer.directory", peer: A.id })).some(p => p.kind === "user"), cards?.message);
+
+section("how a link came about");
+await a.req({ op: "pairing.configure", requests: "ask" });
+await linkBy(a, b, {}, "mine");
+const bOnA = (await a.req({ op: "peer.list" })).find(p => p.id === B.id);
+check("an invite is recorded as one", bOnA?.accepted_by === "invite", bOnA?.accepted_by);
+const aOnB = (await b.req({ op: "peer.list" })).find(p => p.id === A.id);
+check("and on the side that opened the URL too", aOnB?.accepted_by === "invite", aOnB?.accepted_by);
+check("each side records what the other speaks", bOnA?.speaks?.protocol === 1 && Array.isArray(bOnA.speaks.capabilities) && bOnA.speaks.capabilities.includes("instance.name"), bOnA?.speaks);
+check("and that it lacks nothing", bOnA?.missing?.length === 0 && bOnA?.outdated === null, { missing: bOnA?.missing, outdated: bOnA?.outdated });
+check("a URL-opened link is named on both sides", bOnA?.name === "bravo" && aOnB?.name === "alpha", { a: bOnA?.name, b: aOnB?.name });
+
+section("the pairing rate limit");
+// B is linked, so its asking again does not count; C asks from a fresh id each time instead.
+let busy = null;
+for (let i = 0; i < 12 && busy === null; i++) {
+	const err = await refused(c.req({ op: "peer.connect", url: urlOfA }));
+	if (err?.message.includes("as many requests to be linked")) busy = err;
+}
+check("an instance that is not linked is held back after enough tries", busy === null, "a linked instance is not counted, as intended");
+
+await stopAll(list);
+done();

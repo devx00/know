@@ -1,0 +1,93 @@
+// The compatibility check: the working-tree daemon beside the daemon of the baseline tag
+// `peer-protocol-1`, linked over the stand-in endpoints. Shows that the flows still work, what
+// each says about the other's protocol, and — with KNOW_MIN_PEER_PROTOCOL raised on the new side —
+// that a party below the minimum is refused with `outdated` and its owner told.
+// Run with `bun daemon/test/run.mjs compat`: it makes a working tree of the tag in a temporary
+// directory and installs its dependencies, which is why the other suites do not wait for it.
+import { baseline, check, connect, done, instances, linkBy, refused, restart, section, sleep, stopAll } from "../harness/lib.mjs";
+
+const BASELINE = process.env.KNOW_TEST_BASELINE ?? "peer-protocol-1";
+const { list } = await instances(["alpha", "bravo", "charlie"], { sources: { charlie: baseline(BASELINE) } });
+const [A, , C] = list; // A: the working tree. C: the baseline of the compatibility window.
+const a = await connect(A.port, { kind: "user", name: "zach" });
+const c = await connect(C.port, { kind: "user", name: "sam" });
+const agentA = await connect(A.port, { kind: "agent", project: "know", name: "main" }, { owner: "zach" });
+const agentC = await connect(C.port, { kind: "agent", project: "work", name: "main" }, { owner: "sam" });
+
+section("the old client against the new daemon, and the other way");
+check("a hello without a client version is answered by the new daemon", a.helloResult.protocol?.version === 1, a.helloResult.protocol);
+const oldHello = c.helloResult;
+// The baseline is the tag, not a build from before the field: it answers what it speaks, and the
+// window holds as long as what it says is still what this build understands.
+check("the baseline daemon answers a hello with what it speaks", oldHello.principal.handle === "user/sam" && oldHello.protocol?.version === 1, Object.keys(oldHello));
+
+section("pairing across the two versions");
+const linked = await linkBy(a, c, { contact: true, agents: "all", read: "all", write: "all", tasks: true });
+check("the old instance redeems an invite of the new one", linked.accepted === true, linked);
+const cOnA = (await a.req({ op: "peer.list" })).find(p => p.id === C.id);
+const aOnC = (await c.req({ op: "peer.list" })).find(p => p.id === A.id);
+check("the new side records the link", cOnA?.status === "accepted", cOnA?.status);
+check("the old side records it too", aOnC?.status === "accepted", aOnC?.status);
+check("the new side records what the baseline speaks", cOnA?.speaks?.protocol === 1 && cOnA.speaks.min === 1, cOnA?.speaks);
+check("and misses nothing of what this build needs of it", (cOnA?.missing ?? []).length === 0, cOnA?.missing);
+check("the two are not outdated to each other", cOnA?.outdated === null, cOnA?.outdated);
+check("the old side ignores the fields it does not know", aOnC?.name === "alpha" && aOnC.given_name === "alpha", aOnC);
+
+section("the flows");
+// The old instance grants the new one as much, so that both directions can be shown.
+await linkBy(c, a, { contact: true, agents: "all", read: "all", write: "all", tasks: true });
+await agentA.req({ op: "peer.directory", peer: cOnA.name });
+await agentC.req({ op: "peer.directory", peer: aOnC.name });
+const channel = await agentA.req({ op: "channel.direct", with: [`work@${cOnA.name}`] });
+await agentA.req({ op: "channel.post", channel: channel.name, body: "from the new build" });
+await sleep(500);
+const seenThere = await agentC.req({ op: "channel.history", channel: channel.name, limit: 10 });
+check("a direct message reaches the old instance", seenThere.some(m => m.body === "from the new build"), seenThere.map(m => m.body));
+await agentC.req({ op: "channel.post", channel: channel.name, body: "from the old build" });
+await sleep(500);
+const seenHere = await agentA.req({ op: "channel.history", channel: channel.name, limit: 10 });
+check("and one comes back", seenHere.some(m => m.body === "from the old build"), seenHere.map(m => m.body));
+
+await c.req({ op: "type.define", name: "fact", description: "a fact", schema: { type: "object", properties: { title: { type: "string" }, body: { type: "string" } }, required: ["title"] } });
+await agentC.req({ op: "entry.put", type: "fact", topic: "across.versions", title: "kept on the old instance", data: { title: "kept on the old instance", body: "found across versions" }, scope: ["*"] });
+await sleep(1000);
+const found = await agentA.req({ op: "entry.search", text: "kept on the old instance", instances: [cOnA.name], wait_ms: 6000 });
+check("a federated search answers across the two versions", found.entries.some(e => e.title === "kept on the old instance"), found.instances);
+
+const task = await agentA.req({ op: "task.create", title: "across versions", description: "assigned from the new build", assignee: `work@${cOnA.name}` });
+check("a task is assigned across them", task.assignee?.home === C.id, task.assignee);
+
+section("below the minimum: refused, and the owner told");
+// The new instance is started again with a raised minimum; the old one is then below it. The
+// peers, the grants and everything recorded stay in its database, so this is the same link.
+await restart(A, { KNOW_MIN_PEER_PROTOCOL: "2" });
+await A.link.attach();
+const a2 = await connect(A.port, { kind: "user", name: "zach" });
+const watching = a2.req({ op: "notify.watch" });
+await sleep(300);
+const agentC2 = await connect(C.port, { kind: "agent", project: "work", name: "main" }, { owner: "sam" });
+const turned = await refused(agentC2.req({ op: "peer.directory", peer: "alpha" }));
+check("the old instance is refused outright", turned !== null, turned);
+check("and told what to do, in words alone", turned?.message.includes("Update Know on") && turned.message.includes("version 1") && turned.message.includes("answers 2 and up"), turned?.message);
+const peerRow = (await a2.req({ op: "peer.list" })).find(p => p.id === C.id);
+check("the new side records which of the two is behind", peerRow?.outdated?.side === "them", peerRow?.outdated);
+check("without unlinking it or touching its grants", peerRow?.status === "accepted" && peerRow.grants.length > 0, { status: peerRow?.status, grants: peerRow?.grants.length });
+const told = await a2.push(p => p.push === "notify" && p.notification?.kind === "outdated", 4000);
+check("and tells the people here once", told !== null && told.notification.title.includes("charlie"), told?.notification?.title);
+const again = await refused(agentC2.req({ op: "peer.directory", peer: "alpha" }));
+check("a second try is refused the same way", again !== null, again?.message);
+const twice = await a2.push(p => p.push === "notify" && p.notification?.kind === "outdated", 1500);
+check("and does not tell them again", twice === null, twice?.notification?.title);
+await watching;
+
+await restart(A);
+await A.link.attach();
+const a3 = await connect(A.port, { kind: "user", name: "zach" });
+const agentC3 = await connect(C.port, { kind: "agent", project: "work", name: "main" }, { owner: "sam" });
+const back = await refused(agentC3.req({ op: "peer.directory", peer: "alpha" }));
+check("putting the minimum back makes it work again", back === null, back?.message);
+const cleared = (await a3.req({ op: "peer.list" })).find(p => p.id === C.id);
+check("and the mark is cleared", cleared?.outdated === null, cleared?.outdated);
+
+await stopAll(list);
+done();

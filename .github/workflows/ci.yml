@@ -40,3 +40,34 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+
+  # The daemon's own suites (daemon/test/run.mjs). Each boots its daemons from the checkout on
+  # databases it creates in the service below; Ollama is not needed, since none of these checks
+  # uses semantic search. `compat` needs the baseline tag, so the checkout is not shallow.
+  # `daemon/test/desk.check.ts` is left out: it needs four real know-link endpoints on a local
+  # network, which a runner does not give it.
+  daemon:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: know
+          POSTGRES_PASSWORD: know
+          POSTGRES_DB: know
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U know" --health-interval 2s --health-timeout 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://know:know@127.0.0.1:5432/postgres
+      KNOW_TEST_COMPAT: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun daemon/test/run.mjs
