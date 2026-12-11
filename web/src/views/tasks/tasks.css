@@ -276,6 +276,45 @@
 	font-size: 11px;
 }
 
+/* What a task waits for: a card says it under the title, in the words knowd computed. */
+.tasks-card-waiting {
+	display: grid;
+	gap: 2px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.pill.ready {
+	background: var(--good-soft);
+	color: var(--good);
+}
+
+.pill.blocked {
+	background: var(--warn-soft);
+	color: var(--warn);
+}
+
+/* A label for what a task's work touches; two tasks that share one are not worked on at once. */
+.pill.area {
+	background: var(--chip);
+	color: var(--muted);
+	font-weight: 500;
+}
+
+.tasks-links {
+	display: grid;
+	gap: 2px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.tasks-order {
+	display: grid;
+	gap: 8px;
+	margin-top: 16px;
+}
+
 .tasks-card-foot {
 	display: flex;
 	align-items: baseline;

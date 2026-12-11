@@ -124,6 +124,7 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 				cwd: req.cwd ?? null,
 				client: req.client === undefined ? null : { kind: req.client.kind, protocol: req.client.protocol, version: req.client.version ?? null },
 				workqueue: req.workqueue ?? null,
+				workqueueOpen: req.workqueue_open === true,
 				state: sessionState(req.state, null, now),
 				connectedAt: now,
 				send: push => ws.send(JSON.stringify(push)),
@@ -206,6 +207,7 @@ async function executeDetached(hello: Extract<Request, { op: "hello" }>, req: Se
 		cwd: null,
 		client: null,
 		workqueue: null,
+		workqueueOpen: false,
 		state: sessionState(undefined, null, now),
 		connectedAt: now,
 		send: () => {},
@@ -226,13 +228,14 @@ function directoryRow(principal: scopes.DirectoryRow, sessions: Session[]): Prin
 		online: sessions.length > 0,
 		// A principal of a linked instance has its sessions there: nothing here knows whether it is up.
 		presence: principal.home !== null ? "unknown" : sessions.length > 0 ? "online" : "offline",
-		sessions: sessions.map(({ title, cwd, client, workqueue, state, connectedAt }) => ({
+		sessions: sessions.map(({ title, cwd, client, workqueue, workqueueOpen, state, connectedAt }) => ({
 			title,
 			cwd,
 			client,
 			// A session that said nothing counts as protocol 1, which is behind as soon as this knowd is past it.
 			stale: (client?.protocol ?? 1) < CLIENT_PROTOCOL,
 			workqueue,
+			workqueue_open: workqueueOpen,
 			state,
 			connected_at: connectedAt,
 		})),
@@ -485,6 +488,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 				await scopes.setSessionTitle(sql, caller.session, session.title);
 			}
 			if (req.workqueue !== undefined) session.workqueue = req.workqueue;
+			if (req.workqueue_open !== undefined) session.workqueueOpen = req.workqueue_open;
 			if (req.state !== undefined) session.state = sessionState(req.state, session.state, new Date().toISOString());
 			await announcePresence(caller.principal.id);
 			return {};
@@ -591,25 +595,29 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		}
 
 		case "task.create":
-			return settleTask(await tasklink.createTask(crossing, caller, req));
+			return settleTask(caller, await tasklink.createTask(crossing, caller, req));
 		case "task.list":
 			return tasks.listTasks(sql, caller, req);
 		case "task.get":
 			return tasks.getTask(sql, caller, req.id);
 		case "task.claim":
-			return settleTask(await tasks.claimTask(sql, caller, req.id));
+			return settleTask(caller, await tasks.claimTask(sql, caller, req));
 		case "task.release":
-			return settleTask(await tasklink.relay(crossing, caller, await tasks.releaseTask(sql, caller, req.id)));
+			return settleTask(caller, await tasklink.relay(crossing, caller, await tasks.releaseTask(sql, caller, req.id)));
 		case "task.assign":
-			return settleTask(await tasklink.assignTask(crossing, caller, req));
+			return settleTask(caller, await tasklink.assignTask(crossing, caller, req));
 		case "task.note":
-			return settleTask(await tasklink.relay(crossing, caller, await tasks.noteTask(sql, caller, req)));
+			return settleTask(caller, await tasklink.relay(crossing, caller, await tasks.noteTask(sql, caller, req)));
 		case "task.complete":
-			return settleTask(await tasklink.relay(crossing, caller, await tasks.completeTask(sql, caller, req)));
+			return settleTask(caller, await tasklink.relay(crossing, caller, await tasks.completeTask(sql, caller, req)));
 		case "task.cancel":
-			return settleTask(await tasklink.relay(crossing, caller, await tasks.cancelTask(sql, caller, req)));
+			return settleTask(caller, await tasklink.relay(crossing, caller, await tasks.cancelTask(sql, caller, req)));
 		case "task.scope":
-			return settleTask(await tasks.setTaskScope(sql, caller, req));
+			return settleTask(caller, await tasks.setTaskScope(sql, caller, req));
+		case "task.depend":
+			return settleTask(caller, await tasks.dependTask(sql, caller, req));
+		case "task.area":
+			return settleTask(caller, await tasks.setTaskAreas(sql, caller, req));
 
 		case "activity.list":
 			return listActivity(sql, caller, req);
@@ -719,9 +727,15 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 	}
 }
 
-/** Delivers what a committed task change owes: the notices posted to direct channels, and the change itself to watchers. */
-function settleTask(change: tasks.TaskChange): Task {
+/**
+ * Delivers what a committed task change owes: the notices posted to direct channels, the tasks it
+ * made ready to the work queues that take open tasks, and the change itself to watchers.
+ */
+async function settleTask(caller: Caller, change: tasks.TaskChange): Promise<Task> {
 	for (const notice of change.notices) hub.publish({ kind: "message", ...notice });
+	for (const woken of await tasks.wakeReady(sql, caller, change.ready, hub.openQueues())) {
+		hub.publish({ kind: "message", ...woken });
+	}
 	hub.announce({ push: "activity", kind: "task", task: change.task });
 	return change.task;
 }

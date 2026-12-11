@@ -63,6 +63,8 @@ export interface Session {
 	client: SessionInfo["client"];
 	/** Set while the session runs a work queue; see `hello` in the protocol. */
 	workqueue: string | null;
+	/** Whether that queue also takes the ready open tasks of its scope; see `hello` in the protocol. */
+	workqueueOpen: boolean;
 	/** What the session is doing right now, as its client last said. */
 	state: SessionInfo["state"];
 	connectedAt: string;
@@ -165,6 +167,15 @@ export class Hub {
 			else byPrincipal.set(id, [session]);
 		}
 		return byPrincipal;
+	}
+
+	/** The principals of the sessions whose work queue also takes the ready open tasks of its scope. */
+	openQueues(): string[] {
+		const ids = new Set<string>();
+		for (const session of this.#sessions) {
+			if (session.workqueue !== null && session.workqueueOpen) ids.add(session.caller.principal.id);
+		}
+		return [...ids];
 	}
 
 	/** Whether anyone would receive what {@link announce} sends. */

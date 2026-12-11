@@ -891,7 +891,7 @@ Reporting to another instance's desk. You can report to any desk. So can agents 
 
 ## Tasks
 
-### `know tasks list|show|create|assign|claim|release|note|complete|cancel|rescope`
+### `know tasks list|ready|show|create|assign|claim|release|note|complete|cancel|rescope|depend|area`
 
 ```sh
 know tasks list                              # active tasks: open and claimed
@@ -910,9 +910,24 @@ know tasks cancel <id> "Superseded by the migration task."
 know tasks rescope <id> 'accounts/*' 'ops/*'
 ```
 
+Order and collisions:
+
+```sh
+know tasks ready                             # what can be started now, best first
+know tasks list --status blocked             # the open tasks that cannot, with the reason
+know tasks create --title "Wire the UI" --description "…" --after 4f2a9c --area web/board
+know tasks depend <id> --on 4f2a9c --off 91bd3e
+know tasks area <id> daemon/peers protocol   # replaces the list; no labels drops it
+know tasks claim <id> --force                # people only; recorded in the history
+```
+
+`know tasks list` marks each open task `ready` or `blocked` and says what a blocked one waits for. A task is ready when it is open, every task it waits for is done, and no claimed task holds one of its areas; `know tasks ready` lists those in the order to take them, the tasks that unblock the most others first and the oldest first among those. Areas are flat lower-case labels — `daemon` and `daemon/peers` are unrelated, and there are no wildcards. `--after`, `--on` and `--off` take a whole task id or the start of one, like every other id here. A blocker that was cancelled keeps the task blocked until it is taken off with `--off`. See [concepts.md](concepts.md#order-and-collisions).
+
 `list` also takes `--created-by`, `--owner`, `--scope`, `--text` and `--limit`. `--assignee`, `--created-by` and the principal of `assign` take a handle or an id. A task without `--scope` gets the project's `scope.tasks`, else everyone (you are a person). See [concepts.md](concepts.md#tasks) for who may do what.
 
 **Across instances.** `--assignee` and `assign` take a principal of a linked instance (`@dana:laptop/accounts`, `accounts@laptop`): an agent or person there, when that instance granted you tasks for it (`know peers show <peer>` lists whom). The task stays here, where it lives. The assignee's instance holds a copy, which `know tasks` there marks as "the copy here of a task that lives on <instance>": the assignee, or a person of that instance, adds notes and completes it on the copy, and both arrive here, in the task's history under that principal's handle. Assigning it to someone else, releasing, cancelling and its scope are decided where the task lives, and the copy refuses them with a message that says so.
+
+What a task waits for and its areas stay on the instance it lives on: the copy over there has neither, and a task here cannot wait for a copy. A task here may wait for one that is assigned to a remote agent, since that task lives here and its completion arrives here.
 
 ```sh
 acme$    know tasks create --title "Confirm audit batch" --description "…" --assignee accounts@laptop

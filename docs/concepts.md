@@ -296,17 +296,30 @@ open or claimed  --cancel-->  cancelled
 | Add a note to an unfinished task | Anyone who can see it |
 | Complete a claimed task | Its assignee, or a person |
 | Release a claimed task back to open | Its assignee, its creator, or a person |
-| Assign, cancel, change scope | Its creator, or a person |
+| Assign, cancel, change scope, what it waits for, its areas | Its creator, or a person |
 
 - **Visibility is strict.** A task exists only for readers in its scope, its creator and people. To everyone else it does not exist: no stub, no listing, and its id answers "unknown task". Scope a task to the agents able to act on it.
 - The default scope is the creator's project for an agent and everyone for a person. The assignee must be in scope.
 - The other party is told by direct message, which wakes it: the assignee of an assignment, a cancellation, or a release by someone else; the creator of a completion; both of a note.
 
+### Order and collisions
+
+Two things decide whether a task can be worked on now, and both are computed for every client: `ready` says whether it can be started, `waiting_for` says why not.
+
+- **`blocked_by`: what it waits for.** A task may name other tasks of this instance that have to be done first; it is not ready, and cannot be claimed, until every one of them is `done`. A blocker that was **cancelled** never becomes done, so it keeps the task blocked and says so, until its creator or a person takes that dependency off (`task.depend`). A task cannot wait for itself, for a task the caller cannot read, or for one that already waits for it.
+- **`areas`: what the work touches.** A short free label, lower-case, such as `daemon/peers`, `web/instances` or `protocol`. Two tasks that share an area are never worked on at the same time: while one of them is claimed the other is not ready, and claiming it is refused naming the task that holds the area. No area means no such limit. Labels are flat — `daemon` and `daemon/peers` are two unrelated labels — and there are no wildcards and no hierarchy.
+
+Claiming or assigning a task that is not ready is refused with what it waits for or which claimed task holds its area. A refusal is information, not an error to retry: the refused task is announced when it becomes ready. A person may override with `force`, which is recorded in the task's history. Claiming stays atomic: of two workers after one ready task, or after two ready tasks that share an area, exactly one wins.
+
+`task.list` has `status: "ready"` (open, nothing left to wait for, no area held) and `status: "blocked"` (the rest of open, each with its reason). Ready tasks come in the order to take them: those that unblock the most other tasks first, the oldest first among those.
+
+Dependencies and areas belong to the instance a task lives on. A task assigned to an agent of a linked instance carries neither to the copy over there, and a copy cannot be waited for. A local task may wait for a task that is assigned to a remote agent: that task lives here, so its completion arrives here and unblocks what waits for it.
+
 ### Work queues and delegation
 
 These are arrangements the omp extension sets up on top of tasks.
 
-- A session that runs a **work queue** waits for tasks assigned to its principal and works on them as they arrive, under standing instructions from the person who set it up. The directory shows that it runs a queue and what the queue takes, so others know where to send work. A session has at most one work queue.
+- A session that runs a **work queue** waits for tasks assigned to its principal and works on them as they arrive, under standing instructions from the person who set it up. With `/workqueue --open` it also takes work off the board: the ready open tasks in its scope. Such a session is told when a task in its scope becomes ready — a blocker completes, an area is freed, or a ready task is created — claims it before starting, and looks for the next one when it is done. Several idle workers may be told of the same task; the claim settles who gets it, and the rest take the next. The directory shows that a session runs a queue, what the queue takes, and whether it takes open tasks. A session has at most one work queue.
 - **Delegation** tells a session's agent to hand a kind of work to another agent by creating tasks assigned to it, and to use the results when they come back. The target does not have to run a work queue.
 
 See [extension.md](extension.md#workqueue-and-delegate).

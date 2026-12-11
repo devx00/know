@@ -1,5 +1,5 @@
 /** The kanban board: a column per status, a card per task, and moving a card by dropping it on another column. */
-import type { PrincipalInfo, Task, TaskStatus } from "@know/protocol";
+import type { PrincipalInfo, Task, TaskStatus, TaskWait } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { type DragEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useTaskChanged } from "../../data.ts";
@@ -122,6 +122,7 @@ export function Board({
 					{task => (
 						<Card
 							task={task}
+							links={links}
 							selected={task.id === selected}
 							href={links.task(task.id)}
 							info={task.assignee ? directory.get(task.assignee.id) : undefined}
@@ -250,6 +251,7 @@ const EMPTY: Record<TaskStatus, string> = {
 
 function Card({
 	task,
+	links,
 	selected,
 	href,
 	info,
@@ -260,6 +262,7 @@ function Card({
 	onPut,
 }: {
 	task: Task;
+	links: Links;
 	selected: boolean;
 	href: string;
 	/** The assignee's directory row, once known. */
@@ -303,6 +306,31 @@ function Card({
 					</span>
 				</span>
 			)}
+			{task.status === "open" && (
+				<span className="tasks-card-line">
+					<span
+						className={task.ready ? "pill ready" : "pill blocked"}
+						title={task.ready ? "Nothing holds it back: it can be started now" : "It cannot be started yet"}
+					>
+						{task.ready ? "ready" : "blocked"}
+					</span>
+					{task.areas.map(area => (
+						<span key={area} className="pill area" title="No other task with this label is worked on at the same time">
+							{area}
+						</span>
+					))}
+				</span>
+			)}
+			{task.status !== "open" && task.areas.length > 0 && (
+				<span className="tasks-card-line">
+					{task.areas.map(area => (
+						<span key={area} className="pill area" title="No other task with this label is worked on at the same time">
+							{area}
+						</span>
+					))}
+				</span>
+			)}
+			{task.waiting_for !== null && <Waiting wait={task.waiting_for} links={links} />}
 			<span className="tasks-card-text">{task.description.slice(0, EXCERPT_CHARS)}</span>
 			<span className="tasks-card-people">
 				<span className="tasks-card-line">
@@ -325,5 +353,34 @@ function Card({
 				</span>
 			)}
 		</a>
+	);
+}
+
+/** Why a task cannot be started yet, with a link to each task it waits for. */
+function Waiting({ wait, links }: { wait: TaskWait; links: Links }) {
+	return (
+		<span className="tasks-card-waiting">
+			{wait.tasks.map(link => (
+				<span key={link.id} className="tasks-card-line">
+					waits for{" "}
+					{/* The card is itself a link: the one inside it must not open the card as well. */}
+					<a href={links.task(link.id)} onClick={event => event.stopPropagation()}>
+						{link.title ?? link.id.slice(0, 8)}
+					</a>{" "}
+					<span className="hint">
+						({link.status}
+						{link.status === "cancelled" ? ", so it has to be taken off before this can start" : ""})
+					</span>
+				</span>
+			))}
+			{wait.areas.map(({ area, held_by }) => (
+				<span key={area} className="tasks-card-line">
+					<span className="pill area">{area}</span> is held by{" "}
+					<a href={links.task(held_by.id)} onClick={event => event.stopPropagation()}>
+						{held_by.title ?? held_by.id.slice(0, 8)}
+					</a>
+				</span>
+			))}
+		</span>
 	);
 }

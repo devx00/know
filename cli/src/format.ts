@@ -15,6 +15,7 @@ import type {
 	SessionInfo,
 	Task,
 	TaskDetail,
+	TaskLink,
 	TopicCount,
 	VocabularyHint,
 } from "@know/protocol";
@@ -326,12 +327,27 @@ export function hintLines(hints: readonly VocabularyHint[], fix: string): string
 	return [...lines, `If so, change it: ${fix}.`].join("\n");
 }
 
+/** One task's id in a dependency list: the start of it, with its title when the reader may see it. */
+function taskRef(link: TaskLink): string {
+	return `${link.id.slice(0, 8)} (${link.status})${link.title === null ? "" : ` ${link.title}`}`;
+}
+
 export function taskLine(task: Task, instances: Instances = NO_INSTANCES): string {
 	const who = task.assignee === null ? "unassigned" : `assigned to ${task.assignee.handle}`;
-	const line = `${bold(task.title)}\n  ${task.id}  ${task.status} · ${who} · scope ${task.scope.join(", ")} · by ${task.created_by.handle} · updated ${when(task.updated_at)}`;
-	if (task.home === null) return line;
+	// Of an open task, whether it can be started now is what a person is looking for.
+	const state = task.status !== "open" ? task.status : task.ready ? "open · ready" : "open · blocked";
+	const lines = [
+		`${bold(task.title)}\n  ${task.id}  ${state} · ${who} · scope ${task.scope.join(", ")} · by ${task.created_by.handle} · updated ${when(task.updated_at)}`,
+	];
+	if (task.areas.length > 0) lines.push(dim(`  areas: ${task.areas.join(", ")}`));
+	if (task.waiting_for !== null) lines.push(dim(`  waiting: ${task.waiting_for.text}`));
+	else if (task.blocks.length > 0) lines.push(dim(`  unblocks: ${task.blocks.map(taskRef).join(", ")}`));
+	if (task.home === null) return lines.join("\n");
 	const home = instances.get(task.home) ?? `the instance ${task.home.slice(0, 10)}…`;
-	return `${line}\n  the copy here of a task that lives on ${home}: its assignee, or a person here, notes on it and completes it here, and ${home} is told; assigning, releasing, cancelling and its scope are decided there`;
+	lines.push(
+		`  the copy here of a task that lives on ${home}: its assignee, or a person here, notes on it and completes it here, and ${home} is told; assigning, releasing, cancelling and its scope are decided there`,
+	);
+	return lines.join("\n");
 }
 
 /** One committed thing, as `know activity` lists it and `know watch` prints it when it happens. `shared`: see `messageLine`. */
@@ -352,7 +368,10 @@ export function taskDetail(task: TaskDetail, instances: Instances = NO_INSTANCES
 		if (event.assignee !== null) return `${head}: ${event.assignee.handle}`;
 		return event.body === null ? head : `${head}\n${indent(event.body)}`;
 	});
-	return [taskLine(task, instances), indent(task.description, "  "), `History:\n${events.join("\n")}`].join("\n\n");
+	const waits =
+		task.blocked_by.length === 0 ? [] : [`Waits for:\n${task.blocked_by.map(link => `  ${taskRef(link)}`).join("\n")}`];
+	const blocks = task.blocks.length === 0 ? [] : [`Waited for by:\n${task.blocks.map(link => `  ${taskRef(link)}`).join("\n")}`];
+	return [taskLine(task, instances), indent(task.description, "  "), ...waits, ...blocks, `History:\n${events.join("\n")}`].join("\n\n");
 }
 
 export function requestBlock(request: AccessRequest): string {

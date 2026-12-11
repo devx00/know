@@ -1,4 +1,4 @@
-/** Where the Tasks view is, as its part of the URL: `#/tasks[/<task id>]?<filters>&as=&new=&do=`. */
+/** Where the Tasks view is, as its part of the URL: `#/tasks[/<task id>]?<filters>&as=&ready=&new=&do=`. */
 import { type Who, whoParams } from "../../filters.tsx";
 import { placeHref } from "../../route.ts";
 
@@ -32,10 +32,16 @@ export function readAct(params: URLSearchParams): Act | null {
 	return ACTS.find(act => act === params.get("do")) ?? null;
 }
 
-export function tasksHref(who: Who, role: AgentRole, target: Target): string {
+/** Whether the board shows only the open tasks that can be started now. */
+export function readReady(params: URLSearchParams): boolean {
+	return params.get("ready") === "1";
+}
+
+export function tasksHref(who: Who, role: AgentRole, target: Target, ready = false): string {
 	return placeHref("tasks", target.task === null ? [] : [target.task], {
 		...whoParams(who),
 		as: who.agent.length > 0 && role !== "any" ? role : null,
+		ready: ready ? "1" : null,
 		new: target.task === null && target.create,
 		do: target.task === null ? null : target.act,
 	});

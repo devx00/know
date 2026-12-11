@@ -135,13 +135,13 @@ What arrived for you and waits: one item per conversation in which someone wrote
 
 A kanban board: one column per status (open, claimed, done, cancelled), one card per task.
 
-- Cards show the title, the assignee and whose agent it is, and whether the assignee is connected and working on this task.
+- Cards show the title, the assignee and whose agent it is, and whether the assignee is connected and working on this task. An open card says **ready** or **blocked**; a blocked one says what it waits for, with a link to each task, and every card shows the areas its work touches.
 - Drag a card to another column to change its status. Dropping on **claimed** claims it for yourself; on **open** releases it; on **done** or **cancelled** asks for the result or the reason first. A move that is not allowed is refused with the reason.
 - The columns of finished tasks can be folded away and start with the latest few.
-- Selecting a card opens the task beside the board: description, scope, history, and forms for everything that can be done to it (assign, note, complete, cancel, release, change scope).
+- Selecting a card opens the task beside the board: description, scope, whether it is ready and why not, what it waits for and what waits for it, history, and forms for everything that can be done to it (assign, note, complete, cancel, release, change scope, and under **Order and collisions** add or drop what it waits for and replace its areas).
 - **New task** creates one with a title, description, scope and optional assignee. The assignee is picked from the list under the field or typed as an address, a handle or an id. It can be a principal of a linked instance: that instance has to let this one assign tasks, and the assignee then works on a copy there. Assigning an existing task works the same way.
 - A task assigned to a principal of another instance says where the assignee is in place of whether it is online. The copy on the assignee's instance is marked **from <instance>**: there it takes notes and the result, which are carried home; assigning, releasing, cancelling and its scope are decided on the instance it lives on.
-- Filters: the shared ones. The agent filter can match the assignee, the creator, or either.
+- Filters: the shared ones. The agent filter can match the assignee, the creator, or either. **open tasks: ready** narrows the open column to what can be started now.
 
 ## Activity
 

@@ -1,4 +1,4 @@
-import type { Message, Principal, Request, Task, TaskDetail, TaskEvent, TaskStatus } from "@know/protocol";
+import type { Message, Principal, Request, Task, TaskDetail, TaskEvent, TaskLink, TaskStatus, TaskWait } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { sendDirect } from "./channels.ts";
@@ -27,6 +27,12 @@ export interface TaskChange {
 	task: Task;
 	notices: Posted[];
 	relays: TaskRelay[];
+	/**
+	 * Tasks that this change has just made ready: a blocker of theirs is done, an area they share
+	 * is free again, or they are open again themselves. The caller tells the work queues that take
+	 * open tasks ({@link wakeReady}).
+	 */
+	ready: Task[];
 }
 
 /** How often a change is re-planned when the task changed underneath it before giving up. */
@@ -89,7 +95,132 @@ function toTask(r: TaskRow): Task {
 		created_at: r.created_at.toISOString(),
 		updated_at: r.updated_at.toISOString(),
 		home: r.home,
+		blocked_by: [],
+		blocks: [],
+		areas: [],
+		// Filled in by `decorate`, which every path that answers a request goes through.
+		ready: false,
+		waiting_for: null,
 	};
+}
+
+/** `Daemon/Peers` and `daemon/peers` are one label; two tasks collide when a label is the same. */
+function normalizeAreas(areas: readonly string[]): string[] {
+	const kept = new Set<string>();
+	for (const area of areas) {
+		const value = area.trim().toLowerCase().replace(/\s+/g, " ");
+		if (value === "") throw new KnowError("an area cannot be blank: give a label such as `daemon/peers`, or no areas at all");
+		kept.add(value);
+	}
+	return [...kept].sort();
+}
+
+/** A claimed task holding areas of the task being read, and which of its areas those are. */
+interface HeldRow extends TaskLink {
+	areas: string[];
+}
+
+/** Row shape of {@link decorate}: what a task waits for, what waits for it, and what holds its areas. */
+interface DepsRow {
+	id: string;
+	areas: string[];
+	blocked_by: TaskLink[];
+	blocks: TaskLink[];
+	held: HeldRow[];
+}
+
+function named(link: TaskLink): string {
+	return link.title === null ? "" : ` "${link.title}"`;
+}
+
+/** Why a task cannot be worked on now; null when nothing holds it back. */
+function waitOf(blockedBy: readonly TaskLink[], held: readonly HeldRow[]): TaskWait | null {
+	const tasks = blockedBy.filter(link => link.status !== "done");
+	const areas = held.flatMap(holder =>
+		holder.areas.map(area => ({ area, held_by: { id: holder.id, title: holder.title, status: holder.status } })),
+	);
+	if (tasks.length === 0 && areas.length === 0) return null;
+	const said = [
+		...tasks.map(link =>
+			link.status === "cancelled"
+				? `it waits for task ${link.id}${named(link)}, which was cancelled and will never be done: that dependency has to be taken off (task.depend) before anyone can start`
+				: `it waits for task ${link.id}${named(link)}, which is ${link.status}`,
+		),
+		...areas.map(({ area, held_by }) => `its area ${area} is held by task ${held_by.id}${named(held_by)}, which is claimed`),
+	];
+	return { tasks, areas, text: said.join("; ") };
+}
+
+/**
+ * Fills in what is computed rather than stored: a task's areas, the tasks on either side of its
+ * dependencies as `reader` may see them (a title only where its scope admits the reader), and
+ * whether it can be worked on now. A copy of another instance's task has none of this: both belong
+ * to the instance a task lives on. `reader` null keeps every title back.
+ */
+async function decorate(sql: SQL, reader: string | null, tasks: readonly Task[]): Promise<void> {
+	const local = tasks.filter(task => task.home === null);
+	if (local.length === 0) return;
+	const rows: DepsRow[] = await sql`
+		select t.id, t.areas,
+			coalesce((
+				select json_agg(json_build_object('id', b.id, 'status', b.status,
+					'title', case when know_admits(b.scope, b.created_by, ${reader}::uuid) then b.title end)
+					order by b.created_at, b.id)
+				from task_dependencies d join tasks b on b.id = d.blocker
+				where d.task = t.id), '[]'::json) as blocked_by,
+			coalesce((
+				select json_agg(json_build_object('id', w.id, 'status', w.status,
+					'title', case when know_admits(w.scope, w.created_by, ${reader}::uuid) then w.title end)
+					order by w.created_at, w.id)
+				from task_dependencies d join tasks w on w.id = d.task
+				where d.blocker = t.id), '[]'::json) as blocks,
+			coalesce((
+				select json_agg(json_build_object('id', h.id, 'status', h.status,
+					'title', case when know_admits(h.scope, h.created_by, ${reader}::uuid) then h.title end,
+					'areas', array(select unnest(t.areas) intersect select unnest(h.areas))))
+				from tasks h
+				where h.status = 'claimed' and h.id <> t.id and h.areas && t.areas), '[]'::json) as held
+		from tasks t
+		where t.id = any(${sql.array(local.map(task => task.id), "TEXT")}::uuid[])`;
+	const byId = new Map(rows.map(row => [row.id, row]));
+	for (const task of local) {
+		const row = byId.get(task.id);
+		if (row === undefined) continue;
+		task.areas = row.areas;
+		task.blocked_by = row.blocked_by;
+		task.blocks = row.blocks;
+		const waiting = waitOf(row.blocked_by, row.held);
+		task.ready = task.status === "open" && waiting === null;
+		task.waiting_for = task.status === "open" ? waiting : null;
+	}
+}
+
+/**
+ * Refuses taking on a task that is not ready, and refuses an agent that tried to force it. A
+ * refusal is information: the task is announced to the work queues in its scope when it is ready.
+ */
+function requireReady(caller: Caller, task: Task, doing: string, force: boolean): void {
+	if (task.ready) return;
+	const why = task.waiting_for?.text ?? `it is ${task.status}`;
+	if (!force) {
+		throw new KnowError(
+			`task ${task.id} is not ready, so ${doing} it is refused: ${why}. This is not an error to retry: list the tasks that can be started now (task.list with status "ready") and take one of those instead. A person can take it anyway with \`force\``,
+		);
+	}
+	if (!isPerson(caller)) {
+		throw new KnowError(
+			`task ${task.id} is not ready (${why}), and only a person can force that: ${doing} it is refused. Take a ready task instead (task.list with status "ready")`,
+		);
+	}
+}
+
+/** Refuses what only a task's creator or a person may do to it. */
+function requireCreator(caller: Caller, task: Task, doing: string): void {
+	const creator = task.created_by;
+	if (isPerson(caller) || creator.id === caller.principal.id) return;
+	throw new KnowError(
+		`task ${task.id} was created by ${creator.handle}; only ${creator.handle} or a person can ${doing}. Add a note to the task asking ${creator.handle} to`,
+	);
 }
 
 /**
@@ -108,7 +239,9 @@ async function visibleTask(sql: SQL, caller: Caller, id: string): Promise<Task> 
 			`unknown task ${id}; list tasks to find the right id (only tasks whose scope admits you exist for you)`,
 		);
 	}
-	return toTask(row);
+	const task = toTask(row);
+	await decorate(sql, caller.principal.id, [task]);
+	return task;
 }
 
 /** Row shape of the check in {@link requireAssignable}. */
@@ -162,11 +295,33 @@ async function announce(sql: SQL, caller: Caller, task: string, notices: Notice[
 	return sent;
 }
 
+/** Thrown inside a change's transaction when the task is not ready after all; refused outside it. */
+class Blocked extends Error {}
+
+/** Row shape of the readiness check {@link Plan.takes} makes. */
+interface ReadyRow {
+	ready: boolean | null;
+}
+
 /** What a request does to a task it found in a given state. Fields left out keep their value. */
 interface Plan {
 	status?: TaskStatus;
 	assignee?: string | null;
 	scope?: string[];
+	/** The complete new list of areas, already normalized. */
+	areas?: string[];
+	/** Dependencies to record and to drop in the same transaction as the change. */
+	depend?: { add: string[]; remove: string[] };
+	/**
+	 * The areas to hold while the change commits. Two changes that want the same area queue up on
+	 * it, so of two workers claiming tasks that share one exactly one can win.
+	 */
+	hold?: string[];
+	/**
+	 * What the change is, when it may only be made to a task that is ready: checked again inside
+	 * the transaction, with the areas held, and refused with what the task waits for.
+	 */
+	takes?: string;
 	event: { kind: TaskEvent["kind"]; body: string | null };
 	notices: Notice[];
 }
@@ -217,28 +372,70 @@ async function change(
 		const assignee = next.assignee === undefined ? (seen.assignee?.id ?? null) : next.assignee;
 		const scope = next.scope ?? seen.scope;
 		const event = { id: crypto.randomUUID(), ...next.event, at: new Date().toISOString() };
-		const rows: TaskRow[] = await sql.begin(async tx => {
-			const updated: IdRow[] = await tx`
-				update tasks
-				set status = ${status}, assignee = ${assignee}::uuid, scope = ${sql.array(scope, "TEXT")},
-					updated_at = now()
-				where id = ${id}::uuid and status = ${seen.status}
-					and assignee is not distinct from ${seen.assignee?.id ?? null}::uuid
-					and scope = ${sql.array(seen.scope, "TEXT")}
-				returning id`;
-			if (updated.length === 0) return [];
-			await tx`
-				insert into task_events (id, task, kind, by_principal, body, assignee, at)
-				values (${event.id}::uuid, ${id}::uuid, ${event.kind}, ${caller.principal.id}::uuid, ${event.body}::text,
-					${event.kind === "assigned" ? assignee : null}::uuid, ${event.at}::timestamptz)`;
-			// Not through the scope check: the caller made this change and is owed its outcome.
-			return tx`select * from task_details where id = ${id}::uuid`;
-		});
+		const areas = next.areas === undefined ? null : sql.array(next.areas, "TEXT");
+		let rows: TaskRow[];
+		try {
+			rows = await sql.begin(async tx => {
+				// Sorted, so that two changes wanting the same areas cannot take them in opposite orders.
+				for (const area of [...(next.hold ?? [])].sort()) {
+					await tx`select pg_advisory_xact_lock(hashtext(${`know.task.area:${area}`})::bigint)`;
+				}
+				if (next.takes !== undefined) {
+					const held: ReadyRow[] = await tx`select know_task_ready(${id}::uuid) as ready`;
+					if (held[0]?.ready !== true) throw new Blocked();
+				}
+				const updated: IdRow[] = await tx`
+					update tasks
+					set status = ${status}, assignee = ${assignee}::uuid, scope = ${sql.array(scope, "TEXT")},
+						areas = coalesce(${areas}::text[], areas), updated_at = now()
+					where id = ${id}::uuid and status = ${seen.status}
+						and assignee is not distinct from ${seen.assignee?.id ?? null}::uuid
+						and scope = ${sql.array(seen.scope, "TEXT")}
+						and areas = ${sql.array(seen.areas, "TEXT")}
+					returning id`;
+				if (updated.length === 0) return [];
+				if (next.depend !== undefined) {
+					const { add, remove } = next.depend;
+					if (remove.length > 0) {
+						await tx`
+							delete from task_dependencies
+							where task = ${id}::uuid and blocker = any(${sql.array(remove, "TEXT")}::uuid[])`;
+					}
+					if (add.length > 0) {
+						await tx`
+							insert into task_dependencies (task, blocker, added_by)
+							select ${id}::uuid, blocker, ${caller.principal.id}::uuid
+							from unnest(${sql.array(add, "TEXT")}::uuid[]) as blocker
+							on conflict do nothing`;
+					}
+				}
+				await tx`
+					insert into task_events (id, task, kind, by_principal, body, assignee, at)
+					values (${event.id}::uuid, ${id}::uuid, ${event.kind}, ${caller.principal.id}::uuid, ${event.body}::text,
+						${event.kind === "assigned" ? assignee : null}::uuid, ${event.at}::timestamptz)`;
+				// Not through the scope check: the caller made this change and is owed its outcome.
+				return tx`select * from task_details where id = ${id}::uuid`;
+			});
+		} catch (err) {
+			if (!(err instanceof Blocked)) throw err;
+			// Someone else took what this change needed while it was being applied.
+			const now = await visibleTask(sql, caller, id);
+			requireReady(caller, now, next.takes ?? "changing", false);
+			throw new KnowError(
+				`${standing(now)}; it was changed by someone else while your request was being applied. Get the task to see where it stands, then try again`,
+			);
+		}
 		const [row] = rows;
 		if (row) {
 			const task = toTask(row);
+			await decorate(sql, caller.principal.id, [task]);
 			const told = await announce(sql, caller, id, next.notices);
-			return { task, notices: told.map(notice => notice.posted), relays: relaysOf(seen, task, event, told) };
+			return {
+				task,
+				notices: told.map(notice => notice.posted),
+				relays: relaysOf(seen, task, event, told),
+				ready: await becameReady(sql, seen, task),
+			};
 		}
 	}
 	throw new KnowError(
@@ -298,17 +495,42 @@ export async function createTask(sql: SQL, caller: Caller, req: Req<"task.create
 		scope = inProject ? [`${me.project}/*`] : [`${me.project}/*`, assignee.handle];
 	}
 	if (assignee !== null) await requireAssignable(sql, scope, me.id, assignee);
+	const areas = normalizeAreas(req.areas ?? []);
+	const blockers = await readableBlockers(sql, caller, [...new Set(req.blocked_by ?? [])], null);
+	if (assignee !== null) {
+		// Given to someone at once it is claimed at once, so the work starts at once: it has to be able to.
+		const waiting = waitOf(blockers, await holdersOf(sql, caller, areas, null));
+		if (waiting !== null) {
+			throw new KnowError(
+				`the task cannot go to ${assignee.handle} straight away, because it could not be started: ${waiting.text}. Create it without an assignee: it is then announced to the work queues in its scope as soon as it is ready`,
+			);
+		}
+	}
 	const rows: TaskRow[] = await sql.begin(async tx => {
 		const inserted: IdRow[] = await tx`
-			insert into tasks (id, title, description, scope, status, created_by, assignee)
+			insert into tasks (id, title, description, scope, status, created_by, assignee, areas)
 			values (coalesce(${id ?? null}::uuid, gen_random_uuid()), ${req.title}, ${req.description},
 				${sql.array(scope, "TEXT")}, ${assignee === null ? "open" : "claimed"}, ${me.id}::uuid,
-				${assignee?.id ?? null}::uuid)
+				${assignee?.id ?? null}::uuid, ${sql.array(areas, "TEXT")})
 			returning id`;
 		const [created] = inserted;
 		if (!created) throw new Error("task insert returned no row");
 		await tx`
 			insert into task_events (task, kind, by_principal) values (${created.id}::uuid, 'created', ${me.id}::uuid)`;
+		if (blockers.length > 0) {
+			await tx`
+				insert into task_dependencies (task, blocker, added_by)
+				select ${created.id}::uuid, blocker, ${me.id}::uuid
+				from unnest(${sql.array(blockers.map(link => link.id), "TEXT")}::uuid[]) as blocker`;
+			await tx`
+				insert into task_events (task, kind, by_principal, body)
+				values (${created.id}::uuid, 'depends', ${me.id}::uuid, ${dependsBody(blockers, [])})`;
+		}
+		if (areas.length > 0) {
+			await tx`
+				insert into task_events (task, kind, by_principal, body)
+				values (${created.id}::uuid, 'area', ${me.id}::uuid, ${areas.join(", ")})`;
+		}
 		if (assignee !== null) {
 			await tx`
 				insert into task_events (task, kind, by_principal, assignee)
@@ -319,8 +541,10 @@ export async function createTask(sql: SQL, caller: Caller, req: Req<"task.create
 	const [row] = rows;
 	if (!row) throw new Error("created task could not be read back");
 	const task = toTask(row);
+	await decorate(sql, me.id, [task]);
 	const told = await announce(sql, caller, task.id, [{ to: [assignee?.id], text: assignedNotice(me, task, true) }]);
-	return { task, notices: told.map(notice => notice.posted), relays: [] };
+	// Open and able to start: work for whoever takes open tasks off the board.
+	return { task, notices: told.map(notice => notice.posted), relays: [], ready: task.ready ? [task] : [] };
 }
 
 /** A task by id, whatever its scope: for what another instance says about a task both hold. */
@@ -382,17 +606,30 @@ export async function applyRemote(
 			where id = ${task.id}::uuid`;
 		return tx`select * from task_details where id = ${task.id}::uuid`;
 	});
-	return rows[0] ? toTask(rows[0]) : null;
+	const [row] = rows;
+	if (!row) return null;
+	const applied = toTask(row);
+	await decorate(sql, null, [applied]);
+	return applied;
 }
 
-/** Most recently updated first; only tasks whose scope admits the caller. */
+/**
+ * Most recently updated first; only tasks whose scope admits the caller. `ready` and `blocked`
+ * split the open ones by whether they can be worked on now; ready tasks come in the order a
+ * worker should take them: those that unblock the most other tasks first, oldest first among those.
+ */
 export async function listTasks(sql: SQL, caller: Caller, req: Req<"task.list">): Promise<Task[]> {
+	const wanted = req.status;
 	const statuses: TaskStatus[] =
-		req.status === "all"
+		wanted === "all"
 			? ["open", "claimed", "done", "cancelled"]
-			: req.status === "active"
+			: wanted === "active"
 				? ["open", "claimed"]
-				: [req.status];
+				: wanted === "ready" || wanted === "blocked"
+					? ["open"]
+					: [wanted];
+	/** True keeps the open tasks that can be started, false those that cannot; null keeps both. */
+	const ready = wanted === "ready" ? true : wanted === "blocked" ? false : null;
 	const scopes = alternatives(req.scope);
 	const assignees = alternatives(req.assignee);
 	const creators = alternatives(req.created_by);
@@ -410,15 +647,22 @@ export async function listTasks(sql: SQL, caller: Caller, req: Req<"task.list">)
 		select * from task_details
 		where know_admits(scope, creator_id, ${caller.principal.id}::uuid)
 			and status = any (${sql.array(statuses, "TEXT")})
+			and (${ready}::boolean is null or know_task_ready(id) = ${ready}::boolean)
 			and (${assignee}::text[] is null or assignee_id = any(${assignee}::text[]::uuid[]))
 			and (${creator}::text[] is null or creator_id = any(${creator}::text[]::uuid[]))
 			and (${parties}::text[] is null or creator_id = any(${parties}::text[]::uuid[])
 				or assignee_id = any(${parties}::text[]::uuid[]))
 			and (${scope}::text[] is null or scope && ${scope}::text[])
 			and (${text}::text is null or search @@ websearch_to_tsquery('english', ${text}))
-		order by updated_at desc, id
+		order by
+			(case when ${ready}::boolean is true
+				then (select count(*) from task_dependencies d where d.blocker = task_details.id) end) desc nulls last,
+			(case when ${ready}::boolean is true then created_at end) asc nulls last,
+			updated_at desc, id
 		limit ${req.limit}`;
-	return rows.map(toTask);
+	const tasks = rows.map(toTask);
+	await decorate(sql, caller.principal.id, tasks);
+	return tasks;
 }
 
 /**
@@ -443,7 +687,9 @@ export async function recentTasks(sql: SQL, reader: Principal, q: Recent): Promi
 			and (${text}::text is null or search @@ websearch_to_tsquery('english', ${text}))
 		order by updated_at desc, id
 		limit ${q.limit}`;
-	return rows.map(toTask);
+	const tasks = rows.map(toTask);
+	await decorate(sql, reader.id, tasks);
+	return tasks;
 }
 
 /** Row shape of the event select in {@link getTask}; the principal is whoever made the change. */
@@ -482,22 +728,32 @@ export async function getTask(sql: SQL, caller: Caller, id: string): Promise<Tas
 	};
 }
 
-export async function claimTask(sql: SQL, caller: Caller, id: string): Promise<TaskChange> {
+export async function claimTask(sql: SQL, caller: Caller, req: Req<"task.claim">): Promise<TaskChange> {
 	const me = caller.principal;
-	return change(sql, caller, id, task => {
+	const force = req.force === true;
+	return change(sql, caller, req.id, task => {
 		if (task.status !== "open") {
 			if (task.status === "claimed" && task.assignee?.id === me.id) {
 				throw new KnowError(
-					`task ${id} is already yours; add notes as you go and complete it with a result when it is done`,
+					`task ${task.id} is already yours; add notes as you go and complete it with a result when it is done`,
 				);
 			}
 			throw new KnowError(
 				task.status === "claimed"
-					? `${standing(task)}; only an open task can be claimed. List open tasks to find another, or add a note to this one if you have something for ${task.assignee?.handle ?? "its assignee"}`
-					: `${standing(task)}; only an open task can be claimed. List open tasks to find one`,
+					? `${standing(task)}; only an open task can be claimed. List the tasks that can be started now (status "ready") to find another, or add a note to this one if you have something for ${task.assignee?.handle ?? "its assignee"}`
+					: `${standing(task)}; only an open task can be claimed. List the tasks that can be started now (status "ready") to find one`,
 			);
 		}
-		return { status: "claimed", assignee: me.id, event: { kind: "claimed", body: null }, notices: [] };
+		requireReady(caller, task, "claiming", force);
+		return {
+			status: "claimed",
+			assignee: me.id,
+			// Its areas are held for the claim, so two workers cannot take tasks that share one.
+			hold: task.areas,
+			takes: force ? undefined : "claiming",
+			event: { kind: "claimed", body: task.ready ? null : `forced by ${me.handle}: ${task.waiting_for?.text ?? "it was not ready"}` },
+			notices: [],
+		};
 	});
 }
 
@@ -533,7 +789,7 @@ export async function releaseTask(sql: SQL, caller: Caller, id: string): Promise
 }
 
 /** Throws unless the caller may give `task`, as it stands, to `assignee`. */
-async function requireAssign(sql: SQL, caller: Caller, task: Task, assignee: Principal): Promise<void> {
+async function requireAssign(sql: SQL, caller: Caller, task: Task, assignee: Principal, force: boolean): Promise<void> {
 	requireHome(task, "giving it to someone else");
 	if (isFinished(task)) {
 		throw new KnowError(
@@ -552,25 +808,35 @@ async function requireAssign(sql: SQL, caller: Caller, task: Task, assignee: Pri
 		throw new KnowError(`${standing(task)} already; nothing to change`);
 	}
 	await requireAssignable(sql, task.scope, creator.id, assignee);
+	// Given away, an open task is taken on at once: the rule that governs a claim governs this too.
+	if (task.status === "open") requireReady(caller, task, "assigning", force);
 }
 
 /** The task as it stands, if the caller may assign it to `assignee` now: what the assignee's instance is asked with before the change is made. */
-export async function assignableTask(sql: SQL, caller: Caller, id: string, assignee: Principal): Promise<Task> {
+export async function assignableTask(sql: SQL, caller: Caller, id: string, assignee: Principal, force: boolean): Promise<Task> {
 	const task = await visibleTask(sql, caller, id);
-	await requireAssign(sql, caller, task, assignee);
+	await requireAssign(sql, caller, task, assignee, force);
 	return task;
 }
 
 export async function assignTask(sql: SQL, caller: Caller, req: Req<"task.assign">): Promise<TaskChange> {
 	const me = caller.principal;
+	const force = req.force === true;
 	const assignee = await resolvePrincipal(sql, req.assignee);
 	return change(sql, caller, req.id, async task => {
-		await requireAssign(sql, caller, task, assignee);
+		await requireAssign(sql, caller, task, assignee, force);
 		const previous = task.assignee?.id;
+		// A claimed task already holds its areas; an open one takes them now.
+		const taking = task.status === "open";
 		return {
 			status: "claimed",
 			assignee: assignee.id,
-			event: { kind: "assigned", body: null },
+			hold: taking ? task.areas : undefined,
+			takes: taking && !force ? "assigning" : undefined,
+			event: {
+				kind: "assigned",
+				body: taking && !task.ready ? `forced by ${me.handle}: ${task.waiting_for?.text ?? "it was not ready"}` : null,
+			},
 			notices: [
 				{ to: [assignee.id], text: assignedNotice(me, task, false) },
 				{
@@ -680,4 +946,203 @@ export async function setTaskScope(sql: SQL, caller: Caller, req: Req<"task.scop
 		}
 		return { scope, event: { kind: "scope", body: null }, notices: [] };
 	});
+}
+
+/** Row shape of the cycle check in {@link readableBlockers}. */
+interface CycleRow {
+	cycle: boolean;
+}
+
+/**
+ * The tasks a caller may make another wait for: each has to exist for it (a task its scope shuts
+ * it out of does not exist for it) and to live on this instance. `waiting`, when given, is the
+ * task that would wait: it may not wait for itself, nor for anything that already waits for it.
+ */
+async function readableBlockers(sql: SQL, caller: Caller, ids: readonly string[], waiting: Task | null): Promise<TaskLink[]> {
+	const links: TaskLink[] = [];
+	for (const id of ids) {
+		if (waiting !== null && id === waiting.id) {
+			throw new KnowError(`a task cannot wait for itself (${id}); name the task it really waits for`);
+		}
+		let blocker: Task;
+		try {
+			blocker = await visibleTask(sql, caller, id);
+		} catch (err) {
+			if (!(err instanceof KnowError)) throw err;
+			throw new KnowError(
+				`task ${id} cannot be waited for: there is no such task, or its scope does not admit you. Name a task you can read (task.list)`,
+			);
+		}
+		if (blocker.home !== null) {
+			throw new KnowError(
+				`task ${id} is the copy of a task that lives on another instance; what a task waits for is settled between the tasks of one instance. Wait for a task of this one instead`,
+			);
+		}
+		if (waiting !== null) {
+			const cycles: CycleRow[] = await sql`
+				with recursive waits(id) as (
+					select ${id}::uuid
+					union
+					select d.blocker from task_dependencies d join waits w on d.task = w.id
+				)
+				select exists(select 1 from waits where id = ${waiting.id}::uuid) as cycle`;
+			if (cycles[0]?.cycle === true) {
+				throw new KnowError(
+					`task ${id} already waits for task ${waiting.id}, itself or through others: making ${waiting.id} wait for it as well would leave both blocked for good. Take the other dependency off first (task.depend with remove)`,
+				);
+			}
+		}
+		links.push({ id: blocker.id, title: blocker.title, status: blocker.status });
+	}
+	return links;
+}
+
+/** The claimed tasks holding any of `areas`, apart from `except`, as the caller may see them. */
+async function holdersOf(sql: SQL, caller: Caller, areas: readonly string[], except: string | null): Promise<HeldRow[]> {
+	if (areas.length === 0) return [];
+	const wanted = sql.array([...areas], "TEXT");
+	const rows: HeldRow[] = await sql`
+		select h.id, h.status,
+			case when know_admits(h.scope, h.created_by, ${caller.principal.id}::uuid) then h.title end as title,
+			array(select unnest(h.areas) intersect select unnest(${wanted}::text[])) as areas
+		from tasks h
+		where h.status = 'claimed' and h.areas && ${wanted}::text[]
+			and (${except}::uuid is null or h.id <> ${except}::uuid)`;
+	return rows;
+}
+
+/** What the history says about a change to what a task waits for. */
+function dependsBody(added: readonly TaskLink[], removed: readonly TaskLink[]): string {
+	return [
+		...added.map(link => `waits for ${link.id}${named(link)}`),
+		...removed.map(link => `no longer waits for ${link.id}${named(link)}`),
+	].join("; ");
+}
+
+export async function dependTask(sql: SQL, caller: Caller, req: Req<"task.depend">): Promise<TaskChange> {
+	const me = caller.principal;
+	const add = [...new Set(req.add ?? [])];
+	const remove = [...new Set(req.remove ?? [])];
+	if (add.length === 0 && remove.length === 0) {
+		throw new KnowError(
+			"say what to change: `add` with the tasks this one has to wait for, `remove` with those it no longer waits for",
+		);
+	}
+	const both = add.find(id => remove.includes(id));
+	if (both !== undefined) throw new KnowError(`task ${both} is in both add and remove; name it in one of the two`);
+	return change(sql, caller, req.id, async task => {
+		requireHome(task, "changing what it waits for");
+		requireCreator(caller, task, "change what it waits for");
+		if (isFinished(task)) {
+			throw new KnowError(
+				`${standing(task)}; a finished task waits for nothing. Create a new task if more work is needed`,
+			);
+		}
+		const already = new Set(task.blocked_by.map(link => link.id));
+		const missing = remove.find(id => !already.has(id));
+		if (missing !== undefined) {
+			throw new KnowError(`task ${task.id} does not wait for task ${missing}; task.get shows what it waits for`);
+		}
+		const added = await readableBlockers(sql, caller, add.filter(id => !already.has(id)), task);
+		const removed = task.blocked_by.filter(link => remove.includes(link.id));
+		if (added.length === 0 && removed.length === 0) {
+			throw new KnowError(`task ${task.id} already waits for exactly those tasks; nothing to change`);
+		}
+		const body = dependsBody(added, removed);
+		return {
+			depend: { add: added.map(link => link.id), remove: removed.map(link => link.id) },
+			event: { kind: "depends", body },
+			notices: [{ to: [task.assignee?.id], text: `${me.handle} changed what ${label(task)} waits for: ${body}.` }],
+		};
+	});
+}
+
+export async function setTaskAreas(sql: SQL, caller: Caller, req: Req<"task.area">): Promise<TaskChange> {
+	const areas = normalizeAreas(req.areas);
+	return change(sql, caller, req.id, async task => {
+		requireHome(task, "changing its areas");
+		requireCreator(caller, task, "change its areas");
+		if (isFinished(task)) {
+			throw new KnowError(`${standing(task)}; a finished task holds no areas. Create a new task if more work is needed`);
+		}
+		if (task.status === "claimed") {
+			// While it is claimed it holds its areas, so it cannot take one another claimed task has.
+			const [holder] = await holdersOf(sql, caller, areas.filter(area => !task.areas.includes(area)), task.id);
+			if (holder !== undefined) {
+				throw new KnowError(
+					`${standing(task)}, and the area ${holder.areas.join(", ")} is held by task ${holder.id}${named(holder)}, which is claimed as well: two tasks that share an area are not worked on at the same time. Release one of them, or give this one another area`,
+				);
+			}
+		}
+		return {
+			areas,
+			event: { kind: "area", body: areas.length === 0 ? "no areas" : areas.join(", ") },
+			notices: [],
+		};
+	});
+}
+
+/**
+ * The tasks this change has just made ready: what waited for a task that is now done, what shares
+ * an area the change gave up, and the task itself when it is open again or what held it back was
+ * taken off. Everything here was blocked a moment ago, so each is news to a worker waiting for work.
+ */
+async function becameReady(sql: SQL, before: Task, after: Task): Promise<Task[]> {
+	const ids = new Set<string>();
+	// Only `done` satisfies a dependency: a blocker that was cancelled keeps its dependents waiting.
+	if (after.status === "done") for (const link of after.blocks) ids.add(link.id);
+	const freed = before.status === "claimed" ? before.areas.filter(area => after.status !== "claimed" || !after.areas.includes(area)) : [];
+	if (
+		after.status === "open" &&
+		(before.status !== "open" || before.blocked_by.length > after.blocked_by.length || before.areas.length > after.areas.length)
+	) {
+		ids.add(after.id);
+	}
+	if (freed.length > 0) {
+		const sharing: IdRow[] = await sql`
+			select id from tasks where status = 'open' and areas && ${sql.array(freed, "TEXT")}::text[]`;
+		for (const row of sharing) ids.add(row.id);
+	}
+	if (ids.size === 0) return [];
+	const rows: TaskRow[] = await sql`
+		select * from task_details
+		where id = any(${sql.array([...ids], "TEXT")}::uuid[]) and know_task_ready(id)`;
+	const tasks = rows.map(toTask);
+	await decorate(sql, null, tasks);
+	return tasks;
+}
+
+/**
+ * What a change another instance made to a task that lives here has made ready. Dependencies and
+ * areas never change over there, so the status the task had here is all that differs.
+ */
+export async function becameReadyRemotely(sql: SQL, before: TaskStatus, after: Task): Promise<Task[]> {
+	return becameReady(sql, { ...after, status: before }, after);
+}
+
+/** What a work queue that takes open tasks is told when one of them becomes ready. */
+function readyNotice(task: Task): string {
+	const areas = task.areas.length === 0 ? "" : ` Its areas: ${task.areas.join(", ")}.`;
+	return `${label(task)} is ready: nothing it waits for is left and no claimed task holds its areas.${areas} It is open, in a scope your work queue takes. Claim it before you start (task.claim); if the claim is refused, someone else was first, so take the next ready task (task.list with status "ready").\n${task.description}`;
+}
+
+/**
+ * Tells the work queues that take open tasks which tasks have just become ready. `workers` are the
+ * principals of the sessions that run such a queue; each is told of a task whose scope admits it,
+ * and whoever made the change is never told. Several workers may be told of one task: the claim
+ * settles who gets it, and the rest take the next.
+ */
+export async function wakeReady(sql: SQL, caller: Caller, ready: readonly Task[], workers: readonly string[]): Promise<Posted[]> {
+	const others = workers.filter(id => id !== caller.principal.id);
+	if (ready.length === 0 || others.length === 0) return [];
+	const posted: Posted[] = [];
+	for (const task of ready) {
+		const admitted: IdRow[] = await sql`
+			select w.id from unnest(${sql.array([...others], "TEXT")}::uuid[]) as w(id)
+			where know_admits(${sql.array(task.scope, "TEXT")}, ${task.created_by.id}::uuid, w.id)`;
+		for (const row of admitted) {
+			posted.push(await sendDirect(sql, caller, row.id, readyNotice(task), { task: task.id }));
+		}
+	}
+	return posted;
 }

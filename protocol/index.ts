@@ -412,6 +412,13 @@ export const ScopeSelector = z
 export const Scope = z.array(ScopeSelector).min(1).max(20);
 export type Scope = z.infer<typeof Scope>;
 
+/**
+ * One label of what a task's work touches, e.g. `daemon/peers` or `protocol`. Free text, stored
+ * lower-case with its spaces collapsed; there is no hierarchy and no wildcard, so `daemon` and
+ * `daemon/peers` are two unrelated labels.
+ */
+export const TaskArea = z.string().min(1).max(60);
+
 /** What a group may contain: a whole project or one agent, by handle. Groups do not nest. */
 export const GroupMember = z
 	.string()
@@ -812,6 +819,12 @@ export const Request = z.discriminatedUnion("op", [
 		 */
 		workqueue: z.string().min(1).max(2000).optional(),
 		/**
+		 * Set with `workqueue` when that queue also takes ready open tasks of the session's scope,
+		 * not only the tasks assigned to its principal: such a session is told when a task in its
+		 * scope becomes ready, and claims it before starting on it.
+		 */
+		workqueue_open: z.boolean().optional(),
+		/**
 		 * What client this is and what it speaks ({@link CLIENT_PROTOCOL}). Left out — every build
 		 * from before this field — counts as protocol 1. `kind` is free text so that a client knowd
 		 * has never heard of is not refused for its name; `extension`, `cli`, `tui`, `web` and `mcp`
@@ -836,6 +849,7 @@ export const Request = z.discriminatedUnion("op", [
 		op: z.literal("session.update"),
 		title: z.string().max(200).optional(),
 		workqueue: z.string().min(1).max(2000).nullable().optional(),
+		workqueue_open: z.boolean().optional(),
 		state: SessionState.optional(),
 	}),
 
@@ -1426,11 +1440,28 @@ export const Request = z.discriminatedUnion("op", [
 		 * or cannot be reached.
 		 */
 		assignee: PrincipalRef.optional(),
+		/**
+		 * Tasks of this instance this one waits for: it is not ready, and cannot be claimed, until
+		 * every one of them is done. Each has to be readable by the caller; itself and anything that
+		 * would close a cycle are refused.
+		 */
+		blocked_by: z.array(z.uuid()).max(50).optional(),
+		/**
+		 * What the work touches. Two tasks that share an area are never worked on at the same time:
+		 * while one of them is claimed the other is not ready, and claiming it is refused. No area
+		 * means no such limit.
+		 */
+		areas: z.array(TaskArea).max(20).optional(),
 	}),
-	/** Tasks in the caller's scope. `active` is open and claimed. Most recently updated first. */
+	/**
+	 * Tasks in the caller's scope. `active` is open and claimed. `ready` is open with every task it
+	 * waits for done and no area of it held by a claimed task; `blocked` is the rest of open. Most
+	 * recently updated first, except `ready`, which puts the tasks that unblock the most other tasks
+	 * first and the oldest first among those.
+	 */
 	z.object({
 		op: z.literal("task.list"),
-		status: z.enum(["active", "open", "claimed", "done", "cancelled", "all"]).default("active"),
+		status: z.enum(["active", "open", "ready", "blocked", "claimed", "done", "cancelled", "all"]).default("active"),
 		assignee: anyOf(PrincipalRef).optional(),
 		/** Full-text query over title and description. */
 		text: z.string().min(1).max(500).optional(),
@@ -1445,15 +1476,21 @@ export const Request = z.discriminatedUnion("op", [
 	}),
 	/** One task with its history. */
 	z.object({ op: z.literal("task.get"), id: z.uuid() }),
-	/** Takes an open task: the caller becomes its assignee. */
-	z.object({ op: z.literal("task.claim"), id: z.uuid() }),
+	/**
+	 * Takes an open task: the caller becomes its assignee. A task that is not ready ({@link Task.ready})
+	 * is refused, naming what it waits for or the claimed task that holds one of its areas. `force`
+	 * takes it regardless and is recorded in its history; people only.
+	 */
+	z.object({ op: z.literal("task.claim"), id: z.uuid(), force: z.boolean().optional() }),
 	/** Returns a claimed task to open. Its assignee, its creator or a person may. */
 	z.object({ op: z.literal("task.release"), id: z.uuid() }),
 	/**
 	 * Gives an open or claimed task to a principal in its scope, or to one of a linked instance as
-	 * for `task.create`. Its creator or a person may. Not for a copy of another instance's task.
+	 * for `task.create`. Its creator or a person may. Not for a copy of another instance's task. An
+	 * open task that is not ready is refused as for `task.claim`, and `force` (people only) assigns
+	 * it regardless.
 	 */
-	z.object({ op: z.literal("task.assign"), id: z.uuid(), assignee: PrincipalRef }),
+	z.object({ op: z.literal("task.assign"), id: z.uuid(), assignee: PrincipalRef, force: z.boolean().optional() }),
 	/** Adds a progress note or question to a task that is not finished. Anyone who can see it may. */
 	z.object({ op: z.literal("task.note"), id: z.uuid(), body: z.string().min(1).max(8000) }),
 	/** Finishes a claimed task. Its assignee or a person may. */
@@ -1462,6 +1499,20 @@ export const Request = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("task.cancel"), id: z.uuid(), reason: z.string().min(1).max(2000) }),
 	/** Replaces a task's scope; the assignee must stay in it. Its creator or a person may. */
 	z.object({ op: z.literal("task.scope"), id: z.uuid(), scope: Scope }),
+	/**
+	 * Changes what a task waits for: `add` and `remove` are task ids, and at least one of the two
+	 * has to name something. Its creator or a person may. A task the caller cannot read, the task
+	 * itself, and anything that would close a cycle are refused; a blocker that was cancelled keeps
+	 * the task blocked until it is removed here. Every change is recorded in the task's history.
+	 */
+	z.object({
+		op: z.literal("task.depend"),
+		id: z.uuid(),
+		add: z.array(z.uuid()).max(50).optional(),
+		remove: z.array(z.uuid()).max(50).optional(),
+	}),
+	/** Replaces a task's areas (the complete list, empty to drop them). Its creator or a person may. */
+	z.object({ op: z.literal("task.area"), id: z.uuid(), areas: z.array(TaskArea).max(20) }),
 
 	/**
 	 * Instances. This instance is linked to others through `know-link`, which holds its key; a
@@ -2263,6 +2314,8 @@ export interface SessionInfo {
 	cwd: string | null;
 	/** What work it takes from its queue and how, when it runs a work queue; null otherwise. */
 	workqueue: string | null;
+	/** Whether that queue also takes ready open tasks of its scope, not only what is assigned to it. */
+	workqueue_open: boolean;
 	/** What it is doing right now; `idle` for a client that never said. */
 	state: {
 		status: SessionStatus;
@@ -2344,6 +2397,27 @@ export interface AccessRequest {
 
 export type TaskStatus = "open" | "claimed" | "done" | "cancelled";
 
+/**
+ * Another task named from this one: enough to show it and to open it without a second request.
+ * `title` is null when that task's scope does not admit the reader, which tells it only that the
+ * task exists and how it stands.
+ */
+export interface TaskLink {
+	id: string;
+	title: string | null;
+	status: TaskStatus;
+}
+
+/** Why a task is not ready to be worked on; see {@link Task.waiting_for}. */
+export interface TaskWait {
+	/** The tasks it waits for that are not done, each with how it stands (`cancelled`: it never will be). */
+	tasks: TaskLink[];
+	/** Its areas that a claimed task holds right now, with that task. */
+	areas: { area: string; held_by: TaskLink }[];
+	/** The same in one sentence, for a client with no room for the detail. */
+	text: string;
+}
+
 export interface Task {
 	id: string;
 	title: string;
@@ -2357,6 +2431,25 @@ export interface Task {
 	/** When its status, assignee, scope or notes last changed. */
 	updated_at: string;
 	/**
+	 * The tasks of this instance it waits for: it is not ready until every one of them is done. A
+	 * blocker that was cancelled never becomes done, so it keeps this task blocked until it is
+	 * removed (`task.depend`). Empty for the copy of another instance's task: dependencies and areas
+	 * belong to the instance a task lives on.
+	 */
+	blocked_by: TaskLink[];
+	/** The tasks that wait for this one. */
+	blocks: TaskLink[];
+	/**
+	 * What the work touches, lower-case (`daemon/peers`, `protocol`). Two tasks that share an area
+	 * are not worked on at the same time: while one is claimed the other is not ready. Flat labels:
+	 * `daemon` and `daemon/peers` are unrelated.
+	 */
+	areas: string[];
+	/** Whether it can be worked on now: open, every task it waits for done, and no area of it held. */
+	ready: boolean;
+	/** Why it is not ready; null when it is ready, and for a task that is not open. */
+	waiting_for: TaskWait | null;
+	/**
 	 * Null for a task of this instance. Otherwise this is the copy of a task that lives on that
 	 * linked instance, assigned to a principal of this one: the assignee notes on it and completes
 	 * it here as on any task, and each of those is carried to its home; everything else about it
@@ -2366,9 +2459,12 @@ export interface Task {
 }
 
 export interface TaskEvent {
-	kind: "created" | "claimed" | "released" | "assigned" | "note" | "completed" | "cancelled" | "scope";
+	kind: "created" | "claimed" | "released" | "assigned" | "note" | "completed" | "cancelled" | "scope" | "depends" | "area";
 	by: Principal;
-	/** The note, result or reason; null for the other kinds. */
+	/**
+	 * The note, result or reason; what was added to or removed from `blocked_by` (`depends`) or the
+	 * areas as they now stand (`area`); why a claim was forced. Null for the other kinds.
+	 */
 	body: string | null;
 	/** `assigned`: whom the task was given to. Null for the other kinds. */
 	assignee: Principal | null;
@@ -3044,6 +3140,8 @@ export interface Results {
 	"task.complete": Task;
 	"task.cancel": Task;
 	"task.scope": Task;
+	"task.depend": Task;
+	"task.area": Task;
 	"instance.get": InstanceInfo;
 	"peer.list": PeerInfo[];
 	"peer.accept": PeerInfo;

@@ -30,7 +30,7 @@ export interface BoardData {
 	stale: boolean;
 }
 
-function boardRequests(who: Who, role: AgentRole): TaskListRequest[] {
+function boardRequests(who: Who, role: AgentRole, readyOnly: boolean): TaskListRequest[] {
 	const { owner, project } = whoRequest(who);
 	const base: TaskListRequest = { op: "task.list", limit: COLUMN_LIMIT };
 	const text = who.q.trim();
@@ -47,13 +47,16 @@ function boardRequests(who: Who, role: AgentRole): TaskListRequest[] {
 				: role === "creator"
 					? [{ created_by: agent }]
 					: [{ assignee: agent }, { created_by: agent }];
-	return STATUSES.flatMap(status => involved.map(by => ({ ...base, ...by, status })));
+	// Only the open column changes: `ready` asks for the open tasks that can be started now.
+	return STATUSES.flatMap(status =>
+		involved.map(by => ({ ...base, ...by, status: readyOnly && status === "open" ? ("ready" as const) : status })),
+	);
 }
 
-export function useBoard(who: Who, role: AgentRole): BoardData {
+export function useBoard(who: Who, role: AgentRole, readyOnly = false): BoardData {
 	const { connection } = useKnowd();
 	const online = useConnectionState().status === "online";
-	const requests = boardRequests(who, role);
+	const requests = boardRequests(who, role, readyOnly);
 	const results = useQueries({
 		queries: requests.map(request => ({
 			// Under "tasks", and each a plain `Task[]`: that is what the cache patches and refetches when a task changes.
@@ -70,7 +73,9 @@ export function useBoard(who: Who, role: AgentRole): BoardData {
 	const capped = new Set<TaskStatus>();
 	results.forEach((result, index) => {
 		const list = result.data ?? [];
-		const status = requests[index]?.status;
+		// `ready` and `blocked` are ways of asking for open tasks: they fill the open column.
+		const asked = requests[index]?.status;
+		const status = asked === "ready" || asked === "blocked" ? "open" : asked;
 		if (list.length >= COLUMN_LIMIT && status !== undefined && status !== "active" && status !== "all") capped.add(status);
 		for (const task of list) {
 			const known = latest.get(task.id);

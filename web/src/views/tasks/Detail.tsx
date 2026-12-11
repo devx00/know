@@ -1,5 +1,5 @@
 /** One task beside the board: what it asks, who it is with, what happened to it, and everything that can be done to it. */
-import type { PrincipalInfo, Task, TaskDetail, TaskEvent } from "@know/protocol";
+import type { PrincipalInfo, Task, TaskDetail, TaskEvent, TaskLink } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { AddressField, useResolved } from "../../address.tsx";
@@ -96,6 +96,48 @@ function TaskBody({ task, act, links, directory, now }: PanelProps & { task: Tas
 				<dd>{fullTime(task.created_at)}</dd>
 				<dt>Updated</dt>
 				<dd>{fullTime(task.updated_at)}</dd>
+				{status === "open" && (
+					<>
+						<dt>Ready</dt>
+						<dd>
+							{task.ready ? (
+								<span className="pill ready">yes: it can be started now</span>
+							) : (
+								<>
+									<span className="pill blocked">no</span> <span className="hint">{task.waiting_for?.text}</span>
+								</>
+							)}
+						</dd>
+					</>
+				)}
+				{task.areas.length > 0 && (
+					<>
+						<dt>Touches</dt>
+						<dd>
+							{task.areas.map(area => (
+								<span key={area} className="pill area" title="No other task with this label is worked on at the same time">
+									{area}
+								</span>
+							))}
+						</dd>
+					</>
+				)}
+				{task.blocked_by.length > 0 && (
+					<>
+						<dt>Waits for</dt>
+						<dd>
+							<TaskLinks tasks={task.blocked_by} href={links.task} />
+						</dd>
+					</>
+				)}
+				{task.blocks.length > 0 && (
+					<>
+						<dt>Waited for by</dt>
+						<dd>
+							<TaskLinks tasks={task.blocks} href={links.task} />
+						</dd>
+					</>
+				)}
 				<dt>Scope</dt>
 				<dd>
 					<ScopeChips scope={task.scope} />
@@ -110,6 +152,7 @@ function TaskBody({ task, act, links, directory, now }: PanelProps & { task: Tas
 						An assignee of a linked instance sees a copy on its own instance, whatever the scope.
 					</p>
 					<ScopeEditor scope={task.scope} save={async scope => changed(await connection.request({ op: "task.scope", id, scope }))} />
+					{status !== "done" && status !== "cancelled" && <OrderEditor task={task} />}
 				</>
 			) : (
 				<p className="hint">Here only its assignee and people see it.</p>
@@ -240,6 +283,10 @@ function deed(event: TaskEvent): string {
 			return "cancelled it";
 		case "scope":
 			return "changed the scope";
+		case "depends":
+			return "changed what it waits for";
+		case "area":
+			return "changed what it touches";
 	}
 }
 
@@ -342,5 +389,104 @@ function TextAction({
 			</div>
 			<Problem error={act.error} />
 		</form>
+	);
+}
+
+/** Tasks named from this one, each a link to it; a title only where the scope admits the reader. */
+function TaskLinks({ tasks, href }: { tasks: readonly TaskLink[]; href(id: string): string }) {
+	return (
+		<ul className="tasks-links">
+			{tasks.map(link => (
+				<li key={link.id}>
+					<a href={href(link.id)}>{link.title ?? link.id.slice(0, 8)}</a>{" "}
+					<span className="hint">
+						({link.status}
+						{link.status === "cancelled" ? ", which never becomes done: take it off to unblock this task" : ""})
+					</span>
+				</li>
+			))}
+		</ul>
+	);
+}
+
+/** What the task waits for and what it touches: the creator of a task, and any person, may change both. */
+function OrderEditor({ task }: { task: TaskDetail }) {
+	const { connection } = useKnowd();
+	const changed = useTaskChanged();
+	const [waitFor, setWaitFor] = useState("");
+	const [areas, setAreas] = useState(task.areas.join(" "));
+	const depend = useMutation({
+		mutationFn: (change: { add?: string[]; remove?: string[] }) => connection.request({ op: "task.depend", id: task.id, ...change }),
+		onSuccess: next => {
+			changed(next);
+			setWaitFor("");
+		},
+	});
+	const area = useMutation({
+		mutationFn: (next: string[]) => connection.request({ op: "task.area", id: task.id, areas: next }),
+		onSuccess: changed,
+	});
+	const typed = areas
+		.split(/[\s,]+/)
+		.map(label => label.trim().toLowerCase())
+		.filter(label => label !== "");
+	const sameAreas = typed.length === task.areas.length && typed.every((label, at) => label === task.areas[at]);
+	return (
+		<div className="tasks-order">
+			<h3>Order and collisions</h3>
+			<p className="hint">
+				A task is ready when every task it waits for is done and no claimed task holds one of its areas. An area is a free
+				label for what the work touches, e.g. <code>daemon/peers</code>; labels are flat, so <code>daemon</code> and{" "}
+				<code>daemon/peers</code> are unrelated, and there are no wildcards.
+			</p>
+			{task.blocked_by.length > 0 && (
+				<ul className="tasks-links">
+					{task.blocked_by.map(link => (
+						<li key={link.id}>
+							{link.title ?? link.id.slice(0, 8)} <span className="hint">({link.status})</span>{" "}
+							<button type="button" className="quiet" disabled={depend.isPending} onClick={() => depend.mutate({ remove: [link.id] })}>
+								Stop waiting
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
+			<form
+				className="tasks-form"
+				onSubmit={event => {
+					event.preventDefault();
+					if (waitFor.trim() !== "") depend.mutate({ add: [waitFor.trim()] });
+				}}
+			>
+				<label>
+					Wait for the task with this id
+					<input value={waitFor} onChange={event => setWaitFor(event.target.value)} placeholder="a task id" />
+				</label>
+				<div className="tasks-buttons">
+					<button type="submit" disabled={waitFor.trim() === "" || depend.isPending}>
+						Add
+					</button>
+				</div>
+				<Problem error={depend.error} />
+			</form>
+			<form
+				className="tasks-form"
+				onSubmit={event => {
+					event.preventDefault();
+					area.mutate(typed);
+				}}
+			>
+				<label>
+					Areas
+					<input value={areas} onChange={event => setAreas(event.target.value)} placeholder="e.g. daemon/peers web/instances" />
+				</label>
+				<div className="tasks-buttons">
+					<button type="submit" disabled={sameAreas || area.isPending}>
+						Replace areas
+					</button>
+				</div>
+				<Problem error={area.error} />
+			</form>
+		</div>
 	);
 }

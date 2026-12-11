@@ -115,8 +115,11 @@ marks it read; a message that is not delivered to a linked instance yet says so.
 A board with one column per status. `>` and `<` move the selected task to the next or previous
 column, `m` moves it to one you choose: claimed claims it, open releases it, done and cancelled ask
 for the result or the reason. `a` assigns, `o` adds a note, `s` replaces the scope, `n` creates a
-task, `z` folds the finished columns. The task beside the board has its description, scope, history
-and everything that can be done to it.
+task, `z` folds the finished columns. An open task's card says whether it is ready or what it is
+waiting for, and shows the areas its work touches. `w` makes the task wait for another one, `u`
+stops it waiting for one of them, `e` replaces its areas. The task beside the board has its
+description, scope, whether it is ready, what it waits for and what waits for it, its history and
+everything that can be done to it.
 
 ### Activity
 

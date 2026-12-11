@@ -126,7 +126,7 @@ export async function assignTask(ctx: Peering, caller: Caller, req: Req<"task.as
 	const { sql } = ctx;
 	const assignee = await resolvePrincipal(sql, req.assignee);
 	if (assignee.home === null) return relay(ctx, caller, await tasks.assignTask(sql, caller, req));
-	const task = await tasks.assignableTask(sql, caller, req.id, assignee);
+	const task = await tasks.assignableTask(sql, caller, req.id, assignee, req.force === true);
 	const peer = await linkedPeer(sql, assignee.home);
 	const offered = { id: task.id, title: task.title, description: task.description, created_by: task.created_by.id, created_at: task.created_at };
 	await offer(ctx, caller, assignee, peer, offered, false);
@@ -216,7 +216,15 @@ export async function answerTask(ctx: Peering, me: peers.Instance, peer: PeerRow
 		return refuse("unknown_task", "not a task shared with this peer", `task ${req.task.id} on ${me.name} is not assigned to a principal of your instance (any more), so there is nothing your instance can say about it`);
 	}
 	// Null: this event was delivered before, and so was its notice.
-	if (task !== null) hub.announce({ push: "activity", kind: "task", task });
+	if (task !== null) {
+		hub.announce({ push: "activity", kind: "task", task });
+		// A task of this instance that a principal over there finished can let local tasks go ahead.
+		const ready = await tasks.becameReadyRemotely(sql, local?.status ?? task.status, task);
+		const by: Caller = { session: peers.remoteSession(actor.id), principal: actor };
+		for (const woken of await tasks.wakeReady(sql, by, ready, hub.openQueues())) {
+			hub.publish({ kind: "message", ...woken });
+		}
+	}
 	if (req.notice !== null && party !== null) await takeNotice(ctx, actor, party, req.notice, { task: req.task.id });
 	await peers.logUse(sql, {
 		peer: peer.id,

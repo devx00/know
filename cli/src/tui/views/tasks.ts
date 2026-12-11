@@ -117,6 +117,57 @@ function taskActions(view: TasksView, task: Task | undefined): Action[] {
 					run: values => app.request({ op: "task.scope", id: task.id, scope: scopeOf(values.text("scope")) }).then(now => done(`now has the scope ${now.scope.join(", ")}`)(now)),
 				}),
 		},
+		{
+			key: "w",
+			label: "wait for",
+			help: "Make the task wait for another one: it is not ready until that task is done.",
+			quiet: true,
+			run: () =>
+				app.form({
+					title: "Wait for another task",
+					intro: `“${task.title}” is not ready, and cannot be claimed, until the task you name is done. Its id is on its card (y copies it).`,
+					fields: [{ kind: "text", id: "blocker", label: "Task id", hint: "The whole id of a task you can read." }],
+					submit: "Wait for it",
+					check: values => (values.text("blocker") === "" ? "Give the id of the task to wait for." : null),
+					run: values => app.request({ op: "task.depend", id: task.id, add: [values.text("blocker")] }).then(done("waits for it")),
+				}),
+		},
+		{
+			key: "u",
+			label: "stop waiting",
+			help: "Take one of the tasks this one waits for off, so it can go ahead without it (a cancelled one has to be taken off here).",
+			quiet: true,
+			run: () => {
+				if (task.blocked_by.length === 0) return app.say(`“${truncate(task.title, 40)}” waits for nothing.`);
+				app.pick({
+					title: "Stop waiting for",
+					chosen: [],
+					multi: false,
+					source: { options: task.blocked_by.map(link => ({ value: link.id, label: link.title ?? link.id, hint: link.status })) },
+					done: ([blocker]) => {
+						if (blocker === undefined) return;
+						app.act(app.request({ op: "task.depend", id: task.id, remove: [blocker] }).then(done("no longer waits for it")));
+					},
+				});
+			},
+		},
+		{
+			key: "e",
+			label: "areas",
+			help: "Replace what the task's work touches: no two tasks that share a label are worked on at the same time.",
+			quiet: true,
+			run: () =>
+				app.form({
+					title: "Replace the task's areas",
+					intro: "Free labels for what the work touches, e.g. daemon/peers protocol. Flat: daemon and daemon/peers are unrelated. Empty drops them.",
+					fields: [{ kind: "text", id: "areas", label: "Areas", value: task.areas.join(" ") }],
+					submit: "Replace",
+					run: values =>
+						app
+							.request({ op: "task.area", id: task.id, areas: values.text("areas").split(/[\s,]+/).filter(label => label !== "") })
+							.then(now => done(now.areas.length === 0 ? "touches nothing in particular" : `touches ${now.areas.join(", ")}`)(now)),
+				}),
+		},
 		{ key: "y", label: "copy id", quiet: true, run: () => app.copy(task.id, "the task's id") },
 	];
 }
@@ -190,7 +241,18 @@ class BoardPane extends Pane {
 						task.assignee === null
 							? [seg(" unassigned", st.dim)]
 							: [seg(` ${task.assignee.handle}`, st.who), seg(working ? " ● on it" : assignee?.online === true ? " ●" : "", working ? st.good : st.dim)];
-					return [[seg(task.home === null ? "" : "⇄ ", st.accent), seg(task.title, task.id === view.open ? st.bold | st.link : st.bold)], who];
+					// Of an open task the board says whether it can be started, and what holds it back.
+					const mark: Line =
+						task.status !== "open"
+							? []
+							: task.ready
+								? [seg(" ready", st.good)]
+								: [seg(` blocked: ${task.waiting_for?.text ?? "not ready"}`, st.dim)];
+					const areas: Line = task.areas.length === 0 ? [] : [seg(` ${task.areas.join(" ")}`, st.dim)];
+					return [
+						[seg(task.home === null ? "" : "⇄ ", st.accent), seg(task.title, task.id === view.open ? st.bold | st.link : st.bold)],
+						[...who, ...areas, ...mark],
+					];
 				},
 				board.loading ? "…" : "none",
 			);
@@ -268,6 +330,16 @@ class DetailPane extends Pane {
 					doc.text(`From ${app.peerName(task.home)}: this is the copy here of a task that lives there. Notes and the result are carried home; assigning, releasing, cancelling and its scope are decided there.`, st.accent);
 				}
 				doc.field("Scope", task.scope.join(", "));
+				if (task.status === "open") {
+					doc.field("Ready", task.ready ? "yes: nothing holds it back, claim it with c" : `no: ${task.waiting_for?.text ?? "it is waiting"}`);
+				}
+				if (task.areas.length > 0) doc.field("Touches", `${task.areas.join(", ")} (nothing else with one of those labels is worked on at the same time)`);
+				if (task.blocked_by.length > 0) {
+					doc.field("Waits for", task.blocked_by.map(link => `${link.title ?? link.id} (${link.status})`).join("; "));
+				}
+				if (task.blocks.length > 0) {
+					doc.field("Waited for by", task.blocks.map(link => `${link.title ?? link.id} (${link.status})`).join("; "));
+				}
 				doc.field("Created", `by ${task.created_by.handle}, ${when(task.created_at)}`);
 				doc.line([seg(`id ${task.id}`, st.dim)]);
 				doc.heading("Description");

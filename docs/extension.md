@@ -199,7 +199,9 @@ Loaded by `know_tasks`.
 | `know_task_list` | The tasks the agent can see, by status, assignee (`mine`), creator, owner, project, scope or text. |
 | `know_task_get` | One task in full, with its history. |
 | `know_task_create` | Create a task, open for anyone in its scope or assigned straight away, also to an agent of a linked instance. |
-| `know_task_update` | `claim`, `release`, `note`, `complete`, `cancel`, `assign` or re-`scope` a task. The result of `complete` asks once whether anything learned is worth a note. |
+| `know_task_update` | `claim`, `release`, `note`, `complete`, `cancel`, `assign`, re-`scope`, `depend` (what the task waits for) or `area` (what its work touches) a task. The result of `complete` asks once whether anything learned is worth a note. |
+
+The guide the tools come with tells the agent to take only ready tasks (`know_task_list` with `status: "ready"`), that a refused claim is information and not an error to retry, to say the order of tasks it creates with `blocked_by` and what collides with `areas`, and to add a dependency and release its own task when it finds mid-task that another task has to be done first. See [concepts.md](concepts.md#order-and-collisions).
 
 ## What the extension adds to requests
 
@@ -327,7 +329,7 @@ These set up standing arrangements between sessions. They outlive the turn that 
 ### `/workqueue`
 
 ```
-/workqueue <how to handle the tasks assigned to this session>
+/workqueue [--open] <how to handle the tasks assigned to this session>
 /workqueue status
 /workqueue stop
 ```
@@ -339,9 +341,14 @@ Turns the session into a worker. Its agent works through the tasks assigned to i
 - The session reports `waiting` for tasks instead of `idle`.
 - A session has at most one work queue. Giving new instructions replaces the old ones from the next task on.
 - `/workqueue` without arguments opens a form for the instructions, or shows the status when a queue is active.
+- `--open` makes it take work off the board as well: the ready open tasks in the session's scope. knowd tells the session when a task in its scope becomes ready — a blocker completes, an area is freed by a completion, release or cancel, or a ready task is created — and the agent claims it before starting on it. Only ready tasks are announced, and a claim that is refused means another worker was first, so it takes the next one. The directory records that the queue takes open tasks.
 
 ```
 /workqueue Review tasks for this repository only: read the diff named in the task, run the tests, report findings; never push
+```
+
+```
+/workqueue --open Take anything in this repository's scope: run the tests before completing, and never push
 ```
 
 ### `/delegate`

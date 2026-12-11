@@ -266,8 +266,12 @@ export class Client {
 	#sentTitle: string | null = null;
 	/** What this session's work queue takes, as the directory is to show it; null without a queue. */
 	#workqueue: string | null = null;
+	/** Whether that queue also takes the ready open tasks of its scope. */
+	#workqueueOpen = false;
 	/** The work queue knowd has for the current connection; undefined when it has to be told. */
 	#sentWorkqueue: string | null | undefined = undefined;
+	/** The flag knowd has with it; undefined when it has to be told. */
+	#sentWorkqueueOpen: boolean | undefined = undefined;
 	/** What the session is doing, as `setState` was last told; every `hello` carries it. */
 	#state: SessionState = { status: "idle" };
 	/** The state knowd has for the current connection, as a `stateKey`; null when it has to be told. */
@@ -460,17 +464,20 @@ export class Client {
 	 * Says whether this session runs a work queue and what it takes: knowd shows that in the
 	 * directory while the session is connected. Every `hello` carries it, so it survives reconnects.
 	 */
-	setWorkqueue(workqueue: string | null): void {
+	setWorkqueue(workqueue: string | null, open = false): void {
 		this.#workqueue = workqueue;
+		this.#workqueueOpen = workqueue !== null && open;
 		this.#syncWorkqueue();
 	}
 
 	/** Tells knowd of the work queue if what it has differs; the next `hello` does while disconnected. */
 	#syncWorkqueue(): void {
 		const workqueue = this.#workqueue;
-		if (!this.#connected || workqueue === this.#sentWorkqueue) return;
+		const open = this.#workqueueOpen;
+		if (!this.#connected || (workqueue === this.#sentWorkqueue && open === this.#sentWorkqueueOpen)) return;
 		this.#sentWorkqueue = workqueue;
-		this.#send({ op: "session.update", workqueue }).catch(err => {
+		this.#sentWorkqueueOpen = open;
+		this.#send({ op: "session.update", workqueue, workqueue_open: this.#workqueueOpen }).catch(err => {
 			this.#sentWorkqueue = undefined;
 			this.#pi.logger.warn(`know: the directory was not told of this session's work queue: ${err}`);
 		});
@@ -547,6 +554,7 @@ export class Client {
 			title,
 			state,
 			workqueue: workqueue ?? undefined,
+			workqueue_open: this.#workqueueOpen ? true : undefined,
 			client: { kind: "extension", protocol: CLIENT_PROTOCOL },
 		});
 		// One notice per run of the extension: the person should know their omp is behind knowd.
@@ -564,6 +572,7 @@ export class Client {
 		}
 		this.#sentTitle = title ?? "";
 		this.#sentWorkqueue = workqueue;
+		this.#sentWorkqueueOpen = this.#workqueueOpen;
 		this.#sentState = stateKey(state);
 		const { principal } = hello;
 		// A reconnect can be answered with another identity than the session had, as below.

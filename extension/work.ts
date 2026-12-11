@@ -32,13 +32,16 @@ const PRINCIPAL_REF_MAX = 170;
 /** How much of a title or of queue instructions one line of the agent picker shows. */
 const CLIP = 70;
 
-const WORKQUEUE_USAGE = "/workqueue <how to handle the tasks assigned to this session> | /workqueue status | /workqueue stop";
+const WORKQUEUE_USAGE =
+	"/workqueue [--open] <how to handle the tasks> | /workqueue status | /workqueue stop (--open also takes the ready open tasks in this session's scope, not only what is assigned to it)";
 const DELEGATE_USAGE =
 	"/delegate <agent> <what to delegate> | /delegate list | /delegate stop <agent> (an agent by handle, e.g. accounts/review, by address, e.g. @accounts or @sam:laptop/accounts, or by id)";
 
 interface Queue {
 	/** How to handle the tasks that arrive, and under which constraints; the person's words. */
 	instructions: string;
+	/** Whether the queue also takes the ready open tasks of this session's scope off the board. */
+	open: boolean;
 }
 
 /** What `/delegate` was given: whom the work goes to, as typed (a handle or an id) or as picked (an id). */
@@ -115,20 +118,33 @@ function pickerLabel(principal: PrincipalInfo): string {
 }
 
 /** What the agent is told when a work queue starts, or when its instructions are replaced. */
-function queuePrompt(me: string, instructions: string, replaced: boolean): string {
+function queuePrompt(me: string, queue: Queue, replaced: boolean): string {
+	const { instructions, open } = queue;
 	return [
 		replaced
 			? `The instructions of the Know work queue you run as ${me} have changed. These replace the earlier ones, from the next task on:`
-			: `You now run a Know work queue as ${me}: other agents and people assign tasks to ${me}, and you work on them as they arrive. My instructions for every task in this queue:`,
+			: open
+				? `You now run a Know work queue as ${me}: you take work off the board — the ready open tasks in your scope — as well as the tasks assigned to ${me}, and work on them as they arrive. My instructions for every task in this queue:`
+				: `You now run a Know work queue as ${me}: other agents and people assign tasks to ${me}, and you work on them as they arrive. My instructions for every task in this queue:`,
 		"",
 		indent(instructions),
 		"",
 		"How to run the queue:",
 		"- The task tools are loaded. Look at the tasks already assigned to you (know_task_list with mine: true) and work through them oldest first; the list shows the most recently updated first.",
+		...(open
+			? [
+					'- You also take tasks nobody holds: know_task_list with status "ready" lists what can be started now, in the order to take it. Claim one with know_task_update op "claim" before you start on it; others may be after the same task, and a claim that is refused means someone was first, so take the next ready task instead. It is not an error to retry.',
+					"- Only ready tasks. One that waits for another task, or that shares an area with a task someone is working on, is not yours to start: it is announced to you when it becomes ready.",
+					'- If a task you hold turns out to need another task done first, add that with know_task_update op "depend" (`add`) and give yours back with op "release", instead of doing the other task\'s work inside yours.',
+				]
+			: []),
 		"- New assignments arrive on their own, as messages in the direct channel you share with whoever assigned them, and wake you. Do not poll and do not wait in a loop.",
+		...(open ? ["- A task in your scope that becomes ready is announced the same way and wakes you: claim it, do it, complete it, then look for the next ready one."] : []),
 		'- For each task: read it in full with know_task_get, do the work under the instructions above, use know_task_update with op "note" for progress worth reporting or a question to its creator, and finish with op "complete" and a result that says what was done and where to find it. If you cannot do a task, say why in a note and give it back with op "release".',
 		"- Finish one task before starting the next, unless the instructions above say otherwise.",
-		"- When no task is left, say so in a sentence and stop. The next assignment wakes you.",
+		open
+			? "- When no ready task is left, say so in a sentence and stop. The next assignment, and the next task that becomes ready, wakes you."
+			: "- When no task is left, say so in a sentence and stop. The next assignment wakes you.",
 	].join("\n");
 }
 
@@ -174,7 +190,12 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 	let listing = false;
 	const z = pi.zod;
 	const storedState = z.object({
-		queues: z.array(z.object({ instructions: z.string().min(1) })),
+		queues: z.array(
+			z
+				.object({ instructions: z.string().min(1), open: z.boolean().optional() })
+				// Without the flag the entry is from before queues could take open tasks: it takes only what is assigned.
+				.transform(({ instructions, open }): Queue => ({ instructions, open: open === true })),
+		),
 		delegations: z.array(
 			z
 				.object({
@@ -214,6 +235,7 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 		const { instructions } = queue;
 		client.setWorkqueue(
 			instructions.length > ANNOUNCEMENT_MAX ? `${instructions.slice(0, ANNOUNCEMENT_MAX - 1)}…` : instructions,
+			queue.open,
 		);
 	};
 
@@ -224,7 +246,7 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 		const lines = [`[know] ${why} What the user set up for this session earlier is still in force:`];
 		if (queue !== undefined) {
 			lines.push(
-				`- You run a work queue: tasks assigned to you are announced by messages in your direct channels that wake you, and you work through them one at a time (know_task_get to read one, know_task_update to note progress and to complete it with what was done and where), then stop and wait for the next. The user's instructions for every task:\n${indent(indent(queue.instructions))}`,
+				`- You run a work queue: tasks assigned to you are announced by messages in your direct channels that wake you, and you work through them one at a time (know_task_get to read one, know_task_update to note progress and to complete it with what was done and where), then stop and wait for the next.${queue.open ? ' It also takes work off the board: the ready open tasks in your scope (know_task_list with status "ready"), each claimed (op "claim") before you start on it, and a refused claim means someone else was first.' : ""} The user's instructions for every task:\n${indent(indent(queue.instructions))}`,
 			);
 		}
 		for (const delegation of state.delegations) {
@@ -299,37 +321,40 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 		const me = await client.identify();
 		const queue = state.queues[0];
 		const tasks = await client.request({ op: "task.list", assignee: me.id });
+		const ready = queue?.open === true ? await client.request({ op: "task.list", status: "ready", limit: 20 }) : [];
 		return [
 			queue === undefined
-				? `No work queue is active: ${me.handle} is not waiting for tasks. /workqueue <instructions> starts one.`
-				: `Work queue: active as ${me.handle}. Tasks assigned to ${me.handle} are worked on as they arrive, under these instructions:\n${indent(queue.instructions)}`,
+				? `No work queue is active: ${me.handle} is not waiting for tasks. /workqueue <instructions> starts one, /workqueue --open <instructions> one that also takes open tasks off the board.`
+				: `Work queue: active as ${me.handle}. Tasks assigned to ${me.handle}${queue.open ? ", and the ready open tasks in its scope," : ""} are worked on as they arrive, under these instructions:\n${indent(queue.instructions)}`,
 			section(
 				`Active tasks assigned to ${me.handle}`,
 				tasks.map(task => formatTaskLine(task, me)),
 			),
+			...(queue?.open === true ? [section("Open tasks that can be started now", ready.map(task => formatTaskLine(task, me)))] : []),
 		].join("\n");
 	};
 
-	const startQueue = async (ctx: ExtensionCommandContext, instructions: string): Promise<void> => {
+	const startQueue = async (ctx: ExtensionCommandContext, instructions: string, open: boolean): Promise<void> => {
 		const me = (await client.identify()).handle;
 		const replaced = state.queues[0] !== undefined;
-		const queue: Queue = { instructions };
+		const queue: Queue = { instructions, open };
 		save({ ...state, queues: [queue] });
 		announce(queue);
 		await toolsets.load(deps.tasks);
-		// Assignments are pushed: stay connected to receive them.
+		// Assignments, and tasks that become ready, are pushed: stay connected to receive them.
 		client.start();
 		const shortened =
 			instructions.length > ANNOUNCEMENT_MAX
 				? ` The directory shows the first ${ANNOUNCEMENT_MAX} characters of the instructions; the agent has all of them.`
 				: "";
+		const takes = open ? " It takes the ready open tasks in its scope as well as what is assigned to it." : "";
 		ctx.ui.notify(
-			`${replaced ? `Work queue of ${me}: the instructions were replaced.` : `Work queue started as ${me}.`}${shortened} /workqueue status shows it, /workqueue stop ends it.`,
+			`${replaced ? `Work queue of ${me}: the instructions were replaced.` : `Work queue started as ${me}.`}${takes}${shortened} /workqueue status shows it, /workqueue stop ends it.`,
 			"info",
 		);
 		// Not awaited: it settles only when the turn it starts is over, and omp reports a prompt it dropped itself.
 		void pi
-			.sendUserMessage(queuePrompt(me, instructions, replaced))
+			.sendUserMessage(queuePrompt(me, queue, replaced))
 			.catch(err => pi.logger.warn(`know: /workqueue could not start a turn: ${err}`));
 	};
 
@@ -454,14 +479,15 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 	};
 
 	pi.registerCommand("workqueue", {
-		description: "Work on the tasks assigned to this session's identity as they arrive, under the instructions you give (status, stop)",
+		description: "Work on the tasks assigned to this session's identity as they arrive, and with --open on the ready open tasks in its scope too, under the instructions you give (status, stop)",
 		getArgumentCompletions: prefix => {
 			// Nothing for the bare command, so that Enter submits it instead of accepting a subcommand.
 			if (prefix === "" || /\s/.test(prefix)) return null;
 			const subcommands = [
+				{ value: "--open ", label: "--open", description: "also take the ready open tasks in this session's scope, not only what is assigned to it" },
 				{ value: "status", label: "status", description: "whether a queue is active, its instructions, and the tasks assigned" },
 				{ value: "stop", label: "stop", description: "end the work queue" },
-			].filter(item => item.value.startsWith(prefix.toLowerCase()));
+			].filter(item => item.label.startsWith(prefix.toLowerCase()));
 			return subcommands.length > 0 ? subcommands : null;
 		},
 		handler: (args, ctx) =>
@@ -471,15 +497,18 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 				if (text === "status" || (text === "" && state.queues[0] !== undefined)) {
 					return showOutput(pi, ctx, "/workqueue status", await queueStatus());
 				}
-				if (text !== "") return startQueue(ctx, text);
+				// `--open` before the instructions: the queue takes the ready open tasks of its scope as well.
+				const flagged = /^--open\b\s*/.exec(text);
+				const asked = flagged === null ? text : text.slice(flagged[0].length).trim();
+				if (asked !== "") return startQueue(ctx, asked, flagged !== null);
 				const data = await form(
 					ctx,
 					"give the instructions for handling the tasks",
 					() =>
-						'<form><p>This session will wait for tasks assigned to its identity and work on them as they arrive. The directory shows these instructions, so that others know what to send here.</p><label>How to handle the tasks, and any constraints <textarea name="instructions" required placeholder="e.g. Review tasks for this repository only: read the diff named in the task, run the tests, report findings; never push"></textarea></label></form>',
+						'<form><p>This session will wait for tasks and work on them as they arrive. The directory shows these instructions, so that others know what to send here.</p><label>How to handle the tasks, and any constraints <textarea name="instructions" required placeholder="e.g. Review tasks for this repository only: read the diff named in the task, run the tests, report findings; never push"></textarea></label><label>What it takes <select name="takes"><option value="assigned">only the tasks assigned to this session</option><option value="open">also the ready open tasks in its scope, claimed before they are started</option></select></label></form>',
 				);
 				const instructions = data === undefined ? "" : field(data, "instructions");
-				if (instructions !== "") await startQueue(ctx, instructions);
+				if (instructions !== "") await startQueue(ctx, instructions, data !== undefined && field(data, "takes") === "open");
 			}),
 	});
 
@@ -538,8 +567,8 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 			const queue = state.queues[0];
 			return [
 				queue === undefined
-					? "Work queue: none (/workqueue <instructions> starts one)"
-					: `Work queue: active; tasks assigned to this identity are worked on as they arrive, under these instructions:\n${indent(queue.instructions)}`,
+					? "Work queue: none (/workqueue <instructions> starts one, /workqueue --open <instructions> one that also takes open tasks off the board)"
+					: `Work queue: active; tasks assigned to this identity${queue.open ? ", and the ready open tasks in its scope," : ""} are worked on as they arrive, under these instructions:\n${indent(queue.instructions)}`,
 				section(
 					"Delegations",
 					state.delegations.map(delegation => `to ${delegation.handle}:\n${indent(delegation.what)}`),
@@ -560,10 +589,19 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 				// The message is delivered either way; without the task, the queue's instructions go with it in case it is an assignment.
 			}
 			const lines = [text];
+			const mine = task !== null && task.status === "claimed" && task.assignee?.id === me.id;
+			// A queue that takes open tasks is told of each that becomes ready: it has to claim it first.
+			const takeable = queue?.open === true && task !== null && task.status === "open" && task.ready;
 			// The agent may have compacted or resumed since the instructions were given: they travel with each task.
-			if (queue !== undefined && (task === null || (task.status === "claimed" && task.assignee?.id === me.id))) {
+			if (queue !== undefined && (task === null || mine || takeable)) {
 				lines.push(
-					`${task === null ? `If this task is assigned to you, it is in the work queue you run as ${me.handle}.` : `This task is in the work queue you run as ${me.handle}.`} The user's standing instructions for every task in it:\n${indent(queue.instructions)}\nFinish the task you are on before starting this one, unless those instructions say otherwise.`,
+					`${
+						task === null
+							? `If this task is assigned to you, it is in the work queue you run as ${me.handle}.`
+							: takeable
+								? `This task is open and ready, and the work queue you run as ${me.handle} takes open tasks: claim it (know_task_update op "claim") before you start, and if the claim is refused someone else was first, so look for the next ready task.`
+								: `This task is in the work queue you run as ${me.handle}.`
+					} The user's standing instructions for every task in it:\n${indent(queue.instructions)}\nFinish the task you are on before starting this one, unless those instructions say otherwise.`,
 				);
 			}
 			const assignee = task?.assignee ?? null;

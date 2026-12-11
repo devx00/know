@@ -1,21 +1,35 @@
 /** Tasks: work handed between agents and people. */
 import type { Task } from "@know/protocol";
-import type { Command, Input } from "../args.ts";
+import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
 import { dim, listing, taskDetail, taskLine } from "../format.ts";
 import { choice, given, idByPrefix, instanceNames, limitFlag, type Listed, ownerFlags, ownerOf, PRINCIPAL_FORMS, SELECTORS, scopeFlag, seeing } from "./shared.ts";
 
-const STATUSES = ["active", "open", "claimed", "done", "cancelled", "all"] as const;
+const STATUSES = ["active", "open", "ready", "blocked", "claimed", "done", "cancelled", "all"] as const;
 const ID = { name: "id", description: "The task's id, or the start of it (`know tasks`)." } as const;
 
 /** What a reference names among the tasks this session can see: the words for one that names none or several. */
 const WHICH: Listed<Task> = { kind: "task", lists: "`know tasks --status all`", label: task => `${task.status} · ${task.title}` };
 
-/** The whole id of a task, from a whole one or the start of one. */
-function taskId(knowd: Client, ref: string): Promise<string> {
-	return idByPrefix(ref, WHICH, () => knowd.request({ op: "task.list", status: "all", limit: 200 }));
+/** The whole ids of the tasks these references name, each a whole id or the start of one. */
+async function taskIds(knowd: Client, refs: readonly string[]): Promise<string[]> {
+	let listed: readonly Task[] | null = null;
+	const load = async (): Promise<readonly Task[]> => (listed ??= await knowd.request({ op: "task.list", status: "all", limit: 200 }));
+	const ids: string[] = [];
+	for (const ref of refs) ids.push(await idByPrefix(ref, WHICH, load));
+	return ids;
 }
+
+/** The whole id of a task, from a whole one or the start of one. */
+async function taskId(knowd: Client, ref: string): Promise<string> {
+	const [id] = await taskIds(knowd, [ref]);
+	if (id === undefined) throw new Error(`no id for task ${ref}`);
+	return id;
+}
+
+const ORDERING =
+	"What a task waits for (`--after`, `know tasks depend`) says in which order tasks are done: a task is ready only once every task it waits for is done. Areas (`--area`, `know tasks area`) say what collides: two tasks that share an area are not worked on at the same time, so while one is claimed the other is not ready. Areas are flat labels, lower-case; `daemon` and `daemon/peers` are two unrelated labels, and there are no wildcards.";
 
 const ACROSS =
 	"A task can be assigned to an agent or person of a linked instance (`@dana:laptop/accounts`, `accounts@laptop`) when that instance granted you tasks for it. Its instance then holds a copy, marked as such there: the assignee, or a person of that instance, notes on it and completes it on the copy, and both arrive here. Everything else about the task (assigning it to someone else, cancelling, its scope) is done here, where it lives.";
@@ -35,11 +49,11 @@ async function change(ctx: Context, what: string, run: (knowd: Client) => Promis
 	});
 }
 
-async function list(ctx: Context, input: Input): Promise<void> {
+async function list(ctx: Context, input: Input, forced?: (typeof STATUSES)[number]): Promise<void> {
 	const knowd = await ctx.knowd();
 	const tasks = await knowd.request({
 		op: "task.list",
-		status: choice(STATUSES, input.text("status")),
+		status: forced ?? choice(STATUSES, input.text("status")),
 		assignee: input.text("assignee"),
 		text: input.text("text"),
 		created_by: input.text("created-by"),
@@ -63,14 +77,18 @@ async function show(ctx: Context, input: Input): Promise<void> {
 
 async function create(ctx: Context, input: Input): Promise<void> {
 	const assignee = input.text("assignee");
-	await change(ctx, "Created.", knowd =>
-		seeing(knowd, assignee === undefined ? [] : [assignee], () =>
+	const after = input.texts("after");
+	const areas = input.texts("area");
+	await change(ctx, "Created.", async knowd =>
+		seeing(knowd, assignee === undefined ? [] : [assignee], async () =>
 			knowd.request({
 				op: "task.create",
 				title: input.need("title"),
 				description: input.need("description"),
 				assignee,
 				scope: given(input.texts("scope")) ?? ctx.config.scope.tasks ?? undefined,
+				blocked_by: given(await taskIds(knowd, after)),
+				areas: given(areas),
 			}),
 		),
 	);
@@ -84,7 +102,9 @@ async function assign(ctx: Context, input: Input): Promise<void> {
 }
 
 async function claim(ctx: Context, input: Input): Promise<void> {
-	await change(ctx, "Claimed: it is yours now.", async knowd => knowd.request({ op: "task.claim", id: await taskId(knowd, input.arg("id")) }));
+	await change(ctx, "Claimed: it is yours now.", async knowd =>
+		knowd.request({ op: "task.claim", id: await taskId(knowd, input.arg("id")), force: input.on("force") ? true : undefined }),
+	);
 }
 
 async function release(ctx: Context, input: Input): Promise<void> {
@@ -107,12 +127,36 @@ async function rescope(ctx: Context, input: Input): Promise<void> {
 	await change(ctx, "Scope replaced.", async knowd => knowd.request({ op: "task.scope", id: await taskId(knowd, input.arg("id")), scope: [...input.rest] }));
 }
 
+async function depend(ctx: Context, input: Input): Promise<void> {
+	const on = input.texts("on");
+	const off = input.texts("off");
+	if (on.length === 0 && off.length === 0) throw new UsageError("Say what changes: --on <id> for a task to wait for, --off <id> for one to stop waiting for.");
+	await change(ctx, "What it waits for was changed.", async knowd =>
+		knowd.request({
+			op: "task.depend",
+			id: await taskId(knowd, input.arg("id")),
+			add: given(await taskIds(knowd, on)),
+			remove: given(await taskIds(knowd, off)),
+		}),
+	);
+}
+
+async function area(ctx: Context, input: Input): Promise<void> {
+	await change(ctx, "Areas replaced.", async knowd => knowd.request({ op: "task.area", id: await taskId(knowd, input.arg("id")), areas: [...input.rest] }));
+}
+
 export const TASKS: readonly Command[] = [
 	{
 		path: ["tasks", "list"],
 		summary: "List tasks, most recently updated first.",
 		flags: [
-			{ name: "status", kind: "string", choices: STATUSES, description: "`active` (open and claimed) when not given." },
+			{
+				name: "status",
+				kind: "string",
+				choices: STATUSES,
+				description:
+					"`active` (open and claimed) when not given. `ready`: open, nothing left to wait for and no area held, so it can be started now. `blocked`: open but not ready, with the reason on each.",
+			},
 			{ name: "assignee", kind: "string", value: "principal", description: `Only the tasks assigned to this principal: ${PRINCIPAL_FORMS}.` },
 			{ name: "created-by", kind: "string", value: "principal", description: `Only the tasks this principal created: ${PRINCIPAL_FORMS}.` },
 			...ownerFlags("tasks", "created by or assigned to"),
@@ -122,16 +166,42 @@ export const TASKS: readonly Command[] = [
 		],
 		run: list,
 	},
+	{
+		path: ["tasks", "ready"],
+		summary: "List the tasks that can be started now, those that unblock the most other tasks first.",
+		details: ORDERING,
+		flags: [
+			...ownerFlags("tasks", "created by or assigned to"),
+			{ name: "scope", kind: "string", value: "selector", description: `Only tasks whose scope names this selector: ${SELECTORS}.` },
+			{ name: "text", kind: "string", value: "words", description: "Only tasks whose title or description matches." },
+			limitFlag(200, 50),
+		],
+		run: (ctx, input) => list(ctx, input, "ready"),
+	},
 	{ path: ["tasks", "show"], summary: "Show one task with its history.", args: [ID], run: show },
 	{
 		path: ["tasks", "create"],
 		summary: "Create a task, open for anyone in its scope to claim unless it is assigned.",
-		details: ACROSS,
+		details: `${ACROSS}\n\n${ORDERING}`,
 		flags: [
 			{ name: "title", kind: "text", value: "text", required: true, description: "One line that says what is to be done." },
 			{ name: "description", kind: "text", value: "text", required: true, description: "What has to be done and how to tell it is done." },
 			{ name: "assignee", kind: "string", value: "principal", description: `Assign it straight away; the assignee must be in scope. Takes ${PRINCIPAL_FORMS}.` },
 			scopeFlag("Who can see and act on it; the project's `scope.tasks`, else everyone, when not given."),
+			{
+				name: "after",
+				kind: "string",
+				value: "id",
+				many: true,
+				description: "A task this one waits for: it is not ready until that task is done. The whole id or the start of one; give the flag again for several.",
+			},
+			{
+				name: "area",
+				kind: "string",
+				value: "label",
+				many: true,
+				description: "A label for what the work touches, e.g. `daemon/peers`: no two tasks that share one are worked on at the same time. Give the flag again for several.",
+			},
 		],
 		run: create,
 	},
@@ -142,7 +212,14 @@ export const TASKS: readonly Command[] = [
 		args: [ID, { name: "principal", description: `The new assignee: ${PRINCIPAL_FORMS}.` }],
 		run: assign,
 	},
-	{ path: ["tasks", "claim"], summary: "Take an open task yourself.", args: [ID], run: claim },
+	{
+		path: ["tasks", "claim"],
+		summary: "Take an open task yourself.",
+		details: ORDERING,
+		args: [ID],
+		flags: [{ name: "force", kind: "boolean", description: "Take it although it is not ready; recorded in its history. People only." }],
+		run: claim,
+	},
 	{ path: ["tasks", "release"], summary: "Return a claimed task to open.", args: [ID], run: release },
 	{
 		path: ["tasks", "note"],
@@ -167,5 +244,23 @@ export const TASKS: readonly Command[] = [
 		summary: "Replace a task's scope; its assignee must stay in it.",
 		args: [ID, { name: "selector", description: `The new scope: ${SELECTORS}.`, rest: true }],
 		run: rescope,
+	},
+	{
+		path: ["tasks", "depend"],
+		summary: "Change what a task waits for.",
+		details: ORDERING,
+		args: [ID],
+		flags: [
+			{ name: "on", kind: "string", value: "id", many: true, description: "A task this one has to wait for; the whole id or the start of one." },
+			{ name: "off", kind: "string", value: "id", many: true, description: "A task this one no longer waits for. A cancelled task it waits for has to be taken off here." },
+		],
+		run: depend,
+	},
+	{
+		path: ["tasks", "area"],
+		summary: "Replace a task's areas: what its work touches.",
+		details: ORDERING,
+		args: [ID, { name: "label", description: "The complete new list of labels, e.g. `daemon/peers protocol`; none at all drops them.", rest: true }],
+		run: area,
 	},
 ];
