@@ -2383,7 +2383,9 @@ export function sessionRoleText(session: SessionInfo): string | null {
 /** Whether a direct message to this principal reaches anyone: false while its only sessions are services that read none. */
 export function readsMessages(principal: PrincipalInfo): boolean {
 	if (principal.sessions.length === 0) return true;
-	return principal.sessions.some(session => session.client === null || session.client.reads_messages);
+	// A knowd from before this field sends a client object without `reads_messages`, and has no
+	// service sessions to warn about anyway: absent counts as reading, only an explicit false does not.
+	return principal.sessions.some(session => session.client === null || session.client.reads_messages !== false);
 }
 
 /** A directory row. */
