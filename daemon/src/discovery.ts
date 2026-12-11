@@ -756,15 +756,8 @@ export async function configurePairing(ctx: Peering, caller: Caller, req: Req<"p
 			grant = JSON.stringify({ ...columns, expires_in: input.expires_in ?? null });
 		}
 	}
-	const after = req.requests ?? (await instanceSettings(sql)).pairing_requests;
-	if (after === "auto") {
-		const settled = grant === undefined ? (await instanceSettings(sql)).pairing_auto_grant : grant === null ? null : JSON.parse(grant);
-		if (settled === null) {
-			throw new KnowError(
-				"`requests: \"auto\"` accepts whoever asks to be linked without anyone being told, so it has to say what they get: give `auto_grant` as well (an empty policy is a peer granted nothing, which is the safest of the three)",
-			);
-		}
-	}
+	// `auto` with no grant is a peer that is recorded and granted nothing: the most sensible form
+	// of it, and the one a person should be able to choose, so nothing is required here.
 	await sql`
 		update instance
 		set pairing_requests = coalesce(${req.requests ?? null}::text, pairing_requests),

@@ -21,9 +21,12 @@ import {
 	type LinkCode,
 	LinkRequest,
 	type LinkResults,
+	type Outdated,
+	outOfRange,
+	PEER_PROTOCOL,
 	type PeerCard,
-	type PeerGranted,
 	type PeerCode,
+	type PeerGranted,
 	PeerPrincipal,
 	PeerRequest,
 	type PeerResults,
@@ -32,6 +35,7 @@ import {
 	type Request,
 	type Results,
 	type SessionStatus,
+	SPOKE_NOTHING,
 } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
@@ -48,6 +52,7 @@ import {
 	owe,
 	type Peering,
 	requireActor,
+	speaksIn,
 	takeNotice,
 	tell,
 	unusable,
@@ -79,6 +84,62 @@ async function syncGate(ctx: Peering): Promise<void> {
 const PEER_OPS: readonly string[] = PeerRequest.options.map(option => option.shape.op.value);
 
 /**
+ * The door the versions keep. Two instances answer each other while each one's protocol is at or
+ * above the other's minimum ({@link COMPAT_WINDOW} holds the minimums within reach of recent
+ * versions); outside that, every request is refused with `outdated` and the numbers, whichever
+ * side is behind. Nothing is unlinked and no grant is touched: updating the older of the two
+ * puts everything back. The people here are told once per peer and per pair of versions.
+ */
+async function gateVersion(ctx: Peering, me: peers.Instance, from: string, req: PeerRequest): Promise<void> {
+	const { sql } = ctx;
+	const known = await peers.peerById(sql, from);
+	// A request to be linked carries what the sender speaks; for every other op, what it last reported.
+	const theirs = ("speaks" in req && req.speaks) || (known ? peers.speaksOf(known) : SPOKE_NOTHING);
+	const side = outOfRange({ protocol: PEER_PROTOCOL, min: peers.MIN_PEER }, theirs);
+	if (side === null) {
+		if (known?.outdated_side != null) await peers.clearOutdated(sql, from);
+		return;
+	}
+	const label = known?.name ?? `${from.slice(0, 12)}…`;
+	if (known !== undefined && (await peers.noteOutdated(sql, from, side, theirs))) {
+		void inbox.notifyOutdated(ctx, from).catch(err => console.error("telling the people here of an outdated peer failed:", err));
+	}
+	await peers.logUse(sql, { peer: from, principal: null, op: req.op, detail: null, allowed: false, reason: `outdated: it speaks ${theirs.protocol}, this instance ${PEER_PROTOCOL}` });
+	const old = side === "them" ? label : me.name;
+	throw new PeerError(
+		"outdated",
+		`${me.name} speaks version ${PEER_PROTOCOL} of the instance protocol and answers ${peers.MIN_PEER} and up; your instance speaks ${theirs.protocol} and answers ${theirs.min} and up. The two no longer fit, so nothing was acted on. Update Know on ${old} to go on working with ${side === "them" ? me.name : label}; the link and everything granted stay as they are until then`,
+		{ protocol: PEER_PROTOCOL, min: peers.MIN_PEER, saw: theirs.protocol, refused_by: me.name, refused: label } satisfies Outdated,
+	);
+}
+
+// A request to be linked is the one thing a stranger can cause here, so what it may cost is bounded.
+const pairsAsked = new Map<string, number[]>();
+let pairsAskedInAll: number[] = [];
+/** Requests to be linked one instance that is not linked may make in an hour, and all of them together. */
+const PAIRS_PER_INSTANCE = 10;
+const PAIRS_IN_ALL = 60;
+
+/**
+ * Holds how often instances that are not linked may ask to be linked. With `pairing.requests:
+ * auto` whoever finds this instance becomes a peer, so the cost of being found has to have a
+ * ceiling; a linked instance is not counted, since its asking again is how it is told that it
+ * still is one.
+ */
+async function rateLimitPair(ctx: Peering, me: peers.Instance, from: string): Promise<void> {
+	const known = await peers.peerById(ctx.sql, from);
+	if (known?.status === "accepted") return;
+	const counted = desk.within(pairsAsked, pairsAskedInAll, from, PAIRS_PER_INSTANCE, PAIRS_IN_ALL, Date.now());
+	pairsAskedInAll = counted.all;
+	if (counted.ok) return;
+	await peers.logUse(ctx.sql, { peer: from, principal: null, op: "peer.pair", detail: null, allowed: false, reason: "too many requests to be linked this hour" });
+	throw new PeerError(
+		"busy",
+		`${me.name} has taken as many requests to be linked as it takes in an hour and answers no more for now. Nothing was recorded. Try again later, or ask its owner for a know:// URL with an invite, which is not held back`,
+	);
+}
+
+/**
  * Answers one request of another instance. `from` is that instance's id as `know-link`
  * authenticated it; everything else in the request is its word. Throws {@link PeerError} for
  * what is refused.
@@ -99,6 +160,8 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 	if (own.id === null || own.name === null) throw new PeerError("internal", "this instance does not know its own id yet");
 	const me: peers.Instance = { id: own.id, name: own.name, hints: own.hints, relays: own.relays };
 	if (from === me.id) throw new PeerError("bad_request", "an instance is not its own peer");
+	// Before anything else: two instances that no longer fit are told so and nothing is acted on.
+	await gateVersion(ctx, me, from, req);
 	// A report to the desk comes from an instance that is not linked; the desk keeps its own door.
 	if (req.op === "desk.report" || req.op === "desk.follow" || req.op === "desk.status") {
 		if (alpn !== "pair") throw new PeerError("unsupported", `${req.op} is asked on know/pair/1`);
@@ -117,6 +180,7 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 
 	if (req.op === "peer.pair") {
 		if (alpn !== "pair") throw new PeerError("unsupported", "peer.pair is asked on know/pair/1");
+		await rateLimitPair(ctx, me, from);
 		return pair(ctx, me, from, req);
 	}
 	// Anyone may ask what an instance shows; what that is, its owner decides (discovery.configure).
@@ -213,7 +277,7 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 					invite = null;
 				}
 				if (invite !== null) {
-					const peer = await peers.recordPeer(tx, { id: from, givenName: req.name, status: "accepted", tier: invite.tier, where: req });
+					const peer = await peers.recordPeer(tx, { id: from, givenName: req.name, status: "accepted", tier: invite.tier, where: req, speaks: req.speaks, acceptedBy: req.code !== null ? "code" : "invite" });
 					await peers.seePrincipals(tx, peer, vouched);
 					const grant = await peers.grantOfInvite(tx, invite, peer.id, actor);
 					await peers.logUse(tx, { peer: from, principal: actor, op: req.op, detail: `redeemed invite ${invite.id}`, allowed: true, grant });
@@ -229,6 +293,9 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 				// wants a code: that instance's person still has to hand the digits over.
 				unlinked: rule.confirm && known?.status !== "accepted",
 				where: req,
+				speaks: req.speaks,
+				// Both instances asked, so a person here asked for this one.
+				acceptedBy: "person",
 			});
 			await peers.seePrincipals(tx, peer, vouched);
 			// Linked already, or this instance had asked it too: both want the link.
@@ -241,7 +308,14 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 			// An agent that takes contact unasked is reason enough to let the instance in for it alone.
 			const unasked = to === null ? new Set<string>() : await discovery.autoAccepts(tx, [to]);
 			if (rule.requests === "auto" || unasked.has(to ?? "")) {
-				const taken = await peers.recordPeer(tx, { id: from, givenName: req.name, status: "accepted", where: req });
+				const taken = await peers.recordPeer(tx, {
+					id: from,
+					givenName: req.name,
+					status: "accepted",
+					where: req,
+					speaks: req.speaks,
+					acceptedBy: rule.requests === "auto" ? "auto" : "auto_accept",
+				});
 				const columns = rule.requests === "auto" ? rule.grant : null;
 				const reach = [...new Set([...(columns?.reach_all ? [] : (columns?.reach ?? [])), ...(to !== null && unasked.has(to) ? [to] : [])])];
 				const grant =
@@ -307,6 +381,7 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 	const described = mentioned.length === 0 ? [] : await peers.describePrincipals(sql, me.id, mentioned, true);
 	return {
 		instance: { id: me.id, name: me.name },
+		speaks: peers.ownSpeaks(),
 		tier: outcome.peer.tier,
 		principals: described.filter(p => p.home === me.id),
 		granted,
@@ -372,7 +447,7 @@ async function answered(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.answered
 
 async function accepted(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.accepted">): Promise<PeerResults["peer.accepted"]> {
 	await ctx.sql.begin(async tx => {
-		await peers.recordPeer(tx, { id: peer.id, givenName: req.name, status: "accepted" });
+		await peers.recordPeer(tx, { id: peer.id, givenName: req.name, status: "accepted", speaks: req.speaks, acceptedBy: "person" });
 		await peers.logUse(tx, { peer: peer.id, principal: null, op: req.op, detail: null, allowed: true });
 	});
 	await syncGate(ctx);
@@ -646,7 +721,9 @@ export async function linkFrame(ctx: Peering, conn: LinkConn, text: string): Pro
 		if (conn.attached) ctx.link.answered(id, { ...frame, ok: frame.ok });
 		return;
 	}
-	let response: { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string; code: LinkCode | PeerCode };
+	let response:
+		| { id: number; ok: true; result: unknown }
+		| { id: number; ok: false; error: string; code: LinkCode | PeerCode; detail?: unknown };
 	try {
 		const wasAttached = conn.attached;
 		response = { id, ok: true, result: await linkRequest(ctx, conn, "req" in frame ? frame.req : undefined) };
@@ -655,7 +732,8 @@ export async function linkFrame(ctx: Peering, conn: LinkConn, text: string): Pro
 		if (!wasAttached && conn.attached) await deliverAllOwed(ctx);
 		return;
 	} catch (err) {
-		if (err instanceof PeerError || err instanceof LinkRefusal) response = { id, ok: false, error: err.message, code: err.code };
+		if (err instanceof PeerError) response = { id, ok: false, error: err.message, code: err.code, detail: err.detail };
+		else if (err instanceof LinkRefusal) response = { id, ok: false, error: err.message, code: err.code };
 		else {
 			console.error("link request failed:", err);
 			response = { id, ok: false, error: "internal error", code: "internal" };
@@ -678,7 +756,7 @@ export async function linkClosed(ctx: Peering, conn: LinkConn): Promise<void> {
 async function tellAccepted(ctx: Peering, peer: PeerRow): Promise<void> {
 	try {
 		const own = await peers.requireInstance(ctx.sql);
-		await ctx.link.send(peer.id, "link", { op: "peer.accepted", name: own.name }, peer);
+		await ctx.link.send(peer.id, "link", { op: "peer.accepted", name: own.name, speaks: peers.ownSpeaks() }, peer);
 	} catch (err) {
 		console.warn(`could not tell ${peer.name} that it was accepted (it learns when it connects again):`, err instanceof Error ? err.message : err);
 	}
@@ -758,6 +836,8 @@ export async function confirmPeer(ctx: Peering, caller: Caller, req: Req<"peer.c
 			status: linked ? "accepted" : "requested",
 			tier: result?.tier === "mine" ? "mine" : undefined,
 			wantsCode: false,
+			speaks: speaksIn(result?.speaks),
+			acceptedBy: "person",
 		});
 		if (linked) await learn(tx, updated, vouched);
 		return updated;
@@ -836,6 +916,7 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 			{
 				op: "peer.pair",
 				name: own.name,
+				speaks: peers.ownSpeaks(),
 				token: url.invite,
 				code: req.code ?? null,
 				to: url.principal,
@@ -889,6 +970,8 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 			where,
 			unlinked: owed !== undefined,
 			codeClosed: false,
+			speaks: speaksIn(result.speaks),
+			acceptedBy: url.invite !== null ? "invite" : req.code !== undefined ? "code" : "person",
 		});
 		await learn(tx, row, vouched);
 		return row;

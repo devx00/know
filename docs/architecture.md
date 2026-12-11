@@ -56,6 +56,52 @@ Three things are defined in the protocol file and must stay in step:
 
 Operations by area: `hello`, `session.update`; `type.*`; `entry.*`, `search.status` and `proposal.*`; `note.*`; `branch.*`; `sub.*` and `ack`; `channel.*`; `principal.*`, `address.resolve` and `person.*`; `inbox.*`, `block.*`, `notify.watch` and `handoff.*`; `group.*`; `scope.*`; `access.*`; `task.*`; `instance.get`, `peer.*`, `invite.*`, `contact.*`, `discovery.*`, `hub.*` and `pairing.*`; `activity.list`; `watch`. The file ends with the two protocols that link instances: `LinkRequest` (knowd ↔ know-link) and `PeerRequest` (knowd ↔ knowd), which clients never use.
 
+## Compatibility
+
+Three interfaces are versioned, each with an integer and the oldest it still speaks, in `protocol/index.ts`:
+
+| Interface | Version | Minimum | Carried in |
+| --- | --- | --- | --- |
+| client ↔ knowd | `CLIENT_PROTOCOL` | `MIN_CLIENT_PROTOCOL` | `hello`'s `client: { kind, protocol, version? }`; the result's `protocol: { version, min, client, stale }` |
+| knowd ↔ `know-link` | `LINK_VERSION` | — (compared for equality; the two are one instance and are updated together) | `link.hello` |
+| instance ↔ instance | `PEER_PROTOCOL` | `MIN_PEER_PROTOCOL` | `speaks: { protocol, min, capabilities }` on `peer.pair`, `peer.accepted`, `peer.identity` and in a `peer.cards` card |
+
+**Two parties fit when each one's version is at or above the other's minimum.** That is a range, not equality (`compatible` / `outOfRange` in the protocol file). A party that sends no version speaks 1, which is every build up to the one that introduced these numbers, so nothing is refused on the day they land.
+
+**What bumps a version.** Only a change the party on the other side cannot work with:
+
+| Compatible — bump nothing | Incompatible — bump, and keep the old way working |
+| --- | --- |
+| a new op | removing or renaming an op or a field |
+| a new optional field | changing what a field means |
+| a new push kind a client may ignore | tightening validation of something already accepted |
+| a new capability | a new required field |
+| a new value in a set the receiver does not validate | a new value in a set the receiver does validate |
+
+An incompatible change needs the bump, a capability for the new behaviour, and the old behaviour kept for at least one version wherever that is possible.
+
+**Capabilities** (`CAPABILITIES`) name features, not versions: `instance.name`, `confirm.code`, `desk`, `hub`, `tasks`, `proposals`, `entries`, `inbox.read`. A feature added later is a new name; the version is bumped only when something that exists changes. Before sending an op that needs one, knowd refuses locally with the capability named (`peers.requireCapable`), rather than making the other side answer `unsupported`. An instance that reports nothing is taken to have `ASSUMED_CAPABILITIES`, which is what the build before capabilities existed served.
+
+**The window.** `COMPAT_WINDOW` (2) is how many versions back every interface has to go on speaking. A guard runs as the protocol module loads and throws when a minimum is higher than `max(1, version - COMPAT_WINDOW)`, so a build that stops answering a version younger than that does not start. The window does not raise a minimum by itself: a party further behind is answered until someone raises the minimum because the old version really cannot be worked with. It is counted in bumps — breaking changes — not in releases or days, and each bump is tagged in git (`peer-protocol-<n>`, `client-protocol-<n>`) at the last commit that speaks it, so a compatibility check has something to boot.
+
+**Below the minimum: denied, not degraded.** A client is refused at `hello` with what to update and how. An instance is refused on every request, on both ALPNs, pairing included, with the peer code `outdated` and an `Outdated` detail (`{ protocol, min, saw, refused_by, refused }`) beside the message. The link, its grants and everything recorded stay as they are, so updating the older of the two restores it; nothing is unlinked. The same test runs the other way: an instance that sees a peer's `min` above its own version treats itself as the outdated one. Both sides' people are told once per peer and per pair of versions (an `outdated` notification), and `know peers`, the web peer card and the TUI show it on the peer. `KNOW_MIN_CLIENT_PROTOCOL` and `KNOW_MIN_PEER_PROTOCOL` raise a minimum for a check; they can only raise it.
+
+**The limit to be honest about.** An instance at `5281be2` or earlier knows no `outdated` code and raises no notification for it: its owner sees the refusal's text on whatever they tried, which is why that text says in full what is wrong and what to do. Codes are compared where one is expected and never validated as a set, so an unknown code surfaces its message rather than failing.
+
+**The enum audit** — where a receiver validates a closed set that a newer sender could widen:
+
+| Set | Where it is read | Unknown value today |
+| --- | --- | --- |
+| `PeerCode` | the refusal of any peer request | tolerated: a string compared where expected, never parsed as a set |
+| `Tier`, `write_mode`, `SessionStatus` in a peer's answer | `toGranted`, `askDirectory`, `pair` | tolerated: read leniently, anything unknown falls back |
+| `DiscoveryMethod` (`peer.cards { via }`) | the answering instance, by zod | refused with `bad_request` — a new method is a capability, and the refusal names what was asked |
+| `DeskKind` (`desk.report { kind }`) | the answering instance, by zod | refused with `bad_request` — a new kind is a capability |
+| `PeerRequest`'s `op` | `answerPeer` | refused with `unsupported` and the list of ops it does answer |
+| the mDNS line's letters (`q=`, `d=`) | `readLan` | tolerated: an unknown `q` reads as `ask`, unknown keys are ignored |
+| `Notification.kind`, `NotifyAction.id` | clients | tolerated: a client shows `title` and `body` and the actions it knows |
+
+The three that refuse are all on the instance-to-instance path and all refuse with a message naming what was asked, which is what a person on the other side needs; none of them fails on the value itself.
+
 ## The daemon
 
 `daemon/src/main.ts` is the whole server: one `Bun.serve` with five routes.

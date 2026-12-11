@@ -14,6 +14,7 @@ import type {
 	ServerPush,
 	SessionState,
 } from "@know/protocol";
+import { CLIENT_PROTOCOL } from "@know/protocol";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { Homes, merged, type SearchInput } from "./federation.ts";
 import { Project } from "./project.ts";
@@ -542,6 +543,7 @@ export class Client {
 			title,
 			state,
 			workqueue: workqueue ?? undefined,
+			client: { kind: "extension", protocol: CLIENT_PROTOCOL },
 		});
 		this.#sentTitle = title ?? "";
 		this.#sentWorkqueue = workqueue;

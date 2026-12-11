@@ -18,6 +18,7 @@ import type {
 	Principal,
 	Request,
 } from "@know/protocol";
+import { PEER_PROTOCOL } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { actorOf, type Peering, tell } from "./crossing.ts";
@@ -607,6 +608,40 @@ function requestNotification(request: ContactRequest, person: Principal): Notifi
 		request,
 		actions,
 	};
+}
+
+/**
+ * Tells the people of this instance that a linked instance and this one no longer fit: which of
+ * the two is behind, and that updating it puts everything back. Raised once per peer and per
+ * pair of versions (`peers.noteOutdated` decides that), so a peer that keeps trying does not
+ * keep telling.
+ */
+export async function notifyOutdated(ctx: Peering, peer: string): Promise<void> {
+	const row = await peers.peerById(ctx.sql, peer);
+	if (!row || row.outdated_side === null) return;
+	const theirs = peers.speaksOf(row);
+	const old = row.outdated_side === "them" ? row.name : "this instance";
+	const title =
+		row.outdated_side === "them"
+			? `${row.name} runs a version of Know this instance no longer answers`
+			: `${row.name} no longer answers this instance: Know here is too old for it`;
+	for (const session of ctx.hub.watchers("notify")) {
+		session.send({
+			push: "notify",
+			notification: {
+				id: `outdated:${row.id}`,
+				kind: "outdated",
+				for: session.caller.principal,
+				from: null,
+				title,
+				body: `${row.name} speaks version ${theirs.protocol} of the instance protocol and answers ${theirs.min} and up; this instance speaks ${PEER_PROTOCOL} and answers ${peers.MIN_PEER} and up. Requests between the two are refused until Know on ${old} is updated — the link, the grants and everything recorded stay as they are. docs/backups.md has the steps; tell the other instance's owner if it is theirs.`,
+				at: new Date().toISOString(),
+				item: null,
+				request: null,
+				actions: [{ id: "peers", label: "Show the instance", op: "peer.list", params: {}, inputs: [] }],
+			},
+		});
+	}
 }
 
 /**

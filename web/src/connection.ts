@@ -1,4 +1,5 @@
 /** The page's one WebSocket to knowd: handshake, requests, reconnects, and activity and notes pushes. */
+import { CLIENT_PROTOCOL } from "@know/protocol";
 import type { ActivityPush, NotesPush, Principal, RequestInput, Results, ServerFrame } from "@know/protocol";
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -128,6 +129,7 @@ export class Connection {
 				op: "hello",
 				session: login.session,
 				identity: { kind: "user", name: login.name },
+				client: { kind: "web", protocol: CLIENT_PROTOCOL },
 			});
 			await this.#send({ op: "watch" });
 			await this.#send({ op: "note.watch" });

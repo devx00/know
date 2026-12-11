@@ -266,8 +266,11 @@ function recent(times: number[], now: number): number[] {
 	return from === -1 ? [] : from === 0 ? times : times.slice(from);
 }
 
-/** Counts one more against a limit per key and one over all keys; false when either is reached. */
-function within(perKey: Map<string, number[]>, all: number[], key: string, perLimit: number, allLimit: number, now: number): { ok: boolean; all: number[] } {
+/**
+ * Counts one more against a limit per key and one over all keys; false when either is reached.
+ * Shared with the pairing door (`peering.ts`), which bounds what a stranger can cause the same way.
+ */
+export function within(perKey: Map<string, number[]>, all: number[], key: string, perLimit: number, allLimit: number, now: number): { ok: boolean; all: number[] } {
 	const everyone = recent(all, now);
 	const mine = recent(perKey.get(key) ?? [], now);
 	if (everyone.length >= allLimit || mine.length >= perLimit) {

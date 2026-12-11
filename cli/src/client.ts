@@ -14,7 +14,11 @@ import {
 	type Results,
 	type ServerFrame,
 	type ServerPush,
+	CLIENT_PROTOCOL,
 } from "@know/protocol";
+
+/** What this client is, as `hello` declares it; `know agents` shows it and knowd uses the protocol. */
+const CLIENT = { kind: "cli", protocol: CLIENT_PROTOCOL } as const;
 
 const CONNECT_TIMEOUT_MS = 5_000;
 /** Generous: a bulk write of a thousand entries is one request. */
@@ -122,7 +126,7 @@ export class Client {
 		try {
 			client.#hello = await client.request(
 				agent === undefined
-					? { op: "hello", session: sessionId(user), identity: { kind: "user", name: user }, cwd }
+					? { op: "hello", session: sessionId(user), identity: { kind: "user", name: user }, cwd, client: CLIENT }
 					: {
 							op: "hello",
 							session: sessionId(user, handle),
@@ -132,6 +136,7 @@ export class Client {
 							owner: user,
 							title: agent.title,
 							cwd,
+							client: CLIENT,
 						},
 			);
 		} catch (err) {

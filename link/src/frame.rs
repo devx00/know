@@ -40,6 +40,9 @@ pub struct Push(Map<String, Value>);
 pub struct ErrorBody {
 	pub code: Option<String>,
 	pub message: String,
+	/// What the refusing party attached to its code, carried through unread: `outdated` sends the
+	/// two protocol versions this way. A frame without it has `None`.
+	pub detail: Option<Value>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -119,6 +122,7 @@ impl ErrorBody {
 		Self {
 			code: Some(code.to_owned()),
 			message: message.into(),
+			detail: None,
 		}
 	}
 
@@ -127,7 +131,7 @@ impl ErrorBody {
 	}
 }
 
-/// A response without its id: `{ ok: true, result }` or `{ ok: false, error, code? }`.
+/// A response without its id: `{ ok: true, result }` or `{ ok: false, error, code?, detail? }`.
 pub fn response_value(result: &Result<Value, ErrorBody>) -> Value {
 	match result {
 		Ok(result) => json!({ "ok": true, "result": result }),
@@ -135,6 +139,9 @@ pub fn response_value(result: &Result<Value, ErrorBody>) -> Value {
 			let mut response = json!({ "ok": false, "error": error.message });
 			if let Some(code) = &error.code {
 				response["code"] = Value::String(code.clone());
+			}
+			if let Some(detail) = &error.detail {
+				response["detail"] = detail.clone();
 			}
 			response
 		}
@@ -179,9 +186,10 @@ impl Frame {
 					_ => return Err(FrameError::Malformed("a failed response needs an error message")),
 				};
 				let code = frame.get("code").and_then(Value::as_str).map(str::to_owned);
+				let detail = frame.remove("detail");
 				Ok(Self::Response {
 					id,
-					result: Err(ErrorBody { code, message }),
+					result: Err(ErrorBody { code, message, detail }),
 				})
 			}
 			None => Err(FrameError::Malformed("a frame must be a request, a response or a push")),
@@ -276,6 +284,7 @@ mod tests {
 				result: Err(ErrorBody {
 					code: None,
 					message: "plain".into(),
+					detail: None,
 				}),
 			},
 			Frame::Push(Push::new("message", json!({ "channel": "c", "text": "héllo" })).unwrap()),
@@ -302,9 +311,24 @@ mod tests {
 			result: Err(ErrorBody {
 				code: None,
 				message: "send hello first".into(),
+				detail: None,
 			}),
 		};
 		assert_eq!(failed.to_value(), json!({ "id": 7, "ok": false, "error": "send hello first" }));
+		// A refusal that carries detail keeps it, so that `outdated` reaches the other instance whole.
+		let outdated = Frame::Response {
+			id: 8,
+			result: Err(ErrorBody {
+				code: Some("outdated".into()),
+				message: "update Know on desk".into(),
+				detail: Some(json!({ "protocol": 3, "min": 2, "saw": 1 })),
+			}),
+		};
+		assert_eq!(
+			outdated.to_value(),
+			json!({ "id": 8, "ok": false, "error": "update Know on desk", "code": "outdated", "detail": { "protocol": 3, "min": 2, "saw": 1 } })
+		);
+		assert_eq!(Frame::from_value(outdated.to_value()).unwrap(), outdated);
 		let push = Frame::Push(Push::new("event", json!({ "sub": "s" })).unwrap());
 		assert_eq!(push.to_value(), json!({ "push": "event", "sub": "s" }));
 	}

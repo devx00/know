@@ -4,7 +4,7 @@
  * the queue of requests a peer is owed while it cannot be reached.
  */
 
-import { PeerPrincipal, type PeerRequest, type Principal } from "@know/protocol";
+import { PeerPrincipal, type PeerRequest, type Principal, Speaks } from "@know/protocol";
 import type { SQL } from "bun";
 import * as channels from "./channels.ts";
 import type { Hub } from "./hub.ts";
@@ -55,6 +55,16 @@ export function vouchedIn(value: unknown, peer: string): PeerPrincipal[] {
 		if (!parsed.success) throw unusable(peer, "it described a principal in a shape this instance cannot read");
 		return parsed.data;
 	});
+}
+
+/**
+ * What a peer said it speaks, from an answer of any shape: undefined when it said nothing, which
+ * is what a build from before this reports and is read as version 1 with the capabilities that
+ * build had. Nothing here refuses an answer: the version door is {@link Peering}'s own.
+ */
+export function speaksIn(value: unknown): Speaks | undefined {
+	const parsed = Speaks.safeParse(value);
+	return parsed.success ? parsed.data : undefined;
 }
 
 /** Makes the principals in a peer's answer known here; what it may not vouch for is its mistake, said as such. */

@@ -6,6 +6,8 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import {
+	CAPABILITIES,
+	type Capability,
 	type ContactRequest,
 	type DiscoveryCard,
 	type Grant,
@@ -14,15 +16,21 @@ import {
 	type InviteInfo,
 	isUuid,
 	type LinkPeer,
+	MIN_PEER_PROTOCOL,
+	outOfRange,
+	PEER_PROTOCOL,
 	type PeerCode,
 	type PeerGranted,
 	type PeerInfo,
 	type PeerLogEntry,
 	type PeerPrincipal,
+	type PeerRequest,
 	type Policy,
 	type Principal,
 	type Request,
 	type Results,
+	Speaks,
+	SPOKE_NOTHING,
 	type Tier,
 } from "@know/protocol";
 import type { SQL } from "bun";
@@ -38,6 +46,8 @@ export class PeerError extends Error {
 	constructor(
 		readonly code: PeerCode,
 		message: string,
+		/** Carried beside the code, unread by the endpoints between: `outdated` sends the versions this way. */
+		readonly detail?: unknown,
 	) {
 		super(message);
 	}
@@ -116,11 +126,91 @@ export interface PeerRow extends Whereabouts {
 	code_closed: boolean;
 	/** `mine` by a certificate of a key that a person of this instance holds too. */
 	proven: boolean;
+	/** How the link came about; null for one made before this was recorded. */
+	accepted_by: PeerInfo["accepted_by"];
+	/** What it last reported of its peer protocol and features; null for one that has not said. */
+	speaks: Speaks | null;
+	/** Which side is below the other's minimum while the two are out of range; null when they fit. */
+	outdated_side: "us" | "them" | null;
+	outdated_at: Date | null;
+	/** The version pair the people here were told about, so that one notification is raised per pair. */
+	outdated_told: string | null;
 }
 
 export async function peerById(sql: SQL, id: string): Promise<PeerRow | undefined> {
 	const rows: PeerRow[] = await sql`select * from peers where id = ${id}`;
 	return rows[0];
+}
+
+/**
+ * The oldest peer protocol this instance answers. `KNOW_MIN_PEER_PROTOCOL` raises it, which the
+ * compatibility check uses to show an instance being turned away; it can only raise it, never
+ * lower it, so the window every interface has to keep (`COMPAT_WINDOW`, held by the guard in the
+ * protocol) cannot be escaped by an environment variable. Nothing but a check should set it.
+ */
+export const MIN_PEER = Math.max(MIN_PEER_PROTOCOL, Number(process.env.KNOW_MIN_PEER_PROTOCOL) || 0);
+
+/** What this instance tells another about itself. */
+export function ownSpeaks(): Speaks {
+	return { protocol: PEER_PROTOCOL, min: MIN_PEER, capabilities: [...CAPABILITIES] };
+}
+
+/**
+ * What a peer reported, or what a peer that reported nothing is taken to have. The column comes
+ * back from Postgres as text, so it is read here rather than trusted as an object.
+ */
+export function speaksOf(peer: PeerRow): Speaks {
+	if (peer.speaks === null) return SPOKE_NOTHING;
+	const said = typeof peer.speaks === "string" ? (JSON.parse(peer.speaks) as unknown) : peer.speaks;
+	const parsed = Speaks.safeParse(said);
+	return parsed.success ? parsed.data : SPOKE_NOTHING;
+}
+
+/** Whether the two are within each other's range, and which side is behind when they are not. */
+export function rangeOf(peer: PeerRow): "us" | "them" | null {
+	return outOfRange({ protocol: PEER_PROTOCOL, min: MIN_PEER }, speaksOf(peer));
+}
+
+/** What an op of the peer protocol needs the other instance to have; an op not listed needs nothing. */
+const NEEDS: Partial<Record<PeerRequest["op"], Capability>> = {
+	"peer.confirm": "confirm.code",
+	"peer.entry": "entries",
+	"peer.task": "tasks",
+	"peer.proposal": "proposals",
+	"peer.read": "inbox.read",
+	"hub.publish": "hub",
+	"hub.query": "hub",
+	"hub.introduce": "hub",
+	"desk.report": "desk",
+	"desk.follow": "desk",
+	"desk.status": "desk",
+};
+
+/**
+ * Refuses here, before anything is sent, what the other instance cannot take: a protocol outside
+ * the range the two still share, or an op whose capability it does not list. Both read as what
+ * they are — one of the two instances is of an older build — so that neither owner has to guess.
+ */
+export function requireCapable(peer: PeerRow, op: PeerRequest["op"]): void {
+	const speaks = speaksOf(peer);
+	const behind = rangeOf(peer);
+	if (behind !== null) {
+		const old = behind === "them" ? peer.name : "this instance";
+		throw new KnowError(
+			`${peer.name} speaks version ${speaks.protocol} of the instance protocol and answers ${speaks.min} and up; this instance speaks ${PEER_PROTOCOL} and answers ${MIN_PEER} and up, so the two no longer fit and nothing was sent. The link and its grants stand: update Know on ${old} and everything works again (docs/backups.md has the steps)`,
+		);
+	}
+	const needed = NEEDS[op];
+	if (needed === undefined || speaks.capabilities.includes(needed)) return;
+	throw new KnowError(
+		`${peer.name} does not do \`${needed}\`, which ${op} needs: it runs an older build of Know than this one${peer.speaks === null ? " and reports nothing of what it can do" : ""}. Nothing was sent. Updating that instance is what makes this work`,
+	);
+}
+
+/** Capabilities this instance has that a peer does not, for showing on its card. */
+export function missingOf(peer: PeerRow): Capability[] {
+	const has = new Set(speaksOf(peer).capabilities);
+	return CAPABILITIES.filter(capability => !has.has(capability));
 }
 
 /** The linked instances, of one tier or (null) of any, by name. */
@@ -219,6 +309,10 @@ interface Sighting {
 	wantsCode?: boolean;
 	/** It closed the request that asked for digits: nothing there waits for a code any more. */
 	codeClosed?: boolean;
+	/** How the link came about; recorded once, when the peer becomes accepted. */
+	acceptedBy?: PeerInfo["accepted_by"];
+	/** What it reported of its peer protocol and features, when it said. */
+	speaks?: Speaks;
 }
 
 /**
@@ -242,11 +336,15 @@ export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
 	const relays = seen.where && seen.where.relays.length > 0 ? tx.array(seen.where.relays, "TEXT") : null;
 	// A fresh answer about the digits settles the matter either way: one that is wanted is not closed.
 	const codeClosed = seen.codeClosed ?? (seen.wantsCode === true ? false : null);
+	// Recorded once, when the link comes about; a later sighting of the same peer does not rewrite it.
+	const acceptedBy = status === "accepted" ? (seen.acceptedBy ?? null) : null;
+	const speaks = seen.speaks === undefined ? null : JSON.stringify(seen.speaks);
 	const rows: PeerRow[] = await tx`
-		insert into peers (id, name, given_name, tier, status, hints, relays, accepted_at, last_seen, wants_code, code_closed)
+		insert into peers (id, name, given_name, tier, status, hints, relays, accepted_at, last_seen, wants_code, code_closed, accepted_by, speaks)
 		values (${seen.id}, ${name}, ${given}, ${tier}, ${status}, coalesce(${hints}::text[], '{}'),
 			coalesce(${relays}::text[], '{}'), case when ${status} = 'accepted' then now() end, now(),
-			coalesce(${seen.wantsCode ?? null}::boolean, false), coalesce(${codeClosed}::boolean, false))
+			coalesce(${seen.wantsCode ?? null}::boolean, false), coalesce(${codeClosed}::boolean, false),
+			${acceptedBy}::text, ${speaks}::jsonb)
 		on conflict (id) do update
 			set name = excluded.name, given_name = excluded.given_name, tier = excluded.tier, status = excluded.status,
 				hints = coalesce(${hints}::text[], peers.hints), relays = coalesce(${relays}::text[], peers.relays),
@@ -254,13 +352,42 @@ export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
 				last_seen = now(),
 				-- What this instance owes the other in digits is only ever settled by sending them.
 				wants_code = coalesce(${seen.wantsCode ?? null}::boolean, peers.wants_code),
-				code_closed = coalesce(${codeClosed}::boolean, peers.code_closed)
+				code_closed = coalesce(${codeClosed}::boolean, peers.code_closed),
+				accepted_by = case when excluded.status = 'accepted' then coalesce(peers.accepted_by, ${acceptedBy}::text) end,
+				speaks = coalesce(${speaks}::jsonb, peers.speaks)
 		returning *`;
 	const [row] = rows;
 	if (!row) throw new Error(`peer ${seen.id} was not read back`);
 	// The name is part of every handle of the peer's principals.
 	if (known !== undefined && known.name !== row.name) await tx`update principals set home_name = ${row.name} where home = ${row.id}`;
 	return row;
+}
+
+/** What a version pair is called while it is told about once: side and the two protocols. */
+function pairKey(side: "us" | "them", saw: Speaks): string {
+	return `${side}:${saw.protocol}:${saw.min}:${PEER_PROTOCOL}:${MIN_PEER}`;
+}
+
+/**
+ * Records that this instance and a peer are outside each other's range, with which side is
+ * behind. True when the people here have not been told of this pair of versions yet, which is
+ * the one notification per peer and per pair.
+ */
+export async function noteOutdated(sql: SQL, id: string, side: "us" | "them", saw: Speaks): Promise<boolean> {
+	const key = pairKey(side, saw);
+	const before: { outdated_told: string | null }[] = await sql`select outdated_told from peers where id = ${id}`;
+	if (before.length === 0) return false;
+	await sql`
+		update peers set outdated_side = ${side}, outdated_at = now(), outdated_told = ${key}, speaks = ${JSON.stringify(saw)}::jsonb
+		where id = ${id}`;
+	return before[0]?.outdated_told !== key;
+}
+
+/** An exchange went through: the two fit, whatever was recorded before. */
+export async function clearOutdated(sql: SQL, id: string): Promise<void> {
+	await sql`
+		update peers set outdated_side = null, outdated_at = null, outdated_told = null
+		where id = ${id} and outdated_side is not null`;
 }
 
 /** The endpoint said whether it has a connection to a peer; null for all when the endpoint went away. */
@@ -684,6 +811,20 @@ async function toPeerInfo(sql: SQL, peer: PeerRow): Promise<PeerInfo> {
 		undelivered: owed[0]?.undelivered ?? 0,
 		person: people[0] ?? null,
 		proven: peer.proven,
+		accepted_by: peer.accepted_by,
+		speaks: peer.speaks === null ? null : speaksOf(peer),
+		outdated:
+			peer.outdated_side === null
+				? null
+				: {
+						side: peer.outdated_side,
+						their_protocol: speaksOf(peer).protocol,
+						their_min: speaksOf(peer).min,
+						our_protocol: PEER_PROTOCOL,
+						our_min: MIN_PEER,
+						at: (peer.outdated_at ?? peer.last_seen ?? peer.created_at).toISOString(),
+					},
+		missing: missingOf(peer),
 	};
 }
 
@@ -751,11 +892,20 @@ async function retier(tx: SQL, peer: PeerRow, tier: Tier): Promise<PeerRow> {
 	return rows[0] ?? peer;
 }
 
-/** The name is part of every handle of the peer's principals, so those follow in the same transaction. */
-async function renamePeer(tx: SQL, peer: PeerRow, name: string): Promise<PeerRow> {
-	const taken: unknown[] = await tx`select 1 from peers where name = ${name} and id <> ${peer.id}`;
-	if (taken.length > 0) {
-		throw new KnowError(`${name} is what this instance calls another linked instance; choose a name peer.list does not show`);
+/**
+ * The name is part of every handle of the peer's principals, so those follow in the same
+ * transaction. What is given is slugged, so that what a peer calls itself can be handed here as
+ * it stands (`know peers rename <peer>` adopts its `given_name`).
+ */
+async function renamePeer(tx: SQL, peer: PeerRow, wanted: string): Promise<PeerRow> {
+	const name = slugged(wanted);
+	if (name === peer.name) return peer;
+	const taken: { id: string; given_name: string }[] = await tx`select id, given_name from peers where name = ${name} and id <> ${peer.id}`;
+	const other = taken[0];
+	if (other !== undefined) {
+		throw new KnowError(
+			`${name} is what this instance calls another linked instance (${other.given_name}, ${other.id.slice(0, 12)}…), and a name here names one instance only; choose another, or rename that one first (peer.set)`,
+		);
 	}
 	const rows: PeerRow[] = await tx`update peers set name = ${name} where id = ${peer.id} returning *`;
 	await tx`update principals set home_name = ${name} where home = ${peer.id}`;

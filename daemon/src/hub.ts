@@ -59,6 +59,8 @@ export interface Session {
 	/** What the session says it is working on, and where; shown in the directory. */
 	title: string | null;
 	cwd: string | null;
+	/** What client it said it is and what it speaks (`hello`); null when it said nothing. */
+	client: SessionInfo["client"];
 	/** Set while the session runs a work queue; see `hello` in the protocol. */
 	workqueue: string | null;
 	/** What the session is doing right now, as its client last said. */

@@ -44,6 +44,113 @@
  */
 import { z } from "zod";
 
+/**
+ * ─── Compatibility ──────────────────────────────────────────────────────────────────────────
+ *
+ * Three interfaces, each with its own integer and the oldest it still speaks. Two parties fit
+ * when each one's version is at or above the other's minimum — a range, not equality.
+ *
+ *   {@link CLIENT_PROTOCOL}  a client (extension, CLI, TUI, web, MCP) ↔ knowd
+ *   {@link LINK_VERSION}     knowd ↔ its own `know-link`
+ *   {@link PEER_PROTOCOL}    one instance ↔ another
+ *
+ * A version is bumped only by a change the party on the other side cannot work with: a field or
+ * op that goes away or is renamed, a field whose meaning changes, validation tightened on
+ * something that was accepted, a new required field, or a new value in a set the other side
+ * validates. A new op, a new optional field, a new push kind and a new capability are backward
+ * compatible and bump nothing. A party that sends no version speaks 1, which is every build up
+ * to and including the one that introduced these numbers. docs/architecture.md, "Compatibility",
+ * is the rule; CONTRIBUTING.md points at it.
+ *
+ * A party below the minimum is refused outright — a client at `hello`, an instance on every
+ * request, with the code `outdated` and what to do. It is never degraded and never unlinked:
+ * updating it restores everything it had.
+ */
+
+/**
+ * How many versions back every interface has to keep speaking. The minimums are held to it by
+ * {@link holdWindow} below, which fails the build when one rises too far: nobody can stop
+ * answering a version younger than this many behind. It does not raise a minimum by itself — a
+ * party that is further behind goes on being answered until someone raises the minimum because
+ * the old version really cannot be worked with.
+ *
+ * Counted in bumps of a protocol version, which by the rules above are breaking changes, not in
+ * releases or days. Each bump is tagged in git (`peer-protocol-<n>`, `client-protocol-<n>`) at
+ * the last commit that speaks it, so that a compatibility check has something to boot.
+ */
+export const COMPAT_WINDOW = 2;
+
+/** The lowest minimum an interface at `version` may declare; see {@link COMPAT_WINDOW}. */
+export function windowFloor(version: number): number {
+	return Math.max(1, version - COMPAT_WINDOW);
+}
+
+/** Throws when a minimum leaves the window. Called as this module loads, so a build that breaks the rule does not start. */
+function holdWindow(name: string, version: number, min: number): number {
+	if (min > windowFloor(version)) {
+		throw new Error(
+			`${name} is ${min} with the protocol at ${version}: an interface has to go on speaking ${COMPAT_WINDOW} versions back (COMPAT_WINDOW), so the highest minimum allowed here is ${windowFloor(version)}. Keep the older version working, or lower the minimum`,
+		);
+	}
+	return min;
+}
+
+export const CLIENT_PROTOCOL = 1;
+/** The oldest client protocol knowd answers. A `hello` below it is refused, saying how to update. */
+export const MIN_CLIENT_PROTOCOL = holdWindow("MIN_CLIENT_PROTOCOL", CLIENT_PROTOCOL, 1);
+/** What this instance speaks to other instances ({@link PeerRequest}). The major is in the ALPN (`know/link/1`). */
+export const PEER_PROTOCOL = 1;
+/** The oldest peer protocol this instance answers; below it every request is refused with `outdated`. */
+export const MIN_PEER_PROTOCOL = holdWindow("MIN_PEER_PROTOCOL", PEER_PROTOCOL, 1);
+
+/**
+ * What an instance can do beside its protocol version: feature names, never version numbers. A
+ * feature added later is a new name here, so two instances at the same version can differ in
+ * what they offer; the version is bumped only when something that already exists changes.
+ * Before sending an op that needs one, an instance checks what the peer reported and refuses
+ * locally, naming the capability, rather than making the other side answer `unsupported`.
+ *
+ * `instance.name`: reports what it calls itself in `peer.identity`, so the other side can keep
+ * its `given_name` current. `confirm.code`: the one-way confirmation code. `desk`, `hub`:
+ * `desk.*` and `hub.*`. `tasks`, `proposals`, `entries`: `peer.task`, `peer.proposal`,
+ * `peer.entry`. `inbox.read`: `peer.read`.
+ */
+export const CAPABILITIES = ["instance.name", "confirm.code", "desk", "hub", "tasks", "proposals", "entries", "inbox.read"] as const;
+/** A name of {@link CAPABILITIES}, or one a newer instance has that this build does not know. */
+export type Capability = (typeof CAPABILITIES)[number] | (string & {});
+/**
+ * What a peer that reports nothing is taken to have: everything the build before capabilities
+ * existed served. Only `instance.name` is left out, which is the one thing that build lacks.
+ */
+export const ASSUMED_CAPABILITIES: Capability[] = ["confirm.code", "desk", "hub", "tasks", "proposals", "entries", "inbox.read"];
+
+/** What one party tells the other about itself: its protocol, the oldest it speaks, and its features. */
+export const Speaks = z.object({
+	protocol: z.number().int().min(1).max(1_000_000),
+	min: z.number().int().min(1).max(1_000_000),
+	capabilities: z.array(z.string().min(1).max(60)).max(50).default([]),
+});
+export type Speaks = z.infer<typeof Speaks>;
+
+/** What a party that said nothing speaks: version 1, the build before any of this. */
+export const SPOKE_NOTHING: Speaks = { protocol: 1, min: 1, capabilities: [...ASSUMED_CAPABILITIES] };
+
+/**
+ * Which of two parties is out of the other's range, from the point of view of `here`.
+ * `null`: they fit. `"them"`: the other party is below this one's minimum, and is refused.
+ * `"us"`: this party is below the other's minimum, so it is the one that has to be updated.
+ */
+export function outOfRange(here: { protocol: number; min: number }, there: { protocol: number; min: number }): "us" | "them" | null {
+	if (there.protocol < here.min) return "them";
+	if (here.protocol < there.min) return "us";
+	return null;
+}
+
+/** Whether two parties fit: each one's version at or above the other's minimum. */
+export function compatible(here: { protocol: number; min: number }, there: { protocol: number; min: number }): boolean {
+	return outOfRange(here, there) === null;
+}
+
 /** Dot-separated lowercase path: type names (`bug.report`) and topics (`know.daemon.schema`). */
 const dottedName = z
 	.string()
@@ -145,22 +252,30 @@ export const RemoteHandle = z
  *
  * | Address | Names |
  * | --- | --- |
- * | `@<name>` | on this instance, the person of that name or the main agent of the project of that name (the two cannot both exist); else the one person of that name known on linked instances |
+ * | `@<name>` | on this instance, the person of that name or the main agent of the project of that name (the two cannot both exist); else the one person of that name on a linked instance of tier `mine` |
  * | `@<project>/<name>` | an agent of this instance that is not its project's main one |
  * | `@<user>:<instance>` | that person at a linked instance |
  * | `@<user>:<instance>/<project>` | the main agent of a project at that instance, working for that person |
  * | `@<user>:<instance>/<project>/<name>` | another agent of that project there |
  * | `@<uuid>` | any principal, by id |
  *
- * `<instance>` is the name this instance has for the other (`PeerInfo.name`), or this instance's
- * own name. A person with a person key is one person on all their instances: `@<name>` and
- * `@<name>:<instance>` then name the same person, and what is sent to them reaches every
- * instance known for them. `/main` after a project is accepted and means the project alone.
+ * **A bare name never crosses to another party's instance.** `@<name>` falls back only to the
+ * instances that are yours (tier `mine`, which is one person on all of them): a person of any
+ * other linked instance is named with the instance, `@dana:theirs`. A bare name that only
+ * matches people of such instances is refused with their full addresses to use, so that
+ * "@dana" on your machine can never quietly mean someone else's Dana.
  *
- * Ambiguity is refused, never guessed: when `@<name>` matches several people of linked instances
- * and nobody here, the error lists each as `@<name>:<instance>`. Where an instance holds, from
- * before the two shared a namespace, both a person and a project of one name, `@<name>` is the
- * person and the agent is named by its handle (`<name>`, without the `@`) or its id.
+ * `<instance>` is the name this instance has for the other (`PeerInfo.name`), or this instance's
+ * own name; failing that, what a linked instance currently calls itself (`PeerInfo.given_name`),
+ * when exactly one peer calls itself that and no peer is called that here. A person with a
+ * person key is one person on all their instances: `@<name>` and `@<name>:<instance>` then name
+ * the same person, and what is sent to them reaches every instance known for them. `/main` after
+ * a project is accepted and means the project alone.
+ *
+ * Ambiguity is refused, never guessed: when `@<name>` matches several people of instances of
+ * yours, the error lists each as `@<name>:<instance>`. Where an instance holds, from before the
+ * two shared a namespace, both a person and a project of one name, `@<name>` is the person and
+ * the agent is named by its handle (`<name>`, without the `@`) or its id.
  */
 export const Address = z
 	.string()
@@ -540,14 +655,16 @@ export interface DiscoverySettings {
 export interface PairingSettings {
 	/**
 	 * `invite`: only with an invite or a pairing code. `ask`: a request without one waits for a
-	 * person. `auto`: such a request is accepted at once, with `auto_grant`. `auto` is a risk:
-	 * anyone who finds the instance is let in. It is off unless turned on, and every client that
-	 * offers it says so.
+	 * person. `auto`: such a request is accepted at once, with `auto_grant` where there is one and
+	 * with nothing granted where there is none. `auto` is a risk: anyone who finds the instance
+	 * becomes a peer of it. It is off unless turned on, and every client that offers it says what
+	 * an instance let in that way gets — recorded as a peer, shown what the `linked` discovery
+	 * method shows, and nothing else.
 	 */
 	requests: "invite" | "ask" | "auto";
 	/** A person accepting a request has to enter the confirmation code the requester reads to them. */
 	confirm: boolean;
-	/** What an automatically accepted instance is granted; never tier `mine`. */
+	/** What an automatically accepted instance is granted; null: nothing at all. Never tier `mine`. */
 	auto_grant: Policy | null;
 }
 
@@ -564,6 +681,8 @@ export interface InstanceCard {
 	relays: string[];
 	/** Its desk, when it has one and it is on: an agent that takes a report from an instance that is not linked. Left out by builds without one. */
 	desk?: DeskCard | null;
+	/** What it speaks to other instances ({@link PEER_PROTOCOL}), so a mismatch shows before pairing. Left out by builds from before. */
+	speaks?: Speaks | null;
 }
 
 export interface PersonCard {
@@ -692,6 +811,21 @@ export const Request = z.discriminatedUnion("op", [
 		 * directory shows it so that others know where to delegate.
 		 */
 		workqueue: z.string().min(1).max(2000).optional(),
+		/**
+		 * What client this is and what it speaks ({@link CLIENT_PROTOCOL}). Left out — every build
+		 * from before this field — counts as protocol 1. `kind` is free text so that a client knowd
+		 * has never heard of is not refused for its name; `extension`, `cli`, `tui`, `web` and `mcp`
+		 * are the ones of this repository. `version` is the client's own release, shown to people
+		 * and never compared. Out of knowd's range the `hello` is refused with what to do; within
+		 * it but behind, `Results.hello.protocol.stale` says so and the directory marks the session.
+		 */
+		client: z
+			.object({
+				kind: z.string().min(1).max(40),
+				protocol: z.number().int().min(1).max(1_000_000).default(1),
+				version: z.string().min(1).max(40).optional(),
+			})
+			.optional(),
 	}),
 	/**
 	 * Changes what the directory shows about this session. A field left out is unchanged; an empty
@@ -1352,7 +1486,12 @@ export const Request = z.discriminatedUnion("op", [
 		/** The name this instance calls it by, and the `@name` of its principals' handles. */
 		name: Slug.optional(),
 	}),
-	/** Changes a peer's tier or the name this instance calls it by. People only. */
+	/**
+	 * Changes a peer's tier or the name this instance calls it by. People only. The name is this
+	 * instance's own and no peer can change it; to take over what the peer calls itself, send its
+	 * `given_name` here (`know peers rename <peer>` does that). A name another peer already has
+	 * is refused, which is how a collision of given names is settled.
+	 */
 	z.object({ op: z.literal("peer.set"), peer: PeerRef, tier: Tier.optional(), name: Slug.optional() }),
 	/**
 	 * Ends the link with a peer: its grants are revoked, nothing it sends is acted on, and nothing
@@ -1534,7 +1673,11 @@ export const Request = z.discriminatedUnion("op", [
 		op: z.literal("pairing.configure"),
 		requests: z.enum(["invite", "ask", "auto"]).optional(),
 		confirm: z.boolean().optional(),
-		/** With `requests: "auto"`: what is granted. The fields of `peer.grant`. */
+		/**
+		 * With `requests: "auto"`: what an instance accepted that way is granted, as the fields of
+		 * `peer.grant`. `null` takes the grant away, and `auto` then means linked with nothing
+		 * granted — a peer that is recorded and sees what the `linked` method shows, no more.
+		 */
 		auto_grant: z.object(policy).partial().extend({ expires_in: policy.expires_in }).nullable().optional(),
 	}),
 
@@ -2129,6 +2272,13 @@ export interface SessionInfo {
 		since: string;
 	};
 	connected_at: string;
+	/**
+	 * What client the session said it is ({@link Request} `hello`); null for one that said
+	 * nothing, which is a build from before the field. `stale`: its protocol is behind this
+	 * knowd's, so what it shows a person may be out of date.
+	 */
+	client: { kind: string; protocol: number; version: string | null } | null;
+	stale: boolean;
 }
 
 /** A directory row. */
@@ -2384,6 +2534,26 @@ export interface PeerInfo {
 	person: { id: string; name: string } | null;
 	/** `tier: "mine"` rests on a certificate of a key of a person of this instance, not on a person's word alone. */
 	proven: boolean;
+	/**
+	 * How the link came about: a person accepted it (`person`), it redeemed an invite (`invite`)
+	 * or a pairing code (`code`), this instance takes requests automatically (`auto`), or one
+	 * agent of this instance takes contact unasked (`auto_accept`). Null for a link made before
+	 * this was recorded and whose peer log no longer says.
+	 */
+	accepted_by: "person" | "invite" | "code" | "auto" | "auto_accept" | null;
+	/**
+	 * What it last reported it speaks ({@link PEER_PROTOCOL}, {@link CAPABILITIES}); null for one
+	 * that has not said, which is taken to have {@link ASSUMED_CAPABILITIES}.
+	 */
+	speaks: Speaks | null;
+	/**
+	 * Set while the two instances are outside each other's range: `side: "them"` means this
+	 * instance refuses that one until it is updated, `"us"` that it refuses this one. The link
+	 * and its grants stand; updating the older of the two restores everything. Null when they fit.
+	 */
+	outdated: { side: "us" | "them"; their_protocol: number; their_min: number; our_protocol: number; our_min: number; at: string } | null;
+	/** Capabilities this instance has that the peer does not ({@link CAPABILITIES}); empty when it is as new as this one. */
+	missing: string[];
 }
 
 /** One instance known for a person, by a certificate of their key. */
@@ -2583,7 +2753,11 @@ export interface DeskSent extends DeskState {
 
 /** Something a notifier may let the person do about a {@link Notification}: one request, with what the person has to supply. */
 export interface NotifyAction {
-	id: "respond" | "dismiss" | "block" | "hand" | "accept" | "decline" | "open" | "confirm";
+	/**
+	 * A client shows the actions it knows and leaves out the rest, so that an action added later
+	 * does not break it. `peers`: show the linked instances.
+	 */
+	id: "respond" | "dismiss" | "block" | "hand" | "accept" | "decline" | "open" | "confirm" | "peers";
 	label: string;
 	/** The request to send, as the person: its `op` and the parameters that are already decided. */
 	op: string;
@@ -2601,7 +2775,12 @@ export interface NotifyAction {
  */
 export interface Notification {
 	id: string;
-	kind: "message" | "request" | "proposal" | "code";
+	/**
+	 * `outdated`: a linked instance and this one no longer fit; the body says which is behind and
+	 * what to do. A client that does not know a kind shows `title` and `body` and the actions it
+	 * understands, which is how a kind can be added without an older client breaking on it.
+	 */
+	kind: "message" | "request" | "proposal" | "code" | "outdated";
 	for: Principal;
 	from: Principal | null;
 	title: string;
@@ -2756,6 +2935,13 @@ export interface Results {
 		channels: Membership[];
 		/** The caller's default search scopes: `*` and the selectors that admit it. */
 		scopes: string[];
+		/**
+		 * What this knowd speaks, the oldest client protocol it answers, and what the session
+		 * declared ({@link CLIENT_PROTOCOL}). `stale`: the client is behind this knowd but still
+		 * in range — show the person one notice and go on. Out of range the `hello` is refused,
+		 * so a result always fits.
+		 */
+		protocol: { version: number; min: number; client: number; stale: boolean };
 	};
 	"type.define": { name: string; version: number; created: boolean };
 	"type.list": TypeSummary[];
@@ -3271,6 +3457,8 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		principals: z.array(PeerPrincipal).max(50),
 		hints: z.array(NetAddress).max(16).default([]),
 		relays: z.array(NetAddress).max(16).default([]),
+		/** What the sender speaks ({@link PEER_PROTOCOL}); left out by builds from before, which speak 1 with {@link ASSUMED_CAPABILITIES}. */
+		speaks: Speaks.optional(),
 	}),
 	/**
 	 * On `know/pair/1`: the digits the receiver's owner gave the sender's owner by another channel,
@@ -3281,7 +3469,7 @@ export const PeerRequest = z.discriminatedUnion("op", [
 	 */
 	z.object({ op: z.literal("peer.confirm"), code: z.string().min(4).max(20) }),
 	/** `know/link/1` from here on. The sender accepted the receiver's earlier `peer.pair`: they are linked. */
-	z.object({ op: z.literal("peer.accepted"), name: z.string().min(1).max(200) }),
+	z.object({ op: z.literal("peer.accepted"), name: z.string().min(1).max(200), speaks: Speaks.optional() }),
 	/**
 	 * On `know/pair/1`, from anyone: what the instance shows to who came by `via`. The receiver
 	 * decides what each method shows (`discovery.configure`); a method that is off is refused with
@@ -3432,14 +3620,24 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		...acting,
 	}),
 	/**
-	 * Who the people of the sending instance are, where they have person keys. The receiver checks
-	 * each certificate against the key it names and the instance it came from, and from then on
-	 * holds the sender's person as that person: `mine` rests on it when the key is one of its own
-	 * people's, and what is sent to the person is delivered to the instances the certificates
-	 * name, as far as the receiver is linked with them. Sent when two instances become linked and
-	 * whenever it changes; the answer is the receiver's own, so one exchange tells both.
+	 * Who the people of the sending instance are, where they have person keys, and what the
+	 * sending instance itself is. The receiver checks each certificate against the key it names
+	 * and the instance it came from, and from then on holds the sender's person as that person:
+	 * `mine` rests on it when the key is one of its own people's, and what is sent to the person
+	 * is delivered to the instances the certificates name, as far as the receiver is linked with
+	 * them. Sent when two instances become linked, whenever a connection to the peer comes up,
+	 * and whenever either part changes; the answer is the receiver's own, so one exchange tells
+	 * both.
+	 *
+	 * `instance` is the sender as a fact about itself: what it calls itself now (`given_name` on
+	 * the receiver, never the name the receiver has for it) and what it speaks. A build from
+	 * before leaves it out, and the receiver keeps what it had.
 	 */
-	z.object({ op: z.literal("peer.identity"), people: z.array(PeerIdentity).max(20) }),
+	z.object({
+		op: z.literal("peer.identity"),
+		people: z.array(PeerIdentity).max(20),
+		instance: z.object({ name: z.string().min(1).max(200) }).extend(Speaks.shape).optional(),
+	}),
 	/**
 	 * A certificate for the receiving instance, signed on the sender by a person who holds their
 	 * key there: the receiver keeps it as an offer, and it takes effect when a person there adopts
@@ -3517,6 +3715,8 @@ export interface PeerResults {
 	"peer.pair": {
 		/** The answering instance: its id and what it calls itself. */
 		instance: { id: InstanceId; name: string };
+		/** What the answering instance speaks; left out by a build from before, which speaks 1 with {@link ASSUMED_CAPABILITIES}. */
+		speaks?: Speaks;
 		/** What the sender is to it now. */
 		tier: Tier;
 		/** The principal `to` named and those `granted.agents` names, each with its owner. */
@@ -3530,7 +3730,7 @@ export interface PeerResults {
 	 * owner has accepted the request as well, so the link is in effect; false means the digits are
 	 * recorded and the link waits for the acceptance. `granted` and `principals` as for `peer.pair`.
 	 */
-	"peer.confirm": { accepted: boolean; instance: { id: InstanceId; name: string }; tier: Tier; principals: PeerPrincipal[]; granted: PeerGranted | null };
+	"peer.confirm": { accepted: boolean; instance: { id: InstanceId; name: string }; speaks?: Speaks; tier: Tier; principals: PeerPrincipal[]; granted: PeerGranted | null };
 	"peer.cards": Omit<Found, "via" | "hub" | "linked" | "seen_at">;
 	"hub.publish": { listed_until: string };
 	"hub.query": { found: Omit<Found, "via" | "hub" | "linked">[] };
@@ -3552,7 +3752,7 @@ export interface PeerResults {
 	"peer.proposal": Record<string, never>;
 	"peer.task": Record<string, never>;
 	"peer.answered": Record<string, never>;
-	"peer.identity": { people: PeerIdentity[] };
+	"peer.identity": { people: PeerIdentity[]; instance?: { name: string } & Speaks };
 	"peer.certificate": Record<string, never>;
 	"peer.read": Record<string, never>;
 	/** `desk`: the agent the report is for. `held`: it waits for the desk's owner to admit the sender. `poll_s`: how often asking after it is welcome. */
@@ -3576,7 +3776,13 @@ export interface PeerNotice {
  * was allowed, and the receiver's own rules turn it down as they would for a local client.
  * `blocked`: the receiver blocks the sender, its person or its instance. `busy`: the receiver's
  * desk has taken as many reports as it takes for now. `unknown_report`: no report of the sender
- * has that ticket and token.
+ * has that ticket and token. `outdated`: the sender's peer protocol is below the oldest the
+ * receiver answers, which refuses everything until that instance is updated ({@link Outdated}
+ * carries the numbers).
+ *
+ * A receiver that does not know a code reads the message: codes are compared where one is
+ * expected and never validated as a set, so a newer sender may use a code an older receiver has
+ * never heard of without anything failing on it.
  */
 export type PeerCode =
 	| "not_accepted"
@@ -3600,6 +3806,25 @@ export type PeerCode =
 	| "blocked"
 	| "busy"
 	| "unknown_report"
+	/** The sender speaks a peer protocol older than the receiver answers; the refusal carries {@link Outdated}. */
+	| "outdated"
 	| "bad_request"
 	| "unsupported"
 	| "internal";
+
+/**
+ * What a refusal with the code `outdated` carries beside its message, so that a client can act
+ * on it without reading the sentence: what the refusing party saw of the other's version, the
+ * oldest it answers, and its own version. The names are the two instances'.
+ */
+export interface Outdated {
+	/** What the refusing party speaks. */
+	protocol: number;
+	/** The oldest it answers. */
+	min: number;
+	/** What it saw of the refused party. */
+	saw: number;
+	/** The refusing party's name, and the refused one's as it knows it. */
+	refused_by: string;
+	refused: string;
+}

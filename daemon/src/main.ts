@@ -1,6 +1,8 @@
 import {
+	CLIENT_PROTOCOL,
 	type Identity,
 	MAIN_AGENT,
+	MIN_CLIENT_PROTOCOL,
 	NOTE_TYPE,
 	type PrincipalInfo,
 	parseRequest,
@@ -75,12 +77,26 @@ interface Conn {
 	link: peering.LinkConn | null;
 }
 
+/**
+ * The oldest client protocol this knowd answers. `KNOW_MIN_CLIENT_PROTOCOL` raises it, which the
+ * compatibility check uses to show a client being turned away; it can only raise it, never lower
+ * it, so the window every interface has to keep ({@link COMPAT_WINDOW}, held by the guard in the
+ * protocol) cannot be escaped by an environment variable. Nothing but a check should set it.
+ */
+const MIN_CLIENT = Math.max(MIN_CLIENT_PROTOCOL, Number(process.env.KNOW_MIN_CLIENT_PROTOCOL) || 0);
 /** A request from an identified client. */
 type SessionRequest = Exclude<Request, { op: "hello" }>;
 
 async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Results[Request["op"]]> {
 	if (req.op === "hello") {
 		if (ws.data.session) throw new store.KnowError("connection is already identified");
+		// The version door. A client that sends nothing is every build from before the field: 1.
+		const spoken = req.client?.protocol ?? 1;
+		if (spoken < MIN_CLIENT) {
+			throw new store.KnowError(
+				`this knowd speaks version ${CLIENT_PROTOCOL} of the client protocol and answers ${MIN_CLIENT} and up; ${req.client === undefined ? "your client sent no version, which counts as 1" : `your client speaks ${spoken}`}. Nothing was connected. Update the client and try again: the omp extension by updating omp and starting the session again (\`omp --continue\`), the CLI by rebuilding it (\`bun run build:cli\`), the web UI by reloading the page`,
+			);
+		}
 		// A session that names the principal it was given before is that principal under whatever
 		// handle it has now; the exclusive rule then starts from that handle, not the declared one.
 		const held = await store.heldPrincipal(sql, req);
@@ -105,6 +121,7 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 				caller,
 				title: req.title || null,
 				cwd: req.cwd ?? null,
+				client: req.client === undefined ? null : { kind: req.client.kind, protocol: req.client.protocol, version: req.client.version ?? null },
 				workqueue: req.workqueue ?? null,
 				state: sessionState(req.state, null, now),
 				connectedAt: now,
@@ -131,6 +148,7 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 				subscriptions,
 				channels: memberships,
 				scopes: await scopes.searchScopes(sql, caller.principal),
+				protocol: { version: CLIENT_PROTOCOL, min: MIN_CLIENT, client: spoken, stale: spoken < CLIENT_PROTOCOL },
 			};
 		} finally {
 			claiming.delete(claimed);
@@ -185,6 +203,7 @@ async function executeDetached(hello: Extract<Request, { op: "hello" }>, req: Se
 		caller,
 		title: null,
 		cwd: null,
+		client: null,
 		workqueue: null,
 		state: sessionState(undefined, null, now),
 		connectedAt: now,
@@ -204,9 +223,12 @@ function directoryRow(principal: scopes.DirectoryRow, sessions: Session[]): Prin
 	return {
 		...principal,
 		online: sessions.length > 0,
-		sessions: sessions.map(({ title, cwd, workqueue, state, connectedAt }) => ({
+		sessions: sessions.map(({ title, cwd, client, workqueue, state, connectedAt }) => ({
 			title,
 			cwd,
+			client,
+			// A session that said nothing counts as protocol 1, which is behind as soon as this knowd is past it.
+			stale: (client?.protocol ?? 1) < CLIENT_PROTOCOL,
 			workqueue,
 			state,
 			connected_at: connectedAt,
