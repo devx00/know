@@ -374,7 +374,8 @@ async fn the_endpoint_reattaches_when_knowd_comes_back_and_rebuilds_its_gate() {
 	b.knowd().wait("alpha cut the connection", disconnected(&a)).await;
 	assert_eq!(failure(&b.send(&a, json!({ "op": "peer.message" })).await), "not_accepted");
 	assert!(a.status().await.link.peers.is_empty());
-	assert_eq!(a.knowd().seen().connected(&b.id), Some(false));
+	// Alpha's knowd is told on its own connection; beta having noticed does not mean it has arrived.
+	a.knowd().wait("alpha's knowd is told beta is gone", disconnected(&b)).await;
 }
 
 #[tokio::test]
