@@ -172,11 +172,13 @@ Both sides send requests. Each numbers its own with positive integers and answer
 | --- | --- | --- |
 | `link.hello` | `secret`, `version: 1`, `instance: { id, name }`, `hints: ["host:port", ...]`, `relays: ["https://...", ...]` | `{ version: 1, peers: LinkPeer[], discovery: LinkDiscovery }` |
 | `link.update` | any of `name`, `hints`, `relays`, when they change | `{}` |
-| `link.request` | `from: <instance id>`, `alpn: "pair" \| "link"`, `req: { op, ... }` | whatever the op answers |
+| `link.request` | `from: <instance id>`, `alpn: "pair" \| "link"`, `req: { op, ... }`, `origin?: { direct, local }` | whatever the op answers |
 
 `instance.id` is the public key in lowercase hex, 64 characters; `knowd` takes id and name as given and uses `hints` and `relays` for the `hint=` and `relay=` of the URLs it issues. `LinkPeer` is `{ id, name, hints, relays }`.
 
 `link.request` is how a request from another instance reaches `knowd`. On either ALPN, when a request frame arrives on a stream whose op is not `link.ping` or `link.whoami`, `know-link` sends `link.request` with the frame's `req` unread and unchanged, `from` set to the id the TLS handshake authenticated, and `alpn` saying which protocol it came on. `knowd`'s response is the response for the instance: `know-link` writes it to the stream with the stream request's `id`, keeping `ok`, `result`, `error` and `code`. If `knowd` is away or has not answered within 30s, `know-link` answers the instance itself with code `internal`.
+
+`origin` says what the connection it came over is: `direct` when the path carrying it goes straight to the other instance rather than through a relay, `local` when that address is on a network this machine is on (private, loopback, link-local, 100.64.0.0/10). `knowd` is told which instance asked, never from where, so this is the only thing that can say it; the desk uses it to refuse a report that did not arrive from the local network ([desk.md](desk.md), "Reach"). It is additive and absent from an older endpoint, which knowd reads as unknown — never as local — so `LINK_VERSION` stays 1.
 
 One-way: `{ "push": "link.peer", "peer": <instance id>, "connected": true | false }` whenever a connection to a peer comes up or goes away. `knowd` uses it for `PeerInfo.connected` and to deliver what it still owes a peer that came up.
 

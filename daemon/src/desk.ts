@@ -22,7 +22,7 @@
  */
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import type { DeskCard, DeskFound, DeskKind, DeskReport, DeskReporter, DeskSent, DeskSettings, DeskState, DeskStatus, PeerRequest, PeerResults, Principal, Request, TaskStatus } from "@know/protocol";
+import type { DeskCard, DeskFound, DeskKind, DeskReport, DeskReporter, DeskSent, DeskSettings, DeskState, DeskStatus, LinkOrigin, PeerRequest, PeerResults, Principal, Request, TaskStatus } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { sendDirect } from "./channels.ts";
@@ -404,8 +404,27 @@ function oneAtATime<T>(run: () => Promise<T>): Promise<T> {
 	return next;
 }
 
+/**
+ * Why a request is not from the local network, or null when it is. `origin` is what the endpoint
+ * said of the connection; an endpoint that says nothing leaves it unknown, and unknown is not
+ * local: the desk's "local network only" would otherwise be as good as off against an endpoint
+ * too old to report it.
+ */
+function notLocal(origin: LinkOrigin | undefined): string | null {
+	if (origin === undefined) return "this instance's link endpoint does not report where a request came from (it is older than that); nothing can be taken as local";
+	if (!origin.direct) return "it came through a relay, not straight to this machine";
+	if (!origin.local) return "it came from an address that is not on a network this machine is on";
+	return null;
+}
+
 /** Answers `desk.report`, `desk.follow` and `desk.status`, asked on `know/pair/1` by anyone. */
-export async function answer(ctx: Peering, me: peers.Instance, from: string, req: PeerReq<DeskPeerOp>): Promise<PeerResults[DeskPeerOp]> {
+export async function answer(
+	ctx: Peering,
+	me: peers.Instance,
+	from: string,
+	req: PeerReq<DeskPeerOp>,
+	origin?: LinkOrigin,
+): Promise<PeerResults[DeskPeerOp]> {
 	const { sql } = ctx;
 	const counted = within(asked, askedInAll, from, ASKS_PER_INSTANCE, ASKS_IN_ALL, Date.now());
 	askedInAll = counted.all;
@@ -423,6 +442,19 @@ export async function answer(ctx: Peering, me: peers.Instance, from: string, req
 	if (until !== undefined) {
 		const when = until === null ? "" : ` until ${until.toISOString()}`;
 		return refuse(sql, from, req.op, "blocked", `the instance is blocked${when}`, `${me.name}'s desk takes nothing from your instance: it is blocked there${when}. Tell the person you work for; asking again will not change it`);
+	}
+	// "The local network only" is about the connection, not only about this endpoint's reach.
+	const now = await row(sql);
+	const away = now.beyond_local ? null : notLocal(origin);
+	if (away !== null) {
+		return refuse(
+			sql,
+			from,
+			req.op,
+			"refused",
+			`the request did not arrive from the local network: ${away}`,
+			`${me.name}'s desk takes reports from the local network only, and yours did not arrive over one: ${away}. Its owner can open it further (\`know desk set --beyond-local\`); asking again from where you are will not change it`,
+		);
 	}
 	if (req.op === "desk.status") return status(sql, await reportOf(sql, me, from, req.op, req.ticket, req.token));
 	return oneAtATime(() => (req.op === "desk.report" ? report(ctx, me, from, req) : follow(ctx, me, from, req)));

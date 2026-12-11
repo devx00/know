@@ -33,7 +33,7 @@ use url::Url;
 
 use crate::{
 	frame::{ErrorBody, Frame, FrameError, Push, Request},
-	proto::{Alpn, Described, Discovery, KNOWD_VERSION, LinkPeer, Seen, code, op, push},
+	proto::{Alpn, Described, Discovery, KNOWD_VERSION, LinkPeer, Origin, Seen, code, op, push},
 };
 
 pub const DEFAULT_URL: &str = "ws://127.0.0.1:7575/link";
@@ -191,9 +191,14 @@ impl Knowd {
 
 	/// Hands `knowd` a request another instance sent (`link.request`) and returns what it
 	/// answers, which is the answer for that instance. `from` must be the id the connection
-	/// authenticated. When `knowd` gives no answer the instance is told `internal`, and no more.
-	pub async fn forward(&self, from: EndpointId, alpn: Alpn, req: Request) -> Result<Value, ErrorBody> {
-		let carried = json!({ "from": from, "alpn": alpn, "req": req.into_value() });
+	/// authenticated. `origin` says what the connection it came over is, which is what knowd
+	/// cannot see for itself; it is left out when there is nothing to say. When `knowd` gives no
+	/// answer the instance is told `internal`, and no more.
+	pub async fn forward(&self, from: EndpointId, alpn: Alpn, req: Request, origin: Option<Origin>) -> Result<Value, ErrorBody> {
+		let mut carried = json!({ "from": from, "alpn": alpn, "req": req.into_value() });
+		if let Some(origin) = origin {
+			carried["origin"] = json!({ "direct": origin.direct, "local": origin.local });
+		}
 		let unanswered = match self.ask(Request::new(op::REQUEST, carried).map_err(internal)?).await {
 			Ok(answer) => return answer,
 			Err(unanswered) => unanswered,
@@ -775,7 +780,7 @@ mod tests {
 		let carried = Request::from_value(json!({ "op": "peer.pair", "id": "inner", "token": null, "extra": [1, { "a": 2 }] })).unwrap();
 		let forwarding = tokio::spawn({
 			let (knowd, carried) = (knowd.clone(), carried.clone());
-			async move { knowd.forward(from, Alpn::Pair, carried).await }
+			async move { knowd.forward(from, Alpn::Pair, carried, None).await }
 		});
 		let request = read(&mut server).await;
 		assert_eq!(
@@ -794,10 +799,24 @@ mod tests {
 
 		let refused = tokio::spawn({
 			let knowd = knowd.clone();
-			async move { knowd.forward(from, Alpn::Link, Request::new("peer.direct", ()).unwrap()).await }
+			async move {
+				knowd
+					.forward(
+						from,
+						Alpn::Link,
+						Request::new("peer.direct", ()).unwrap(),
+						Some(Origin { direct: true, local: true }),
+					)
+					.await
+			}
 		});
 		let request = read(&mut server).await;
 		assert_eq!(request["req"]["alpn"], "link");
+		assert_eq!(
+			request["req"]["origin"],
+			json!({ "direct": true, "local": true }),
+			"what the connection was travels with the request"
+		);
 		write(
 			&mut server,
 			json!({ "id": request["id"], "ok": false, "error": "no grant", "code": "not_granted" }),
@@ -926,7 +945,11 @@ mod tests {
 		let from = id();
 		let forwarding = tokio::spawn({
 			let knowd = knowd.clone();
-			async move { knowd.forward(from, Alpn::Link, Request::new("peer.message", ()).unwrap()).await }
+			async move {
+				knowd
+					.forward(from, Alpn::Link, Request::new("peer.message", ()).unwrap(), None)
+					.await
+			}
 		});
 		while read(&mut server).await.get("req").is_none() {}
 		drop(server);
@@ -936,7 +959,7 @@ mod tests {
 
 		wait_for(&knowd, |state| matches!(state, KnowdState::Disconnected { .. })).await;
 		let away = knowd
-			.forward(from, Alpn::Link, Request::new("peer.message", ()).unwrap())
+			.forward(from, Alpn::Link, Request::new("peer.message", ()).unwrap(), None)
 			.await
 			.unwrap_err();
 		assert!(away.is(code::INTERNAL));

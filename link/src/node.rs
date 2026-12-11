@@ -31,7 +31,7 @@ use crate::{
 	knowd::{BoxFuture, Handler, Knowd},
 	lan::{AskError, Lan, Sighting},
 	net::{self, Bound, Exposure, NetConfig, Relays},
-	proto::{ALPN_LINK, ALPN_PAIR, Alpn, Described, Discovery, InstanceInfo, LinkPeer, Seen, SendParams, close, code, op},
+	proto::{ALPN_LINK, ALPN_PAIR, Alpn, Described, Discovery, InstanceInfo, LinkPeer, Origin, Seen, SendParams, close, code, op},
 	reached::{Reached, format_addr},
 	state::{InstanceName, NameSource, StateDir, clean_name},
 };
@@ -793,7 +793,7 @@ impl Link {
 		let result = match asked_op.as_str() {
 			op::PING | op::WHOAMI => Err(ErrorBody::new(code::UNSUPPORTED, format!("`{asked_op}` is answered to peers only"))),
 			_ => tokio::select! {
-				answer = self.0.knowd.forward(remote, Alpn::Pair, req) => answer,
+				answer = self.0.knowd.forward(remote, Alpn::Pair, req, Some(origin_of(&conn))) => answer,
 				() = self.0.cancel.cancelled() => return conn.close(VarInt::from_u32(close::SHUTDOWN), b"shutting down"),
 			},
 		};
@@ -889,7 +889,7 @@ impl Link {
 			// At shutdown the connection is closed under the request: the peer reads that it
 			// was lost, which is the truth, since knowd may yet have acted on it.
 			_ => tokio::select! {
-				answer = self.0.knowd.forward(remote, Alpn::Link, req) => answer,
+				answer = self.0.knowd.forward(remote, Alpn::Link, req, Some(origin_of(&conn))) => answer,
 				() = self.0.cancel.cancelled() => return,
 			},
 		};
@@ -1043,6 +1043,29 @@ fn explain(conn: &Connection, label: &str, err: anyhow::Error) -> LinkError {
 
 fn path_addrs(conn: &Connection) -> Vec<TransportAddr> {
 	conn.paths().iter().map(|path| path.remote_addr().clone()).collect()
+}
+
+/// What a connection is, for knowd to judge where a request came from: the path iroh is sending
+/// on, or the only one there is. A relay path, a path of a kind this build does not know, and a
+/// connection with no path at all are all "not direct", which is the reading that gives nothing
+/// away.
+fn origin_of(conn: &Connection) -> Origin {
+	let paths = conn.paths();
+	let selected = paths.iter().find(|path| path.is_selected());
+	let path = match selected {
+		Some(path) => Some(path),
+		None => paths.iter().next(),
+	};
+	match path.map(|path| path.remote_addr().clone()) {
+		Some(TransportAddr::Ip(addr)) => Origin {
+			direct: true,
+			local: net::is_local(addr.ip()),
+		},
+		_ => Origin {
+			direct: false,
+			local: false,
+		},
+	}
 }
 
 fn path_reports(conn: &Connection) -> Vec<PathReport> {

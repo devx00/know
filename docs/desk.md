@@ -155,7 +155,9 @@ A report can come from wherever `know/pair/1` can be dialled. knowd is told whic
 
 While the reach is `beyond`, turning the desk on is refused, and a desk that is on refuses reports, unless `beyond_local` was said.
 
-Next, on the link side: `link.request` carrying whether the connection is direct and from a local address would let knowd refuse a report that did not arrive from the local network, whatever the endpoint's reach. That is a change in `link/` and is not part of this.
+That is the endpoint's own reach. Each request is judged as well. `know-link` carries, with every request it hands to knowd (`link.request`), what the connection it came over is: `origin: { direct, local }` — `direct` when the path carrying it goes straight to the other instance rather than through a relay, `local` when that address is on a network this machine is on (private, loopback, link-local, 100.64.0.0/10). With `beyond_local` off, `desk.report`, `desk.follow` and `desk.status` are refused unless both are true, and the refusal says which of the two it was, so a report that was relayed in is turned away even where the endpoint's own reach reads `local`.
+
+An endpoint older than that field says nothing of the connection. knowd reads "unknown" as not local and refuses, which is the only reading that keeps "the local network only" meaning anything: the alternative would let an endpoint that cannot say turn the limit off. Such a desk works again either by updating `know-link` or by saying `beyond_local`. The field is additive, so `LINK_VERSION` is unchanged ([architecture.md](architecture.md), "Compatibility").
 
 ## The reporting side
 
