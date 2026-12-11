@@ -6,7 +6,7 @@ import { type ChannelSummary, isUuid } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
-import { channelBlock, listing, messageLine, principalBlock } from "../format.ts";
+import { channelBlock, listing, messageLine, partyNames, principalBlock } from "../format.ts";
 import { given, limitFlag, PRINCIPAL_FORMS, SELECTORS, scopeFlag, seeing, sharedEntries } from "./shared.ts";
 
 const KINDS = ["direct", "topic"] as const;
@@ -155,7 +155,7 @@ async function post(ctx: Context, reference: string, direct: boolean, body: stri
 	const waiting = posted.undelivered ?? [];
 	const peers = waiting.length === 0 ? [] : await knowd.request({ op: "peer.list" });
 	ctx.show({ channel, ...posted }, () => {
-		const others = channel.participants.filter(participant => participant.id !== me.id).map(participant => participant.handle);
+		const others = partyNames(channel.participants, me.id);
 		const sent = `Sent as ${me.handle} to ${others.join(", ")} (#${posted.seq} in ${channel.name})${sharing}`;
 		if (waiting.length === 0) return sent;
 		const names = waiting.map(id => peers.find(peer => peer.id === id)?.name ?? id);

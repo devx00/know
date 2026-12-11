@@ -7,7 +7,7 @@ import { useLiveActivity } from "../../knowd.tsx";
 import { go } from "../../route.ts";
 import { isPublic } from "../../scope.tsx";
 import { QueryNote, refersTo } from "../../ui.tsx";
-import { ConversationAvatar, conversationMatches, conversationTitle, counterparts, principalLabel, Role } from "./people.tsx";
+import { ConversationAvatar, conversationMatches, conversationTitle, counterparts, partyTitle, principalLabel, Role } from "./people.tsx";
 import { type ChannelsPlace, channelsHref, conversationHref, KINDS, type Kind } from "./place.ts";
 import { SharedTitle } from "./share.tsx";
 import { listTime } from "./time.ts";
@@ -213,10 +213,10 @@ function ConversationRow({ row, me, selected, to }: { row: Row; me: string | nul
 				</span>
 				<span className="channels-row-recipients">
 					{direct ? (
-						others.map(principal => (
-							<span key={principal.id} className={`channels-role channels-role-${principal.kind}`}>
-								{others.length > 1 && `${principalLabel(principal)}: `}
-								<Role principal={principal} me={me} />
+						others.map(party => (
+							<span key={party.principal.id} className={`channels-role channels-role-${party.principal.kind}`}>
+								{others.length > 1 && `${partyTitle(party)}: `}
+								<Role principal={party.principal} me={me} />
 							</span>
 						))
 					) : (

@@ -33,7 +33,7 @@ import type { AccessRequest, InstanceInfo, NoteStatus, PeerInfo, Principal, Sear
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import { Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
-import { bold, count, dim, indent, listing, requestBlock, searchStatusLine, table, when, yaml } from "../format.ts";
+import { bold, count, dim, indent, listing, partyNames, requestBlock, searchStatusLine, table, when, yaml } from "../format.ts";
 import { checkout, mainBranch, projectName, topLevel } from "../git.ts";
 import { syncBranches, syncSummary, syncText } from "./branches.ts";
 import { defineStarter, type StarterResult, starterText } from "./knowledge.ts";
@@ -472,7 +472,7 @@ async function status(ctx: Context): Promise<void> {
 					"Unread messages (`know channels show <channel>` reads them):",
 					...daemon.unread.map(
 						channel =>
-							`  ${channel.unread} in ${channel.channel}${channel.kind === "direct" ? ` (${channel.participants.map(participant => participant.handle).join(", ")})` : ""}`,
+							`  ${channel.unread} in ${channel.channel}${channel.kind === "direct" ? ` (${partyNames(channel.participants).join(", ")})` : ""}`,
 					),
 				);
 			}
