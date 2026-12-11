@@ -146,7 +146,7 @@ async function post(ctx: Context, reference: string, direct: boolean, body: stri
 	const sharing = entry === undefined ? "" : `, sharing entry ${entry}`;
 	if (!direct) {
 		const posted = await knowd.request({ op: "channel.post", channel: reference, body, entry });
-		ctx.show(posted, () => `Posted in ${reference} as ${me.handle} (#${posted.seq})${sharing}`);
+		ctx.show(posted, () => `Posted in ${reference} as ${me.handle} (#${posted.seq})${sharing}${posted.warning === undefined ? "" : `\n${posted.warning}`}`);
 		return;
 	}
 	const channel = await directWith(knowd, reference);
@@ -157,9 +157,11 @@ async function post(ctx: Context, reference: string, direct: boolean, body: stri
 	ctx.show({ channel, ...posted }, () => {
 		const others = channel.participants.filter(participant => participant.id !== me.id).map(participant => participant.handle);
 		const sent = `Sent as ${me.handle} to ${others.join(", ")} (#${posted.seq} in ${channel.name})${sharing}`;
-		if (waiting.length === 0) return sent;
+		// What was posted is kept and read later: the warning says nobody is reading it now, not that it failed.
+		const nobody = posted.warning === undefined ? "" : `\n${posted.warning}`;
+		if (waiting.length === 0) return `${sent}${nobody}`;
 		const names = waiting.map(id => peers.find(peer => peer.id === id)?.name ?? id);
-		return `${sent}\nNot delivered yet: ${names.join(", ")} could not be reached. The message is posted here and goes out when ${names.length === 1 ? "that instance is" : "those instances are"} back (\`know peers\` shows what waits).`;
+		return `${sent}${nobody}\nNot delivered yet: ${names.join(", ")} could not be reached. The message is posted here and goes out when ${names.length === 1 ? "that instance is" : "those instances are"} back (\`know peers\` shows what waits).`;
 	});
 }
 

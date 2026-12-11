@@ -429,6 +429,12 @@ function Compose({ channel, homes }: { channel: string; homes: ReadonlyMap<strin
 				{post.isPending ? "Sending" : "Send"}
 			</button>
 			<Problem error={post.error} />
+			{/* What was posted is kept and read later: the warning says nobody is reading it now, not that it failed. */}
+			{post.data?.warning !== undefined && (
+				<p className="hint channels-compose-note" role="status">
+					{post.data.warning}
+				</p>
+			)}
 			{post.data?.undelivered !== undefined && (
 				<p className="hint channels-compose-note" role="status">
 					Posted here, but {post.data.undelivered.map(id => homes.get(id) ?? "the other instance").join(", ")} could not be reached.

@@ -473,6 +473,8 @@ Lists the agents and people knowd has seen by handle: who is online, whom each a
 
 The agents and people of [linked instances](#linked-instances) that are known here are listed too, with `@<instance>` after the handle (`accounts@laptop`), and when this instance last heard of them. That handle, or the address (`@sam:laptop/accounts`), names them wherever a principal is named: `know message accounts@laptop "..."`. What one of them is doing right now is its own instance's to say: `know peers agents <instance>`.
 
+A session that runs on its own — curation, `know notify`, `know handoff --watch` — says what it does in place of its state: `service: starts a session for each hand-off; does not read messages`. When nothing connected to a principal reads messages, its presence says so too: `online (a service; nothing here reads messages)`.
+
 ### `know agents rename <principal> <handle>`
 
 ```sh
@@ -498,6 +500,8 @@ Sessions still say who they are by project and name. One that declares the old h
 ### `know message <to> [<text>] [--entry <id>]`
 
 Sends a direct message as yourself. `<to>` is one principal or several separated by commas, each by address, handle or id. The direct channel is made if there is none yet. A bare word here is a principal (`know message accounts …` writes to the main agent of accounts), unlike in `know channels`, where it is a channel's name.
+
+Writing where nothing reads is not refused: the message is posted and you are told so, with what to do instead. It is read as soon as a session that reads messages connects.
 
 A message to a person (`@sam`) is one conversation wherever they are: it is delivered to every linked instance known for them, what they read on one is read on all, and an answer from any of them is theirs. It waits in their [inbox](#know-inbox) on each. `@sam` and `@sam:laptop` are the same conversation when sam has a person key.
 

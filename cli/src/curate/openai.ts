@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { isRecord, isStringList } from "@know/config";
 import type { Note } from "@know/protocol";
 import { Unreachable } from "../client.ts";
-import { noteBrief, type Pass, type Provider, pause, took } from "./pass.ts";
+import { noteBrief, type Pass, type Problem, type Provider, pause, stopped, took } from "./pass.ts";
 
 /** Model requests one note may take. Reading its entries, a few searches, a type, a write and the resolution fit several times over. */
 const STEPS_PER_NOTE = 30;
@@ -25,9 +25,31 @@ const ATTEMPTS = 6;
 /** A service that asks for a longer wait than this is not coming back within this pass. */
 const RETRY_WAIT_MAX_MS = 5 * 60_000;
 
+/** How long a reachability probe waits for any answer at all. */
+const PROBE_TIMEOUT_MS = 5_000;
+
 /** The pass cannot go on: the service or knowd is not there, or it was interrupted. The message says which. */
 class Stop extends Error {
 	override name = "Stop";
+	/** The service could not be reached at all, rather than refusing or failing to answer properly. */
+	down = false;
+}
+
+/**
+ * Whether the service answers at all. Any answer counts, a refusal included: what is asked is
+ * whether it can be reached, not whether it would do the work. `--watch` asks this while it holds
+ * off after a pass that could not reach it, so that a VPN coming back up starts a pass at once.
+ */
+export async function openaiReachable(inference: Pass["inference"]): Promise<boolean> {
+	const { url } = inference;
+	if (url === null) return false;
+	try {
+		const response = await fetch(url, { method: "GET", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+		if (response.body !== null) await response.body.cancel().catch(() => {});
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /** A tool call that was not carried out; the message tells the model what to change. */
@@ -365,6 +387,8 @@ async function complete(pass: Pass, endpoint: string, key: string | null, model:
 		stream: false,
 	});
 	let last = "";
+	// Whether the last failure was the service not answering at all, which is waited out rather than fixed.
+	let unreachable = false;
 	for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
 		// 2s, 4s, ... when the service does not say how long.
 		let wait = Math.min(60_000, 1000 * 2 ** attempt);
@@ -385,6 +409,7 @@ async function complete(pass: Pass, endpoint: string, key: string | null, model:
 				throw new Stop(`the service refused the request (${response.status})${said === "" ? "" : `: ${said}`}. Check \`inference.url\`, \`inference.model\` and the key`);
 			}
 			last = `the service answered ${response.status}${said === "" ? "" : ` (${said})`}`;
+			unreachable = false;
 			const asked = retryAfterMs(response.headers.get("retry-after"));
 			if (asked !== null && asked > RETRY_WAIT_MAX_MS) throw new Stop(`${last} and asks to wait ${took(asked)}, longer than a pass waits`);
 			wait = asked ?? wait;
@@ -392,6 +417,7 @@ async function complete(pass: Pass, endpoint: string, key: string | null, model:
 			if (err instanceof Stop) throw err;
 			if (pass.signal.aborted) throw new Stop("it was interrupted");
 			last = `the service at ${endpoint} could not be reached (${err instanceof Error ? err.message : String(err)})`;
+			unreachable = true;
 		}
 		if (attempt === ATTEMPTS) break;
 		pass.log(`  ${last}; trying again in ${took(wait)}`);
@@ -399,7 +425,9 @@ async function complete(pass: Pass, endpoint: string, key: string | null, model:
 			throw new Stop("it was interrupted");
 		});
 	}
-	throw new Stop(`${last}, ${ATTEMPTS} times in a row`);
+	const stop = new Stop(`${last}, ${ATTEMPTS} times in a row`);
+	stop.down = unreachable;
+	throw stop;
 }
 
 /** Carries out one tool call and returns what the model is told, cut to `TOOL_RESULT_MAX`. */
@@ -453,7 +481,7 @@ export const runOpenai: Provider = async pass => {
 	const { inference } = pass;
 	const { url, model } = inference;
 	if (url === null || model === null) {
-		return `provider \`openai\` needs \`inference.url\` (the service's base URL) and \`inference.model\`: \`know config set --global inference.${url === null ? "url <url>" : "model <id>"}\``;
+		return stopped(`provider \`openai\` needs \`inference.url\` (the service's base URL) and \`inference.model\`: \`know config set --global inference.${url === null ? "url <url>" : "model <id>"}\``);
 	}
 	const endpoint = `${url.replace(/\/+$/, "")}/chat/completions`;
 	const system = [
@@ -471,7 +499,7 @@ export const runOpenai: Provider = async pass => {
 		}
 		return null;
 	} catch (err) {
-		if (err instanceof Stop) return err.message;
+		if (err instanceof Stop) return { message: err.message, down: err.down } satisfies Problem;
 		throw err;
 	}
 };

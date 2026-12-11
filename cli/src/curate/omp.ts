@@ -11,7 +11,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { isRecord } from "@know/config";
-import { noteBrief, type Pass, type Provider } from "./pass.ts";
+import { noteBrief, type Pass, type Provider, stopped } from "./pass.ts";
 
 /** A pass that runs longer than this is stuck, not thorough. */
 const PASS_TIMEOUT_MS = 30 * 60_000;
@@ -64,11 +64,17 @@ function assistantText(message: unknown): string | null {
 	return text === "" ? null : text;
 }
 
+/**
+ * Nothing this provider can see is "the service is down": the harness runs on this machine, and a
+ * harness that is not there or will not start is a setting to fix, not something to wait out. What
+ * its own model does is only ever reported as the harness's message, which cannot be told apart
+ * from a model that refused the work, so none of it is reported as unreachable either.
+ */
 export const runOmp: Provider = async pass => {
 	const { inference, curator } = pass;
 	const program = harness(inference.command);
 	if (program === null) {
-		return `the harness \`${inference.command}\` is not on PATH. Name it with \`know config set --global inference.command <path>\`, or choose another \`inference.provider\``;
+		return stopped(`the harness \`${inference.command}\` is not on PATH. Name it with \`know config set --global inference.command <path>\`, or choose another \`inference.provider\``);
 	}
 	// A directory of its own, outside every project: the session is given no repository's files or conventions.
 	const cwd = join(pass.home, "curation");
@@ -87,7 +93,7 @@ export const runOmp: Provider = async pass => {
 			stderr: "pipe",
 		});
 	} catch (err) {
-		return `the harness \`${program}\` could not be started: ${err instanceof Error ? err.message : String(err)}. Check \`inference.command\``;
+		return stopped(`the harness \`${program}\` could not be started: ${err instanceof Error ? err.message : String(err)}. Check \`inference.command\``);
 	}
 	let timedOut = false;
 	const timer = setTimeout(() => {
@@ -137,10 +143,10 @@ export const runOmp: Provider = async pass => {
 	}
 	const code = await child.exited;
 	if (said !== null) pass.log(said.replace(/^/gm, "  | "));
-	if (pass.signal.aborted) return "it was interrupted";
-	if (timedOut) return `the session did not finish within ${PASS_TIMEOUT_MS / 60_000} minutes and was stopped`;
-	if (problem !== null) return problem;
+	if (pass.signal.aborted) return stopped("it was interrupted");
+	if (timedOut) return stopped(`the session did not finish within ${PASS_TIMEOUT_MS / 60_000} minutes and was stopped`);
+	if (problem !== null) return stopped(problem);
 	if (settled) return null;
 	const tail = (await stderr).trim().slice(-STDERR_TAIL);
-	return `the harness exited (code ${code}) before the session was done${tail === "" ? "" : `: ${tail}`}`;
+	return stopped(`the harness exited (code ${code}) before the session was done${tail === "" ? "" : `: ${tail}`}`);
 };

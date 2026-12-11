@@ -24,7 +24,7 @@ import * as desk from "./desk.ts";
 import { startEmbedding } from "./embed.ts";
 import * as federation from "./federation.ts";
 import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, subscriptionKey } from "./feeds.ts";
-import { Hub, type Session, sessionState } from "./hub.ts";
+import { Hub, type Posted, type Session, sessionClient, sessionState } from "./hub.ts";
 import { Link } from "./link.ts";
 import { handleMcp } from "./mcp.ts";
 import { refusedOrigin } from "./origin.ts";
@@ -122,7 +122,7 @@ async function dispatch(ws: ServerWebSocket<Conn>, req: Request): Promise<Result
 				caller,
 				title: req.title || null,
 				cwd: req.cwd ?? null,
-				client: req.client === undefined ? null : { kind: req.client.kind, protocol: req.client.protocol, version: req.client.version ?? null },
+				client: sessionClient(req.client, caller.principal.kind),
 				workqueue: req.workqueue ?? null,
 				workqueueOpen: req.workqueue_open === true,
 				state: sessionState(req.state, null, now),
@@ -240,6 +240,30 @@ function directoryRow(principal: scopes.DirectoryRow, sessions: Session[]): Prin
 			connected_at: connectedAt,
 		})),
 	};
+}
+
+/**
+ * What to tell the sender of a direct message whose other participants have no session that reads
+ * messages: nothing on this instance will answer it. The message is kept and still delivered to a
+ * session that connects later, so this warns and never refuses — refusing would lose a message
+ * that an agent of the same principal would have read a minute later.
+ */
+function unreadWarning(sender: string, posted: Posted): string | null {
+	if (!posted.direct) return null;
+	const online = hub.online();
+	const deaf: string[] = [];
+	for (const id of posted.participants) {
+		if (id === sender) continue;
+		const sessions = online.get(id) ?? [];
+		// Offline is not deaf: what is posted waits in the inbox until a session connects.
+		if (sessions.length === 0 || sessions.some(session => session.client === null || session.client.reads_messages)) continue;
+		const service = sessions[0]?.client ?? null;
+		const what = service?.does ?? "runs on its own";
+		const instead = service?.instead ?? null;
+		deaf.push(`${sessions[0]?.caller.principal.handle ?? id} is connected as a service (${what}) and reads no messages${instead === null ? "" : `; instead: ${instead}`}`);
+	}
+	if (deaf.length === 0) return null;
+	return `${deaf.join("; ")}. The message is recorded and is read if a session that reads messages connects, but nothing there answers it now.`;
 }
 
 /**
@@ -469,7 +493,13 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "channel.post": {
 			const { undelivered, ...posted } = await peering.postMessage(crossing, caller, req);
 			hub.publish({ kind: "message", ...posted });
-			return { id: posted.message.id, seq: posted.message.seq, ...(undelivered.length > 0 ? { undelivered } : {}) };
+			const warning = unreadWarning(caller.principal.id, posted);
+			return {
+				id: posted.message.id,
+				seq: posted.message.seq,
+				...(undelivered.length > 0 ? { undelivered } : {}),
+				...(warning === null ? {} : { warning }),
+			};
 		}
 		case "channel.history":
 			return channels.channelHistory(sql, caller, req);

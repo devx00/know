@@ -837,6 +837,27 @@ export const Request = z.discriminatedUnion("op", [
 				kind: z.string().min(1).max(40),
 				protocol: z.number().int().min(1).max(1_000_000).default(1),
 				version: z.string().min(1).max(40).optional(),
+				/**
+				 * What the session is, which is not what program it runs: `agent` an agent working
+				 * in a conversation, `service` a program that runs on its own (curation, the
+				 * notifier, the hand-off watcher), `person` a client a person sits in front of.
+				 * Left out: `agent` for an agent principal, `person` for a person's.
+				 */
+				role: z.enum(["agent", "service", "person"]).optional(),
+				/** What a service does, one line, shown in the directory in place of its state: `runs curation passes`. */
+				does: z.string().min(1).max(120).optional(),
+				/**
+				 * Whether a direct message to this session's principal reaches someone through it.
+				 * Left out: false for a `service`, true otherwise. A principal whose only sessions
+				 * read no messages is said so at send time ({@link Results} `channel.post`).
+				 */
+				reads_messages: z.boolean().optional(),
+				/**
+				 * What to do instead of writing to this principal, for a session that reads no
+				 * messages: the curator says ``know curate`` and ``know notes``. Shown in the
+				 * warning the sender gets.
+				 */
+				instead: z.string().min(1).max(200).optional(),
 			})
 			.optional(),
 	}),
@@ -2339,9 +2360,32 @@ export interface SessionInfo {
 	 * What client the session said it is ({@link Request} `hello`); null for one that said
 	 * nothing, which is a build from before the field. `stale`: its protocol is behind this
 	 * knowd's, so what it shows a person may be out of date.
+	 *
+	 * `role` is what the session is, `does` what a service of one does (null for the rest) and
+	 * `reads_messages` whether a direct message to the principal reaches anyone through it; knowd
+	 * fills all three in for a client that left them out. A session whose client is null counts as
+	 * an agent or a person by its principal's kind, and as reading messages.
 	 */
-	client: { kind: string; protocol: number; version: string | null } | null;
+	client: { kind: string; protocol: number; version: string | null; role: SessionRole; does: string | null; reads_messages: boolean; instead: string | null } | null;
 	stale: boolean;
+}
+
+/** What a session is: see {@link Request} `hello`, `client.role`. */
+export type SessionRole = "agent" | "service" | "person";
+
+/** What a session is and, for a service, what it does: `service: runs curation passes; does not read messages`. */
+export function sessionRoleText(session: SessionInfo): string | null {
+	const client = session.client;
+	if (client === null || client.role !== "service") return null;
+	return `service: ${client.does ?? "runs on its own"}${client.reads_messages ? "" : "; does not read messages"}`;
+}
+
+/** Whether a direct message to this principal reaches anyone: false while its only sessions are services that read none. */
+export function readsMessages(principal: PrincipalInfo): boolean {
+	if (principal.sessions.length === 0) return true;
+	// A knowd from before this field sends a client object without `reads_messages`, and has no
+	// service sessions to warn about anyway: absent counts as reading, only an explicit false does not.
+	return principal.sessions.some(session => session.client === null || session.client.reads_messages !== false);
 }
 
 /** A directory row. */
@@ -3121,8 +3165,12 @@ export interface Results {
 	/**
 	 * `undelivered`: the instances whose principals take part in the channel and could not be
 	 * reached; the message is posted here and delivered to them when they can be.
+	 *
+	 * `warning`: the message was posted, but something about it should be said — a direct channel
+	 * whose other participants have no session that reads messages names them and what to do
+	 * instead. It is never a refusal: what was posted stays, and is read if someone connects.
 	 */
-	"channel.post": { id: string; seq: number; undelivered?: InstanceId[] };
+	"channel.post": { id: string; seq: number; undelivered?: InstanceId[]; warning?: string };
 	"channel.history": Message[];
 	"channel.search": Message[];
 	"channel.ack": Record<string, never>;

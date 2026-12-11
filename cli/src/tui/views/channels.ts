@@ -114,7 +114,7 @@ class ConversationPane extends Pane {
 	#acked = 0;
 	/** The message a link named, to be shown once it is loaded, and how many pages are still looked through for it. */
 	#seek: { seq: number; pages: number } | null = null;
-	/** Said under the box after a post that an instance did not get yet. */
+	/** Said under the box after a post: that nobody reads it, or that an instance did not get it yet. */
 	#undelivered: string | null = null;
 
 	constructor(readonly view: ChannelsView) {
@@ -293,8 +293,12 @@ class ConversationPane extends Pane {
 				this.#sending = false;
 				this.#input.value = "";
 				this.#attached = null;
-				this.#undelivered =
-					posted.undelivered === undefined ? null : `Posted here, but ${posted.undelivered.map(id => app.peerName(id)).join(", ")} could not be reached. It is delivered, in order, once that instance is back.`;
+				// What a post is worth saying afterwards: nobody reading, and an instance that has not got it yet.
+				const notes = [
+					posted.warning,
+					posted.undelivered === undefined ? undefined : `Posted here, but ${posted.undelivered.map(id => app.peerName(id)).join(", ")} could not be reached. It is delivered, in order, once that instance is back.`,
+				].filter((note): note is string => note !== undefined);
+				this.#undelivered = notes.length === 0 ? null : notes.join(" ");
 				this.#doc.toEnd();
 				app.redraw();
 			},
