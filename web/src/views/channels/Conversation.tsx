@@ -1,5 +1,5 @@
 /** The right pane with a conversation open: who it is with, its messages, and the box to post in it. */
-import type { ChannelSummary, Message, Principal } from "@know/protocol";
+import { type ChannelSummary, type Message, parties, type Principal } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { conversation, useChannelChanged, useHistory, useMarkRead } from "../../data.ts";
@@ -74,10 +74,10 @@ function Head({ name, summary, me, place }: { name: string; summary: ChannelSumm
 				</a>
 			</div>
 			{summary?.kind === "direct" && (
-				<p className="channels-head-line" title="Fixed when it was opened: the principals it was opened with and the person each agent among them works for">
-					<span className="channels-head-label">{count(summary.participants.length, "participant")}</span>
-					{summary.participants.map(principal => (
-						<Who key={principal.id} principal={principal} me={me} />
+				<p className="channels-head-line" title="Fixed when it was opened: the principals it was opened with and the person each agent among them works for. A person with a person key is one participant however many instances of theirs take part.">
+					<span className="channels-head-label">{count(parties(summary.participants).length, "participant")}</span>
+					{parties(summary.participants).map(party => (
+						<Who key={party.principal.id} party={party} me={me} />
 					))}
 				</p>
 			)}

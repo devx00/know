@@ -19,6 +19,18 @@ import type {
 	TopicCount,
 	VocabularyHint,
 } from "@know/protocol";
+import { parties, partyLabel, type Principal } from "@know/protocol";
+
+/**
+ * Who a direct channel is with, one name per party: a person with a person key is one participant
+ * however many instances of theirs take part. `me`, when given, leaves the reader out, their own
+ * other instances included; everyone is named when that would leave nobody.
+ */
+export function partyNames(participants: readonly Principal[], me?: string): string[] {
+	const all = parties(participants);
+	const others = me === undefined ? all : all.filter(party => party.instances.every(principal => principal.id !== me));
+	return (others.length > 0 ? others : all).map(party => partyLabel(party));
+}
 
 const styled = process.stdout.isTTY === true && process.env.NO_COLOR === undefined;
 
@@ -224,7 +236,7 @@ export function channelBlock(channel: ChannelSummary): string {
 	if (channel.unread > 0) facts.push(bold(`${channel.unread} unread`));
 	if (channel.restricted) facts.push("restricted: not readable by you");
 	const lines = [
-		`${bold(direct ? channel.participants.map(participant => participant.handle).join(", ") : channel.name)}  ${facts.join(" · ")}`,
+		`${bold(direct ? partyNames(channel.participants).join(", ") : channel.name)}  ${facts.join(" · ")}`,
 		`  ${direct ? dim(channel.name) : channel.description}`,
 	];
 	const last = channel.last_message;
