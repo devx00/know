@@ -555,7 +555,7 @@ export class Client {
 			state,
 			workqueue: workqueue ?? undefined,
 			workqueue_open: this.#workqueueOpen ? true : undefined,
-			client: { kind: "extension", protocol: CLIENT_PROTOCOL },
+			client: { kind: "extension", protocol: CLIENT_PROTOCOL, role: "agent" },
 		});
 		// One notice per run of the extension: the person should know their omp is behind knowd.
 		if (hello.protocol?.stale && !this.#toldStale) {

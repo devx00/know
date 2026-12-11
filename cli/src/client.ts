@@ -20,6 +20,16 @@ import {
 /** What this client is, as `hello` declares it; `know agents` shows it and knowd uses the protocol. */
 const CLIENT = { kind: "cli", protocol: CLIENT_PROTOCOL } as const;
 
+/** A CLI command that runs on its own rather than for a person at a terminal: `know notify`, the hand-off watcher. */
+export interface ServiceClient {
+	/** One line, what it does; the directory shows it in place of the session's state. */
+	does: string;
+	/** Whether a direct message to the principal reaches someone through this session. */
+	reads?: boolean;
+	/** What to do instead of writing to it, when it reads nothing. */
+	instead?: string;
+}
+
 const CONNECT_TIMEOUT_MS = 5_000;
 /** Generous: a bulk write of a thousand entries is one request. */
 const REQUEST_TIMEOUT_MS = 120_000;
@@ -85,6 +95,8 @@ export interface ConnectOptions {
 	 * stays that principal whatever it is called by then.
 	 */
 	agent?: { project: string; name?: string; title: string; principal?: string };
+	/** Declares the session a service rather than a person at a terminal: a command that runs on its own. */
+	service?: ServiceClient;
 }
 
 export class Client {
@@ -119,14 +131,18 @@ export class Client {
 
 	/** Connects and identifies as the person `user/<user>`, or as the agent of theirs that `agent` names. */
 	static async connect(options: ConnectOptions): Promise<Client> {
-		const { agent, user } = options;
+		const { agent, user, service } = options;
 		const client = new Client(options.url, await open(options.url));
 		const cwd = options.cwd.slice(0, 1000);
+		const declared =
+			service === undefined
+				? { ...CLIENT, role: "person" as const }
+				: { ...CLIENT, role: "service" as const, does: service.does, reads_messages: service.reads ?? false, ...(service.instead === undefined ? {} : { instead: service.instead }) };
 		const handle = agent === undefined ? `user/${user}` : principalHandle({ kind: "agent", project: agent.project, name: agent.name ?? MAIN_AGENT });
 		try {
 			client.#hello = await client.request(
 				agent === undefined
-					? { op: "hello", session: sessionId(user), identity: { kind: "user", name: user }, cwd, client: CLIENT }
+					? { op: "hello", session: sessionId(user), identity: { kind: "user", name: user }, cwd, client: declared }
 					: {
 							op: "hello",
 							session: sessionId(user, handle),
@@ -136,7 +152,7 @@ export class Client {
 							owner: user,
 							title: agent.title,
 							cwd,
-							client: CLIENT,
+							client: declared,
 						},
 			);
 			// One line, once per run: the person should know their CLI is behind what knowd speaks.

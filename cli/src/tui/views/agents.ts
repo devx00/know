@@ -1,5 +1,5 @@
 /** Agents: the directory of every agent and person knowd has seen, live. */
-import type { PrincipalInfo } from "@know/protocol";
+import { type PrincipalInfo, readsMessages, sessionRoleText } from "@know/protocol";
 import { count, elapsed, stateText, when } from "../../format.ts";
 import { docFor, type Place, View } from "../app.ts";
 import { narrowed, presence, projectChoices } from "../show.ts";
@@ -111,6 +111,8 @@ class CardPane extends Pane {
 				const remote = principal.home !== null;
 				const owner = app.handleOf(principal.owner);
 				doc.line([seg(principal.handle, st.bold), seg("  "), presence(principal)]);
+				// Writing here reaches nobody: say so where the reader decides whether to message.
+				if (principal.online && !readsMessages(principal)) doc.text("a service; nothing here reads messages", st.warn);
 				doc.field("Is", `${principal.kind === "user" ? "a person" : "an agent"}${owner === null ? "" : `, works for ${owner}`}${principal.curator ? " · curator: reads and resolves every note" : ""}`);
 				if (remote) doc.field("Instance", `${app.peerName(principal.home ?? "")}: only its own instance renames it or makes it a curator. Last heard of ${when(principal.last_seen)}.`);
 				else if (!principal.online) doc.field("Last seen", `${when(principal.last_seen)} (${elapsed(principal.last_seen)} ago)`);
@@ -119,7 +121,10 @@ class CardPane extends Pane {
 				if (principal.sessions.length > 0) doc.heading(`Connected sessions (${principal.sessions.length})`);
 				for (const session of principal.sessions) {
 					doc.line([seg(session.title ?? "(untitled session)", st.bold)]);
-					doc.text(stateText(session.state, true), session.state.status === "working" ? st.good : session.state.status === "waiting" ? st.warn : st.plain, 2);
+					// A service says what it does: its status says less about it than the work it runs on its own.
+					const role = sessionRoleText(session);
+					if (role === null) doc.text(stateText(session.state, true), session.state.status === "working" ? st.good : session.state.status === "waiting" ? st.warn : st.plain, 2);
+					else doc.text(role, st.accent, 2);
 					const client = session.client === null ? (session.stale ? " · a client from before clients said what they are" : "") : ` · ${session.client.kind}${session.client.version === null ? "" : ` ${session.client.version}`}`;
 					doc.text(`${session.cwd === null ? "" : `${session.cwd} · `}connected for ${elapsed(session.connected_at)}${client}`, st.dim, 2);
 					// A client behind the daemon may show what the daemon no longer means.

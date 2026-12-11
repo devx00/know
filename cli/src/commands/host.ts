@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { globalDir, type NotifyBackend, requireUser } from "@know/config";
 import type { Handoff, Notification, PrincipalInfo } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
-import { Client, Unreachable } from "../client.ts";
+import { Client, type ServiceClient, Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
 import { bold, count, dim, indent, listing, oneLine, when } from "../format.ts";
 import { choice } from "./shared.ts";
@@ -36,15 +36,16 @@ function stamp(): string {
 /**
  * Stays connected to knowd as the person for as long as the process lives: `attach` is run on
  * every new connection, and a lost or refused connection is tried again. Only a wrong
- * configuration ends it, since trying again would not help.
+ * configuration ends it, since trying again would not help. `service` says what this one is, so
+ * that the directory shows it and a sender is told whether writing here reaches anybody.
  */
-async function stayConnected(ctx: Context, attach: (knowd: Client) => Promise<void>): Promise<never> {
+async function stayConnected(ctx: Context, service: ServiceClient, attach: (knowd: Client) => Promise<void>): Promise<never> {
 	const user = requireUser(ctx.loaded);
 	for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(0));
 	for (;;) {
 		let knowd: Client | null = null;
 		try {
-			knowd = await Client.connect({ url: ctx.config.daemon.url, user, cwd: ctx.cwd });
+			knowd = await Client.connect({ url: ctx.config.daemon.url, user, cwd: ctx.cwd, service });
 			await attach(knowd);
 			ctx.note(`${stamp()} connection to knowd lost: ${errorLine(await knowd.ended)}`);
 		} catch (err) {
@@ -285,7 +286,7 @@ async function notify(ctx: Context, input: Input): Promise<void> {
 		last = last.then(() => show(notification)).catch((err: unknown) => ctx.note(`${stamp()} ${errorLine(err)}`));
 	};
 
-	await stayConnected(ctx, async knowd => {
+	await stayConnected(ctx, { does: "shows what arrives on this machine", reads: true }, async knowd => {
 		knowd.onNotify(notification => {
 			if (mine(notification)) queue(notification);
 		});
@@ -452,7 +453,7 @@ async function handoff(ctx: Context, input: Input): Promise<void> {
 	if (starter.waitSeconds < 5 || starter.waitSeconds > 600) throw new UsageError("--wait takes 5 to 600 seconds.");
 	// Each hand-off is taken at most once per run, and one at a time: a session that appears is then the one just started.
 	const seen = new Set<string>();
-	await stayConnected(ctx, async knowd => {
+	await stayConnected(ctx, { does: "starts a session for each hand-off", reads: false, instead: "`know handoff` lists what waits" }, async knowd => {
 		let last: Promise<void> = Promise.resolve();
 		const queue = (pending: Handoff): void => {
 			if (pending.status !== "pending" || seen.has(pending.id)) return;

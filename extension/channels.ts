@@ -3,16 +3,18 @@
  * (discover, join, post, read, search); direct channels are what direct messages travel in, between
  * fixed participants.
  */
-import type {
-	AccessRequest,
-	Activity,
-	ChannelSummary,
-	Membership,
-	Message,
-	MessagePush,
-	Principal,
-	PrincipalInfo,
-	SessionInfo,
+import {
+	type AccessRequest,
+	type Activity,
+	type ChannelSummary,
+	type Membership,
+	type Message,
+	type MessagePush,
+	type Principal,
+	type PrincipalInfo,
+	readsMessages,
+	type SessionInfo,
+	sessionRoleText,
 } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, PRINCIPAL_FORMS, readers, SCOPE_SELECTORS, text } from "./client.ts";
@@ -105,6 +107,9 @@ export function formatChannel(channel: ChannelSummary, me: string | undefined): 
  * first two on what or for what. A detail that only repeats the session's title is left out.
  */
 export function formatSessionState(session: SessionInfo): string {
+	// A service says what it does: its status says less about it than the work it runs on its own.
+	const role = sessionRoleText(session);
+	if (role !== null) return role;
 	const { status, detail, task, since } = session.state;
 	const said = detail === null || detail === session.title ? "" : `: ${oneLine(detail, 300)}`;
 	return `${status} since ${since}${said}${task === null ? "" : ` (task ${task})`}`;
@@ -124,7 +129,9 @@ function formatPrincipal(principal: PrincipalInfo, me: string | undefined, works
 	if (principal.id === me) what.push("you");
 	what.push(`id ${principal.id}`);
 	if (principal.home !== null) return `${principal.handle} (${what.join(", ")}): ${reachability(principal.home, peers)}`;
-	const lines = [`${principal.handle} (${what.join(", ")}): ${principal.online ? "online" : `last seen ${principal.last_seen}`}`];
+	// Writing here reaches nobody: say so where an agent decides whom to message.
+	const presence = principal.online ? (readsMessages(principal) ? "online" : "online (a service; nothing connected to it reads messages)") : `last seen ${principal.last_seen}`;
+	const lines = [`${principal.handle} (${what.join(", ")}): ${presence}`];
 	// Titles and queue instructions are written by other sessions: kept to one line each.
 	const quote = (title: string): string => `"${title.replace(/\s+/g, " ").trim()}"`;
 	const { sessions } = principal;
@@ -589,7 +596,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			const result = await client.request({ op: "channel.post", ...params });
 			// Replies in a direct channel are pushed without a membership: stay connected to receive them.
 			client.start();
-			return { ...text(`Posted to #${params.channel} (seq=${result.seq}).${await undeliveredNote(client, result.undelivered)}`), details: result };
+			return { ...text(`Posted to #${params.channel} (seq=${result.seq}).${await undeliveredNote(client, result.undelivered)}${result.warning === undefined ? "" : ` ${result.warning}`}`), details: result };
 		},
 	});
 
@@ -805,7 +812,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			const others = channel.participants.filter(participant => participant.id !== me).map(participant => participant.handle);
 			return {
 				...text(
-					`Sent in the direct channel #${channel.name} (seq=${result.seq}), which ${others.join(", ")} can read.${await undeliveredNote(client, result.undelivered)} A reply will arrive in this session as a direct message; to add to the conversation, call know_dm again or know_post with channel "${channel.name}".`,
+					`Sent in the direct channel #${channel.name} (seq=${result.seq}), which ${others.join(", ")} can read.${await undeliveredNote(client, result.undelivered)}${result.warning === undefined ? "" : ` ${result.warning}`} A reply will arrive in this session as a direct message; to add to the conversation, call know_dm again or know_post with channel "${channel.name}".`,
 				),
 				details: { ...result, channel },
 			};

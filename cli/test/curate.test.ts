@@ -1,6 +1,7 @@
 /**
  * A curation pass against a stand-in knowd, with no model involved: what it does when the
- * knowledge base has no entry type a note could be promoted to.
+ * knowledge base has no entry type a note could be promoted to, how long `--watch` holds off
+ * after a pass that got nowhere, and the failing state the other commands read.
  *
  *   bun test cli/test/curate.test.ts
  */
@@ -10,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Note, Request, TypeSummary } from "@know/protocol";
 import type { Client } from "../src/client.ts";
-import { NO_TYPES, type PassResult, runPass } from "../src/commands/curate.ts";
+import { holdAfter, NO_TYPES, type PassResult, runPass } from "../src/commands/curate.ts";
+import { afterPass, failingText, readFailing, writeFailing } from "../src/curate/pass.ts";
 import { createContext } from "../src/context.ts";
 
 const roots: string[] = [];
@@ -23,7 +25,7 @@ afterEach(() => {
 });
 
 /** A global directory of its own, with a curator that cannot start a harness: no pass reaches a model here. */
-function sandbox(): { cwd: string } {
+function sandbox(): { cwd: string; home: string } {
 	const root = mkdtempSync(join(tmpdir(), "know-curate-"));
 	roots.push(root);
 	const global = join(root, "home");
@@ -32,7 +34,7 @@ function sandbox(): { cwd: string } {
 	process.env.KNOW_HOME = global;
 	const cwd = join(root, "work");
 	mkdirSync(cwd, { recursive: true });
-	return { cwd };
+	return { cwd, home: global };
 }
 
 function note(id: string): Note {
@@ -94,4 +96,42 @@ test("a pass with a type a note could be promoted to runs, whatever becomes of i
 	const { result, ops } = await pass(["note", "finding"]);
 	expect(ops).toContain("session.update");
 	expect(result.problem).not.toBe(NO_TYPES);
+	// A harness that is not on this machine is a setting to fix, not a service that is away.
+	expect(result.problem).toContain("know-no-such-harness");
+	expect(result.down).toBe(false);
+});
+
+test("a pass that could not reach the service is waited out, not backed off from", () => {
+	expect(holdAfter(1, true)).toBe(60_000);
+	expect(holdAfter(2, true)).toBe(2 * holdAfter(1, true));
+	// However long it goes on, an outage is retried within the half hour; a model that keeps
+	// leaving the notes is left alone for hours, because nothing is waiting to come back.
+	expect(holdAfter(20, true)).toBe(30 * 60_000);
+	expect(holdAfter(1, false)).toBe(15 * 60_000);
+	expect(holdAfter(20, false)).toBe(6 * 3_600_000);
+	expect(holdAfter(3, true)).toBeLessThan(holdAfter(3, false));
+});
+
+test("the failing state is written down and read back, and a pass that works clears it", () => {
+	const { home } = sandbox();
+	const first = new Date("2026-12-09T10:00:00.000Z");
+	const unreachable = { message: "the service at https://inference.example/v1 could not be reached", down: true };
+	const one = afterPass(null, unreachable, 2, first);
+	expect(writeFailing(home, one)).toBeNull();
+	expect(readFailing(home)).toEqual(one);
+	// The next failure keeps the time the run of failures started and counts up from the file.
+	const two = afterPass(readFailing(home), unreachable, 3, new Date("2026-12-09T10:20:00.000Z"));
+	expect(two?.since).toBe(first.toISOString());
+	expect(two?.passes).toBe(2);
+	expect(two?.down).toBe(true);
+	expect(writeFailing(home, two)).toBeNull();
+	const read = readFailing(home);
+	if (read === null) throw new Error("the failing state was not read back");
+	expect(failingText(read)).toContain("Curation is failing: the service at https://inference.example/v1 could not be reached");
+	expect(failingText(read)).toContain("3 notes pending");
+	// Once the people have been told, that is remembered, so they are not told again.
+	expect(afterPass({ ...read, told: true }, unreachable, 3, new Date())?.told).toBe(true);
+	// A pass that did not fail ends it: nothing is left for `know setup --check` to find.
+	expect(writeFailing(home, afterPass(read, null, 3, new Date()))).toBeNull();
+	expect(readFailing(home)).toBeNull();
 });

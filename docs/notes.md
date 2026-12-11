@@ -43,6 +43,10 @@ Curation is an agent loop: it has to search, read and write. It runs automatical
 
 A note is never discarded for want of a type: a note nothing can be recorded as stays pending. An instance whose knowledge base has no entry type at all (a fresh install that has not run `know types starter`) runs no pass: the notes stay pending and the pass says to define the types, so that `--watch` does not spend them on a model that has nothing to promote them to.
 
+How long `--watch` waits after a pass that got nowhere depends on why it did. A pass whose model simply left the notes is a lack of progress: the next one is held off fifteen minutes, doubling to at most six hours. A pass that could not reach the inference service is not: it is retried after a minute, doubling to at most half an hour, and while it waits it asks the service whether it answers again — any answer counts, a refusal included — so a VPN that comes back up starts a pass at once. A harness that will not start on this machine is a setting to fix, not a service that is away, and is backed off from like any other failure.
+
+Three failed passes in a row, and the curator says so once, in the same direct message it reports a pass in: the cause, how long it has been going on, and how many notes are pending. It does not repeat it while it keeps failing, and says once that curation works again when a pass gets through. That state is kept in `~/.know/curate-failing.json`, beside the lock, so that it can be read outside the watching process: `know setup --check` says `Curation is failing: …` with the cause and since when in place of `Curation is on: …` (a warning until the third failure, a problem from then on), and `know notes` prints the same line under its listing.
+
 ### 5. A prompt at a natural boundary
 
 When an agent completes a Know task or finishes delegated work, the completion step asks once whether it learned anything that passes the test, and offers the note tool. Ordinary sessions are not prompted.

@@ -1,4 +1,5 @@
 /** How results read as text. `--json` bypasses all of it. */
+import { readsMessages, sessionRoleText } from "@know/protocol";
 import type {
 	AccessRequest,
 	Activity,
@@ -264,12 +265,15 @@ export function principalBlock(principal: PrincipalInfo, owner: string | null, i
 		principal.home !== null
 			? `of the linked instance ${principal.handle.slice(principal.handle.lastIndexOf("@") + 1)}, last heard of ${when(principal.last_seen)}`
 			: principal.online
-				? "online"
+				? readsMessages(principal)
+					? "online"
+					: "online (a service; nothing here reads messages)"
 				: `offline, last seen ${when(principal.last_seen)}`;
 	const lines = [`${bold(principal.handle)}  ${presence}${worksFor}`];
 	if (ids) lines.push(`  ${dim(`id ${principal.id}${principal.home === null ? "" : ` · instance ${principal.home}`}`)}`);
 	for (const session of principal.sessions) {
-		lines.push(`  ${stateText(session.state, true)}`);
+		// A service says what it does: its status says less about it than the work it runs on its own.
+		lines.push(`  ${sessionRoleText(session) ?? stateText(session.state, true)}`);
 		const facts = [session.title ?? "(untitled session)"];
 		if (session.cwd !== null) facts.push(session.cwd);
 		facts.push(`connected for ${elapsed(session.connected_at)}`);
