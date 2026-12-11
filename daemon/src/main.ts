@@ -27,6 +27,7 @@ import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, su
 import { Hub, type Session, sessionState } from "./hub.ts";
 import { Link } from "./link.ts";
 import { handleMcp } from "./mcp.ts";
+import { refusedOrigin } from "./origin.ts";
 import * as inbox from "./inbox.ts";
 import * as notes from "./notes.ts";
 import * as discovery from "./discovery.ts";
@@ -757,6 +758,9 @@ const server = Bun.serve<Conn>({
 	fetch(req, server) {
 		const { pathname } = new URL(req.url);
 		if (pathname === "/healthz") return new Response("ok");
+		// `/link` is know-link's and proves itself with the shared secret; everything a page could reach is checked.
+		const refused = pathname === "/mcp" || pathname === "/ws" ? refusedOrigin(req) : null;
+		if (refused !== null) return refused;
 		if (pathname === "/mcp") return handleMcp(req, executeDetached);
 		if (pathname === "/ws" || pathname === "/link") {
 			const data: Conn = { session: null, queue: Promise.resolve(), endpoint: pathname === "/link", link: null };
