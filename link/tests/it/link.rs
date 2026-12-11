@@ -61,7 +61,9 @@ async fn a_request_travels_from_knowd_to_knowd_and_the_response_comes_back() {
 	);
 	assert_eq!(
 		b.knowd().seen().requests,
-		[json!({ "op": "link.request", "from": a.id, "alpn": "link", "req": carried })]
+		// The test's instances dial each other on loopback, so what knowd is told of the
+		// connection is "direct, and from an address of this machine's own networks".
+		[json!({ "op": "link.request", "from": a.id, "alpn": "link", "origin": { "direct": true, "local": true }, "req": carried })]
 	);
 
 	// A refusal by the other knowd is a response like any other, code and all.
@@ -194,7 +196,7 @@ async fn the_pair_protocol_carries_a_stranger_to_knowd_which_opens_the_gate() {
 	);
 	assert_eq!(
 		a.knowd().seen().requests,
-		[json!({ "op": "link.request", "from": c.id, "alpn": "pair", "req": pair("nope") })]
+		[json!({ "op": "link.request", "from": c.id, "alpn": "pair", "origin": { "direct": true, "local": true }, "req": pair("nope") })]
 	);
 	assert!(a.status().await.link.peers.is_empty(), "asking opened nothing");
 

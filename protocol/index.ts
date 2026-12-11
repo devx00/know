@@ -3341,6 +3341,15 @@ export type LinkAlpn = z.infer<typeof LinkAlpn>;
 /** A request between instances as `know-link` carries it: an object with an `op`, otherwise unread. */
 const CarriedRequest = z.looseObject({ op: z.string().min(1).max(100) });
 
+/**
+ * What the connection a carried request came over is, as far as the endpoint can tell: `direct`
+ * when the path carrying it goes straight to the other instance rather than through a relay, and
+ * `local` when that address is on a network this machine is on (private, loopback, link-local,
+ * 100.64.0.0/10). knowd is told which instance asked, never from where.
+ */
+export const LinkOrigin = z.object({ direct: z.boolean(), local: z.boolean() });
+export type LinkOrigin = z.infer<typeof LinkOrigin>;
+
 /** What `know-link` asks of knowd. */
 export const LinkRequest = z.discriminatedUnion("op", [
 	z.object({
@@ -3374,6 +3383,15 @@ export const LinkRequest = z.discriminatedUnion("op", [
 		from: InstanceId,
 		alpn: LinkAlpn,
 		req: CarriedRequest,
+		/**
+		 * What the connection the request came over is, as far as the endpoint can tell: `direct`
+		 * when the path carrying it goes straight to the other instance rather than through a
+		 * relay, and `local` when that address is on a network this machine is on (private,
+		 * loopback, link-local, 100.64.0.0/10). knowd is told which instance asked, never from
+		 * where, so this is the only thing that can say it. Absent from an endpoint older than
+		 * this field, which knowd reads as "unknown", never as local.
+		 */
+		origin: LinkOrigin.optional(),
 	}),
 ]);
 export type LinkRequest = z.infer<typeof LinkRequest>;

@@ -35,6 +35,17 @@ impl Alpn {
 	}
 }
 
+/// What the connection a request came over is, as far as the endpoint can tell: `direct` when
+/// the path carrying it goes straight to the other instance's address rather than through a
+/// relay, and `local` when that address is on a network this machine is on (private, loopback,
+/// link-local, or 100.64.0.0/10) rather than on the internet at large. knowd sees which instance
+/// asked, never from where, so this is the only thing that can tell it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+	pub direct: bool,
+	pub local: bool,
+}
+
 /// Application codes a connection between instances is closed with.
 pub mod close {
 	pub const DONE: u32 = 0;

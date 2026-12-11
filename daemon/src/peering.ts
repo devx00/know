@@ -18,6 +18,7 @@ import {
 	isUuid,
 	LINK_VERSION,
 	type LinkAlpn,
+	type LinkOrigin,
 	type LinkCode,
 	LinkRequest,
 	type LinkResults,
@@ -141,10 +142,11 @@ async function rateLimitPair(ctx: Peering, me: peers.Instance, from: string): Pr
 
 /**
  * Answers one request of another instance. `from` is that instance's id as `know-link`
- * authenticated it; everything else in the request is its word. Throws {@link PeerError} for
- * what is refused.
+ * authenticated it; everything else in the request is its word. `origin` is what the endpoint
+ * says of the connection it came over (undefined from an endpoint that does not report it, which
+ * is read as unknown). Throws {@link PeerError} for what is refused.
  */
-export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw: unknown): Promise<unknown> {
+export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw: unknown, origin?: LinkOrigin): Promise<unknown> {
 	const parsed = PeerRequest.safeParse(raw);
 	if (!parsed.success) {
 		const op = typeof raw === "object" && raw !== null && "op" in raw ? raw.op : undefined;
@@ -165,7 +167,7 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 	// A report to the desk comes from an instance that is not linked; the desk keeps its own door.
 	if (req.op === "desk.report" || req.op === "desk.follow" || req.op === "desk.status") {
 		if (alpn !== "pair") throw new PeerError("unsupported", `${req.op} is asked on know/pair/1`);
-		return desk.answer(ctx, me, from, req);
+		return desk.answer(ctx, me, from, req, origin);
 	}
 	// At the door: a blocked instance, principal or person gets no further than this, whatever it asks.
 	const acting = "as" in req && typeof req.as === "string" ? req.as : null;
@@ -683,7 +685,7 @@ async function linkRequest(ctx: Peering, conn: LinkConn, raw: unknown): Promise<
 		return {};
 	}
 	await sql`update peers set last_seen = now() where id = ${req.from}`;
-	return answerPeer(ctx, req.from, req.alpn, req.req);
+	return answerPeer(ctx, req.from, req.alpn, req.req, req.origin);
 }
 
 /** One frame from `know-link`. Requests of other instances are independent of each other and are not queued behind one another. */
