@@ -18,17 +18,17 @@ function agent(id: string, handle: string, owner: string): Principal {
 	return { id, handle, kind: "agent", project: handle.split("/")[0] ?? handle, name: "main", owner, home: null };
 }
 
-const local = person("p-local", "user/zach", null, PERSON);
-const remote = person("p-remote", "user/zach@motion-mbp", "f".repeat(64), PERSON);
+const local = person("p-local", "user/pat", null, PERSON);
+const remote = person("p-remote", "user/pat@laptop", "f".repeat(64), PERSON);
 const curator = agent("a-curator", "know/curator", local.id);
 
 describe("partyNames", () => {
 	test("the instances of one person are one party, named by the local principal", () => {
-		expect(partyNames([curator, local, remote])).toEqual(["know/curator", "user/zach (2 instances)"]);
+		expect(partyNames([curator, local, remote])).toEqual(["know/curator", "user/pat (2 instances)"]);
 	});
 
 	test("the party is named by the local principal even when a remote one comes first", () => {
-		expect(partyNames([remote, local])).toEqual(["user/zach (2 instances)"]);
+		expect(partyNames([remote, local])).toEqual(["user/pat (2 instances)"]);
 	});
 
 	test("a person without a key is their own party on each instance", () => {
@@ -43,7 +43,7 @@ describe("partyNames", () => {
 	});
 
 	test("everyone is named when leaving the reader out would leave nobody", () => {
-		expect(partyNames([local, remote], local.id)).toEqual(["user/zach (2 instances)"]);
+		expect(partyNames([local, remote], local.id)).toEqual(["user/pat (2 instances)"]);
 	});
 
 	test("agents of one person stay separate parties", () => {
