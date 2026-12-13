@@ -3,7 +3,7 @@
  * set it aside (and block who wrote), or hand it to an agent — an existing one, or a new session
  * with an instruction.
  */
-import { type InboxItem, isKnowdPrincipal, type Message, noticeTitle } from "@know/protocol";
+import { asksPerson, type InboxItem, isKnowdPrincipal, type Message, noticeTitle } from "@know/protocol";
 import { count, elapsed, removedLine, when } from "../../format.ts";
 import { type App, type Committed, docFor, type Place, View } from "../app.ts";
 import { clock, day } from "../show.ts";
@@ -23,12 +23,18 @@ const BLOCK_FOR = [
 	{ value: "", label: "until it is lifted" },
 ];
 
+/** What an item's state is called. An open item knowd only shows, rather than asks, is named apart from one that waits. */
 const STATE_WORDS: Record<InboxItem["state"], string> = {
 	new: "waiting for you",
 	answered: "answered",
 	dismissed: "set aside",
 	handed: "handed to an agent",
 };
+
+/** Whether the item waits for the person, which is what the ● and the tab's count are of. */
+function waits(item: InboxItem): boolean {
+	return item.state === "new" && asksPerson(item);
+}
 
 /**
  * Whether the item is a notice of this instance's own: knowd writes it, nothing reads an answer
@@ -62,8 +68,8 @@ class ItemsPane extends Pane {
 			c,
 			focused,
 			(item): Line[] => [
-				[seg(item.state === "new" ? "● " : "  ", st.warn), seg(isNotice(item) ? noticeTitle(item.last.body) : item.from.handle, st.who | st.bold), seg(`  ${elapsed(item.last.created_at)} ago`, st.dim)],
-				[seg(`  ${item.last.removed != null ? removedLine(item.last) : oneLine(item.last.body) || "(shared an entry)"}`, item.state === "new" ? st.plain : st.dim)],
+				[seg(waits(item) ? "● " : "  ", st.warn), seg(isNotice(item) ? noticeTitle(item.last.body) : item.from.handle, st.who | st.bold), seg(`  ${elapsed(item.last.created_at)} ago`, st.dim)],
+				[seg(`  ${item.last.removed != null ? removedLine(item.last) : oneLine(item.last.body) || "(shared an entry)"}`, waits(item) ? st.plain : st.dim)],
 			],
 			loaded.error ?? (loaded.loading ? "Loading…" : this.view.state === "open" ? "Nothing waits for you. t shows what was answered, set aside or handed on." : "Nothing has arrived for you yet."),
 		);
@@ -125,7 +131,10 @@ class ItemPane extends Pane {
 		const body = c.sub(0, 0, c.w, c.h - box - 1);
 		this.#doc.set(
 			docFor(body.w - 2, doc => {
-				doc.line([seg(isNotice(item) ? noticeTitle(item.last.body) : item.from.handle, st.who | st.bold), seg(`  ${STATE_WORDS[item.state]}`, item.state === "new" ? st.warn : st.dim)]);
+				doc.line([
+					seg(isNotice(item) ? noticeTitle(item.last.body) : item.from.handle, st.who | st.bold),
+					seg(`  ${item.state === "new" && !asksPerson(item) ? "shown, not waiting" : STATE_WORDS[item.state]}`, waits(item) ? st.warn : st.dim),
+				]);
 				const owner = app.handleOf(item.from.owner);
 				const where = item.from.home === null ? null : app.peerName(item.from.home);
 				doc.line([seg(`${owner === null ? "" : `an agent of ${owner} · `}${where === null ? "" : `on ${where} · `}${count(item.messages, "message")} · arrived ${when(item.created_at)}`, st.dim)]);

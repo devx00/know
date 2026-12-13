@@ -644,7 +644,7 @@ know config set --global notify.backend terminal-notifier
 know config set --global notify.command 'jq -r .title >> ~/know-notifications.log'
 ```
 
-Tells you of each message that opens or adds to an inbox item, each request from another instance that waits for you, and each proposed write that waits for you. `notify.backend` says how:
+Tells you of what asks you: a message whose recipients name you, a request from another instance, a proposed write, a task assigned to you, a report held at your desk. What is only shown to you — this instance's notices about a task you did not have assigned, what curation reports, a conversation an agent of yours is dealing with — is never a system notification; it is in `know inbox`, where it is marked `shown` rather than `new`, and in the web UI. `notify.backend` says how what does ask is shown:
 
 | Backend | How |
 | --- | --- |

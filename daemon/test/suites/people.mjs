@@ -168,9 +168,16 @@ check("both instances got the message, same id and channel", atB?.channel === co
 const inboxB = await until(async () => { const l = await patB.req({ op: "inbox.list" }); return l.length ? l : null; });
 const inboxC = await until(async () => { const l = await patC.req({ op: "inbox.list" }); return l.length ? l : null; });
 check("an inbox item on bravo", inboxB?.[0]?.state === "new" && inboxB[0].from.id === alice.me.id && inboxB[0].last.id === first.id && inboxB[0].messages === 1, inboxB);
+// A message whose recipients name the person is theirs to answer: it waits, and the notifier is
+// given the choices for it. What they only read along in does not (see the `system` suite).
+check("which waits for them", inboxB?.[0]?.asks === true, inboxB?.[0]);
 check("an inbox item on charlie", inboxC?.[0]?.state === "new" && inboxC[0].channel === conv.name, inboxC);
 const told = await notifierB.push(p => p.push === "notify" && p.notification.kind === "message");
-check("the notifier is told, with actions", told?.notification.id === inboxB?.[0]?.id && ["respond", "dismiss", "block", "hand"].every(a => told.notification.actions.some(x => x.id === a)), told?.notification);
+check(
+	"the notifier is told, with actions",
+	told?.notification.id === inboxB?.[0]?.id && told.notification.asks === true && ["respond", "dismiss", "block", "hand"].every(a => told.notification.actions.some(x => x.id === a)),
+	told?.notification,
+);
 check("each action names its request", told?.notification.actions.find(a => a.id === "respond")?.op === "inbox.respond" && told.notification.actions.find(a => a.id === "respond").params.id === inboxB[0].id, told?.notification.actions);
 check("bob has no inbox", (await refused(bob.req({ op: "inbox.list" }))) !== null);
 check("unread on both", (await patB.req({ op: "channel.list", kind: "direct" })).find(c => c.name === conv.name)?.unread === 1 && (await patC.req({ op: "channel.list", kind: "direct" })).find(c => c.name === conv.name)?.unread === 1);

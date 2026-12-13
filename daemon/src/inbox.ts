@@ -18,7 +18,7 @@ import type {
 	Principal,
 	Request,
 } from "@know/protocol";
-import { isKnowdPrincipal, KNOWD_HANDLE, noticeTitle, PEER_PROTOCOL } from "@know/protocol";
+import { asksPerson, isKnowdPrincipal, KNOWD_HANDLE, noticeTitle, PEER_PROTOCOL } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { actorOf, type Peering, tell } from "./crossing.ts";
@@ -37,7 +37,7 @@ type PeerReq<O extends PeerRequest["op"]> = Extract<PeerRequest, { op: O }>;
 /** The select list every read of inbox items shares; `last` is built as a {@link Message}. */
 const ITEM = `
 	select i.id, know_principal(f) as "for", know_principal(fr) as "from", i.channel, i.messages, i.state,
-		i.created_at, i.updated_at, case when h.id is not null then know_principal(h) end as handed_to, i.handoff, i.prompt,
+		i.created_at, i.updated_at, case when h.id is not null then know_principal(h) end as handed_to, i.handoff, i.prompt, i.asks,
 		jsonb_build_object('id', m.id, 'seq', m.seq, 'channel', m.channel, 'body', m.body, 'created_by', know_principal(a),
 			'session', m.session_id,
 			'created_at', to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
@@ -66,6 +66,8 @@ interface ItemRow {
 	handed_to: Principal | null;
 	handoff: string | null;
 	prompt: string | null;
+	/** Null until the rule was applied to it; see {@link decide}. */
+	asks: boolean | null;
 	last: Message;
 }
 
@@ -83,12 +85,15 @@ function toItem(r: ItemRow): InboxItem {
 		handed_to: r.handed_to,
 		handoff: r.handoff,
 		prompt: r.prompt,
+		// Undecided counts as asking: an item is never quietly taken off a person's hands by a read
+		// that could not decide it.
+		asks: r.asks !== false,
 	};
 }
 
 /** An item by id, whoever it is for: for what was just changed and is read back. */
 export async function itemOf(sql: SQL, id: string): Promise<InboxItem> {
-	const rows: ItemRow[] = await sql`${sql.unsafe(ITEM)} where i.id = ${id}::uuid`;
+	const rows: ItemRow[] = await decide(sql, await sql`${sql.unsafe(ITEM)} where i.id = ${id}::uuid`);
 	const [row] = rows;
 	if (!row) throw new Error(`inbox item ${id} was not read back`);
 	return toItem(row);
@@ -96,18 +101,21 @@ export async function itemOf(sql: SQL, id: string): Promise<InboxItem> {
 
 export async function listInbox(sql: SQL, caller: Caller, req: Req<"inbox.list">): Promise<InboxItem[]> {
 	peers.requirePerson(caller, "read an inbox");
-	const rows: ItemRow[] = await sql`
-		${sql.unsafe(ITEM)}
-		where i.principal_id = ${caller.principal.id}::uuid and (${req.state === "all"}::boolean or i.state = 'new')
-		order by i.updated_at desc, i.id
-		limit ${req.limit}`;
+	const rows: ItemRow[] = await decide(
+		sql,
+		await sql`
+			${sql.unsafe(ITEM)}
+			where i.principal_id = ${caller.principal.id}::uuid and (${req.state === "all"}::boolean or i.state = 'new')
+			order by i.updated_at desc, i.id
+			limit ${req.limit}`,
+	);
 	return rows.map(toItem);
 }
 
 /** The caller's own item that still waits for them; throws for one that does not exist for them or was dealt with. */
 export async function openItem(sql: SQL, caller: Caller, id: string): Promise<InboxItem> {
 	peers.requirePerson(caller, "deal with what is in an inbox");
-	const rows: ItemRow[] = await sql`${sql.unsafe(ITEM)} where i.id = ${id}::uuid and i.principal_id = ${caller.principal.id}::uuid`;
+	const rows: ItemRow[] = await decide(sql, await sql`${sql.unsafe(ITEM)} where i.id = ${id}::uuid and i.principal_id = ${caller.principal.id}::uuid`);
 	const [row] = rows;
 	if (!row) throw new KnowError(`unknown inbox item ${id}; list what waits for you (inbox.list) for the right id`);
 	if (row.state !== "new") {
@@ -116,8 +124,10 @@ export async function openItem(sql: SQL, caller: Caller, id: string): Promise<In
 	return toItem(row);
 }
 
-/** Row shape of the lookup in {@link arrived}. */
-interface PartyRow {
+// ─── What asks and what is only shown ───────────────────────────────────────────────────────
+
+/** A principal as the rule knows it: who it is, whose it is, and whether it runs curation. */
+export interface Party {
 	id: string;
 	kind: Principal["kind"];
 	home: string | null;
@@ -126,6 +136,139 @@ interface PartyRow {
 	person: string | null;
 	/** The person the principal's owner is. */
 	owner_person: string | null;
+	/** Whether it is a curator (`note.curator`): what it writes to its person is curation reporting. */
+	curator: boolean;
+}
+
+/** A {@link Party} built in SQL from the principal `p` and its owner `o`. */
+function partyJson(p: string, o: string): string {
+	return `jsonb_build_object('id', ${p}.id, 'kind', ${p}.kind, 'home', ${p}.home, 'owner', ${p}.owner, 'person', ${p}.person,
+		'owner_person', ${o}.person, 'curator', ${p}.curator)`;
+}
+
+/** One message that reached one person of this instance, in the terms {@link asksOf} decides on. */
+export interface Arrival {
+	/** The person it reached. */
+	person: Party;
+	/** Who wrote it. */
+	author: Party;
+	/** Everyone in the conversation, the person among them. */
+	inChannel: Party[];
+	/** Whether this instance itself wrote it (`Message.system`): one of its own notices. */
+	notice: boolean;
+	/** Of a notice: whether the task it is about is assigned to the person. */
+	taskIsTheirs: boolean;
+	/** Of a notice: whether the access request it announces is still open and theirs to answer. */
+	requestIsTheirs: boolean;
+}
+
+/**
+ * Whether what arrived **asks** the person — it is addressed to them and leaves them something to
+ * decide, so it waits for them, is counted as waiting and may interrupt them — or is only
+ * **shown**: listed, read, counted as unread, and never waiting. The one place this is decided:
+ * the web UI, the TUI, the `know` command, the notifier and the extension read `InboxItem.asks`
+ * rather than each applying a test of its own.
+ *
+ * What asks: a message from someone else's principal in a conversation no agent of theirs takes
+ * part in (it is theirs to answer); their own agent writing to them and nobody else; a notice of
+ * this instance about a task assigned to them or about an access request of theirs that is still
+ * open. A contact or link request, the digits of a pairing and a proposed write are not items at
+ * all and ask by being what they are.
+ *
+ * What is shown: every other notice of this instance — a note or a completion on a task they did
+ * not have assigned above all; what an agent of theirs is dealing with, which the person reads
+ * along in; and what a curator reports, which is curation running, not somebody asking.
+ *
+ * **A message from another person's agent to an agent of theirs is shown.** Their agent is who it
+ * is addressed to and who answers it; the person reads along, as they do in every conversation of
+ * their agents. Nothing is lost by that: a principal of another instance cannot write to an agent
+ * here at all until contact was granted, and that grant is a request, which does ask.
+ */
+export function asksOf(a: Arrival): boolean {
+	const isSelf = (party: Party): boolean => party.id === a.person.id || (a.person.person !== null && party.person === a.person.person);
+	const worksFor = (party: Party): boolean =>
+		party.kind === "agent" && (party.owner === a.person.id || (a.person.person !== null && party.owner_person === a.person.person));
+	// The instance telling its person what became of their tasks, their entries and their notes:
+	// reading matter, except where it leaves them the decision.
+	if (a.notice) return a.taskIsTheirs || a.requestIsTheirs;
+	if (worksFor(a.author)) {
+		if (a.author.curator) return false;
+		// Their own agent, to them and to nobody else.
+		return a.inChannel.every(party => party.id === a.author.id || isSelf(party));
+	}
+	return !a.inChannel.some(worksFor);
+}
+
+/** The facts {@link decide} applies the rule to, for items a knowd that had no rule left behind. */
+const UNDECIDED = `
+	select i.id,
+		${partyJson("pp", "po")} as person,
+		${partyJson("ap", "ao")} as author,
+		coalesce((select jsonb_agg(${partyJson("cp", "co")})
+			from channel_participants c
+				join principals cp on cp.id = c.principal_id
+				left join principals co on co.id = cp.owner
+			where c.channel = i.channel), '[]'::jsonb) as parties,
+		m.system as notice,
+		exists (select 1 from tasks t where t.id = m.task and t.assignee = i.principal_id) as task_is_theirs,
+		exists (select 1 from access_requests r where r.id = m.request and r.status = 'pending' and r.requester <> i.principal_id) as request_is_theirs
+	from inbox_items i
+		join principals pp on pp.id = i.principal_id
+		left join principals po on po.id = pp.owner
+		join messages m on m.channel = i.channel and m.seq = i.last_seq
+		join principals ap on ap.id = m.created_by
+		left join principals ao on ao.id = ap.owner`;
+
+/** Row shape of {@link UNDECIDED}. */
+interface UndecidedRow {
+	id: string;
+	person: Party;
+	author: Party;
+	parties: Party[];
+	notice: boolean;
+	task_is_theirs: boolean;
+	request_is_theirs: boolean;
+}
+
+/**
+ * Decides the items among `rows` that an earlier knowd left undecided (migration 036), writes
+ * down what the rule said and gives the rows that answer. Their latest message is what it is
+ * applied to: that is the message the item is shown by, and the only one an item that gathered
+ * several can be judged on now. This is how an item that waited before the rule, and that the
+ * rule only shows, stops waiting: it is decided afresh, not deleted.
+ */
+async function decide(sql: SQL, rows: ItemRow[]): Promise<ItemRow[]> {
+	const open = rows.filter(row => row.asks === null);
+	if (open.length === 0) return rows;
+	const facts: UndecidedRow[] = await sql`
+		${sql.unsafe(UNDECIDED)}
+		where i.id = any(${sql.array(
+			open.map(row => row.id),
+			"TEXT",
+		)}::text[]::uuid[]) and i.asks is null`;
+	for (const row of facts) {
+		const asks = asksOf({
+			person: row.person,
+			author: row.author,
+			inChannel: row.parties,
+			notice: row.notice,
+			taskIsTheirs: row.task_is_theirs,
+			requestIsTheirs: row.request_is_theirs,
+		});
+		await sql`update inbox_items set asks = ${asks}::boolean where id = ${row.id}::uuid and asks is null`;
+		for (const item of open) if (item.id === row.id) item.asks = asks;
+	}
+	return rows;
+}
+
+/** Of a notice of this instance: what it leaves the person to decide. Nothing, for anything else. */
+async function noticeDecisions(sql: SQL, message: Message): Promise<{ assignee: string | null; asker: string | null }> {
+	const nothing = { assignee: null, asker: null };
+	if (!message.system || (message.task === null && message.request === null)) return nothing;
+	const rows: { assignee: string | null; asker: string | null }[] = await sql`
+		select (select t.assignee from tasks t where t.id = ${message.task}::uuid) as assignee,
+			(select r.requester from access_requests r where r.id = ${message.request}::uuid and r.status = 'pending') as asker`;
+	return rows[0] ?? nothing;
 }
 
 /**
@@ -133,26 +276,30 @@ interface PartyRow {
  * item of each person of this instance it is for, and closes the item of the person who wrote
  * it. A message is FOR a person when someone else's principal wrote it in a conversation in
  * which no agent of theirs takes part, or when their own agent wrote to them alone; otherwise
- * they are reading along with their agent and nothing waits for them.
+ * they are reading along with their agent and nothing of it is theirs.
  *
  * A notice knowd wrote is no different: told to an agent, it is the agent's to act on and its
  * person reads along; told to the person — of a task they created, of an entry of theirs
- * somebody asks for — it is theirs, and waits for them like any other message.
+ * somebody asks for — it is theirs, and gathers in an item like any other message.
+ *
+ * Whether that item **waits** for them is {@link asksOf}'s to say; an item that gathers a message
+ * that asks after one that did not asks from then on.
  */
 export async function arrived(ctx: Peering, posted: Posted): Promise<void> {
 	const { sql } = ctx;
 	const { message } = posted;
 	const ids = [...new Set([...posted.participants, message.created_by.id])];
-	const parties: PartyRow[] = await sql`
-		select p.id, p.kind, p.home, p.owner, p.person, o.person as owner_person
+	const parties: Party[] = await sql`
+		select p.id, p.kind, p.home, p.owner, p.person, o.person as owner_person, p.curator
 		from principals p left join principals o on o.id = p.owner
 		where p.id = any(${sql.array(ids, "TEXT")}::text[]::uuid[])`;
 	const author = parties.find(party => party.id === message.created_by.id);
 	if (!author) return;
 	const inChannel = parties.filter(party => posted.participants.includes(party.id));
+	const decisions = await noticeDecisions(sql, message);
 	for (const person of inChannel.filter(party => party.kind === "user" && party.home === null)) {
-		const isSelf = (party: PartyRow): boolean => party.id === person.id || (person.person !== null && party.person === person.person);
-		const worksFor = (party: PartyRow): boolean =>
+		const isSelf = (party: Party): boolean => party.id === person.id || (person.person !== null && party.person === person.person);
+		const worksFor = (party: Party): boolean =>
 			party.kind === "agent" && (party.owner === person.id || (person.person !== null && party.owner_person === person.person));
 		if (isSelf(author) && posted.machinery !== true) {
 			// They wrote, here or on another of their instances: what waited for them is answered and read.
@@ -170,11 +317,20 @@ export async function arrived(ctx: Peering, posted: Posted): Promise<void> {
 			? inChannel.every(party => party.id === author.id || isSelf(party))
 			: !inChannel.some(worksFor);
 		if (!forThem) continue;
+		const asks = asksOf({
+			person,
+			author,
+			inChannel,
+			notice: message.system,
+			taskIsTheirs: decisions.assignee !== null && decisions.assignee === person.id,
+			requestIsTheirs: decisions.asker !== null && decisions.asker !== person.id,
+		});
 		const items: { id: string }[] = await sql`
-			insert into inbox_items (principal_id, channel, from_principal, first_seq, last_seq)
-			values (${person.id}::uuid, ${message.channel}, ${author.id}::uuid, ${message.seq}, ${message.seq})
+			insert into inbox_items (principal_id, channel, from_principal, first_seq, last_seq, asks)
+			values (${person.id}::uuid, ${message.channel}, ${author.id}::uuid, ${message.seq}, ${message.seq}, ${asks}::boolean)
 			on conflict (principal_id, channel) where state = 'new' do update
-				set last_seq = greatest(inbox_items.last_seq, excluded.last_seq), messages = inbox_items.messages + 1, updated_at = now()
+				set last_seq = greatest(inbox_items.last_seq, excluded.last_seq), messages = inbox_items.messages + 1, updated_at = now(),
+					asks = coalesce(inbox_items.asks, false) or excluded.asks
 			returning id`;
 		for (const item of items) await notifyItem(ctx, item.id);
 	}
@@ -649,8 +805,10 @@ function itemNotification(item: InboxItem): Notification {
 			{ name: "prompt", kind: "text", label: "Instruction", required: false },
 		],
 	};
+	// What is only shown to the person offers nothing to answer: a notifier says it in one line, or
+	// leaves it to the inbox. What asks offers the choices below.
 	const actions: NotifyAction[] =
-		item.state !== "new"
+		item.state !== "new" || !asksPerson(item)
 			? []
 			: [
 					...(notice ? [] : [reply]),
@@ -671,6 +829,7 @@ function itemNotification(item: InboxItem): Notification {
 		item,
 		request: null,
 		actions,
+		asks: asksPerson(item),
 	};
 }
 
@@ -840,8 +999,10 @@ export function notifyProposal(ctx: Peering, note: ProposalNote): void {
 export async function waiting(sql: SQL, caller: Caller): Promise<Notification[]> {
 	peers.requirePerson(caller, "be notified");
 	const me = caller.principal;
-	const items: ItemRow[] = await sql`
-		${sql.unsafe(ITEM)} where i.principal_id = ${me.id}::uuid and i.state = 'new' order by i.updated_at desc limit 100`;
+	const items: ItemRow[] = await decide(
+		sql,
+		await sql`${sql.unsafe(ITEM)} where i.principal_id = ${me.id}::uuid and i.state = 'new' order by i.updated_at desc limit 100`,
+	);
 	const requests = await peers.contactRequests(sql, { pendingOnly: true });
 	const proposals: { id: string; from: Principal; entry_id: string; title: string; change: string | null; created_at: Date }[] = await sql`
 		select o.id, know_principal(p) as "from", o.entry_id, o.put ->> 'title' as title, o.put ->> 'change' as change, o.created_at
