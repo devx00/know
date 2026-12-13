@@ -17,7 +17,7 @@ import { Agents } from "./agents.tsx";
 import { BlockControl } from "./blocks.tsx";
 import { Grants, GrantedThere } from "./grants.tsx";
 import { Log } from "./log.tsx";
-import type { AgentRow, InstanceRow } from "./model.ts";
+import { ASKS_TO_LINK, type AgentRow, type InstanceRow, WANTS_DIGITS } from "./model.ts";
 import { ConfirmButton, Elsewhere, Fact, Failure, MONO_INPUT, Presence, When } from "./parts.tsx";
 import { CodeClosed, ConfirmCode, Request } from "./requests.tsx";
 
@@ -34,8 +34,8 @@ const CAME_ABOUT: Record<NonNullable<PeerInfo["accepted_by"]>, string> = {
 
 /** The badge for an instance that is not linked yet: what it is waiting on, in its own words. */
 function notLinkedYet(peer: PeerInfo): string {
-	if (peer.status === "pending") return "asks to be linked";
-	if (peer.wants_code) return "wants the digits";
+	if (peer.status === "pending") return ASKS_TO_LINK;
+	if (peer.wants_code) return WANTS_DIGITS;
 	// It asked for digits and dropped the request, so nothing there waits for an answer any more.
 	if (peer.code_closed) return "asked; it closed that request";
 	return "waiting for its owner";
@@ -49,6 +49,9 @@ function notLinkedYet(peer: PeerInfo): string {
 export function Instance({ row, agents, me, mine }: { row: InstanceRow; agents: readonly AgentRow[]; me: PersonInfo | null; mine: string | null }) {
 	const now = useNow(CLOCK_MS);
 	const peer = row.peer;
+	// The badge for an instance that is not linked yet already says what it waits on, so the badge
+	// for what waits here leaves that out: a pending peer read "asks to be linked" twice in a row.
+	const waiting = peer !== null && peer.status !== "accepted" ? row.waiting.filter(item => item !== notLinkedYet(peer)) : row.waiting;
 	return (
 		<Accordion.Item value={row.id}>
 			<Accordion.Control>
@@ -107,9 +110,9 @@ export function Instance({ row, agents, me, mine }: { row: InstanceRow; agents: 
 							blocked
 						</Badge>
 					)}
-					{row.waiting.length > 0 && (
+					{waiting.length > 0 && (
 						<Badge size="sm" color="yellow" variant="filled">
-							{row.waiting.length === 1 ? row.waiting[0] : `${row.waiting.length} things wait for you`}
+							{waiting.length === 1 ? waiting[0] : `${waiting.length} things wait for you`}
 						</Badge>
 					)}
 					<Text size="xs" c="dimmed">

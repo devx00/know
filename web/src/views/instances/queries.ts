@@ -1,4 +1,8 @@
-/** What the Instances section reads from knowd. Nothing of it is pushed, so every list is asked for again every few seconds. */
+/**
+ * What the Instances section and the People page read from knowd. A request from another instance
+ * is pushed as a notification and asks these again (see `followDaemon`); the rest is asked for
+ * again every few seconds.
+ */
 import type { PeerLogEntry, RequestInput } from "@know/protocol";
 import { keepPreviousData, type InfiniteData, type QueryKey, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";

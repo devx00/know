@@ -1,6 +1,6 @@
-/** The page's one WebSocket to knowd: handshake, requests, reconnects, and activity and notes pushes. */
+/** The page's one WebSocket to knowd: handshake, requests, reconnects, and activity, notes and notification pushes. */
 import { CLIENT_PROTOCOL } from "@know/protocol";
-import type { ActivityPush, NotesPush, Principal, RemovalPush, RequestInput, Results, ServerFrame } from "@know/protocol";
+import type { ActivityPush, NotesPush, NotifyPush, Principal, RemovalPush, RequestInput, Results, ServerFrame } from "@know/protocol";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const RECONNECT_MIN_MS = 500;
@@ -41,6 +41,7 @@ export class Connection {
 	readonly #stateListeners = new Set<() => void>();
 	readonly #activityListeners = new Set<(push: ActivityPush) => void>();
 	readonly #notesListeners = new Set<() => void>();
+	readonly #notifyListeners = new Set<(push: NotifyPush) => void>();
 	readonly #removalListeners = new Set<(push: RemovalPush) => void>();
 
 	readonly subscribe = (listener: () => void): (() => void) => {
@@ -66,6 +67,16 @@ export class Connection {
 	onNotes(listener: () => void): () => void {
 		this.#notesListeners.add(listener);
 		return () => this.#notesListeners.delete(listener);
+	}
+
+	/**
+	 * Something a person here is told of: another instance asking to be linked or to contact
+	 * someone, a code to pass on, a proposal, an inbox item. None of it is activity, so this is
+	 * how the page learns of one without waiting for its next poll.
+	 */
+	onNotify(listener: (push: NotifyPush) => void): () => void {
+		this.#notifyListeners.add(listener);
+		return () => this.#notifyListeners.delete(listener);
 	}
 
 	/** Connects as `user/<name>`, replacing any connection under another identity, and keeps reconnecting. */
@@ -113,7 +124,7 @@ export class Connection {
 		};
 		ws.onmessage = event => {
 			// knowd is the trusted peer; its frames follow @know/protocol.
-			if (this.#ws === ws) this.#onFrame(JSON.parse(String(event.data)) as ServerFrame | NotesPush);
+			if (this.#ws === ws) this.#onFrame(JSON.parse(String(event.data)) as ServerFrame | NotesPush | NotifyPush);
 		};
 		ws.onclose = () => {
 			// A socket replaced by `identify` is no longer ours to react to.
@@ -129,7 +140,7 @@ export class Connection {
 		};
 	}
 
-	/** `hello`, then `watch` and `note.watch`: only after all of them is the page told it is online. */
+	/** `hello`, then `watch`, `note.watch` and `notify.watch`: only after all of them is the page told it is online. */
 	async #handshake(ws: WebSocket, login: Login): Promise<void> {
 		try {
 			const hello = await this.#send({
@@ -140,6 +151,7 @@ export class Connection {
 			});
 			await this.#send({ op: "watch" });
 			await this.#send({ op: "note.watch" });
+			await this.#send({ op: "notify.watch" });
 			if (this.#ws !== ws) return;
 			this.#retryMs = RECONNECT_MIN_MS;
 			this.#setState({ status: "online", principal: hello.principal, error: null, epoch: this.#state.epoch + 1 });
@@ -165,14 +177,15 @@ export class Connection {
 		ws?.close();
 	}
 
-	#onFrame(frame: ServerFrame | NotesPush): void {
+	#onFrame(frame: ServerFrame | NotesPush | NotifyPush): void {
 		if ("push" in frame) {
 			// The page has no subscriptions and joins no channel, and people are not sent `message`
-			// pushes: everything live reaches it as activity, except notes, which it asks to be told of.
-			// What is read is said by the view that shows it.
+			// pushes: everything live reaches it as activity, except notes and what a person is
+			// notified of, which it asks to be told of. What is read is said by the view that shows it.
 			if (frame.push === "activity") for (const listener of this.#activityListeners) listener(frame);
 			else if (frame.push === "removal") for (const listener of this.#removalListeners) listener(frame);
 			else if (frame.push === "notes") for (const listener of this.#notesListeners) listener();
+			else if (frame.push === "notify") for (const listener of this.#notifyListeners) listener(frame);
 			return;
 		}
 		const pending = this.#pending.get(frame.id);

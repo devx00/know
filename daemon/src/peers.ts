@@ -1023,7 +1023,8 @@ export async function acceptPeer(
 					givenName: known ? undefined : req.name,
 					unlinked: true,
 				})
-			: await recordPeer(tx, { id, status: "accepted", tier: req.tier, givenName: known ? undefined : req.name });
+			: // A person here pressed Accept, which is how this link came about: unrecorded, the page reads "not recorded".
+				await recordPeer(tx, { id, status: "accepted", tier: req.tier, givenName: known ? undefined : req.name, acceptedBy: "person" });
 		if (req.tier === "peer" && peer.tier === "mine") peer = await retier(tx, peer, "peer");
 		if (req.name !== undefined && req.name !== peer.name) peer = await renamePeer(tx, peer, req.name);
 		// Its request to be accepted is hereby answered; requests to contact someone stay for their own answer.
@@ -1503,7 +1504,7 @@ export async function resolveContact(sql: SQL, caller: Caller, req: Req<"contact
 		const before = await peerById(tx, asked.peer.id);
 		// With a code asked for, accepting is only half of it: the link waits until the digits arrive.
 		const waiting = asked.confirmation !== null && !asked.confirmed;
-		const peer = waiting ? before : await recordPeer(tx, { id: asked.peer.id, status: "accepted" });
+		const peer = waiting ? before : await recordPeer(tx, { id: asked.peer.id, status: "accepted", acceptedBy: "person" });
 		if (!peer) throw new Error(`peer ${asked.peer.id} vanished while its request was answered`);
 		if (asked.to !== null) {
 			const expiresAt =
@@ -1558,7 +1559,8 @@ export async function confirmRequest(sql: SQL, request: string): Promise<PeerRow
 		const [row] = rows;
 		if (!row) throw new Error(`contact request ${request} was not read back`);
 		if (row.status !== "accepted") return null;
-		return recordPeer(tx, { id: row.peer, status: "accepted" });
+		// A person here had accepted the request; what brought the link into effect is the code they gave.
+		return recordPeer(tx, { id: row.peer, status: "accepted", acceptedBy: "code" });
 	});
 }
 
