@@ -10,7 +10,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useChannelChanged, usePrincipalChanged, usePrincipalRenamed } from "../../data.ts";
 import { elapsed, fullTime, shortTime } from "../../format.ts";
-import { nameProblem, storeName } from "../../identity.ts";
+import { nameProblem, ownerIs } from "../../identity.ts";
 import { useKnowd } from "../../knowd.tsx";
 import { channelHref, directHref, go, placeHref, taskHref } from "../../route.ts";
 import { homeName, principalInitials } from "../../ui.tsx";
@@ -245,7 +245,7 @@ function PrincipalId({ id, home }: { id: string; home: string | null }) {
 	);
 }
 
-/** Gives a principal another handle. `own`: it is the person using the page, whose stored name follows. */
+/** Gives a principal another handle. `own`: it is the person using the page, the owner, whose new name the page follows. */
 function RenameForm({ principal, own, onDone }: { principal: PrincipalInfo; own: boolean; onDone(): void }) {
 	const { connection } = useKnowd();
 	const renamed = usePrincipalRenamed();
@@ -258,8 +258,9 @@ function RenameForm({ principal, own, onDone }: { principal: PrincipalInfo; own:
 		mutationFn: () => connection.request({ op: "principal.rename", principal: principal.id, handle: next }),
 		onSuccess: answer => {
 			renamed();
-			// The page says who it is by name: left at the old one, it would connect as a new person.
-			if (own) storeName(answer.name);
+			// The page declares who it is by name on every reconnect: left at the old one, knowd would
+			// refuse it as somebody other than the owner.
+			if (own) ownerIs(answer.name);
 			onDone();
 		},
 	});
@@ -288,7 +289,7 @@ function RenameForm({ principal, own, onDone }: { principal: PrincipalInfo; own:
 				/>
 				<Text size="xs" c="dimmed">
 					{principal.kind === "user"
-						? "Everything they wrote and take part in stays theirs. Their other clients say who they are by name, so `user.name` in their configuration has to follow, or they connect as a new person."
+						? "Everything they wrote and take part in stays theirs. Their other clients say who they are by name, so `user.name` in their configuration has to follow, or the instance refuses them as somebody other than its owner."
 						: "Everything it wrote, takes part in and was granted stays its own; in another project, that project's scopes admit it. Its sessions say who they are by project and name, so its configuration has to follow, or it connects as a new agent."}
 				</Text>
 				<Group gap="xs">

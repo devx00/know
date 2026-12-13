@@ -1,7 +1,13 @@
-/** Who this browser profile is to knowd. Both values live in `localStorage`, so a reload is the same person. */
+/**
+ * Whom the page connects as, and what this browser profile's session is called.
+ *
+ * A Know instance belongs to one person, its owner, so the page does not ask who the reader is: it
+ * asks knowd (`GET /owner`, which needs no connection, since the page has to know whom to connect
+ * as before it can say `hello`) and connects as whom it names. Only the session id lives in
+ * `localStorage`, so a reload is the same session of the same person.
+ */
 
 const SESSION_KEY = "know.session";
-const NAME_KEY = "know.name";
 
 // `Slug` from @know/protocol, restated for the form: each way a name can be wrong gets its own message.
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/;
@@ -15,23 +21,75 @@ export function nameProblem(name: string): string | null {
 	return null;
 }
 
-/** The name chosen on an earlier visit, if it is still usable. */
-export function storedName(): string | null {
-	const name = localStorage.getItem(NAME_KEY);
-	return name !== null && nameProblem(name) === null ? name : null;
+/** What knowd last said about whose instance this is. */
+export type Owner =
+	/** Nothing has been asked yet; the first answer follows at once on a local daemon. */
+	| { state: "asking" }
+	| { state: "unreachable"; error: string }
+	/** knowd answered that no owner is settled: the instance has not been set up, or its owner has still to be chosen. */
+	| { state: "none" }
+	| { state: "owner"; name: string };
+
+let owner: Owner = { state: "asking" };
+const listeners = new Set<() => void>();
+/** One request at a time: the page asks again on every reconnect, which can be often. */
+let asking: Promise<void> | null = null;
+
+export function subscribeOwner(listener: () => void): () => void {
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+	};
 }
 
-const nameListeners = new Set<() => void>();
-
-/** Called whenever the name changes: the page connects as the person it names. */
-export function subscribeName(listener: () => void): () => void {
-	nameListeners.add(listener);
-	return () => nameListeners.delete(listener);
+export function currentOwner(): Owner {
+	return owner;
 }
 
-export function storeName(name: string): void {
-	localStorage.setItem(NAME_KEY, name);
-	for (const listener of nameListeners) listener();
+/** What a state is as one value, so that an answer saying the same thing again wakes nobody. */
+function key(state: Owner): string {
+	return state.state === "owner" ? `owner:${state.name}` : state.state === "unreachable" ? `unreachable:${state.error}` : state.state;
+}
+
+function announce(next: Owner): void {
+	if (key(next) === key(owner)) return;
+	owner = next;
+	for (const listener of listeners) listener();
+}
+
+/**
+ * Asks knowd whose instance this is. Worth asking again whenever the page is not online: the daemon
+ * may have been set up, or the owner renamed from another client, since the last answer.
+ */
+export function refreshOwner(): Promise<void> {
+	asking ??= ask().finally(() => {
+		asking = null;
+	});
+	return asking;
+}
+
+async function ask(): Promise<void> {
+	try {
+		const res = await fetch("/owner", { headers: { accept: "application/json" }, cache: "no-store" });
+		if (!res.ok) throw new Error(`knowd answered ${res.status} to /owner`);
+		const body: unknown = await res.json();
+		if (typeof body !== "object" || body === null || !("owner" in body)) throw new Error("knowd answered /owner with no owner field");
+		const name: unknown = body.owner;
+		if (name === null) announce({ state: "none" });
+		else if (typeof name === "string" && nameProblem(name) === null) announce({ state: "owner", name });
+		else throw new Error("knowd named an owner the page cannot connect as");
+	} catch (err) {
+		announce({ state: "unreachable", error: err instanceof Error ? err.message : String(err) });
+	}
+}
+
+/**
+ * The owner is now `name`: they renamed themselves here, or an instance with no owner was claimed
+ * by connecting as them. The page reconnects under the new name, so that a reconnect does not
+ * declare the old one, which knowd would refuse as somebody else.
+ */
+export function ownerIs(name: string): void {
+	announce({ state: "owner", name });
 }
 
 /** This browser profile's session id, created on first use. */

@@ -293,7 +293,7 @@ export async function noteStatus(sql: SQL, reader: string): Promise<NoteStatus> 
 export async function setCurator(sql: SQL, caller: Caller, req: Req<"note.curator">): Promise<string> {
 	if (caller.principal.kind !== "user" || caller.principal.home !== null) {
 		throw new KnowError(
-			"only a person can say who is a curator: a curator reads every note, whatever its scope. Send the person you work for a direct message to ask",
+			"only the person this instance belongs to can say who is a curator: a curator reads every note, whatever its scope. Send the person you work for a direct message to ask",
 		);
 	}
 	const target = await resolvePrincipal(sql, req.principal);
@@ -301,7 +301,7 @@ export async function setCurator(sql: SQL, caller: Caller, req: Req<"note.curato
 		throw new KnowError(
 			target.home !== null
 				? `${target.handle} is a principal of another instance; a curator is an agent of this one`
-				: `${target.handle} is a person, and people read every note already; a curator is an agent, e.g. the one that runs curation (know/curator)`,
+				: `${target.handle} is the person this instance belongs to, who reads every note already; a curator is an agent, e.g. the one that runs curation (know/curator)`,
 		);
 	}
 	await sql`update principals set curator = ${req.curator} where id = ${target.id}::uuid`;

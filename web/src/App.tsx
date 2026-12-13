@@ -40,7 +40,7 @@ import { principalHandle } from "@know/protocol";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useAccessRequests, useChannels, usePrincipals } from "./data.ts";
 import { count } from "./format.ts";
-import { nameProblem, SLUG_MAX, sessionId, storedName, storeName, subscribeName } from "./identity.ts";
+import { currentOwner, nameProblem, type Owner, ownerIs, refreshOwner, SLUG_MAX, sessionId, subscribeOwner } from "./identity.ts";
 import { useConnectionState, useKnowd } from "./knowd.tsx";
 import { channelHref, entryHref, go, type Place, placeHref, taskHref, usePlace, type View } from "./route.ts";
 import { Activity } from "./views/Activity.tsx";
@@ -56,6 +56,9 @@ import { Tasks } from "./views/Tasks.tsx";
 
 /** The header's height, which the page's own cell is the viewport minus. */
 const HEADER = 56;
+
+/** How often knowd is asked whose instance this is, while its answer is not one the page can connect under. */
+const OWNER_POLL_MS = 3000;
 
 /** A navigation item: where it goes, and how to tell it is the page being shown. */
 interface Item {
@@ -97,13 +100,24 @@ const GROUPS: { title: string; items: Item[] }[] = [
 
 export function App() {
 	const { connection } = useKnowd();
-	// Also changed from the Agents view, when the person using the page renames themselves.
-	const name = useSyncExternalStore(subscribeName, storedName);
+	// A Know instance belongs to one person, its owner: knowd names them and the page connects as
+	// them. The name changes only when the owner renames themselves, under Agents.
+	const owner = useSyncExternalStore(subscribeOwner, currentOwner);
+	const { status } = useConnectionState();
 	const place = usePlace();
 	const [opened, { toggle, close }] = useDisclosure(false);
 	useEffect(() => {
-		if (name !== null) connection.identify(sessionId(), name);
-	}, [connection, name]);
+		if (owner.state === "owner") connection.identify(sessionId(), owner.name);
+	}, [connection, owner]);
+	useEffect(() => {
+		// While knowd names no owner, and while it names one but will not have the page, its answer is
+		// asked for again: an instance set up, or an owner renamed from another client, is followed
+		// without a reload.
+		if (owner.state === "owner" && status !== "offline") return;
+		void refreshOwner();
+		const timer = window.setInterval(() => void refreshOwner(), OWNER_POLL_MS);
+		return () => window.clearInterval(timer);
+	}, [owner.state, status]);
 	useEffect(() => {
 		// A link in a form this page no longer writes (a former view, an unknown one) is shown as the
 		// place it was read as, and the address is put right without a step for Back to trip over.
@@ -112,22 +126,11 @@ export function App() {
 			go(placeHref(place.view, place.path, Object.fromEntries(place.params)), { replace: true });
 		}
 	}, [place]);
-	if (name === null) {
-		return (
-			<main className="welcome legacy">
-				<h1>Know</h1>
-				<p>
-					Choose the name you appear under. It identifies you to the agents sharing this knowledge base: your messages,
-					upvotes and assessments are recorded under it.
-				</p>
-				<NameForm onSubmit={storeName} />
-			</main>
-		);
-	}
+	if (owner.state !== "owner") return <Unowned owner={owner} />;
 	return (
 		<AppShell header={{ height: HEADER }} navbar={{ width: 248, breakpoint: "sm", collapsed: { mobile: !opened } }} padding="md">
 			<AppShell.Header>
-				<Header name={name} opened={opened} onToggle={toggle} />
+				<Header name={owner.name} opened={opened} onToggle={toggle} />
 			</AppShell.Header>
 			<AppShell.Navbar p="sm" component="nav" aria-label="Views">
 				<Navbar place={place} onGo={close} />
@@ -340,10 +343,10 @@ function SchemeToggle() {
 	);
 }
 
-/** Who you are. Becoming someone else is the CLI's `know config set user.name`, not a page control. */
+/** Who you are: this instance's one person, whom knowd names. There is nobody else here to be. */
 function Who({ name, handle }: { name: string; handle: string }) {
 	return (
-		<Group gap="xs" wrap="nowrap" title={`You are ${handle}; to rename yourself, use Rename on your card under Agents`}>
+		<Group gap="xs" wrap="nowrap" title={`This instance is yours: you are ${handle}. To rename yourself, use Rename on your card under Agents`}>
 			<Box className="avatar user" aria-hidden="true">
 				{name.slice(0, 1).toUpperCase()}
 			</Box>
@@ -499,6 +502,47 @@ function useSpotlightSearch(text: string): SpotlightActionGroupData[] {
 	return groups.filter(group => group.actions.length > 0);
 }
 
+/**
+ * Before the page can connect: knowd is not answering, or answers that this instance has no owner
+ * yet. There is nothing to choose here but the owner of an instance that has none.
+ */
+function Unowned({ owner }: { owner: Exclude<Owner, { state: "owner" }> }) {
+	// knowd answers from the address the page came from, in milliseconds: anything said while the
+	// first answer is awaited would only flash.
+	if (owner.state === "asking") return null;
+	return (
+		<main className="welcome legacy">
+			<h1>Know</h1>
+			{owner.state === "unreachable" ? (
+				<>
+					<p>
+						This page cannot reach knowd, so it cannot tell whose instance this is. It keeps asking: when knowd answers, the
+						page goes on by itself.
+					</p>
+					<p className="problem" role="alert">
+						{owner.error}
+					</p>
+				</>
+			) : (
+				<>
+					<p>
+						This instance has no owner yet. A Know instance belongs to one person: the name you enter becomes its owner, and
+						everything recorded, posted and assessed here is recorded under it.
+					</p>
+					<p className="hint">
+						Usually <code className="mono">know setup</code> settles this on the machine running knowd, from your{" "}
+						<code className="mono">user.name</code>, so that the browser and the CLI are the same person. An instance
+						several people have used wants <code className="mono">know owner &lt;name&gt;</code> there instead, which keeps
+						the people already here and lists their agents to reassign.
+					</p>
+					<NameForm onSubmit={ownerIs} />
+				</>
+			)}
+		</main>
+	);
+}
+
+/** Names the owner of an instance that has none: the first person to connect settles whose it is. */
 function NameForm({ onSubmit }: { onSubmit(name: string): void }) {
 	const [name, setName] = useState("");
 	const problem = nameProblem(name);
@@ -529,12 +573,14 @@ function NameForm({ onSubmit }: { onSubmit(name: string): void }) {
 				</p>
 			) : (
 				<p className="hint">
-					{name === "" ? "Lowercase letters, digits, `.`, `_` and `-`." : `You will act as ${principalHandle({ kind: "user", name })}.`}
+					{name === ""
+						? "Lowercase letters, digits, `.`, `_` and `-`."
+						: `This instance will be ${principalHandle({ kind: "user", name })}'s.`}
 				</p>
 			)}
 			<div className="actions">
 				<button type="submit" disabled={problem !== null}>
-					Continue
+					Become the owner
 				</button>
 			</div>
 		</form>

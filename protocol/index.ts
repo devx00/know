@@ -1964,6 +1964,14 @@ export const Request = z.discriminatedUnion("op", [
 	 */
 	z.object({ op: z.literal("address.resolve"), address: PrincipalRef }),
 	/**
+	 * Renames the person this instance belongs to, or — on a database where the owner has still to
+	 * be chosen (`InstanceInfo.owner` null) — makes the local person of that name the owner. The
+	 * owner only; `others` comes back with the people that are left on such a database and the
+	 * agents that work for them, for the owner to take on (the agent connects saying `owner: <the
+	 * owner's name>`) or leave as they are. Nothing is deleted either way.
+	 */
+	z.object({ op: z.literal("owner.set"), name: Slug }),
+	/**
 	 * The people with a person key that this instance knows: its own, and those of linked
 	 * instances, each with the instances known for them. `text` narrows by name.
 	 */
@@ -2832,6 +2840,15 @@ export interface InstanceInfo {
 	/** Where the endpoint can be dialled directly (`host:port`), and the relays it is reached through. */
 	hints: string[];
 	relays: string[];
+	/**
+	 * The person this instance belongs to: an instance has one, settled at setup and renameable
+	 * (`owner.set`). Null only where it has still to be chosen — a database from before the rule
+	 * that holds more than one person (migration 038) — and then `people` has them all and nothing
+	 * is refused until one is chosen.
+	 */
+	owner: Principal | null;
+	/** The people of this instance: the owner alone, unless one has still to be chosen. */
+	people: Principal[];
 }
 
 /**
@@ -2991,6 +3008,20 @@ export interface PersonStatus {
 	person: PersonInfo | null;
 	/** Certificates that linked instances sent for this one to adopt. */
 	offers: { certificate: string; from: { id: InstanceId; name: string }; person: { id: string; key: string; name: string }; at: string }[];
+}
+
+/** What `owner.set` answers: who the instance belongs to now, and who else its database still holds. */
+export interface OwnerSet {
+	owner: Principal;
+	/** Whether the owner's principal was renamed, rather than chosen among the people here. */
+	renamed: boolean;
+	/**
+	 * The other people a database from before migration 038 still holds, with the agents that work
+	 * for them. Empty on every instance where the owner was settled at setup. Nothing of theirs is
+	 * deleted: an agent listed here works for the owner once it connects saying so, and until then
+	 * it is refused.
+	 */
+	others: { person: Principal; agents: Principal[] }[];
 }
 
 /** What a name for a principal resolves to; see `address.resolve`. */
@@ -3529,6 +3560,7 @@ export interface Results {
 	"pairing.configure": PairingSettings;
 	"activity.list": Activity[];
 	"address.resolve": ResolvedAddress;
+	"owner.set": OwnerSet;
 	"person.list": PersonInfo[];
 	"person.status": PersonStatus;
 	"person.create": PersonInfo;

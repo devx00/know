@@ -37,7 +37,7 @@ import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import type { Whereabouts } from "./link.ts";
 import { requireGroups, resolvePrincipal, resolvePrincipals, slugged } from "./scopes.ts";
-import { KnowError, type PrincipalColumns, toPrincipal } from "./store.ts";
+import { instanceOwner, KnowError, localPeople, type PrincipalColumns, toPrincipal } from "./store.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
@@ -106,7 +106,10 @@ export async function reportInstance(
 
 export async function instanceInfo(sql: SQL, linked: boolean): Promise<InstanceInfo> {
 	const { id, name, hints, relays } = await getInstance(sql);
-	return { id, name, linked, hints, relays };
+	const people = await localPeople(sql);
+	const settled = await instanceOwner(sql);
+	const owner = settled === null ? null : (people.find(person => person.id === settled.id) ?? null);
+	return { id, name, linked, hints, relays, owner, people };
 }
 
 /** Row shape of `peers`. */

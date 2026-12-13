@@ -100,6 +100,46 @@ export function toPrincipal(r: PrincipalColumns): Principal {
 	};
 }
 
+// ─── The person this instance belongs to ────────────────────────────────────────────────────
+
+/** The owner, as the refusals below and `instance.get` need them. */
+export interface Owner {
+	id: string;
+	name: string;
+}
+
+/**
+ * Who this instance belongs to; null where that has still to be chosen: a database from before
+ * migration 038 that holds more than one person, and one nobody has connected to yet.
+ */
+export async function instanceOwner(sql: SQL): Promise<Owner | null> {
+	const rows: Owner[] = await sql`select p.id, p.name from instance i join principals p on p.id = i.owner`;
+	return rows[0] ?? null;
+}
+
+/** The people of this instance: the owner alone, unless the owner has still to be chosen. */
+export async function localPeople(sql: SQL): Promise<Principal[]> {
+	const rows: PrincipalColumns[] = await sql`
+		select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
+			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
+		from principals p where p.home is null and p.kind = 'user' order by p.name`;
+	return rows.map(toPrincipal);
+}
+
+/**
+ * What a session is told when it says it is, or works for, somebody who is not the owner. The
+ * owner's name is in it: whoever gets this far is on the loopback, the name is on the instance's
+ * own discovery card already, and without it there is nothing to act on.
+ */
+function notTheOwner(owner: string, said: string, agent: boolean): KnowError {
+	return new KnowError(
+		agent
+			? `this instance is ${owner}'s: an agent here works for ${owner}, not for ${said}. Set \`user.name\` to ${owner} (\`know config set --global user.name ${owner}\`), or rename the owner on this instance with \`know owner <name>\``
+			: `this instance is ${owner}'s: a Know instance has one person. Connect as \`user/${owner}\`, or rename the owner on this instance with \`know owner <name>\``,
+	);
+}
+
 /**
  * The principal a session says it was given before (`principal` of `hello`), if it may have it
  * again: it exists, is of the kind the session declares, and for an agent works for the person
@@ -141,6 +181,11 @@ export async function identify(sql: SQL, req: Req<"hello">, held: string | null)
 			"an agent session has to name the person it works for: the client must send `owner` with hello, the name of whoever runs this agent. Clients take it from `user.name` in the global Know config (`know config set --global user.name <name>`) or from the KNOW_USER environment variable; set one of them and connect again",
 		);
 	}
+	// One person per instance: whoever this session says it is, or works for, has to be the owner.
+	// Checked here for the message, and again under a lock below, where it is settled.
+	const belongs = await instanceOwner(sql);
+	const says = identity.kind === "agent" ? worksFor : identity.name;
+	if (belongs !== null && says !== undefined && says !== belongs.name) throw notTheOwner(belongs.name, says, identity.kind === "agent");
 	const project = identity.kind === "agent" ? identity.project : null;
 	// A session that kept its principal is that principal, whatever it declares.
 	if (held === null && identity.kind === "agent") await requireFreeName(sql, { project: identity.project });
@@ -186,6 +231,25 @@ export async function identify(sql: SQL, req: Req<"hello">, held: string | null)
 		}
 		if (isKnowdAgent(kept)) {
 			throw new KnowError(`\`${KNOWD_HANDLE}\` is knowd's own agent, and no session connects as it`);
+		}
+		// The person this session is or works for, and with it the instance's owner: the first
+		// session settles it, under a lock on the instance row so that two cannot settle different
+		// people at once. A database from before 038 with several people is left alone — nothing is
+		// refused there until `know owner <name>` chooses one — and a session that kept the
+		// principal of somebody who is not the owner is refused here, where its name is known.
+		const person = owner ?? (declared.principal_kind === "user" ? declared.principal_id : null);
+		if (person !== null) {
+			const instance: { owner: string | null }[] = await tx`select owner from instance for update`;
+			const settled = instance[0]?.owner ?? null;
+			if (settled === null) {
+				const people: { n: number }[] = await tx`select count(*)::int as n from principals where home is null and kind = 'user'`;
+				if ((people[0]?.n ?? 0) <= 1) await tx`update instance set owner = ${person}::uuid`;
+			} else if (settled !== person) {
+				const rows: { name: string }[] = await tx`select name from principals where id = ${settled}::uuid`;
+				const name = rows[0]?.name;
+				if (name === undefined) throw new Error(`the owner ${settled} was not read back`);
+				throw notTheOwner(name, owner === null ? declared.principal_name : (worksFor ?? ""), owner !== null);
+			}
 		}
 		await tx`
 			insert into sessions (id, principal_id, cwd)
