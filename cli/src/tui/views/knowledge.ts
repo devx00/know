@@ -404,6 +404,26 @@ export class KnowledgeView extends View {
 		this.entry = new EntryPane(app, open => this.openEntry(open));
 	}
 
+	/**
+	 * The filters and the way they are shown are what a person sets up and does not want to set up
+	 * again after every quit. The entry that was open is not kept: it may be retired or out of
+	 * scope by the next run, and opening it would be a request before anything is on screen.
+	 */
+	override remember(): unknown {
+		return { find: this.find, mode: this.mode, groupBy: this.groupBy, graphLimit: this.graphLimit };
+	}
+
+	override restore(state: unknown): void {
+		if (typeof state !== "object" || state === null) return;
+		const kept = state as { find?: Partial<Find>; mode?: Mode; groupBy?: "type" | "topic"; graphLimit?: number };
+		// Field by field, over the defaults: a file from an older build is missing whatever has
+		// been added since, and a hand-edited one may hold anything.
+		if (typeof kept.find === "object" && kept.find !== null) this.find = { ...this.find, ...kept.find };
+		if (kept.mode !== undefined && MODES.includes(kept.mode)) this.mode = kept.mode;
+		if (kept.groupBy === "type" || kept.groupBy === "topic") this.groupBy = kept.groupBy;
+		if (typeof kept.graphLimit === "number" && GRAPH_LIMITS.includes(kept.graphLimit)) this.graphLimit = kept.graphLimit;
+	}
+
 	panes(): Pane[] {
 		const reading = this.entry.open === null ? [] : [this.entry];
 		switch (this.mode) {

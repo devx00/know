@@ -286,6 +286,29 @@ function foundSection(app: App): Section {
 							return "Asked.";
 						})) },
 						...(found.linked ? [] : [{ key: "c", label: "ask to be linked", help: "Ask that instance to link with this one; its owner decides.", run: () => connect(found) }]),
+						// Through the hub that listed it: the hub carries the request, so neither side
+						// has to be reachable by the other first. Only for one found that way.
+						...(found.linked || found.hub === null
+							? []
+							: [
+									{
+										key: "i",
+										label: "ask the hub to introduce",
+										help: "The hub that listed this instance carries a request to it, so that its owner can accept without either side knowing where the other is.",
+										run: () =>
+											app.form({
+												title: `Ask ${app.peerName(found.hub ?? "")} to introduce you`,
+												intro: `The hub hands your card to ${found.instance.name}, whose owner then decides. Nothing is granted by it, and the hub learns nothing it did not already list.`,
+												fields: [{ kind: "text", id: "note", label: "Note", hint: "Shown to its owner with the introduction." }],
+												submit: "Ask",
+												run: async values => {
+													const note = values.text("note");
+													await app.request({ op: "hub.introduce", hub: found.hub ?? "", instance: found.instance.id, ...(note === "" ? {} : { note }) });
+													return `Asked ${app.peerName(found.hub ?? "")} to introduce you to ${found.instance.name}; its owner decides.`;
+												},
+											}),
+									},
+								]),
 						{ key: "y", label: "copy id", quiet: true, run: () => app.copy(found.instance.id, "the instance's id") },
 					]),
 			{
