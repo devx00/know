@@ -15,7 +15,11 @@ const agentA = await connect(A.port, { kind: "agent", project: "api", name: "mai
 const agentC = await connect(C.port, { kind: "agent", project: "work", name: "main" }, { owner: "sam" });
 
 section("the old client against the new daemon, and the other way");
-check("a hello without a client version is answered by the new daemon", a.helloResult.protocol?.version === 1, a.helloResult.protocol);
+// The client protocol is 2 since the `removal` push, which a client below it must not be sent.
+// A client that says nothing still counts as 1, is answered exactly as before, and is marked
+// stale so that it knows it is behind; nothing it does is refused for it.
+check("a hello without a client version is answered by the new daemon", a.helloResult.protocol?.version === 2 && a.helloResult.protocol?.client === 1, a.helloResult.protocol);
+check("and such a client is told it is behind, not refused", a.helloResult.protocol?.stale === true && a.helloResult.principal.handle === "user/mia", a.helloResult.protocol);
 const oldHello = c.helloResult;
 // The baseline is the tag, not a build from before the field: it answers what it speaks, and the
 // window holds as long as what it says is still what this build understands.
@@ -29,7 +33,9 @@ const aOnC = (await c.req({ op: "peer.list" })).find(p => p.id === A.id);
 check("the new side records the link", cOnA?.status === "accepted", cOnA?.status);
 check("the old side records it too", aOnC?.status === "accepted", aOnC?.status);
 check("the new side records what the baseline speaks", cOnA?.speaks?.protocol === 1 && cOnA.speaks.min === 1, cOnA?.speaks);
-check("and misses nothing of what this build needs of it", (cOnA?.missing ?? []).length === 0, cOnA?.missing);
+// The baseline predates `message.remove`, so it is listed as missing that one capability: a
+// removal here is not sent to it and it keeps its copy, which is what the capability is for.
+check("and misses only the capabilities added since it", (cOnA?.missing ?? []).join(",") === "message.remove", cOnA?.missing);
 check("the two are not outdated to each other", cOnA?.outdated === null, cOnA?.outdated);
 check("the old side ignores the fields it does not know", aOnC?.name === "alpha" && aOnC.given_name === "alpha", aOnC);
 

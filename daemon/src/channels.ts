@@ -498,7 +498,7 @@ export async function noteRemovedElsewhere(sql: SQL, channel: string, id: string
 /** One message by id, whatever channel it is in. For what was just written here. */
 export async function messageById(sql: SQL, id: string): Promise<Message> {
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
 			m.removed_at, know_principal(rb) as removed_by,
 			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
@@ -846,7 +846,6 @@ export async function messagesAfter(sql: SQL, q: MessageReplay): Promise<Message
 	const person = q.reader.kind === "user";
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
 			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
@@ -895,7 +894,6 @@ export interface InboxReplay {
 export async function inboxAfter(sql: SQL, q: InboxReplay): Promise<Message[]> {
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
 			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
@@ -928,7 +926,6 @@ export async function recentMessages(sql: SQL, reader: Principal, q: Recent): Pr
 	const instant = q.when.instant ?? null;
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
 			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
@@ -965,7 +962,6 @@ export async function channelHistory(sql: SQL, caller: Caller, req: Req<"channel
 	const before = req.before ?? null;
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
 			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
@@ -1012,7 +1008,6 @@ export async function searchMessages(sql: SQL, caller: Caller, req: Req<"channel
 			select id, max(rank) as rank from hits group by id
 		)
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
 			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
@@ -1050,7 +1045,6 @@ export async function sharedMessages(
 	const totals: TotalRow[] = await sql`select count(*)::int as total from messages where entry = ${req.id}`;
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
 			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,

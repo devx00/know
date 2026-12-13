@@ -24,6 +24,7 @@ function message(extra: Partial<Message> = {}): Message {
 		request: null,
 		task: null,
 		entry: null,
+		system: false,
 		...extra,
 	};
 }
