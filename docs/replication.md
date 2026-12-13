@@ -73,34 +73,60 @@ asker may read**.
 One new peer op, carried like the rest:
 
 ```
-peer.feed { since: <seq or null>, scopes: [<selector>...], limit: <n> }
-  -> { entries: [<EntryHead with current revision>...], cursor: <seq>, more: <bool> }
+peer.feed { subscription: <uuid>, since: <position or null>, scopes: [<selector>...] | omitted, limit: <n, capped> }
+  -> { entries: [<EntryHead with current revision>...], withdrawn: [<id>...], cursor: <position>, more: <bool> }
 ```
 
-The source answers it through the same read filter as a federated query, with one thing the query
-path does not do for every tier: **the feed sets `readableOnly` and drops stubs, whoever asks.**
-That is not what `filterFor` does today — its `mine` branch returns without `readableOnly`
-(`federation.ts:148`), and `know_reader_keys` returns `null` for a person
-(`019_federation.sql:27-31`), which means "reads everything"; a `mine` feed asked on a person's
-behalf would therefore carry restricted entries, and one asked for an agent would carry their
-stubs. Neither belongs in a copy, so the feed narrows the filter itself rather than inheriting it:
+`subscription` is the receiver's id for it: the source keeps a record per subscription of what it
+has served, and two subscriptions from one principal to one peer would otherwise share it. `limit`
+is capped, as the other list ops cap theirs. `scopes` **omitted** means everything the asker may
+read, which is what "all my own stuff from the workstation" asks for; `scopes: ["*"]` is not that —
+`inScopes` is `en.scope && scopes` (`store.ts:923-924`), so `["*"]` selects the entries whose scope
+contains `*`, the public ones.
 
-- every tier, `mine` included, is served under `readableOnly: true`, as the `peer` branch already is;
-- an entry the asker may see only as a stub is left out entirely, not sent as a stub.
+The source answers through the same read filter as a federated query. What that filter does depends
+on who asks, and it is worth being exact, because the first draft of this page was wrong about it:
 
-Scope changes are part of the log too, which they are not today: `entry.scope`
-(`store.ts:1486`) and an access grant (`access.ts:297`) both `update entries set scope = …` with no
-`entry_revisions` row, so an entry re-scoped *into* a subscription after its last revision would sit
-behind the cursor for ever, and one re-scoped *out* would leave a copy nobody withdraws. The build
-adds `entries.scope_seq`, taken from the same sequence under `ENTRY_LOCK` (the lock every writer of
-`entry_revisions` already takes: `recording.ts:255`, `store.ts:1361`, `branches.ts:95`,
-`notes.ts:209`), and the feed is ordered by `greatest(seq, scope_seq)`.
+- **An agent** is served under `readableOnly: true` with stubs dropped — an entry it may see only as
+  a stub is left out entirely rather than sent as a stub. `filterFor`'s `mine` branch returns
+  without `readableOnly` today (`federation.ts:148`), so the feed narrows the filter itself.
+- **A person** reads everything they may read, and on an instance of their own that is everything:
+  `know_reader_keys` returns `null` for a principal of kind `user` (`019_federation.sql:27-31`), so
+  `know_admits`'s `coalesce(scope && know_reader_keys(reader), true)` is true for every entry
+  (`016_principal_uuids.sql:177-180`). `readableOnly` is a **no-op** for a person, and no filter
+  setting changes that. A restricted entry therefore *is* in a `mine` feed asked on a person's
+  behalf — as it already is in `entry.get` and `know import` for that person today.
+
+What keeps a restricted entry restricted is therefore not the filter but **the scope rule on the
+receiver**: a `mine` copy keeps the source's selectors verbatim, so an entry scoped `accounts/*` on
+the workstation is scoped `accounts/*` on the laptop, readable there by the person and by no agent
+outside that scope. The danger the first draft carried was the opposite rule — inheriting
+`entry.import`'s default of `["*"]` for a person (`federation.ts:680`) — which would have turned a
+restricted entry into one every agent on the receiver can read.
+
+Scope changes are part of the log too, which they are not today: `entry.scope` (`store.ts:1486`),
+an access grant (`access.ts:297`) and the selector rename (`scopes.ts:538-540`) all
+`update entries set scope = …` with no `entry_revisions` row, so an entry re-scoped *into* a
+subscription after its last revision would sit behind the cursor for ever, and one re-scoped *out*
+would leave a copy nobody withdraws. The build adds `entries.scope_seq`, taken from the same
+sequence as `entry_revisions.seq` under `ENTRY_LOCK` (the lock every writer of `entry_revisions`
+already takes: `recording.ts:255`, `store.ts:1361`, `branches.ts:95`, `notes.ts:209`), and the feed
+is ordered by `greatest(seq, scope_seq)`. Two things that follow and are easy to get wrong:
+
+- **One position per row, not per statement.** The rename touches every entry naming the old
+  selector in a single `update`; if they shared one `scope_seq`, a page cut inside that group and a
+  cursor of `since = position` would skip the rest of it for good. Each row takes its own `nextval`,
+  and positions are unique across `entry_revisions.seq` and `entries.scope_seq` together.
+- **Every writer bumps it**, including `setEntryScope`, which today is a bare `update` outside any
+  transaction: it has to take `sql.begin` and the lock like the others.
 
 Withdrawal is the other half of that. The feed answers `withdrawn: [<ids>]`: ids it served this
-subscription before and that the asker may no longer read. That needs a per-subscription record at
-the source of what it has served — the same table the nudge needs — and it is what makes "an entry
-made sensitive at the source disappears from the copy" true rather than hoped for. The receiver
-retires a withdrawn copy, keeping its history, and says so in `know replicas`.
+subscription before and that the asker may no longer read. That needs the per-subscription served
+record above, and it is what makes "an entry made sensitive at the source disappears from the copy"
+true rather than hoped for. A scope change moves a position, so the ordinary pass finds it; a
+**grant** being narrowed moves nothing, so that case is recomputed over the served set when the
+grant changes, not on every call. The receiver retires a withdrawn copy, keeping its history, and
+says so in `know replicas`.
 
 The receiver keeps one cursor per subscription. Catching up after a week asleep is `ceil(changes /
 limit)` requests, not one per entry.
@@ -116,10 +142,11 @@ stop it in one place.
 created it (`replicas.created_by`), exactly as `entry.import` records the importer: `record()`
 takes `created_by`/`revised_by` from the caller (`recording.ts:303`, and import passes the caller,
 `federation.ts:703`). The source's author, reviser and change line travel as **provenance beside
-`imported`, never as `created_by`**. Writing the remote principal there would give it the creator's
-rights over the copy (`know_admits` and `know_can_read_entry` take the author), and it could not
-work at two hops anyway: an instance may vouch only for its own principals
-(`peers.ts:404-412`).
+`imported`, never as `created_by`**: `entry_origins` has no columns for them today, so the build
+adds them there, which puts that migration in the receiver's build task. Writing the remote
+principal into `created_by` instead would give it the creator's rights over the copy (`know_admits`
+and `know_can_read_entry` take the author), and it could not work at two hops anyway: an instance
+may vouch only for its own principals (`peers.ts:404-412`).
 
 **A feed serves only what its instance grew.** An entry with an `entry_origins` row — a copy — is
 not served on. Otherwise two subscriptions pointing each way (which is how the design does
@@ -135,7 +162,16 @@ revision can reference an entry whose own row is later in the feed, and a target
 subscription's scopes never arrives. The rule: the receiver asks the source for a missing target
 with `entry.get` under the same read filter (so nothing leaks that a feed would not carry) and
 stores it as a copy; where that is refused, the item is **skipped and listed in `know replicas`,
-and the cursor moves on**. A per-item failure never stalls a subscription.
+and the cursor moves on**. A per-item failure never stalls a subscription. Two consequences to
+build deliberately rather than discover:
+
+- A target fetched that way is outside the subscription's scopes, so no later pass refreshes it: it
+  is a **snapshot**, marked as one in `know replicas`, and it stays at the revision it arrived with
+  until someone widens the subscription. It may also be a copy at the source, which the "a feed
+  serves only what its instance grew" rule does not cover, since it did not come through the feed.
+- Two entries that reference **each other** cannot pass the missing-target check at all, whichever
+  is written first. The receiver stores such a pair in one transaction and applies their links once
+  both rows exist.
 
 **Retirement and branches.** The feed asks with `include_retired`, since a retirement at the source
 has to reach the copy, and import as it stands refuses a retired entry (`federation.ts:661`) — the
@@ -157,10 +193,15 @@ got, when it last ran, what it skipped and what went wrong if anything did.
 
 ### Writing to a copy
 
-A copy is **read-only here**, in every mode the first build has. `entry.put`, `entry.retire`,
-`entry.scope` and `entry.relate` against a copy are refused with the entry's source named, and an
+A copy is **read-only here** for content, in every mode the first build has. `entry.put`,
+`entry.retire` and `entry.relate` against a copy are refused with the entry's source named, and an
 agent that wants to change it writes to the source instead — `entry.put { instance }` already does
 that from here, so nothing is lost but a redirect in an error message.
+
+`entry.scope` is the exception and must stay allowed, for a person: the `mine` rule above hands the
+owner a copy carrying the source's selectors, and re-scoping it on the receiver is exactly how they
+fix one that names a project this instance does not have. Import's update path already keeps the
+local scope (`federation.ts:680`, where an update passes an empty scope), so a later pass does not undo it.
 
 That removes conflicts rather than resolving them: with one writer, the feed revision is simply
 applied. `contribute` — a local write carried upstream as the grant says, `direct` or as a proposal
@@ -177,7 +218,11 @@ and the design treats the two differently:
   selectors **verbatim**; that is what "scope follows content" means between one person's own
   instances. A restricted entry stays restricted on the copy, readable by the person, until someone
   re-scopes it with `entry.scope`. A project name the receiver does not have simply admits nobody
-  but people, which is the safe reading.
+  but people, which is the safe reading — but an `@group` it does not have is not merely inert:
+  `normalizeScope` calls `requireGroups`, which throws for a group that does not exist
+  (`scopes.ts:40-48`), so the replication write stores the selectors as given rather than going
+  through that check. A scope naming an unknown group then admits nobody but people, as the
+  project case does.
 - **`peer`** — another party's namespaces mean nothing here. `local_scope` is **required** at
   `replica.create`, with no default, and in particular never `*`. The source's selectors are kept
   beside the origin as what they are: the origin's statement about its own instance.
@@ -187,8 +232,8 @@ scope `["*"]` (`federation.ts:680`), which for a replicated restricted entry wou
 entry on the workstation into an entry every agent on the laptop can read. Replication passes the
 scope explicitly on every write, by the rule above.
 
-Because the feed excludes anything the asker may not read in full, no stub is ever replicated and
-sensitivity does not have to be re-derived here.
+Stubs are a separate matter from sensitivity: an agent's feed drops them, and a person's feed does
+not need them, since a person reads entries in full.
 
 ### When it stops
 
@@ -208,7 +253,7 @@ behaviour:
 | --- | --- |
 | `keep` (default) | Kept, marked "origin no longer reachable" |
 | `retire` | Each copy is retired (a revision, reversible by reading the history, nothing destroyed) |
-| `hide` | Each copy is retired *and* kept out of search and suggestions, for an owner who wants it gone from sight |
+| `hide` | Each copy is retired *and* re-scoped to a people-only scope, which is what "out of sight" can mean with what exists: nothing in the daemon has a "hidden" flag, and a retired entry is already out of queries unless `include_retired` is given |
 
 There is no hard delete. Nothing in `daemon/src` deletes an entry today, and `entries(id)` is
 referenced by `entry_links.target_id`, `messages.entry` (`015_shared_entries.sql:4`),
@@ -268,32 +313,42 @@ or overrule, not settled.
 2. **The default `local_scope`.** *Proposed: `mine` keeps the source's selectors verbatim; `peer`
    must name one, with no default.* The cost is that a `mine` copy of a project name the receiver
    does not have admits only people until someone re-scopes it.
-3. **The nudge.** *Proposed: yes, as the tail of build task 2* — `peer.nudge { after: <seq> }`
+3. **The nudge.** *Proposed: yes, built with the source (task 1)* — `peer.nudge { after: <position> }`
    through the outbox, coalesced per peer, sent only when a write matches scopes that subscriber may
-   read, so it says nothing it could not already ask for. Without it, up to one interval of lag
-   while both machines are awake.
+   read, so it says nothing it could not already ask for. Sending it is the source's work and needs
+   the served record task 1 keeps, which is why it is not the receiver's. Without it, up to one
+   interval of lag while both machines are awake.
 4. **Types.** *Proposed: bring the definition when the receiver does not have the type, as
    `adoptType` already does for import; never overwrite one that exists with a different schema.*
    Entries of a type whose schema differs are skipped, listed in `know replicas`, and wait for a
    person to reconcile.
-5. **Whether a subscription may name `*`.** *Proposed: `peer` no, `mine` yes* — "all my own stuff
-   from the workstation" is the first use case, and under (2) those copies keep the source's
-   scopes. `know replicas` shows how many entries a `*` subscription would bring before it runs.
+5. **Whether a subscription may name everything.** *Proposed: `peer` no, `mine` yes* — "all my own
+   stuff from the workstation" is the first use case, and under (2) those copies keep the source's
+   scopes. In the op that is `scopes` **omitted**, not `scopes: ["*"]`, which selects only the
+   entries scoped `*`. `know replicas` shows how many entries such a subscription would bring
+   before it runs.
 
 ## Build, when it is approved
 
 Four tasks, in order, each with its own checks. The first three are the first cut.
 
-1. **The source.** `peer.feed` over `entry_revisions` ordered by `greatest(seq, scope_seq)`,
-   `entries.scope_seq` under `ENTRY_LOCK`, the read filter narrowed to `readableOnly` with stubs
-   dropped for every tier, copies (`entry_origins` rows) not served on, the per-subscription served
-   record, `withdrawn`, and the `replication` capability. Checked on two scratch daemons: a
-   restricted entry is not in a `mine` feed asked on a person's behalf; a stub is not in an agent's;
-   an entry re-scoped in afterwards appears; one re-scoped out comes back as `withdrawn`.
-2. **The receiver.** `replicas` and its local ops, the cursor loop with its own schedule and
-   backoff, writing copies through the import path with the scope rule and provenance of this page,
-   missing targets fetched or skipped without stalling the cursor, retirements and withdrawals
-   applied, `know replicas`. Its tail: the nudge.
+1. **The source.** `peer.feed` (with `subscription` and a capped `limit`) over `entry_revisions`
+   ordered by `greatest(seq, scope_seq)`; `entries.scope_seq` under `ENTRY_LOCK`, one position per
+   row, bumped by all three writers of `entries.scope` (`store.ts:1486`, which gains a transaction,
+   `access.ts:297`, `scopes.ts:538-540`); the filter narrowed to `readableOnly` with stubs dropped
+   for an agent; copies (`entry_origins` rows) not served on; the per-subscription served record,
+   `withdrawn`, and the recompute over it when a grant is narrowed; the `replication` capability;
+   and sending the nudge. Checked on two scratch daemons: a restricted entry reaches a `mine` feed
+   asked on a person's behalf and arrives carrying its source scope, where an agent outside that
+   scope cannot read it; a stub is not in an agent's feed; an entry re-scoped in afterwards appears;
+   one re-scoped out comes back as `withdrawn`; a page cut inside a bulk re-scope skips nothing.
+2. **The receiver.** `replicas` and its local ops, the columns on `entry_origins` for provenance,
+   the cursor loop with its own schedule and backoff, writing copies through the import path with
+   the scope rule of this page (including the group bypass), missing targets fetched as snapshots or
+   skipped without stalling the cursor, mutually-referencing pairs stored together, types adopted
+   but never overwritten, retirements and withdrawals applied, `know replicas`.
 3. **Stopping.** Removal, revocation, expiry, `on_revoke` (`keep`, `retire`, `hide`), and what the
    owner is told.
-4. **`contribute` and divergence** — only if the owner wants it (question 1).
+4. **`contribute` and divergence** — only if the owner wants it (question 1). It is named here, not
+   designed: this page carries no divergence rules, so answering question 1 "yes" means designing
+   that first.
