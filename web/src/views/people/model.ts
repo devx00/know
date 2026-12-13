@@ -130,12 +130,21 @@ function byHandle(a: AgentRow, b: AgentRow): number {
 	return a.principal.handle.localeCompare(b.principal.handle);
 }
 
+/**
+ * What a peer that is not linked yet waits on. The row shows this as its status and counts it
+ * among what waits for a person, so both are drawn from here and the row can leave one out.
+ */
+export const ASKS_TO_LINK = "asks to be linked";
+export const WANTS_DIGITS = "wants the digits its owner gave you";
+
 /** What waits for a person on a peer, in the words the page shows. */
 function waitingOf(peer: PeerInfo, requests: readonly ContactRequest[], offered: boolean): string[] {
 	const waiting: string[] = [];
-	if (peer.status === "pending") waiting.push("asks to be linked");
-	if (peer.wants_code) waiting.push("wants the digits its owner gave you");
-	const pending = requests.filter(request => request.status === "pending").length;
+	if (peer.status === "pending") waiting.push(ASKS_TO_LINK);
+	if (peer.wants_code) waiting.push(WANTS_DIGITS);
+	// A request that names no principal here IS the instance asking to be linked, which the status
+	// above already says: counting it again made one request read as two things waiting.
+	const pending = requests.filter(request => request.status === "pending" && request.to !== null).length;
 	if (pending > 0) waiting.push(pending === 1 ? "one request to contact an agent here" : `${pending} requests to contact an agent here`);
 	const digits = requests.filter(request => request.status === "accepted" && request.confirmation !== null && !request.confirmed).length;
 	if (digits > 0) waiting.push(digits === 1 ? "digits to give the asker" : `${digits} sets of digits to give the askers`);
@@ -196,7 +205,9 @@ export function buildOverview(sources: Sources): Overview {
 			waiting: waitingOf(peer, requests, offers.has(peer.id)),
 			connected: peer.connected,
 			lastSeen: peer.last_seen,
-			outdated: peer.outdated !== null || peer.missing.length > 0,
+			// An instance that has not said what it speaks is not out of date: nothing is known of it
+			// either way, and until it is linked it says nothing.
+			outdated: peer.outdated !== null || (peer.speaks !== null && peer.missing.length > 0),
 			mine: peer.tier === "mine",
 		} satisfies InstanceRow;
 	});

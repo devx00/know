@@ -687,7 +687,7 @@ export class PeopleView extends View {
 		const app = this.app;
 		app.form({
 			title: "Connect to an instance",
-			intro: "A know:// address or invite link you were given, or a pairing code read out to you with the instance it is for. An invite or a code links the instances at once; an address asks, and that instance's owner decides.",
+			intro: "A know:// address or invite link you were given, or a pairing code read out to you with the instance it is for. An invite or a code links the instances at once; an address asks, and that instance's owner decides. A link that carries a code (`?code=ABCD-EFGH`) goes in the address field: it names its instance itself, so there is nothing to type beside it.",
 			fields: [
 				{ kind: "choice", id: "by", label: "By", options: [{ value: "url", label: "an address or invite link" }, { value: "code", label: "a pairing code (ABCD-EFGH)" }] },
 				{ kind: "text", id: "url", label: "Address", placeholder: "know://…", when: values => values.text("by") === "url" },

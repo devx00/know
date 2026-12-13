@@ -111,6 +111,8 @@ const keys = {
 	activity: ["activity"],
 	/** Prefix of what the Inbox reads (`views/inbox/queries.ts`). */
 	inbox: ["inbox"],
+	/** Prefix of what the People and Instances pages read (`views/instances/queries.ts`). */
+	instances: ["instances"],
 } satisfies Record<string, QueryKey | ((...args: never[]) => QueryKey)>;
 
 function useOnline(): boolean {
@@ -616,6 +618,13 @@ export function followDaemon(connection: Connection, live: LiveFeed, queryClient
 	connection.onNotes(() => {
 		void queryClient.invalidateQueries({ queryKey: keys.entries });
 		void queryClient.invalidateQueries({ queryKey: keys.entryDetails });
+	});
+	// Another instance asking to be linked or to contact an agent here is not activity either, and
+	// a person is told of it: the lists the People page is built from take it in at once, rather
+	// than when they are next asked for.
+	connection.onNotify(push => {
+		const { kind } = push.notification;
+		if (kind === "request" || kind === "code") void queryClient.invalidateQueries({ queryKey: keys.instances });
 	});
 	connection.onRemoval(push => {
 		// The message is a tombstone now: whatever shows it, shows that instead of its text.

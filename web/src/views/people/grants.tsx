@@ -13,7 +13,7 @@ import { useKnowd } from "../../knowd.tsx";
 import { useNow } from "../../ui.tsx";
 import { Expiry, GrantedSummary, NO_POLICY, PolicyFields, policyDraft, policyProblem, PolicySummary, policyRequest } from "../instances/grant.tsx";
 import { useInstancesChanged } from "../instances/queries.ts";
-import { ConfirmButton, Failure, Legacy } from "./parts.tsx";
+import { ConfirmButton, Failure, Legacy, When } from "./parts.tsx";
 
 type GrantRequest = Extract<RequestInput, { op: "peer.grant" }>;
 
@@ -111,6 +111,10 @@ function GrantRow({ grant, now, onChange }: { grant: Grant; now: number; onChang
 						)}
 					</li>
 					<li>{grant.revoked_at !== null ? `Revoked ${grant.revoked_at.slice(0, 10)}.` : <Expiry expires={grant.expires} now={now} />}</li>
+					{/* Who stands behind the grant: a person set it, or redeeming an invite started it. */}
+					<li>
+						{grant.invite !== null ? "Started by an invite" : `Set by ${grant.created_by.handle}`}, <When at={grant.created_at} />
+					</li>
 				</PolicySummary>
 			</Legacy>
 			{onChange && (

@@ -62,12 +62,12 @@ DATABASE_URL=postgres://know:know@127.0.0.1:5432/postgres bun daemon/test/run.mj
 
 `bun run typecheck` runs the first two. The CLI tests run the setup wizard against a fake machine (`cli/test/fake-host.ts`) and a curation pass against a stand-in knowd, in a temporary directory: they touch neither your `~/.know` nor a live daemon.
 
-`daemon/test/run.mjs` is the daemon's own suite and the one command to run it. Each suite boots the daemons it needs from the working tree, each on a database it creates in the Postgres `DATABASE_URL` names and drops again (`know_t_<run>_<suite>_<letter>`, where `<run>` is this run's own tag, so several agents can run the suites against one Postgres at the same time; the ports are a free block the run finds for itself, and `KNOW_TEST_RUN`, `KNOW_TEST_DB_PREFIX` and `KNOW_TEST_PORT` pin any of it where that is wanted), and attaches a stand-in for `know-link` to each; `LINK=real` runs them over real endpoints instead, which needs `cargo build --release` in `link/`. Nothing of an instance in use is touched, and Ollama is not needed: none of these checks uses semantic search. What it runs, with what each counts when it passes:
+`daemon/test/run.mjs` is the daemon's own suite and the one command to run it. Each suite boots the daemons it needs from the working tree, each on a database it creates in the Postgres `DATABASE_URL` names and drops again (`know_t_<run>_<suite>_<letter>`, where `<run>` is the time this run began and four random characters, so several agents can run the suites against one Postgres at the same time; the ports are a block the run binds for itself before its daemons take them, and `KNOW_TEST_RUN`, `KNOW_TEST_DB_PREFIX` and `KNOW_TEST_PORT` pin any of it where that is wanted), and attaches a stand-in for `know-link` to each; `LINK=real` runs them over real endpoints instead, which needs `cargo build --release` in `link/`. A run drops its own databases however it ends, and sweeps harness databases of runs that began over a day ago, which a run killed outright leaves behind; it can match nothing but a dated `know_t_` name, and the databases of a pinned run are marked `know_t_pin_<run>_…`, so a pinned run and anybody's own database are left alone. A pinned `KNOW_TEST_DB_PREFIX` is folded to lower case, as Postgres folds the name a database is created under, and refused where the end-of-run drop of `<prefix>_%` would reach live databases: `know`, or anything the `DATABASE_URL` database's own name begins with. Nothing of an instance in use is touched, and Ollama is not needed: none of these checks uses semantic search. What it runs, with what each counts when it passes:
 
 | suite | checks | what it covers |
 | --- | --- | --- |
 | `people` | 148 | addresses, person keys, one conversation over a person's instances, the inbox, blocks, notifications, hand-offs |
-| `finding` | 86 | what an instance is found by, cards, the local network, hubs, pairing codes, introductions |
+| `finding` | 104 | what an instance is found by, cards, the local network, hubs, pairing codes, introductions |
 | `confirm` | 56 | the one-way confirmation code, in both orders |
 | `names` | 24 | a bare `@name` across instances, and how an instance is named in an address |
 | `limits` | 43 | the caps on an entry's text, locally and carried from a linked instance, and `message.remove` across two instances |
@@ -76,6 +76,7 @@ DATABASE_URL=postgres://know:know@127.0.0.1:5432/postgres bun daemon/test/run.mj
 | `checks` | 76 | the single-daemon check scripts beside it: `tasks` (42), `workers` (26), `update` (8) |
 | `compat` | 22 | this working tree against the baseline tag `peer-protocol-1`, both ways |
 | `timing` | 14 | two writes decided before a round trip, landing after something newer: a removed peer whose identity answer arrives late, and another instance's acceptance timed into this one's own request while digits are owed |
+| `harness` | 10 | the harness's own rules: what a pinned database prefix may name, and what the stale sweep may drop |
 
 `bun daemon/test/run.mjs people finding` runs only those. `compat` is left out unless it is named or `KNOW_TEST_COMPAT=1` is set: it makes a working tree of the tag and installs its dependencies first. `timing` holds an answer at the stand-in endpoint rather than sleeping, so it passes nothing under `LINK=real` and says so. `daemon/test/desk.check.ts` (117 checks) is not in the runner and not in CI: it needs four daemons each with a real `know-link` endpoint on the local network; its head says how to run it.
 

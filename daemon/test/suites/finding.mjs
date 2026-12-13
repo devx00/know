@@ -248,6 +248,59 @@ const afterAgain = (await ann.req({ op: "peer.list" })).find(p => p.id === B.id)
 check("and being handed alpha's URL again leaves it linked", afterAgain?.status === "accepted", afterAgain?.status);
 check("and both directories still answer", (await refused(pat.req({ op: "peer.directory", peer: A.id }))) === null);
 
+section("an introduction of an instance linked here, carried straight to the endpoint");
+// The asking side refuses this before it sends anything, so the rule on the receiving side is
+// reached the way the wire would reach it: a hub this instance publishes to says an instance it
+// is linked with wants to be linked. Nothing may change — digits minted here would leave an open
+// request, and the next `peer.connect` would turn the link back into a request that is not linked.
+if (REAL) {
+	check("(skipped under LINK=real: the frame cannot be delivered by hand)", true);
+} else {
+	const bravoCard = { kind: "instance", id: B.id, name: "bravo", description: null, owner: null, pairing: { requests: "ask", confirm: false }, hints: [], relays: [] };
+	const carried = await A.link.inbound(C.id, "link", { op: "hub.introduction", from: bravoCard, note: "bravo, by the hub" });
+	check("the frame is answered, not refused", carried?.ok !== false, carried);
+	await sleep(300);
+	const stillLinked = (await ann.req({ op: "peer.list" })).find(p => p.id === B.id);
+	check("an introduction of an instance linked here leaves the link alone", stillLinked?.status === "accepted", stillLinked?.status);
+	const noneWaiting = (await ann.req({ op: "contact.list" })).filter(r => r.peer.id === B.id && r.status === "pending");
+	check("and makes no request for a person to answer", noneWaiting.length === 0, noneWaiting.map(r => r.note));
+	check("and asks for no digits", noneWaiting.every(r => r.confirmation === null));
+}
+
+section("an introduction when the other side has dropped the link");
+// What is held here is what the refusal reads, and this side cannot tell a link the other side
+// has ended from one that stands: an introduction would put its own link back to a request either
+// way. The refusal has to say what does tell them apart, and what to do when the link is gone.
+await ann.req({ op: "peer.remove", peer: B.id }).catch(() => {});
+check("(setup) alpha has dropped bravo while bravo still holds it linked", (await pat.req({ op: "peer.list" })).find(p => p.id === A.id)?.status === "accepted");
+err = await refused(pat.req({ op: "hub.introduce", hub: "charlie", instance: A.id, note: "bravo again" }));
+check("an introduction is refused all the same", err !== null && /already linked/.test(err.message), err?.message);
+check("and the refusal says to reach it or to remove it here first", err !== null && /peer\.connect/.test(err.message) && /peer\.remove/.test(err.message), err?.message);
+
+section("an introduction after a request of this side's was closed");
+// Digits wrongly entered too often close the request, and the asking side records that nothing
+// there waits for digits any more. The introduction that follows opens a request of its own, so
+// what was closed before is closed no longer — whatever the hub's card happens to say of digits,
+// which may be older than the rule it reports.
+await pat.req({ op: "peer.remove", peer: A.id }).catch(() => {});
+await ann.req({ op: "peer.remove", peer: B.id }).catch(() => {});
+await ann.req({ op: "pairing.configure", confirm: true });
+const closing = await pat.req({ op: "peer.connect", url: (await ann.req({ op: "peer.url" })).url, note: "bravo here" });
+check("(setup) bravo asks and alpha wants digits", closing.confirm === true, closing);
+let closed = false;
+for (let i = 0; i < 8 && !closed; i++) {
+	await refused(pat.req({ op: "peer.confirm", peer: A.id, code: "000 000" }));
+	closed = (await pat.req({ op: "peer.list" })).find(p => p.id === A.id)?.code_closed === true;
+}
+check("(setup) wrong digits close the request and bravo records it as closed", closed);
+await ann.req({ op: "pairing.configure", confirm: false });
+const noneWanted = await until(async () => (await pat.req({ op: "discovery.found", via: "hub" })).find(f => f.instance.id === A.id && f.instance.pairing?.confirm !== true));
+check("(setup) the hub lists alpha as asking for no digits", noneWanted !== undefined);
+await pat.req({ op: "hub.introduce", hub: "charlie", instance: A.id, note: "bravo asks again" });
+const afterClosed = (await pat.req({ op: "peer.list" })).find(p => p.id === A.id);
+check("an introduction leaves no closed request against the fresh one", afterClosed?.code_closed === false, { closed: afterClosed?.code_closed, wants: afterClosed?.wants_code });
+await ann.req({ op: "pairing.configure", confirm: true });
+
 section("an introduction while this side asks for digits and owes none");
 // The other case the rule has to cover: alpha asks for digits and has asked bravo itself, so its
 // row stands at `requested`, and no request of bravo's is open here to owe digits for. An

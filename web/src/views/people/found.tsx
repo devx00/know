@@ -2,16 +2,18 @@
  * Instances this one found but is not linked with, and the two ways of reaching one that was not
  * found: a `know://` address someone handed over, and a look-up by id.
  */
-import { Badge, Button, Card, Checkbox, Code, Group, Stack, Text, TextInput } from "@mantine/core";
+import { Badge, Button, Card, Checkbox, Code, Group, Modal, Stack, Text, TextInput } from "@mantine/core";
 import { type Found, principalHandle, type RequestInput } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { count } from "../../format.ts";
 import { useKnowd } from "../../knowd.tsx";
 import { placeHref } from "../../route.ts";
+import { useNow } from "../../ui.tsx";
+import { GrantedSummary } from "../instances/grant.tsx";
 import { shortId } from "../instances/parts.tsx";
 import { useDiscoverySettings, useFound, useInstancesChanged } from "../instances/queries.ts";
-import { ConfirmButton, Elsewhere, Failure, Note, When } from "./parts.tsx";
+import { ConfirmButton, Elsewhere, Failure, Legacy, Message, MONO_INPUT, Note, When } from "./parts.tsx";
 
 type ConnectRequest = Extract<RequestInput, { op: "peer.connect" }>;
 
@@ -27,6 +29,9 @@ const REQUESTS: Record<Found["instance"]["pairing"]["requests"], string> = {
 	ask: "takes a request to be linked to its owner",
 	auto: "accepts requests to be linked without anyone looking",
 };
+
+/** How often the "in 3 days" of what the other side grants is worked out again. */
+const CLOCK_MS = 60_000;
 
 export function FoundInstances() {
 	const found = useFound();
@@ -156,8 +161,38 @@ function FoundCard({ found, hubs }: { found: Found; hubs: readonly string[] }) {
 
 /** "Connect me to this": takes a `know://` address or an invite link someone handed over. */
 function Connect() {
+	return (
+		<Card>
+			<Stack gap="sm">
+				<Text fw={600}>Link with an instance you were given the address of</Text>
+				<ConnectForm />
+			</Stack>
+		</Card>
+	);
+}
+
+/**
+ * The same form at the top of the page: under "Found, not linked" it is a view away from anyone
+ * who was handed an address and has nothing to find.
+ */
+export function ConnectButton() {
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<Button size="xs" variant="light" onClick={() => setOpen(true)}>
+				Link with an address
+			</Button>
+			<Modal opened={open} onClose={() => setOpen(false)} title="Link with an instance you were given the address of" size="lg">
+				{open && <ConnectForm />}
+			</Modal>
+		</>
+	);
+}
+
+function ConnectForm() {
 	const { connection } = useKnowd();
 	const changed = useInstancesChanged();
+	const now = useNow(CLOCK_MS);
 	const [url, setUrl] = useState("");
 	const [mine, setMine] = useState(false);
 	const [note, setNote] = useState("");
@@ -179,50 +214,68 @@ function Connect() {
 	});
 	const answer = connect.data;
 	return (
-		<Card>
-			<Stack gap="sm">
-				<Text fw={600}>Link with an instance you were given the address of</Text>
-				<TextInput
-					label="The know:// address or invite link"
-					value={url}
-					ff="monospace"
-					spellCheck={false}
-					autoComplete="off"
-					onChange={event => setUrl(event.currentTarget.value)}
-				/>
-				<TextInput
-					label="A word for whoever answers there (optional)"
-					value={note}
-					maxLength={500}
-					onChange={event => setNote(event.currentTarget.value)}
-				/>
-				<Checkbox
-					label="It is one of my own instances: trust it with everything here, for good"
-					checked={mine}
-					onChange={event => setMine(event.currentTarget.checked)}
-				/>
-				<Group gap="xs">
-					<Button size="sm" disabled={problem !== null} loading={connect.isPending} onClick={() => connect.mutate()}>
-						Ask to be linked
-					</Button>
-					{problem !== null && url !== "" && (
-						<Text size="sm" c="dimmed">
-							{problem}
-						</Text>
-					)}
-				</Group>
-				{answer && (
-					<Text size="sm" role="status">
+		<Stack gap="sm">
+			<TextInput
+				label="The know:// address or invite link"
+				value={url}
+				styles={MONO_INPUT}
+				spellCheck={false}
+				autoComplete="off"
+				onChange={event => setUrl(event.currentTarget.value)}
+			/>
+			<TextInput
+				label="A word for whoever answers there (optional)"
+				value={note}
+				maxLength={500}
+				onChange={event => setNote(event.currentTarget.value)}
+			/>
+			<Checkbox
+				label="It is one of my own instances: trust it with everything here, for good"
+				checked={mine}
+				onChange={event => setMine(event.currentTarget.checked)}
+			/>
+			<Group gap="xs">
+				<Button size="sm" disabled={problem !== null} loading={connect.isPending} onClick={() => connect.mutate()}>
+					Ask to be linked
+				</Button>
+				{problem !== null && url !== "" && (
+					<Text size="sm" c="dimmed">
+						{problem}
+					</Text>
+				)}
+			</Group>
+			{answer && (
+				<Stack gap="xs" role="status">
+					<Text size="sm">
 						{answer.accepted
 							? `${answer.peer.name} accepted at once.`
 							: answer.confirm
 								? `${answer.peer.name} asks for the digits its owner gives you by another way; enter them on its row under By instance.`
 								: `Asked ${answer.peer.name}. Its owner has to accept.`}
 					</Text>
-				)}
-				<Failure error={connect.error} />
-			</Stack>
-		</Card>
+					{/* What the other side allows is its own doing: it is worth seeing the moment a link stands. */}
+					{answer.accepted && (
+						<>
+							<Text size="sm" c="dimmed">
+								What it lets this instance do there right now:
+							</Text>
+							<Legacy>
+								<GrantedSummary granted={answer.granted} now={now} />
+							</Legacy>
+						</>
+					)}
+					{answer.principal !== null && (
+						<Group gap="xs">
+							<Text size="sm">
+								The address names <Code>{answer.principal.handle}</Code>.
+							</Text>
+							<Message principal={answer.principal} />
+						</Group>
+					)}
+				</Stack>
+			)}
+			<Failure error={connect.error} />
+		</Stack>
 	);
 }
 
@@ -245,7 +298,7 @@ function Look({ hubs }: { hubs: readonly string[] }) {
 				<TextInput
 					label="Instance id"
 					value={id}
-					ff="monospace"
+					styles={MONO_INPUT}
 					maxLength={64}
 					spellCheck={false}
 					autoComplete="off"
@@ -254,7 +307,7 @@ function Look({ hubs }: { hubs: readonly string[] }) {
 				<TextInput
 					label="Where to dial it, if it was not found here (optional; addresses separated by commas)"
 					value={hints}
-					ff="monospace"
+					styles={MONO_INPUT}
 					spellCheck={false}
 					autoComplete="off"
 					onChange={event => setHints(event.currentTarget.value)}

@@ -1,7 +1,7 @@
 import { MantineProvider } from "@mantine/core";
 // Per component rather than the whole of `@mantine/core/styles.css`: the shell uses a dozen of
-// Mantine's components, and the rest of its stylesheet would be carried for nothing. A page
-// converted in step 2 adds what it uses here.
+// Mantine's components, and the rest of its stylesheet would be carried for nothing. A converted
+// page adds what it uses here.
 //
 // The three base files first, in the order Mantine's per-component page gives them:
 // `default-css-variables.css` is what defines every `--mantine-*` colour, size, radius and shadow
@@ -46,10 +46,12 @@ import "@mantine/core/styles/Indicator.css";
 import "@mantine/core/styles/Loader.css";
 import "@mantine/core/styles/Menu.css";
 import "@mantine/core/styles/Popover.css";
+import "@mantine/core/styles/Radio.css";
 import "@mantine/core/styles/SegmentedControl.css";
 import "@mantine/core/styles/Tabs.css";
 import "@mantine/core/styles/ThemeIcon.css";
 import "@mantine/core/styles/Timeline.css";
+import "@mantine/core/styles/Title.css";
 import "@mantine/core/styles/Flex.css";
 import "@mantine/core/styles/SimpleGrid.css";
 import "@mantine/core/styles/Stack.css";

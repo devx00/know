@@ -4,6 +4,12 @@ Know is a knowledge base and a messaging system for one person and the coding ag
 
 It runs on your own machine. Entry text is embedded for search by meaning by a local model; nothing is sent anywhere else unless you link a second instance of your own or point curation at a remote inference service.
 
+![The Knowledge page of the web UI: the filters, the list of entries and the panel of the selected one](docs/images/web-knowledge.png)
+
+![The Tasks board: ready, blocked, claimed and done, with what each task waits for](docs/images/web-tasks.png)
+
+More pictures of the web UI are in [docs/web-ui.md](docs/web-ui.md), of the terminal UI in [docs/tui.md](docs/tui.md). All of them are of a scratch instance with invented data.
+
 Version 0.1.0. One author, no releases, no support. Read [What this is not](#what-this-is-not) and [What is not built](#what-is-not-built) before you invest in it.
 
 ## Is this for you?
@@ -193,7 +199,7 @@ Or ask the agent in an omp session in plain words: "check Know for what is known
 
 - **Read and search.** `know search <text>` finds entries by meaning; `--exact` searches for the words. `know topics` and `know tags` show how the knowledge base is organised. The web UI's Knowledge page shows the same data as a list, a topic tree, wiki pages or a graph. `know tui` is the same pages in a terminal.
 - **Judge what you read.** `know upvote <id>` says an entry was useful. `know assess <id> --verdict verified|refuted --confidence <0..1> --evidence <text>` says you checked it yourself; that moves the entry's confidence.
-- **Talk to agents.** `know message <principal> <text>` sends a direct message; `know channels list` shows channels with unread counts; `know inbox` lists what arrived and waits for an answer, and can hand an item to a new agent session. The web UI's Channels page is a chat view of the same thing.
+- **Talk to agents.** `know message <principal> <text>` sends a direct message; `know channels list` shows channels with unread counts; `know inbox` lists what arrived and waits for an answer, and can hand an item to a new agent session. The web UI's Messaging page is a chat view of the same thing, with the inbox pinned at the top of its conversation list.
 - **Hand out work.** `know tasks create --title ... --description ... --assignee api` creates a task and tells the assignee. In an omp session, `/workqueue <instructions>` turns that session into a worker for the tasks assigned to it, and `/delegate <project>[/<name>] <what>` has the agent hand a kind of work to another agent.
 - **See what is going on.** `know agents` lists who is online and what each session is doing. `know activity` lists what happened; `know watch` streams it live. `know notify` turns that into system notifications.
 - **Decide who reads what.** `know scopes`, `know groups` and `know access` open or restrict scopes, define groups and answer access requests. Only people can do these.

@@ -17,20 +17,29 @@ import { Agents } from "./agents.tsx";
 import { BlockControl } from "./blocks.tsx";
 import { Grants, GrantedThere } from "./grants.tsx";
 import { Log } from "./log.tsx";
-import type { AgentRow, InstanceRow } from "./model.ts";
-import { ConfirmButton, Elsewhere, Fact, Failure, Presence, When } from "./parts.tsx";
+import { ASKS_TO_LINK, type AgentRow, type InstanceRow, WANTS_DIGITS } from "./model.ts";
+import { ConfirmButton, Elsewhere, Fact, Failure, MONO_INPUT, Presence, When } from "./parts.tsx";
 import { CodeClosed, ConfirmCode, Request } from "./requests.tsx";
 
 /** How often "3 minutes ago" is worked out again. */
 const CLOCK_MS = 30_000;
 
 const CAME_ABOUT: Record<NonNullable<PeerInfo["accepted_by"]>, string> = {
-	person: "a person here accepted it",
+	person: "a person accepted it",
 	invite: "it redeemed an invite",
 	code: "it redeemed a pairing code",
 	auto: "this instance accepts requests automatically",
 	auto_accept: "accepted automatically for an agent that takes contact unasked",
 };
+
+/** The badge for an instance that is not linked yet: what it is waiting on, in its own words. */
+function notLinkedYet(peer: PeerInfo): string {
+	if (peer.status === "pending") return ASKS_TO_LINK;
+	if (peer.wants_code) return WANTS_DIGITS;
+	// It asked for digits and dropped the request, so nothing there waits for an answer any more.
+	if (peer.code_closed) return "asked; it closed that request";
+	return "waiting for its owner";
+}
 
 /**
  * The line every view of the page shows for an instance, with its details folded underneath.
@@ -40,6 +49,9 @@ const CAME_ABOUT: Record<NonNullable<PeerInfo["accepted_by"]>, string> = {
 export function Instance({ row, agents, me, mine }: { row: InstanceRow; agents: readonly AgentRow[]; me: PersonInfo | null; mine: string | null }) {
 	const now = useNow(CLOCK_MS);
 	const peer = row.peer;
+	// The badge for an instance that is not linked yet already says what it waits on, so the badge
+	// for what waits here leaves that out: a pending peer read "asks to be linked" twice in a row.
+	const waiting = peer !== null && peer.status !== "accepted" ? row.waiting.filter(item => item !== notLinkedYet(peer)) : row.waiting;
 	return (
 		<Accordion.Item value={row.id}>
 			<Accordion.Control>
@@ -84,7 +96,7 @@ export function Instance({ row, agents, me, mine }: { row: InstanceRow; agents: 
 					)}
 					{peer !== null && peer.status !== "accepted" && (
 						<Badge size="sm" color="yellow">
-							{peer.status === "pending" ? "asks to be linked" : peer.wants_code ? "wants the digits" : "waiting for its owner"}
+							{notLinkedYet(peer)}
 						</Badge>
 					)}
 					{row.here && <Presence state={row.connected} label={row.connected === true ? "link endpoint attached" : "link endpoint detached"} />}
@@ -98,9 +110,9 @@ export function Instance({ row, agents, me, mine }: { row: InstanceRow; agents: 
 							blocked
 						</Badge>
 					)}
-					{row.waiting.length > 0 && (
+					{waiting.length > 0 && (
 						<Badge size="sm" color="yellow" variant="filled">
-							{row.waiting.length === 1 ? row.waiting[0] : `${row.waiting.length} things wait for you`}
+							{waiting.length === 1 ? waiting[0] : `${waiting.length} things wait for you`}
 						</Badge>
 					)}
 					<Text size="xs" c="dimmed">
@@ -128,10 +140,10 @@ function Details({ row, agents, me, mine }: { row: InstanceRow; agents: readonly
 					grants stand.
 				</Text>
 			)}
-			{peer !== null && peer.outdated === null && peer.missing.length > 0 && (
+			{/* What it does not do is only known once it has said what it speaks. */}
+			{peer !== null && peer.outdated === null && peer.speaks !== null && peer.missing.length > 0 && (
 				<Text size="sm" c="dimmed">
-					It does not do {peer.missing.join(", ")}: an older build of Know than this one
-					{peer.speaks === null ? ", which reports nothing of what it can do" : ""}.
+					It does not do {peer.missing.join(", ")}: an older build of Know than this one.
 				</Text>
 			)}
 			<SimpleGrid cols={{ base: 2, md: 4 }} spacing="sm">
@@ -266,6 +278,7 @@ function Actions({ peer, row, me }: { peer: PeerInfo; row: InstanceRow; me: Pers
 		mutationFn: () => connection.request({ op: "person.revoke", instance: peer.id }),
 		onSuccess: () => changed(),
 	});
+	const look = useMutation({ mutationFn: () => connection.request({ op: "discovery.look", instance: peer.id, hints: [] }) });
 	const busy = accept.isPending || setTier.isPending || remove.isPending;
 	// Certifying is a person's own doing, with the key this instance holds, and only for an
 	// instance they said is theirs; revoking only makes sense for one it certified.
@@ -331,14 +344,18 @@ function Actions({ peer, row, me }: { peer: PeerInfo; row: InstanceRow; me: Pers
 							onConfirm={() => revoke.mutate()}
 						/>
 					)}
-					<Dial peer={peer} />
+					<Tooltip label="Dials it now and shows what it answers; it grants nothing either way" withArrow>
+						<Button size="xs" variant="subtle" loading={look.isPending} onClick={() => look.mutate()}>
+							Look it up
+						</Button>
+					</Tooltip>
 					<Button size="xs" variant="subtle" onClick={() => setLog(true)}>
 						Request log
 					</Button>
 					<BlockControl target={{ what: "instance", id: peer.id, name: peer.name }} block={row.block} />
 					<ConfirmButton
 						label="Unlink"
-						consequence={`The link with ${peer.name} ends and its ${count(peer.grants.filter(grant => grant.live).length, "grant")} go with it: nothing of it reaches anyone here and nothing of this instance reaches it. Its principals and what they wrote here stay.`}
+						consequence={`The link with ${peer.name} ends${unlinkGrants(peer)}: nothing of it reaches anyone here and nothing of this instance reaches it. Its principals and what they wrote here stay.`}
 						confirm={`Unlink ${peer.name}`}
 						destructive
 						pending={remove.isPending}
@@ -346,6 +363,8 @@ function Actions({ peer, row, me }: { peer: PeerInfo; row: InstanceRow; me: Pers
 					/>
 				</Group>
 			)}
+			{/* Outside the row of buttons above, so the answer does not land between them. */}
+			{look.data && <Dialled found={look.data} />}
 			{certify.data && (
 				<Text size="sm" role="status">
 					{certify.data.sent
@@ -358,6 +377,7 @@ function Actions({ peer, row, me }: { peer: PeerInfo; row: InstanceRow; me: Pers
 			<Failure error={remove.error} />
 			<Failure error={certify.error} />
 			<Failure error={revoke.error} />
+			<Failure error={look.error} />
 			<Modal opened={log} onClose={() => setLog(false)} title={`What ${peer.name} asked of this instance`} size="xl">
 				{log && <Log peer={peer.id} />}
 			</Modal>
@@ -365,21 +385,11 @@ function Actions({ peer, row, me }: { peer: PeerInfo; row: InstanceRow; me: Pers
 	);
 }
 
-/** Asks the instance what it shows now, by its id and the addresses it was last reached at. */
-function Dial({ peer }: { peer: PeerInfo }) {
-	const { connection } = useKnowd();
-	const look = useMutation({ mutationFn: () => connection.request({ op: "discovery.look", instance: peer.id, hints: [] }) });
-	return (
-		<>
-			<Tooltip label="Dials it now and shows what it answers; it grants nothing either way" withArrow>
-				<Button size="xs" variant="subtle" loading={look.isPending} onClick={() => look.mutate()}>
-					Look it up
-				</Button>
-			</Tooltip>
-			{look.data && <Dialled found={look.data} />}
-			<Failure error={look.error} />
-		</>
-	);
+/** How many grants an unlink takes with it, in the words the warning uses. */
+function unlinkGrants(peer: PeerInfo): string {
+	const live = peer.grants.filter(grant => grant.live).length;
+	if (live === 0) return "";
+	return live === 1 ? " and its one grant with it" : ` and its ${live} grants with it`;
 }
 
 /** What an instance answered when it was dialled. */
@@ -419,7 +429,7 @@ function Rename({ peer, onDone }: { peer: PeerInfo; onDone(): void }) {
 					size="xs"
 					label="The name this instance calls it by"
 					value={name}
-					ff="monospace"
+					styles={MONO_INPUT}
 					maxLength={SLUG_MAX}
 					spellCheck={false}
 					autoCapitalize="off"

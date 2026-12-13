@@ -1,5 +1,7 @@
-/** The left pane: every conversation, most recently active first, with what was last said in it. */
+/** The left pane of Messaging: the inbox pinned at the top, then every conversation, most recently active first, with what was last said in it. */
 import type { ChannelSummary, Message, Principal } from "@know/protocol";
+import { Anchor, Badge, Box, Button, Group, NavLink, ScrollArea, Stack, Text, TextInput, Tooltip } from "@mantine/core";
+import { IconInbox, IconPlus, IconSearch } from "@tabler/icons-react";
 import { useMemo } from "react";
 import { preview } from "../../boundary.tsx";
 import { useHandles, usePrincipals } from "../../data.ts";
@@ -7,9 +9,10 @@ import { count, fullTime } from "../../format.ts";
 import { useLiveActivity } from "../../knowd.tsx";
 import { go } from "../../route.ts";
 import { isPublic } from "../../scope.tsx";
-import { QueryNote, refersTo } from "../../ui.tsx";
-import { ConversationAvatar, conversationMatches, conversationTitle, counterparts, partyTitle, principalLabel, Role } from "./people.tsx";
-import { type ChannelsPlace, channelsHref, conversationHref, KINDS, type Kind } from "./place.ts";
+import { refersTo } from "../../ui.tsx";
+import { QueryState } from "../tasks/parts.tsx";
+import { ConversationAvatar, conversationMatches, conversationTitle, counterparts, partyTitle, principalLabel, RoleText } from "./people.tsx";
+import { type ChannelsPlace, channelsHref, conversationHref, inboxHref, KINDS, type Kind } from "./place.ts";
 import { SharedTitle } from "./share.tsx";
 import { listTime } from "./time.ts";
 
@@ -53,6 +56,7 @@ export function ChannelList({
 	me,
 	filter,
 	onFilter,
+	waiting,
 }: {
 	channels: { data: ChannelSummary[] | undefined; isPending: boolean; error: Error | null };
 	place: ChannelsPlace;
@@ -60,6 +64,8 @@ export function ChannelList({
 	/** What is typed in the filter box. */
 	filter: string;
 	onFilter(text: string): void;
+	/** How many conversations wait for the person's answer: what the pinned inbox row shows. */
+	waiting: number;
 }) {
 	const live = useLiveActivity();
 	const handles = useHandles();
@@ -92,71 +98,125 @@ export function ChannelList({
 					? "No direct conversation with this principal yet."
 					: NONE[kind];
 	return (
-		<section className="channels-list" aria-label="Conversations">
-			<div className="channels-list-head">
-				<div className="channels-list-top">
-					<input
+		<Stack
+			component="section"
+			aria-label="Conversations"
+			h="100%"
+			gap={0}
+			style={{ minHeight: 0, borderRight: "1px solid var(--mantine-color-default-border)" }}
+		>
+			<Stack gap="xs" p="sm" style={{ flex: "none", borderBottom: "1px solid var(--mantine-color-default-border)" }}>
+				<Group gap="xs" wrap="nowrap">
+					<TextInput
 						type="search"
-						className="channels-filter"
+						flex={1}
+						leftSection={<IconSearch size={16} />}
 						value={filter}
-						onChange={event => onFilter(event.target.value)}
-						placeholder="Filter by name, description or participant"
+						onChange={event => onFilter(event.currentTarget.value)}
+						placeholder="Filter conversations"
+						title="Matches a conversation's name, its description and who takes part in it"
 						aria-label="Filter conversations"
 					/>
-					<button
-						type="button"
-						className="primary"
-						title="Start a direct conversation or create a topic channel"
-						onClick={() => go(channelsHref({ ...place, creating: place.kind === "topic" ? "topic" : "direct", search: false, q: "", here: false }))}
-					>
-						New
-					</button>
-				</div>
-				<div className="channels-list-top">
-					<nav className="segmented" aria-label="Which conversations">
-						{KINDS.map(shownKind => (
-							<a
-								key={shownKind}
-								href={channelsHref({ ...place, kind: shownKind, involving: null })}
-								aria-current={shownKind === kind && involving === null ? "true" : undefined}
-							>
-								{KIND_LABELS[shownKind]}
-							</a>
-						))}
-					</nav>
-					<a className="channels-search-link" href={channelsHref({ ...place, creating: null, search: true, here: false })}>
+					<Tooltip label="Start a direct conversation or create a topic channel" withArrow openDelay={400}>
+						<Button
+							leftSection={<IconPlus size={16} />}
+							onClick={() =>
+								go(channelsHref({ ...place, creating: place.kind === "topic" ? "topic" : "direct", search: false, q: "", here: false }))
+							}
+						>
+							New
+						</Button>
+					</Tooltip>
+				</Group>
+				<Group gap="xs" wrap="nowrap" justify="space-between">
+					{/* Links, not a segmented control: each kind is an address, and "All" has to clear a
+					    conversation narrowed to one principal even though no kind is current then. */}
+					<Group gap={4} wrap="nowrap" role="navigation" aria-label="Which conversations">
+						{KINDS.map(shownKind => {
+							const current = shownKind === kind && involving === null;
+							return (
+								<Button
+									key={shownKind}
+									size="compact-xs"
+									variant={current ? "filled" : "default"}
+									aria-current={current ? "true" : undefined}
+									component="a"
+									// The inbox address carries no kind, so narrowing the list shows the conversations.
+									href={channelsHref({ ...place, kind: shownKind, involving: null, inbox: false })}
+								>
+									{KIND_LABELS[shownKind]}
+								</Button>
+							);
+						})}
+					</Group>
+					<Anchor size="xs" style={{ whiteSpace: "nowrap" }} href={channelsHref({ ...place, creating: null, search: true, here: false })}>
 						Search messages
-					</a>
-				</div>
+					</Anchor>
+				</Group>
 				{involving !== null && (
-					<p className="hint channels-involving">
-						Direct conversations with <span className="who">{involved ? principalLabel(involved) : involving}</span>.{" "}
+					<Text size="xs" c="dimmed">
+						Direct conversations with{" "}
+						<Text span fw={600} inherit>
+							{involved ? principalLabel(involved) : involving}
+						</Text>
+						.{" "}
 						{involved?.id !== me && (
 							<>
-								<a href={channelsHref({ ...place, creating: "direct", search: false, q: "", here: false })}>Start one</a>
+								<Anchor inherit href={channelsHref({ ...place, creating: "direct", search: false, q: "", here: false })}>
+									Start one
+								</Anchor>
 								{" · "}
 							</>
 						)}
-						<a href={channelsHref({ ...place, involving: null })}>Show all</a>
-					</p>
+						<Anchor inherit href={channelsHref({ ...place, involving: null, inbox: false })}>
+							Show all
+						</Anchor>
+					</Text>
 				)}
-			</div>
-			<div className="channels-list-rows">
-				<QueryNote query={channels} empty={empty} />
-				<ul>
-					{shown.map(row => (
-						<li key={row.summary.name}>
-							<ConversationRow
-								row={row}
-								me={me}
-								selected={row.summary.name === place.channel}
-								to={conversationHref(place, row.summary.name)}
-							/>
-						</li>
-					))}
-				</ul>
-			</div>
-		</section>
+			</Stack>
+			{/* Pinned above the scroller: what waits for an answer stays in view however far the
+			    conversations are scrolled. */}
+			<NavLink
+				component="a"
+				href={inboxHref(place, place.inboxAll)}
+				active={place.inbox}
+				aria-current={place.inbox ? "true" : undefined}
+				py={9}
+				style={{ flex: "none", borderBottom: "1px solid var(--mantine-color-default-border)" }}
+				leftSection={<IconInbox size={22} stroke={1.6} />}
+				label={
+					<Text size="sm" fw={waiting > 0 ? 700 : 500}>
+						Inbox
+					</Text>
+				}
+				description={
+					<Group gap={6} wrap="nowrap" align="center">
+						<Text size="xs" c="dimmed" truncate="end" flex={1} style={{ minWidth: 0 }}>
+							{waiting > 0 ? count(waiting, "conversation") + " waiting for your answer" : "Nothing waits for you"}
+						</Text>
+						{waiting > 0 && (
+							<Badge size="sm" circle={waiting < 10} title={count(waiting, "conversation")} style={{ flex: "none" }}>
+								{waiting > 99 ? "99+" : waiting}
+							</Badge>
+						)}
+					</Group>
+				}
+			/>
+			<ScrollArea flex={1} style={{ minHeight: 0 }}>
+				<Box p={channels.isPending || channels.error || empty ? "sm" : 0}>
+					<QueryState query={channels} empty={empty} />
+				</Box>
+				{shown.map(row => (
+					<ConversationRow
+						key={row.summary.name}
+						row={row}
+						me={me}
+						selected={row.summary.name === place.channel}
+						to={conversationHref(place, row.summary.name)}
+					/>
+				))}
+			</ScrollArea>
+		</Stack>
 	);
 }
 
@@ -169,68 +229,82 @@ function ConversationRow({ row, me, selected, to }: { row: Row; me: string | nul
 	const { summary, latest, unread } = row;
 	const direct = summary.kind === "direct";
 	const others = counterparts(summary, me);
+	const restricted = summary.restricted
+		? "Outside your scope: its messages cannot be read"
+		: !direct && !isPublic(summary.scope)
+			? `Only for ${summary.scope.join(", ")}: others cannot join, read or search it`
+			: null;
 	return (
-		<a className={selected ? "channels-row channels-row-current" : "channels-row"} href={to} aria-current={selected ? "true" : undefined}>
-			<ConversationAvatar summary={summary} me={me} />
-			<span className="channels-row-body">
-				<span className="channels-row-line">
-					<span className={unread > 0 ? "channels-row-title channels-row-unread" : "channels-row-title"}>
+		<NavLink
+			component="a"
+			href={to}
+			active={selected}
+			aria-current={selected ? "true" : undefined}
+			py={9}
+			style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}
+			leftSection={<ConversationAvatar summary={summary} me={me} />}
+			label={
+				<Group gap={6} wrap="nowrap" align="baseline">
+					<Text size="sm" fw={unread > 0 ? 700 : 500} truncate="end" flex={1} style={{ minWidth: 0 }}>
 						{conversationTitle(summary, me)}
-					</span>
-					{summary.restricted ? (
-						<span className="pill channels-restricted" title="Outside your scope: its messages cannot be read">
+					</Text>
+					{restricted !== null && (
+						<Badge size="xs" variant="outline" color="gray" title={restricted} style={{ flex: "none" }}>
 							restricted
-						</span>
-					) : (
-						!direct &&
-						!isPublic(summary.scope) && (
-							<span className="pill channels-restricted" title={`Only for ${summary.scope.join(", ")}: others cannot join, read or search it`}>
-								restricted
-							</span>
-						)
+						</Badge>
 					)}
 					{latest !== null && (
-						<time className="time" dateTime={latest.created_at} title={fullTime(latest.created_at)}>
-							{listTime(latest.created_at)}
-						</time>
+						<Tooltip label={fullTime(latest.created_at)} withArrow openDelay={400}>
+							<Text component="time" dateTime={latest.created_at} size="xs" c="dimmed" style={{ flex: "none" }}>
+								{listTime(latest.created_at)}
+							</Text>
+						</Tooltip>
 					)}
-				</span>
-				<span className="channels-row-line">
-					{latest !== null ? (
-						<span className="channels-row-preview">
-							<span className="channels-row-sender">{sender(latest.created_by, me)}:</span>{" "}
-							{latest.removed != null ? (
-								`removed by ${latest.removed.by.handle}`
-							) : latest.body === "" && latest.entry !== null ? (
-								<SharedTitle id={latest.entry} />
-							) : (
-								preview(latest.body, PREVIEW_MAX)
-							)}
-						</span>
-					) : (
-						<span className="channels-row-preview channels-row-quiet">
-							{summary.restricted ? "Outside your scope" : "No messages yet"}
-						</span>
-					)}
-					{unread > 0 && (
-						<span className="channels-unread" title={`${count(unread, "unread message")}`}>
-							{unread > 99 ? "99+" : unread}
-						</span>
-					)}
-				</span>
-				<span className="channels-row-recipients">
-					{direct ? (
-						others.map(party => (
-							<span key={party.principal.id} className={`channels-role channels-role-${party.principal.kind}`}>
-								{others.length > 1 && `${partyTitle(party)}: `}
-								<Role principal={party.principal} me={me} />
-							</span>
-						))
-					) : (
-						<span>{count(summary.members, "member")}</span>
-					)}
-				</span>
-			</span>
-		</a>
+				</Group>
+			}
+			description={
+				<Stack gap={1}>
+					<Group gap={6} wrap="nowrap" align="center">
+						{latest !== null ? (
+							<Text size="xs" c="dimmed" truncate="end" flex={1} style={{ minWidth: 0 }}>
+								<Text span inherit fw={600} c="var(--mantine-color-text)">
+									{sender(latest.created_by, me)}:
+								</Text>{" "}
+								{latest.removed != null ? (
+									`removed by ${latest.removed.by.handle}`
+								) : latest.body === "" && latest.entry !== null ? (
+									<SharedTitle id={latest.entry} />
+								) : (
+									preview(latest.body, PREVIEW_MAX)
+								)}
+							</Text>
+						) : (
+							<Text size="xs" c="dimmed" fs="italic" flex={1} style={{ minWidth: 0 }}>
+								{summary.restricted ? "Outside your scope" : "No messages yet"}
+							</Text>
+						)}
+						{unread > 0 && (
+							<Badge size="sm" circle={unread < 10} title={count(unread, "unread message")} style={{ flex: "none" }}>
+								{unread > 99 ? "99+" : unread}
+							</Badge>
+						)}
+					</Group>
+					<Group gap={8} wrap="wrap" style={{ minWidth: 0 }}>
+						{direct ? (
+							others.map(party => (
+								<Text key={party.principal.id} span size="xs" c="dimmed">
+									{others.length > 1 && `${partyTitle(party)}: `}
+									<RoleText principal={party.principal} me={me} />
+								</Text>
+							))
+						) : (
+							<Text span size="xs" c="dimmed">
+								{count(summary.members, "member")}
+							</Text>
+						)}
+					</Group>
+				</Stack>
+			}
+		/>
 	);
 }

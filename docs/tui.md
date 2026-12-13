@@ -69,6 +69,8 @@ also be named by address wherever a form says so: `@pat`, `@pat:laptop`, `@pat:l
 
 ### Knowledge
 
+![The Knowledge page in a terminal: the page bar, the entries and the key line](images/tui-knowledge.png)
+
 The knowledge base four ways under one set of filters, as in the web UI; `v` switches.
 
 | Mode | What it shows |
@@ -111,6 +113,8 @@ addresses) or creates a topic channel, `S` replaces a topic channel's scope. Ope
 marks it read; a message that is not delivered to a linked instance yet says so.
 
 ### Tasks
+
+![The board in a terminal: Open, Claimed, Done and Cancelled side by side](images/tui-tasks.png)
 
 A board with one column per status. `>` and `<` move the selected task to the next or previous
 column, `m` moves it to one you choose: claimed claims it, open releases it, done and cancelled ask
@@ -218,14 +222,14 @@ As the web UI, it does not record or revise entries, define types or edit config
 | --- | --- |
 | The graph as a drawing: nodes and edges, pan, zoom, drag | **References** says the same in rows: incoming and outgoing counts, weight as a glyph, grouped by type or topic, each reference walkable. No picture. |
 | Dragging a task card between columns | `>`, `<` and `m` move it; with `--mouse` a card is selected by clicking, not dragged. |
-| A place in the URL: bookmarks, Back and Forward, pasting a link | Not there. Where you are is not addressable, and nothing is kept between runs. |
-| Acting as another person by typing a name | Not there: it acts as `user.name`. Rename yourself under Agents, or set `user.name`. |
+| A place in the URL: bookmarks, Back and Forward, pasting a link | Not addressable, but no longer forgotten: the page it was left on and the Knowledge filters (not the search text) come back on the next run, kept in `~/.know/tui.json`, readable by you only. |
+| Acting as another person by typing a name | Gone from the product, not missing from here: an instance belongs to one person, and the web UI is losing the same switch. It acts as `user.name`; rename yourself under Agents. |
 | Opening a link into the browser's own history | Lines marked `›` go where a link would, within the program. |
-| **Instances**: a `code=` invite URL | Not there, and not in the daemon: a pairing code is entered with the instance's id (Connect, “by a pairing code”). |
-| Hub introductions (`hub.introduce`) | Not there: `know hub introduce`. Which linked instances are hubs is set under *How it is found*. |
-| The people a linked instance knows (`person.list`) | Only your own standing is shown, under *You*. |
-| Hand-offs waiting for a host to start them | The Inbox hands an item to a new session; the list of waiting hand-offs is `know handoff`. |
-| Notifications | A host-side matter (`know notify`); the Inbox is what they point at. |
+| **Instances**: a `code=` invite URL | There: a short invite prints the code and a `know://…?code=` link, and Connect takes such a link like any other. A code may still be entered with the instance's id. |
+| Hub introductions (`hub.introduce`) | There: under *What it found*, an instance found through a hub takes `i`, which asks that hub to carry an introduction. Which instances are hubs is set under *How it is found*. |
+| The people a linked instance knows (`person.list`) | There: **People** is one row per person, their own instances and the linked ones, with the agents each has where. |
+| Hand-offs waiting for a host to start them | **Config → Hand-offs** lists them with what became of each. Starting one is the host's (`know handoff`): nothing in a terminal UI can start a session on the machine. |
+| Notifications (`notify.watch`) | Deliberately not here. A notifier is what tells a person while they are looking at something else; a page they are looking at does not need to be told. The Inbox tab carries the same count, and `know notify` is the notifier. |
 
 ## How it is built
 

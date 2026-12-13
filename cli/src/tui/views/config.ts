@@ -4,7 +4,7 @@
  * pairing) is one more `Section` in `SECTIONS` below or in `instances.ts`. Instances and the
  * people on them are not here: they are the People page.
  */
-import type { AccessRequest, BranchInfo, EntryDetail, EntryStub, Group, Proposal, ScopeInfo, TypeSummary } from "@know/protocol";
+import type { AccessRequest, BranchInfo, EntryDetail, EntryStub, Group, Handoff, Proposal, ScopeInfo, TypeSummary } from "@know/protocol";
 import { count, elapsed, when, yaml } from "../../format.ts";
 import { type App, type Place, View, WAITING_POLL_MS } from "../app.ts";
 import type { KeyEvent } from "../term/input.ts";
@@ -29,7 +29,7 @@ function pendingProposals(app: App): number {
 
 /** How many things wait for the person's answer: the count on the Config tab. */
 export function waitingCount(app: App): number {
-	return pendingAccess(app) + pendingProposals(app) + pendingIdentity(app);
+	return pendingAccess(app) + pendingProposals(app) + pendingIdentity(app) + pendingHandoffs(app);
 }
 
 function accessSection(app: App): Section {
@@ -92,6 +92,59 @@ function valueText(value: unknown): string {
 	if (value === undefined) return "(not set)";
 	if (value === null) return "(none)";
 	return typeof value === "object" ? yaml(value) : String(value);
+}
+
+/**
+ * Hand-offs: inbox items a person handed to a new session, waiting for whatever starts sessions on
+ * this machine to pick them up. The TUI cannot start one — that is the host's, `know handoff` on
+ * the machine that runs the agents — so this says what is waiting and what became of it, which is
+ * the part a person could not see here at all before.
+ */
+function handoffsSection(app: App): Section {
+	let status: "pending" | "all" = "pending";
+	const { items, panes } = listPanes<Handoff>({
+		title: () => `Hand-offs: ${status === "pending" ? "waiting for a host" : "all"}`,
+		// Nothing pushes these into a client: they are pushed to whatever sent `handoff.watch`.
+		load: () => app.use(`handoff|${status}`, () => app.request({ op: "handoff.list", status }), WAITING_POLL_MS),
+		key: handoff => handoff.id,
+		row: handoff => [
+			[seg(handoff.for.handle, st.who | st.bold), seg(`  ${oneLine(handoff.brief)}`)],
+			[
+				seg(
+					`  ${handoff.status === "pending" ? "waiting for a host" : handoff.status === "claimed" ? `taken by ${handoff.host ?? "a host"}` : handoff.status === "started" ? `started as ${handoff.session?.handle ?? "a session"}` : `failed: ${oneLine(handoff.error ?? "")}`} · from ${handoff.from.handle} · ${elapsed(handoff.created_at)} ago`,
+					handoff.status === "failed" ? st.bad : handoff.status === "pending" ? st.warn : st.dim,
+				),
+			],
+		],
+		empty: "No hand-off is waiting. t lists the ones already taken.",
+		detailTitle: "Hand-off",
+		detail: (doc, handoff) => {
+			doc.text(handoff.brief, st.bold);
+			doc.field("For", handoff.for.handle);
+			doc.field("From", handoff.from.handle);
+			doc.field("State", handoff.status);
+			if (handoff.host !== null) doc.field("Host", handoff.host);
+			if (handoff.session !== null) doc.field("Session", handoff.session.handle);
+			if (handoff.error !== null) doc.field("Failed", handoff.error);
+			if (handoff.project !== null) doc.field("Project", handoff.project);
+			if (handoff.cwd !== null) doc.field("Directory", handoff.cwd);
+			if (handoff.prompt !== null) doc.blank().text("With the prompt", st.bold).text(handoff.prompt);
+			doc.field("Created", when(handoff.created_at), st.dim);
+			doc.blank().note("A session is started by whatever runs the agents on this machine (`know handoff`), not from here. Enter opens the conversation it came from.");
+		},
+		actions: handoff => [
+			...(handoff === undefined
+				? []
+				: [{ key: "enter", label: "the conversation", help: "Open the channel the item was handed from.", run: () => app.go({ view: "channels", channel: handoff.channel }) }]),
+			{ key: "t", label: status === "pending" ? "show all" : "only waiting", help: "List the hand-offs already taken too, or only those that wait.", run: () => (status = status === "pending" ? "all" : "pending") },
+		],
+	});
+	return { id: "handoffs", label: "Hand-offs", waiting: () => pendingHandoffs(app), panes: () => panes, select: id => (items.want = id) };
+}
+
+/** Hand-offs no host has taken yet: what the Config badge counts of them. */
+export function pendingHandoffs(app: App): number {
+	return app.use("handoff|pending", () => app.request({ op: "handoff.list", status: "pending" }), WAITING_POLL_MS).data?.length ?? 0;
 }
 
 function proposalsSection(app: App): Section {
@@ -493,6 +546,7 @@ export class ConfigView extends View {
 		this.sections = [
 			accessSection(app),
 			proposalsSection(app),
+			handoffsSection(app),
 			groupsSection(app),
 			scopesSection(app),
 			...identitySections(app),

@@ -1303,7 +1303,12 @@ export async function directChannel(ctx: Peering, caller: Caller, req: Req<"chan
  * reached, the message is posted here and delivered when it can be. An instance that holds only
  * a person who is reached elsewhere too cannot stop the post: what it refuses is theirs to miss there.
  */
-export async function postMessage(ctx: Peering, caller: Caller, req: Req<"channel.post">): Promise<Posted & { undelivered: string[] }> {
+export async function postMessage(
+	ctx: Peering,
+	caller: Caller,
+	req: Req<"channel.post">,
+	how: { machinery?: boolean } = {},
+): Promise<Posted & { undelivered: string[] }> {
 	const { sql, link } = ctx;
 	const target = await channels.checkPost(sql, caller, req);
 	if (target.kind === "direct") {
@@ -1315,7 +1320,7 @@ export async function postMessage(ctx: Peering, caller: Caller, req: Req<"channe
 		}
 	}
 	const homes = target.kind === "direct" ? await channels.remoteHomes(sql, req.channel) : [];
-	if (homes.length === 0) return { ...(await channels.commitPost(sql, caller, req, target)), undelivered: [] };
+	if (homes.length === 0) return { ...(await channels.commitPost(sql, caller, req, target)), ...how, undelivered: [] };
 	if (req.entry !== undefined) {
 		throw new KnowError(
 			"this channel includes principals of another instance, which does not hold your entries: say what the entry says in the message instead of sharing it by id. Nothing was posted",
@@ -1376,5 +1381,5 @@ export async function postMessage(ctx: Peering, caller: Caller, req: Req<"channe
 	if (why) throw why;
 	const posted = await channels.commitPost(sql, caller, req, target, id);
 	for (const peer of owed) await owe(ctx, peer.id, delivery);
-	return { ...posted, undelivered: owed.map(peer => peer.id) };
+	return { ...posted, ...how, undelivered: owed.map(peer => peer.id) };
 }
