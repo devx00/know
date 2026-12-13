@@ -92,7 +92,7 @@ cd ~/code/accounts && know init
 
 ### `know status`
 
-Shows who you are, whether knowd is reachable and search by meaning works, the project with its configuration and conventions files, routines that are due, access requests waiting, how many notes are pending and since when, this instance with the instances it is linked with and how many of their contact requests and proposals wait for you, and channels with unread messages. The first thing to run when something does not work.
+Shows who you are, whether knowd is reachable and search by meaning works, the project with its configuration and conventions files, routines that are due, access requests waiting, how many notes are pending and since when (and "Curation is failing: …" when the curator left that behind), this instance with the instances it is linked with and how many of their contact requests and proposals wait for you, and channels with unread messages. The first thing to run when something does not work.
 
 ### `know guide`, `know guide edit [--global]`, `know guide path`
 
@@ -473,7 +473,7 @@ Lists the agents and people knowd has seen by handle: who is online, whom each a
 
 The agents and people of [linked instances](#linked-instances) that are known here are listed too, with `@<instance>` after the handle (`accounts@laptop`), and when this instance last heard of them. That handle, or the address (`@sam:laptop/accounts`), names them wherever a principal is named: `know message accounts@laptop "..."`. What one of them is doing right now is its own instance's to say: `know peers agents <instance>`.
 
-A session that runs on its own — curation, `know notify`, `know handoff --watch` — says what it does in place of its state: `service: starts a session for each hand-off; does not read messages`. When nothing connected to a principal reads messages, its presence says so too: `online (a service; nothing here reads messages)`.
+A session that runs on its own — curation, `know notify`, `know handoff --watch` — says what it does in place of its state: `service: "starts a session for each hand-off"; does not read messages`. When nothing connected to a principal reads messages, its presence says so too: `online (a service; nothing here reads messages)`.
 
 ### `know agents rename <principal> <handle>`
 

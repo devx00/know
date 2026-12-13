@@ -2425,11 +2425,22 @@ export interface SessionInfo {
 /** What a session is: see {@link Request} `hello`, `client.role`. */
 export type SessionRole = "agent" | "service" | "person";
 
-/** What a session is and, for a service, what it does: `service: runs curation passes; does not read messages`. */
+/**
+ * One line of free text another session wrote, as it is shown: whitespace collapsed and cut, so
+ * that it cannot break the line it appears in or run away with a reader's attention.
+ */
+export function saidLine(text: string, max = 120): string {
+	const line = text.replace(/\s+/g, " ").trim();
+	return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** What a session is and, for a service, what it does: `service: "runs curation passes"; does not read messages`. */
 export function sessionRoleText(session: SessionInfo): string | null {
 	const client = session.client;
 	if (client === null || client.role !== "service") return null;
-	return `service: ${client.does ?? "runs on its own"}${client.reads_messages ? "" : "; does not read messages"}`;
+	// `does` is written by the session itself: quoted, so that a reader sees where it ends.
+	const does = client.does === null ? "runs on its own" : `"${saidLine(client.does)}"`;
+	return `service: ${does}${client.reads_messages ? "" : "; does not read messages"}`;
 }
 
 /** Whether a direct message to this principal reaches anyone: false while its only sessions are services that read none. */

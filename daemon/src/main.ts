@@ -8,6 +8,7 @@ import {
 	parseRequest,
 	principalHandle,
 	type Request,
+	saidLine,
 	type ResponseFrame,
 	type Results,
 	type Task,
@@ -258,9 +259,13 @@ function unreadWarning(sender: string, posted: Posted): string | null {
 		// Offline is not deaf: what is posted waits in the inbox until a session connects.
 		if (sessions.length === 0 || sessions.some(session => session.client === null || session.client.reads_messages)) continue;
 		const service = sessions[0]?.client ?? null;
-		const what = service?.does ?? "runs on its own";
+		// `does` and `instead` are free text the service's own session wrote and go to another
+		// agent raw: one line, cut and quoted, so that where its words end is plain.
+		const what = service?.does === undefined || service?.does === null ? "runs on its own" : `"${saidLine(service.does)}"`;
 		const instead = service?.instead ?? null;
-		deaf.push(`${sessions[0]?.caller.principal.handle ?? id} is connected as a service (${what}) and reads no messages${instead === null ? "" : `; instead: ${instead}`}`);
+		deaf.push(
+			`${sessions[0]?.caller.principal.handle ?? id} is connected as a service (${what}) and reads no messages${instead === null ? "" : `; instead: "${saidLine(instead, 200)}"`}`,
+		);
 	}
 	if (deaf.length === 0) return null;
 	return `${deaf.join("; ")}. The message is recorded and is read if a session that reads messages connects, but nothing there answers it now.`;

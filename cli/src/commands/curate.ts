@@ -113,6 +113,8 @@ function connectCurator(ctx: Context, principal?: string): Promise<Client> {
 		user: requireUser(ctx.loaded),
 		cwd: ctx.cwd,
 		agent: { ...curatorAgent(ctx.config), title: "Curating notes", principal },
+		// Nothing here reads a direct message: the directory and a sender are told so.
+		service: { does: "runs curation passes", reads: false, instead: "`know curate` runs a pass now; `know notes` shows what waits" },
 	});
 }
 
@@ -315,6 +317,14 @@ async function follow(ctx: Context, curator: Client, watch: Watch, stopping: Abo
 		changed = Promise.withResolvers<"notes">();
 		const { config } = loadConfig({ cwd: ctx.cwd });
 		const { curation } = config;
+		// Nothing pending is nothing failing: notes resolved by hand end the failure as surely as
+		// a pass that got through, and what the state file says is read by other commands.
+		if (status.pending === 0 && watch.failing !== null) {
+			watch.failing = null;
+			const unwritten = writeFailing(ctx.loaded.paths.home, null);
+			if (unwritten !== null) log(unwritten);
+			log("No note is pending any more; curation is no longer reported as failing.");
+		}
 		const decision = due(status, curation, watch.notBefore, Date.now());
 		if (!decision.now) {
 			// While a pass is held off because the service could not be reached, ask whether it
@@ -475,6 +485,10 @@ async function curate(ctx: Context, input: Input): Promise<void> {
 		await ensureCurator(ctx, curator, log);
 		const result = await runPass(ctx, curator, { limit, attempts: new Map(), signal: stopping.signal, log });
 		if (result === null) {
+			// Nothing is pending, so nothing is failing: a state left from when the service was
+			// away would otherwise go on being reported after the notes were resolved by hand.
+			const unwritten = writeFailing(ctx.loaded.paths.home, null);
+			if (unwritten !== null) log(unwritten);
 			ctx.show(null, () => "No notes are pending.");
 			return;
 		}

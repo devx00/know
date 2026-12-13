@@ -134,9 +134,11 @@ export class Client {
 		const { agent, user, service } = options;
 		const client = new Client(options.url, await open(options.url));
 		const cwd = options.cwd.slice(0, 1000);
+		// A command run by a person is a person's client; one of an agent of theirs is that agent's
+		// session, and only a service says so.
 		const declared =
 			service === undefined
-				? { ...CLIENT, role: "person" as const }
+				? { ...CLIENT, role: agent === undefined ? ("person" as const) : ("agent" as const) }
 				: { ...CLIENT, role: "service" as const, does: service.does, reads_messages: service.reads ?? false, ...(service.instead === undefined ? {} : { instead: service.instead }) };
 		const handle = agent === undefined ? `user/${user}` : principalHandle({ kind: "agent", project: agent.project, name: agent.name ?? MAIN_AGENT });
 		try {
