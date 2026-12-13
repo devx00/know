@@ -8,6 +8,7 @@ import { ActionIcon, Anchor, Badge, Box, Card, Drawer, Group, ScrollArea, Stack,
 import { IconChevronRight } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import { preview } from "../../boundary.tsx";
+import { useEntry } from "../../data.ts";
 import { go } from "../../route.ts";
 import { isPublic } from "../../scope.tsx";
 import { BranchMark, isNote, NoteMark, Score, Time } from "../../ui.tsx";
@@ -158,8 +159,11 @@ export function EntryDrawer({ extra }: { extra?: ReactNode }) {
 			position="right"
 			size="xl"
 			padding="lg"
-			title={<Text fw={700}>Entry</Text>}
+			title={spot.entry === null ? <Text fw={700}>Entry</Text> : <PanelTitle id={spot.entry} revision={spot.revision} at={spot.at} />}
 			scrollAreaComponent={ScrollArea.Autosize}
+			// A value with no break in it (an id, a hash, a URL) would otherwise widen the panel far
+			// past the drawer: one 258-character token made it 2,412px inside 780.
+			classNames={{ body: "knowledge-panel" }}
 		>
 			{spot.entry !== null && (
 				<Stack gap="md">
@@ -169,6 +173,12 @@ export function EntryDrawer({ extra }: { extra?: ReactNode }) {
 			)}
 		</Drawer>
 	);
+}
+
+/** What the drawer is called: a note is a note, not an entry. The entry is already being loaded for the pane. */
+function PanelTitle({ id, revision, at }: { id: string; revision: number | null; at: string | null }) {
+	const detail = useEntry(id, revision, at);
+	return <Text fw={700}>{detail.data !== undefined && isNote(detail.data) ? "Note" : "Entry"}</Text>;
 }
 
 /** The topics the user opened (true) or closed (false) by hand. */

@@ -56,6 +56,9 @@ function Page() {
 	const { find, mode } = spot;
 	const [filtersOpen, setFiltersOpen] = useState(false);
 	const applied = appliedCount(find);
+	// The graph needs every pixel it can get: beside the rail and its own panel the canvas was 345px
+	// wide at 1280, where labels overlap and clip. There the filters live in the drawer alone.
+	const rail = mode !== "graph";
 	const narrow = (change: Partial<Find>) => go(narrowed(change), { replace: true });
 	return (
 		<Stack h="100%" gap="md" p="md" style={{ minHeight: 0 }}>
@@ -80,7 +83,7 @@ function Page() {
 						),
 					}))}
 				/>
-				<Indicator label={applied} size={16} disabled={applied === 0} hiddenFrom="lg">
+				<Indicator label={applied} size={16} disabled={applied === 0} hiddenFrom={rail ? "lg" : undefined}>
 					<Button variant="default" leftSection={<IconFilter size={16} />} onClick={() => setFiltersOpen(true)}>
 						Filters
 					</Button>
@@ -91,11 +94,13 @@ function Page() {
 			<NotesLine />
 
 			<Group align="flex-start" gap="lg" wrap="nowrap" style={{ flex: 1, minHeight: 0 }}>
-				<Box w={RAIL} visibleFrom="lg" style={{ flexShrink: 0, alignSelf: "stretch", minHeight: 0 }}>
-					<ScrollArea h="100%" type="auto" offsetScrollbars>
-						<KnowledgeFilters />
-					</ScrollArea>
-				</Box>
+				{rail && (
+					<Box w={RAIL} visibleFrom="lg" style={{ flexShrink: 0, alignSelf: "stretch", minHeight: 0 }}>
+						<ScrollArea h="100%" type="auto" offsetScrollbars>
+							<KnowledgeFilters />
+						</ScrollArea>
+					</Box>
+				)}
 				<Box flex={1} miw={0} style={{ alignSelf: "stretch", minHeight: 0 }}>
 					{mode === "list" && <ListMode />}
 					{mode === "tree" && <TreeMode />}

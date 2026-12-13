@@ -14,7 +14,7 @@ import { nameProblem, ownerIs } from "../../identity.ts";
 import { useKnowd } from "../../knowd.tsx";
 import { channelHref, directHref, go, placeHref, taskHref } from "../../route.ts";
 import { homeName, principalInitials } from "../../ui.tsx";
-import { Fault, MONO_INPUT } from "./parts.tsx";
+import { Fault, Handle, MONO_INPUT } from "./parts.tsx";
 
 /** What each state of a session is told apart by. */
 const STATUS_COLOUR: Record<SessionStatus, string> = { working: "indigo", waiting: "yellow", idle: "gray" };
@@ -63,8 +63,10 @@ export function PrincipalCard({ principal, own, role, now }: { principal: Princi
 						{principalInitials(principal)}
 					</Avatar>
 					<Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
-						<Text size="sm" fw={600} ff="monospace" style={{ overflowWrap: "anywhere" }}>
-							{principal.handle}
+						{/* `keep-all` so a hyphen inside a project's name is no break opportunity either; the parts
+						    themselves are what folds, and only a part wider than the card is ever cut. */}
+						<Text size="sm" fw={600} ff="monospace" style={{ overflowWrap: "break-word", wordBreak: "keep-all" }}>
+							<Handle handle={principal.handle} />
 						</Text>
 						<Text size="xs" c="dimmed">
 							{role}
@@ -212,11 +214,18 @@ function Presence({ principal, home }: { principal: PrincipalInfo; home: string 
 function PrincipalId({ id, home }: { id: string; home: string | null }) {
 	const [copied, setCopied] = useState(false);
 	return (
-		<Group gap={6} align="center" wrap="wrap">
+		// One line: the id is long and says nothing when read, so it is kept whole in the title and on
+		// the clipboard, and cut with an ellipsis where the card ends.
+		<Group gap={6} align="center" wrap="nowrap">
 			<Text size="xs" c="dimmed" title="This principal's id. It never changes; the handle above can be renamed.">
 				id
 			</Text>
-			<Code style={{ overflowWrap: "anywhere", userSelect: "all" }}>{id}</Code>
+			<Code
+				title={id}
+				style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", userSelect: "all" }}
+			>
+				{id}
+			</Code>
 			{/* Absent outside a secure context (plain http on a LAN address); the id can still be selected. */}
 			{navigator.clipboard !== undefined && (
 				<Tooltip label={copied ? "Copied" : "Copy the id"}>
@@ -235,10 +244,17 @@ function PrincipalId({ id, home }: { id: string; home: string | null }) {
 			)}
 			{home !== null && (
 				<>
-					<Text size="xs" c="dimmed" title="The instance this principal belongs to, by its id. Only that instance vouches for it">
+					<Text
+						size="xs"
+						c="dimmed"
+						style={{ whiteSpace: "nowrap" }}
+						title="The instance this principal belongs to, by its id. Only that instance vouches for it"
+					>
 						instance
 					</Text>
-					<Code title={home}>{home.slice(0, 12)}…</Code>
+					<Code title={home} style={{ whiteSpace: "nowrap" }}>
+						{home.slice(0, 12)}…
+					</Code>
 				</>
 			)}
 		</Group>

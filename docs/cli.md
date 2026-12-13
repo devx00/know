@@ -743,7 +743,7 @@ The URL is printed alone on the first line, so that it can be copied or piped (`
 | `--uses <n>` | How many times it can be redeemed; once when not given. |
 | `--valid-for <duration\|forever>` | How long the URL itself can be redeemed; a day when not given. |
 | `--note <text>` | What it is for; shown in `know invites`. |
-| `--short` | Also make a **pairing code** (`ABCD-EFGH`) that stands for the URL, to read out or type: `know connect --code`. It works for ten minutes at most, and a few wrong tries end the invite. |
+| `--short` | Also make a **pairing code** (`ABCD-EFGH`) that stands for the URL, to read out or type: `know connect --code`. It works for ten minutes at most, and a few wrong tries end the code; the invite itself is untouched and can be given a new code. |
 
 `--expires` and `--valid-for` are different clocks: an invite made with `--valid-for 7d --expires 8h` can be opened any time this week, and gives eight hours from then.
 
@@ -763,10 +763,10 @@ know connect 'know://9843…/1481…?name=infra' --note "Dana from Acme: release
 ```
 
 - With an invite in the URL the instances are linked at once, and the answer says what the other instance lets you do there.
-- A URL with `code=` carries a pairing code instead of a token (`know invite --short` prints both). It links at once in the same way, but it is the code that is being redeemed: ten minutes at most, and a few wrong tries end the invite. There is nothing to pass with it — the instance is the one the URL names — so `--code` and `--instance` are for a code read out to you rather than linked. The dash in the code may be left out, and a URL carrying both `invite=` and `code=` is refused: only one of the two can be spent, so the URL has to say which.
+- A URL with `code=` carries a pairing code instead of a token (`know invite --short` prints both). It links at once in the same way, but it is the code that is being redeemed: ten minutes at most, and a few wrong tries end the code, leaving the invite and its token as they were. There is nothing to pass with it — the instance is the one the URL names — so `--code` and `--instance` are for a code read out to you rather than linked. The dash in the code may be left out, and a URL carrying both `invite=` and `code=` is refused: only one of the two can be spent, so the URL has to say which.
 - Without one, the other instance records the request (with `--note`) and its owner decides. `know peers` shows the instance as asked until then.
 - When the URL names an agent or person, it is known here afterwards (`api@laptop`, `@dana:laptop`).
-- `--code ABCD-EFGH --instance <id>` redeems a pairing code (`know invite --short` on the other instance) in place of a URL. A code names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it; `--hint <address>` says where to dial it when this instance has not found it on the network. A code works for ten minutes at most, and a few wrong tries end the invite it belongs to.
+- `--code ABCD-EFGH --instance <id>` redeems a pairing code (`know invite --short` on the other instance) in place of a URL. A code names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it; `--hint <address>` says where to dial it when this instance has not found it on the network. A code works for ten minutes at most, and a few wrong tries end the code; the invite it belongs to is untouched.
 - Without an invite or a code, the other instance may ask for a **confirmation code**: six digits its owner has for you. `know connect` says so, and the digits come from them, over a call or in person, never through either instance. Enter them with [`know peers confirm <instance> <digits>`](#know-peers-confirm-instance-digits). The link takes effect once their owner has accepted the request and your digits have arrived, in either order; five wrong tries close the request, and you ask again with `know connect`.
 - `--name` says what to call the instance here. Without it the name is made from what the instance calls itself; a bare address does not carry that, so an instance first met through one is called by the start of its id until you name it (`know peers rename`).
 

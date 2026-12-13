@@ -1874,7 +1874,8 @@ export const Request = z.discriminatedUnion("op", [
 		/**
 		 * Also mints a pairing code for entering by hand: eight characters shown as `ABCD-EFGH`,
 		 * valid for ten minutes at most, redeemed with `peer.connect { code, instance }`. Five wrong
-		 * codes from one instance, or twenty in all, end the invite.
+		 * codes from one instance, or twenty in all, end the **code**; the invite and its token are
+		 * untouched, and another `short` invite mints a fresh code.
 		 */
 		short: z.boolean().default(false),
 		/** What it is for; shown in `invite.list`. */

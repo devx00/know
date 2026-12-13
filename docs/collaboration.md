@@ -30,6 +30,14 @@ A link is a mutually authenticated, encrypted connection between two instances.
 - **Hub.** An instance may run as a hub. Linked instances publish directory cards to it and query it for others. The hub introduces instances to each other; the two then link directly, with the hub (or iroh's relays) carrying traffic only when they cannot. A hub cannot grant access to anything but itself.
 - **Pairing.** Two instances become linked by exchanging an invite (see URLs). Until a peer is accepted, nothing it sends is acted on.
 
+**How a link came about** is recorded on the peer (`accepted_by`): an invite, a pairing code, a
+person accepting it, a person accepting it with confirmation digits, or one of the two
+accept-automatically rules. Two things are worth knowing about it. A link made by a person and by
+digits reads the same whichever half arrived first — the digits are a property of the request, not
+of the order — and a link older than migration `037_confirmed_with_digits` has an origin that is a
+**best guess**: that migration re-read the peer log to tell a confirmation from a pairing code, and
+where the log had been pruned the older label stands. What it says of a link made since is exact.
+
 The link endpoint is a separate native process, `know-link` (Rust, iroh), that runs beside `knowd` on the host and talks to it over the local protocol. `knowd` stays the only component that reads or writes the database and decides policy.
 
 ## Policy

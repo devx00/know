@@ -482,7 +482,7 @@ async function accepted(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.accepted
 			givenName: req.name,
 			status: owed ? "requested" : "accepted",
 			speaks: req.speaks,
-			...(owed ? {} : { acceptedBy: "person" as const }),
+			...(owed ? {} : { acceptedBy: await peers.acceptedByPerson(tx, peer.id) }),
 		});
 		await peers.logUse(tx, {
 			peer: peer.id,
@@ -974,7 +974,7 @@ export async function confirmPeer(ctx: Peering, caller: Caller, req: Req<"peer.c
 			wantsCode: false,
 			unlinked: owed || undefined,
 			speaks: speaksIn(result?.speaks),
-			...(linked ? { acceptedBy: "person" as const } : {}),
+			...(linked ? { acceptedBy: await peers.acceptedByPerson(tx, peer.id) } : {}),
 		});
 		if (linked) await learn(tx, updated, vouched);
 		return updated;

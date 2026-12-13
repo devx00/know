@@ -57,7 +57,8 @@ export function WikiMode() {
 		// Side by side needs room for both: below `sm` the topics go above the page.
 		<Flex direction={{ base: "column", sm: "row" }} align={{ base: "stretch", sm: "flex-start" }} gap="lg" style={{ minHeight: 0 }}>
 			<Box component="nav" w={{ base: "100%", sm: RAIL }} style={{ flexShrink: 0 }} aria-label="Topics">
-				<ScrollArea.Autosize mah={{ base: "30vh", sm: "70vh" }} type="auto">
+				{/* The bar is drawn over the content: without the offset its 12px covered the counts on the right. */}
+				<ScrollArea.Autosize mah={{ base: "30vh", sm: "70vh" }} type="auto" offsetScrollbars="y">
 					<QueryState query={topics} empty={roots.length === 0 && "No entries match, so there are no topics."} />
 					{roots.length > 0 &&
 						// The tree is this instance's: an entry of a linked instance has no place in it.

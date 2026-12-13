@@ -1,6 +1,7 @@
 /** The small pieces the directory's own views share, in Mantine. */
 import { Alert, Group, Loader, Text, type TextInputProps } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
+import { Fragment } from "react";
 import { useConnectionState } from "../../knowd.tsx";
 
 /**
@@ -8,6 +9,26 @@ import { useConnectionState } from "../../knowd.tsx";
  * the label above the field in monospace too.
  */
 export const MONO_INPUT: TextInputProps["styles"] = { input: { fontFamily: "var(--mantine-font-family-monospace)" } };
+
+/**
+ * A handle, folded only where one part of it ends: `user/sam@ag-q` goes over to the next line after
+ * the `/` or before the `@`, never inside `user`, `sam` or the instance's name. The break
+ * opportunities are written in, so that nothing but a part longer than the box is ever cut.
+ */
+export function Handle({ handle }: { handle: string }) {
+	const parts = handle.split(/(?<=\/)|(?=@)/);
+	return (
+		<>
+			{parts.map((part, index) => (
+				// The parts of a handle keep their order and are not edited: their place in it is their key.
+				<Fragment key={`${index} ${part}`}>
+					{index > 0 && <wbr />}
+					{part}
+				</Fragment>
+			))}
+		</>
+	);
+}
 
 /** A daemon or connection error, next to whatever caused it. */
 export function Fault({ error }: { error: Error | null }) {

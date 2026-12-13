@@ -13,7 +13,7 @@ import { fullTime, shortTime } from "../format.ts";
 import { useConnectionState, useLiveActivity } from "../knowd.tsx";
 import { type ActivityItem, activityKey } from "../live.ts";
 import { channelHref, entryHref, go, placeHref, taskHref, usePlace } from "../route.ts";
-import { isNote, NoteMark, refersTo, worksFor } from "../ui.tsx";
+import { refersTo, worksFor } from "../ui.tsx";
 import { Avatar, counterparts, partyTitle } from "./channels/people.tsx";
 import { SharedTitle } from "./channels/share.tsx";
 import { SearchBox, WhoFilters } from "./tasks/Filters.tsx";
@@ -201,7 +201,8 @@ export function Activity() {
 			<Fault error={channels.error} />
 			<Fault error={principals.error} />
 
-			<ScrollArea flex={1} style={{ minHeight: 0 }}>
+			{/* `offsetScrollbars` keeps the bar beside the rows rather than over the time at their right edge. */}
+			<ScrollArea flex={1} type="auto" offsetScrollbars="y" style={{ minHeight: 0 }}>
 				{/* What the last query answered, while the next one is on its way. */}
 				<Stack gap="xs" maw={1100} opacity={history.isPlaceholderData ? 0.55 : 1} component="ol" style={{ listStyle: "none", padding: 0 }}>
 					{items.map(item => (
@@ -223,18 +224,16 @@ export function Activity() {
 				)}
 			</ScrollArea>
 
+			{/* The drawer's own header carries the title; inside it only the way to undo what is ticked. */}
 			<Drawer opened={filtersOpen} onClose={() => setFiltersOpen(false)} title="Filters" position="left" size={320} padding="lg">
 				<Stack gap="lg">
-					<Group justify="space-between" align="center">
-						<Text size="sm" fw={600}>
-							Filters
-						</Text>
-						{applied > 0 && (
+					{applied > 0 && (
+						<Group justify="flex-end">
 							<Button size="compact-xs" variant="subtle" onClick={() => go(href(NO_WHO, []))}>
 								Clear {applied}
 							</Button>
-						)}
-					</Group>
+						</Group>
+					)}
 					<WhoFilters who={shown} onWho={setWho} />
 				</Stack>
 			</Drawer>
@@ -294,6 +293,9 @@ function MessagePlace({ message, channel }: { message: Message; channel: Channel
 /** `channels`: the known channels by name, which tell a direct channel's message from a topic channel's. */
 function ActivityRow({ item, channels }: { item: ActivityItem; channels: ReadonlyMap<string, ChannelSummary> }) {
 	switch (item.kind) {
+		// The feed carries no notes: the built-in `note` type is recorded with `notify` false
+		// (daemon/migrations/018_notes.sql), and both `activity.list` and `watch` take only
+		// revisions of a type that notifies. So an entry row here is never a note.
 		case "entry": {
 			const { entry } = item;
 			return (
@@ -302,26 +304,18 @@ function ActivityRow({ item, channels }: { item: ActivityItem; channels: Readonl
 						{entry.revised_by.handle}
 					</Text>
 					<Text span size="xs" c="dimmed">
-						{isNote(entry)
-							? entry.retired
-								? "resolved a note"
-								: "left a note"
-							: entry.retired
-								? "retired an entry"
-								: entry.revision === 1
-									? "recorded an entry"
-									: `made revision ${entry.revision} of an entry`}
+						{entry.retired
+							? "retired an entry"
+							: entry.revision === 1
+								? "recorded an entry"
+								: `made revision ${entry.revision} of an entry`}
 					</Text>
 					<Badge size="xs" variant="light" color="gray" tt="none">
 						{entry.topic}
 					</Badge>
-					{isNote(entry) ? (
-						<NoteMark resolved={entry.retired} />
-					) : (
-						<Badge size="xs" variant="light" color={entry.retired ? "orange" : "blue"} tt="none">
-							{entry.type}
-						</Badge>
-					)}
+					<Badge size="xs" variant="light" color={entry.retired ? "orange" : "blue"} tt="none">
+						{entry.type}
+					</Badge>
 				</Row>
 			);
 		}
@@ -367,10 +361,22 @@ function ActivityRow({ item, channels }: { item: ActivityItem; channels: Readonl
 						task {task.status}
 					</Badge>
 					<Text span size="xs" c="dimmed">
-						{task.assignee ? `assigned to ${task.assignee.handle}` : "unassigned"}
+						{task.assignee ? (
+							<>
+								assigned to{" "}
+								<Text span inherit fw={600}>
+									{task.assignee.handle}
+								</Text>
+							</>
+						) : (
+							"unassigned"
+						)}
 					</Text>
 					<Text span size="xs" c="dimmed">
-						created by {task.created_by.handle}
+						created by{" "}
+						<Text span inherit fw={600}>
+							{task.created_by.handle}
+						</Text>
 					</Text>
 				</Row>
 			);
