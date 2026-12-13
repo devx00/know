@@ -103,6 +103,8 @@ With confirmation on, the instance being asked makes **six random digits** and k
 
 What this proves: that whoever is driving the asking instance has the channel to you that you used, and that the instance that answered is the one you were talking to. It is a check against being linked with an instance that merely guessed or discovered your address, and it is why the code goes one way only — digits travelling the other way would prove nothing, since the asker is the party that has to be identified. It does not prove who they are beyond that channel, it says nothing about what their instance will do with what you grant, and it is not an encryption step: the transport is authenticated by the instances' keys either way.
 
+What the code guarantees: nothing the other instance says links the two while the digits are owed here. Not its acceptance over the link (`peer.accepted`), not a mutual ask, not accepting the instance by hand — each of those records what happened and leaves the link unmade until the digits are entered. Whoever is on the other side cannot decide that your code no longer applies.
+
 ## What is stored in the clear
 
 Everything, in Postgres:

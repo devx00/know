@@ -447,14 +447,43 @@ async function answered(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.answered
 	return {};
 }
 
+/**
+ * Whether digits are still owed over this instance between the two: the code the other instance
+ * asked of this one and nobody has entered (`wants_code` on the peer row, which `peer.confirm`
+ * clears), or a request of this instance's own whose code is open. While either does, nothing the
+ * other side says links the two — the digits are this instance's rule, not theirs.
+ */
+async function codeOwed(sql: Peering["sql"], peer: PeerRow): Promise<boolean> {
+	if (peer.wants_code && !peer.code_closed) return true;
+	const requests = await peers.contactRequests(sql, { pendingOnly: false });
+	return requests.some(request => request.peer.id === peer.id && request.confirmation !== null && !request.confirmed && request.status !== "denied");
+}
+
 async function accepted(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.accepted">): Promise<PeerResults["peer.accepted"]> {
+	// The other side saying "accepted" must not get past the digits: what it says is recorded, the
+	// link is not. It takes effect when the code is entered (`peer.confirm`).
+	const owed = await codeOwed(ctx.sql, peer);
 	await ctx.sql.begin(async tx => {
-		await peers.recordPeer(tx, { id: peer.id, givenName: req.name, status: "accepted", speaks: req.speaks, acceptedBy: "person" });
-		await peers.logUse(tx, { peer: peer.id, principal: null, op: req.op, detail: null, allowed: true });
+		await peers.recordPeer(tx, {
+			id: peer.id,
+			givenName: req.name,
+			status: owed ? "requested" : "accepted",
+			speaks: req.speaks,
+			...(owed ? {} : { acceptedBy: "person" as const }),
+		});
+		await peers.logUse(tx, {
+			peer: peer.id,
+			principal: null,
+			op: req.op,
+			detail: null,
+			allowed: !owed,
+			...(owed ? { reason: "a confirmation code this instance asked for has not been entered" } : {}),
+		});
 	});
 	await syncGate(ctx);
+	// Nothing of an instance that still owes its digits is in effect here, identities included.
 	// Not awaited: the peer waits for this answer, and asks the same of this instance by itself.
-	void people.exchangeIdentity(ctx, peer);
+	if (!owed) void people.exchangeIdentity(ctx, peer);
 	return {};
 }
 
