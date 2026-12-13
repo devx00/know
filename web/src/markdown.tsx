@@ -349,6 +349,9 @@ export function plainText(text: string, max = 300): string {
 				case "list":
 					for (const item of (token as Tokens.List).items) walk(item.tokens);
 					break;
+				case "checkbox":
+					// The marker of a task-list item: a preview says the words, not `[x]`.
+					break;
 				default:
 					if ("tokens" in token && token.tokens !== undefined) walk(token.tokens);
 					else if ("text" in token) out.push(String(token.text));

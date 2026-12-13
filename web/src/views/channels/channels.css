@@ -468,6 +468,9 @@
 	line-height: 1.45;
 	overflow-wrap: anywhere;
 	--md-text: inherit;
+	/* A bubble sets its own text colour, so code cannot keep the page's code background: a wash of
+	   the text colour itself contrasts against it on either bubble and in either scheme. */
+	--md-code-bg: color-mix(in srgb, currentColor 14%, transparent);
 }
 
 /* On one's own bubble the accent is the background, so links and rules take the colour on it. */
