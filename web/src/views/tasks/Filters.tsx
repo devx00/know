@@ -1,10 +1,12 @@
 /**
- * The board's filters as ticked lists rather than dropdowns: every choice is in front of the
- * reader, and ticking applies at once. The values and the requests they stand for are the shared
- * ones (web/src/filters.tsx); only the controls are this view's.
+ * The filters as ticked lists rather than dropdowns: every choice is in front of the reader, and
+ * ticking applies at once. The values and the requests they stand for are the shared ones
+ * (web/src/filters.tsx); only the controls are these. Shared with Activity, which narrows by the
+ * same five things.
  */
 import { Button, Checkbox, Group, ScrollArea, SegmentedControl, Stack, Text, TextInput } from "@mantine/core";
-import { type KeyboardEvent, useState } from "react";
+import { IconSearch } from "@tabler/icons-react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { CHOICES_MAX, type Choice, type Who, useChoices } from "../../filters.tsx";
 import { selectorsProblem } from "../../scope.tsx";
 import { type AgentRole, ROLES } from "./place.ts";
@@ -13,6 +15,9 @@ import { type AgentRole, ROLES } from "./place.ts";
 const FIND_FROM = 8;
 /** How tall a list of choices grows before it scrolls. */
 const LIST_MAX = 190;
+/** How long after the last keystroke what is typed in the search box is applied. */
+const COMMIT_AFTER_MS = 350;
+const SEARCH_MAX = 500;
 
 const ROLE_LABELS: Record<AgentRole, string> = { any: "either", assignee: "assignee", creator: "creator" };
 
@@ -46,7 +51,6 @@ export function TaskFilters({
 	/** Everything off at once: one change, since each of the others is a page of its own in the history. */
 	onClear(): void;
 }) {
-	const choices = useChoices();
 	const applied = appliedCount(who, ready);
 	return (
 		<Stack gap="lg">
@@ -85,6 +89,16 @@ export function TaskFilters({
 					</Text>
 				</Stack>
 			)}
+			<WhoFilters who={who} onWho={onWho} />
+		</Stack>
+	);
+}
+
+/** The four shared filters (scope, user, agent, project) as ticked lists: every view that narrows by who shows the same ones. */
+export function WhoFilters({ who, onWho }: { who: Who; onWho(next: Who): void }) {
+	const choices = useChoices();
+	return (
+		<>
 			{FIELDS.map(({ field, label, title }) => (
 				<FilterGroup
 					key={field}
@@ -97,7 +111,7 @@ export function TaskFilters({
 					free={field === "scope" ? selector => selectorsProblem([selector], undefined) : undefined}
 				/>
 			))}
-		</Stack>
+		</>
 	);
 }
 
@@ -224,5 +238,56 @@ function FilterGroup({
 				</Text>
 			)}
 		</Stack>
+	);
+}
+
+/** The search box: what is typed is applied a moment after the typing stops, and at once on Enter. */
+export function SearchBox({ who, onChange, label }: { who: Who; onChange(next: Who): void; label: string }) {
+	const applied = who.q.trim();
+	const [draft, setDraft] = useState(who.q);
+	// The search text the draft was last reconciled with, and the last one this box asked for.
+	const [seen, setSeen] = useState(applied);
+	const [sent, setSent] = useState<string | null>(null);
+	if (seen !== applied) {
+		setSeen(applied);
+		// A text this box did not ask for (back/forward, a link) replaces what is typed; its own
+		// arriving late must not undo what was typed since.
+		if (sent !== applied) setDraft(who.q);
+		setSent(null);
+	}
+	const typed = draft.trim();
+	const problem = typed.length > SEARCH_MAX ? `Search for at most ${SEARCH_MAX} characters.` : null;
+	const latest = useRef({ who, onChange });
+	useEffect(() => {
+		latest.current = { who, onChange };
+	});
+	const apply = () => {
+		if (problem !== null || typed === latest.current.who.q.trim()) return;
+		setSent(typed);
+		latest.current.onChange({ ...latest.current.who, q: typed });
+	};
+	const pending = useRef(apply);
+	pending.current = apply;
+	useEffect(() => {
+		// Only typing restarts the pause; what runs then is the newest `apply`, which reads the rest as it is by then.
+		const timer = window.setTimeout(() => pending.current(), COMMIT_AFTER_MS);
+		return () => window.clearTimeout(timer);
+	}, [draft]);
+	return (
+		<TextInput
+			flex="1 1 240px"
+			placeholder={label}
+			aria-label={label}
+			leftSection={<IconSearch size={16} />}
+			value={draft}
+			onChange={event => setDraft(event.currentTarget.value)}
+			onKeyDown={event => {
+				if (event.key === "Enter" && !event.nativeEvent.isComposing) apply();
+			}}
+			error={problem}
+			spellCheck={false}
+			autoCapitalize="off"
+			autoComplete="off"
+		/>
 	);
 }

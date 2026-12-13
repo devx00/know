@@ -1,14 +1,23 @@
+/**
+ * Everything committed, newest first: `#/activity?scope=&owner=&agent=&project=&q=&kinds=`.
+ * Mantine throughout, so it wears no `.legacy` wrapper and needs no stylesheet of its own.
+ */
 import type { ChannelSummary, Message, Principal } from "@know/protocol";
-import { useEffect, useMemo, useRef } from "react";
+import { Badge, Button, Card, Checkbox, Drawer, Group, Indicator, ScrollArea, Stack, Text, Title } from "@mantine/core";
+import { IconFilter } from "@tabler/icons-react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { preview } from "../boundary.tsx";
-import { type ActivityFilter, useActivity, useChannels, useHandles } from "../data.ts";
-import { FilterBar, MultiSelect, readList, readWho, type Who, whoParams, whoRequest } from "../filters.tsx";
-import { useLiveActivity } from "../knowd.tsx";
+import { type ActivityFilter, useActivity, useChannels, useHandles, usePrincipals } from "../data.ts";
+import { idOf, NO_WHO, readList, readWho, type Who, whoParams, whoRequest } from "../filters.tsx";
+import { fullTime, shortTime } from "../format.ts";
+import { useConnectionState, useLiveActivity } from "../knowd.tsx";
 import { type ActivityItem, activityKey } from "../live.ts";
 import { channelHref, entryHref, go, placeHref, taskHref, usePlace } from "../route.ts";
-import { Avatar, isNote, NoteMark, Problem, QueryNote, refersTo, Time, worksFor } from "../ui.tsx";
-import { counterparts, partyTitle } from "./channels/people.tsx";
+import { isNote, NoteMark, refersTo, worksFor } from "../ui.tsx";
+import { Avatar, counterparts, partyTitle } from "./channels/people.tsx";
 import { SharedTitle } from "./channels/share.tsx";
+import { SearchBox, WhoFilters } from "./tasks/Filters.tsx";
+import { Fault, QueryState } from "./tasks/parts.tsx";
 
 const KINDS = ["entry", "message", "task"] as const;
 type Kind = (typeof KINDS)[number];
@@ -71,7 +80,12 @@ function merge(pushed: readonly ActivityItem[], loaded: readonly ActivityItem[])
 	return [...byKey.values()].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 }
 
-/** Everything committed, newest first: `#/activity?scope=&owner=&agent=&project=&q=&kinds=`. */
+/** How many filters narrow the stream, for the badge on the button that opens them. */
+function appliedCount(who: Who, kinds: readonly Kind[]): number {
+	const some = kinds.length > 0 && kinds.length < KINDS.length ? 1 : 0;
+	return who.scope.length + who.owner.length + who.agent.length + who.project.length + (who.q.trim() === "" ? 0 : 1) + some;
+}
+
 export function Activity() {
 	const { params } = usePlace();
 	const who = readWho(params);
@@ -88,6 +102,7 @@ export function Activity() {
 	const live = useLiveActivity();
 	const channels = useChannels();
 	const handles = useHandles();
+	const principals = usePrincipals("");
 	const loaded = useMemo(() => history.data?.pages.flatMap(page => page.items) ?? [], [history.data]);
 	const filterKey = JSON.stringify(filter);
 	const items = useMemo(
@@ -127,55 +142,150 @@ export function Activity() {
 		[],
 	);
 
-	const href = (next: Who, shown: readonly string[]) => placeHref("activity", [], { ...whoParams(next), kinds: shown.join(",") });
+	// A link written before ids names principals by handle and people by name, which knowd still
+	// resolves. The controls show who that is, and the next change writes the ids.
+	const listed = principals.data ?? [];
+	const shown: Who = {
+		...who,
+		agent: who.agent.map(ref => idOf(ref, listed, false) ?? ref),
+		owner: who.owner.map(ref => idOf(ref, listed, true) ?? ref),
+	};
+	const [filtersOpen, setFiltersOpen] = useState(false);
+	const applied = appliedCount(who, kinds);
+
+	const href = (next: Who, listedKinds: readonly string[]) =>
+		placeHref("activity", [], { ...whoParams(next), kinds: listedKinds.join(",") });
+	const setWho = (next: Who) => go(href(next, kinds), { replace: true });
+	const setKinds = (next: readonly string[]) => go(href(shown, KINDS.filter(kind => next.includes(kind))), { replace: true });
+
 	return (
-		<section className="stream activity">
-			<div className="toolbar">
-				<FilterBar value={who} onChange={next => go(href(next, kinds), { replace: true })} searchLabel="Search titles, messages and tasks">
-					<MultiSelect
-						label="Kind"
-						none="Everything"
-						noun="kinds"
-						choices={KIND_CHOICES}
-						value={kinds}
-						onChange={shown => go(href(who, shown), { replace: true })}
-						title="Which of entries, messages and tasks are listed"
-					/>
-				</FilterBar>
-			</div>
-			<p className="hint">
-				New entries and revisions, messages in topic and direct channels, and tasks by their latest change, newest first.
-				What is committed while this is open appears at the top. User, agent and project narrow by who revised the entry,
-				posted the message, or created or is assigned the task; a scope leaves out direct channels, which have none.
-			</p>
-			<QueryNote query={history} empty={items.length === 0 && "Nothing matches these filters."} />
-			<Problem error={channels.error} />
-			<ol className={history.isPlaceholderData ? "rows stale" : "rows"}>
-				{items.map(item => (
-					<li key={activityKey(item)}>
-						<ActivityRow item={item} channels={byName} />
-					</li>
-				))}
-			</ol>
-			{history.hasNextPage && (
-				<button type="button" className="activity-older" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>
-					{history.isFetchingNextPage ? "Loading." : "Load older"}
-				</button>
-			)}
-		</section>
+		<Stack h="100%" gap="md" p="md" style={{ minHeight: 0 }}>
+			<Group justify="space-between" align="center" wrap="nowrap">
+				<Group gap="sm" align="baseline">
+					<Title order={2}>Activity</Title>
+					<Text size="sm" c="dimmed">
+						newest first
+					</Text>
+				</Group>
+				<Live />
+			</Group>
+
+			<Group gap="sm" wrap="wrap" role="search">
+				<SearchBox who={who} onChange={setWho} label="Search titles, messages and tasks" />
+				<Checkbox.Group
+					value={[...kinds]}
+					onChange={setKinds}
+					aria-label="Which of entries, messages and tasks are listed"
+					title="Which of entries, messages and tasks are listed; none ticked is everything"
+				>
+					<Group gap="md" wrap="nowrap">
+						{KIND_CHOICES.map(choice => (
+							<Checkbox key={choice.value} value={choice.value} size="xs" label={choice.label} />
+						))}
+					</Group>
+				</Checkbox.Group>
+				<Indicator label={applied} size={16} disabled={applied === 0}>
+					<Button variant="default" leftSection={<IconFilter size={16} />} onClick={() => setFiltersOpen(true)}>
+						Filters
+					</Button>
+				</Indicator>
+			</Group>
+
+			<Text size="sm" c="dimmed" maw="90ch">
+				New entries and revisions, messages in topic and direct channels, and tasks by their latest change, newest first. What is
+				committed while this is open appears at the top. User, agent and project narrow by who revised the entry, posted the message, or
+				created or is assigned the task; a scope leaves out direct channels, which have none.
+			</Text>
+
+			<QueryState query={history} empty={items.length === 0 && "Nothing matches these filters."} />
+			<Fault error={channels.error} />
+			<Fault error={principals.error} />
+
+			<ScrollArea flex={1} style={{ minHeight: 0 }}>
+				{/* What the last query answered, while the next one is on its way. */}
+				<Stack gap="xs" maw={1100} opacity={history.isPlaceholderData ? 0.55 : 1} component="ol" style={{ listStyle: "none", padding: 0 }}>
+					{items.map(item => (
+						<li key={activityKey(item)}>
+							<ActivityRow item={item} channels={byName} />
+						</li>
+					))}
+				</Stack>
+				{history.hasNextPage && (
+					<Button
+						mt="md"
+						variant="default"
+						size="compact-sm"
+						loading={history.isFetchingNextPage}
+						onClick={() => void history.fetchNextPage()}
+					>
+						Load older
+					</Button>
+				)}
+			</ScrollArea>
+
+			<Drawer opened={filtersOpen} onClose={() => setFiltersOpen(false)} title="Filters" position="left" size={320} padding="lg">
+				<Stack gap="lg">
+					<Group justify="space-between" align="center">
+						<Text size="sm" fw={600}>
+							Filters
+						</Text>
+						{applied > 0 && (
+							<Button size="compact-xs" variant="subtle" onClick={() => go(href(NO_WHO, []))}>
+								Clear {applied}
+							</Button>
+						)}
+					</Group>
+					<WhoFilters who={shown} onWho={setWho} />
+				</Stack>
+			</Drawer>
+		</Stack>
+	);
+}
+
+/** Whether what is committed elsewhere is reaching this page: the stream only grows by itself while the daemon is connected. */
+function Live() {
+	const online = useConnectionState().status === "online";
+	return (
+		<Badge
+			size="sm"
+			variant="dot"
+			color={online ? "teal" : "gray"}
+			tt="none"
+			role="status"
+			title={online ? "New activity appears at the top as it is committed" : "The stream stops growing until the daemon is back"}
+		>
+			{online ? "Live" : "Not connected"}
+		</Badge>
+	);
+}
+
+/** When something happened, in short and in full on hover. */
+function When({ at }: { at: string }) {
+	return (
+		<Text component="time" size="xs" c="dimmed" ff="monospace" title={fullTime(at)} dateTime={at}>
+			{shortTime(at)}
+		</Text>
 	);
 }
 
 /** Where a message was posted: its topic channel, or the other participants of its direct channel. */
 function MessagePlace({ message, channel }: { message: Message; channel: ChannelSummary | undefined }) {
-	if (channel?.kind !== "direct") return <span className="channel">#{message.channel}</span>;
+	if (channel?.kind !== "direct") {
+		return (
+			<Badge size="xs" variant="light" color="gray" tt="none">
+				#{message.channel}
+			</Badge>
+		);
+	}
 	return (
 		<>
-			<span>to</span>
+			<Text span size="xs" c="dimmed">
+				to
+			</Text>
 			{counterparts(channel, message.created_by.id).map(party => (
-				<span key={party.principal.id} className="who">
+				<Text key={party.principal.id} span size="xs" fw={600}>
 					{partyTitle(party)}
-				</span>
+				</Text>
 			))}
 		</>
 	);
@@ -187,78 +297,120 @@ function ActivityRow({ item, channels }: { item: ActivityItem; channels: Readonl
 		case "entry": {
 			const { entry } = item;
 			return (
-				<a className="row activity-row" href={entryHref(entry.id, entry.revision)}>
-					<Avatar principal={entry.revised_by} />
-					<span className="activity-body">
-						<span className="row-meta">
-							<span className="who">{entry.revised_by.handle}</span>
-							{isNote(entry) ? (
-								<span>{entry.retired ? "resolved a note" : "left a note"}</span>
-							) : entry.retired ? (
-								<span className="retired">retired an entry</span>
-							) : (
-								<span>{entry.revision === 1 ? "recorded an entry" : `made revision ${entry.revision} of an entry`}</span>
-							)}
-							<span className="topic">{entry.topic}</span>
-							{isNote(entry) ? <NoteMark resolved={entry.retired} /> : <span>{entry.type}</span>}
-						</span>
-						<span className="row-title">{entry.title}</span>
-					</span>
-					<Time at={item.at} />
-				</a>
+				<Row principal={entry.revised_by} href={entryHref(entry.id, entry.revision)} at={item.at} title={entry.title}>
+					<Text span size="xs" fw={600}>
+						{entry.revised_by.handle}
+					</Text>
+					<Text span size="xs" c="dimmed">
+						{isNote(entry)
+							? entry.retired
+								? "resolved a note"
+								: "left a note"
+							: entry.retired
+								? "retired an entry"
+								: entry.revision === 1
+									? "recorded an entry"
+									: `made revision ${entry.revision} of an entry`}
+					</Text>
+					<Badge size="xs" variant="light" color="gray" tt="none">
+						{entry.topic}
+					</Badge>
+					{isNote(entry) ? (
+						<NoteMark resolved={entry.retired} />
+					) : (
+						<Badge size="xs" variant="light" color={entry.retired ? "orange" : "blue"} tt="none">
+							{entry.type}
+						</Badge>
+					)}
+				</Row>
 			);
 		}
 		case "message": {
 			const { message } = item;
+			const body =
+				message.removed != null ? (
+					`removed by ${message.removed.by.handle}`
+				) : message.body === "" && message.entry !== null ? (
+					<SharedTitle id={message.entry} />
+				) : (
+					preview(message.body)
+				);
 			return (
-				<a className="row activity-row" href={channelHref(message.channel)}>
-					<Avatar principal={message.created_by} />
-					<span className="activity-body">
-						<span className="row-meta">
-							<span className="who">{message.created_by.handle}</span>
-							<MessagePlace message={message} channel={channels.get(message.channel)} />
-							{message.request !== null && <span>about an access request</span>}
-							{message.task !== null && <span>about a task</span>}
-							{message.entry !== null && <span>sharing an entry</span>}
-						</span>
-						<span className="excerpt">
-							{message.removed != null ? (
-								`removed by ${message.removed.by.handle}`
-							) : message.body === "" && message.entry !== null ? (
-								<SharedTitle id={message.entry} />
-							) : (
-								preview(message.body)
-							)}
-						</span>
-					</span>
-					<Time at={item.at} />
-				</a>
+				<Row principal={message.created_by} href={channelHref(message.channel)} at={item.at} title={body} dim>
+					<Text span size="xs" fw={600}>
+						{message.created_by.handle}
+					</Text>
+					<MessagePlace message={message} channel={channels.get(message.channel)} />
+					{message.request !== null && (
+						<Text span size="xs" c="dimmed">
+							about an access request
+						</Text>
+					)}
+					{message.task !== null && (
+						<Text span size="xs" c="dimmed">
+							about a task
+						</Text>
+					)}
+					{message.entry !== null && (
+						<Text span size="xs" c="dimmed">
+							sharing an entry
+						</Text>
+					)}
+				</Row>
 			);
 		}
 		case "task": {
 			const { task } = item;
 			return (
-				<a className="row activity-row" href={taskHref(task.id)}>
-					<Avatar principal={task.assignee ?? task.created_by} />
-					<span className="activity-body">
-						<span className="row-meta">
-							<span className="pill">task {task.status}</span>
-							{task.assignee ? (
-								<span>
-									assigned to <span className="who">{task.assignee.handle}</span>
-								</span>
-							) : (
-								<span>unassigned</span>
-							)}
-							<span>
-								created by <span className="who">{task.created_by.handle}</span>
-							</span>
-						</span>
-						<span className="row-title">{task.title}</span>
-					</span>
-					<Time at={item.at} />
-				</a>
+				<Row principal={task.assignee ?? task.created_by} href={taskHref(task.id)} at={item.at} title={task.title}>
+					<Badge size="xs" variant="light" color="gray" tt="none">
+						task {task.status}
+					</Badge>
+					<Text span size="xs" c="dimmed">
+						{task.assignee ? `assigned to ${task.assignee.handle}` : "unassigned"}
+					</Text>
+					<Text span size="xs" c="dimmed">
+						created by {task.created_by.handle}
+					</Text>
+				</Row>
 			);
 		}
 	}
+}
+
+/**
+ * One line of the stream: who, what they did, when, and what it was called. The whole card is the
+ * link, so nothing inside it may be one; `title` is therefore text, never an anchor.
+ */
+function Row({
+	principal,
+	href,
+	at,
+	title,
+	children,
+	dim = false,
+}: {
+	principal: Principal;
+	href: string;
+	at: string;
+	title: ReactNode;
+	children: ReactNode;
+	dim?: boolean;
+}) {
+	return (
+		<Card component="a" href={href} withBorder padding="xs" radius="sm">
+			<Group gap="sm" wrap="nowrap" align="flex-start">
+				<Avatar principal={principal} small />
+				<Stack gap={2} style={{ flex: 1, minWidth: 0 }}>
+					<Group gap={6} wrap="wrap" align="baseline">
+						{children}
+					</Group>
+					<Text size="sm" c={dim ? "dimmed" : undefined} lineClamp={2}>
+						{title}
+					</Text>
+				</Stack>
+				<When at={at} />
+			</Group>
+		</Card>
+	);
 }
