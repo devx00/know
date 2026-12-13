@@ -21,6 +21,7 @@ import type {
 import { asksPerson, isKnowdPrincipal, KNOWD_HANDLE, noticeTitle, PEER_PROTOCOL } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
+import { observingOf } from "./channels.ts";
 import { actorOf, type Peering, tell } from "./crossing.ts";
 import * as discovery from "./discovery.ts";
 import type { Posted } from "./hub.ts";
@@ -156,9 +157,16 @@ export interface Arrival {
 	inChannel: Party[];
 	/** Whether this instance itself wrote it (`Message.system`): one of its own notices. */
 	notice: boolean;
-	/** Of a notice: whether the task it is about is assigned to the person. */
+	/**
+	 * Of a notice: whether the task it is about is assigned to the person **and this is the notice
+	 * that put it to them**. What follows — a note on it, a change of its scope — is them being
+	 * kept informed of what they already hold, and only shows.
+	 */
 	taskIsTheirs: boolean;
-	/** Of a notice: whether the access request it announces is still open and theirs to answer. */
+	/**
+	 * Of a notice: whether the access request it announces is still open, is theirs to answer and
+	 * is announced to them here for the first time.
+	 */
 	requestIsTheirs: boolean;
 }
 
@@ -199,6 +207,35 @@ export function asksOf(a: Arrival): boolean {
 	return !a.inChannel.some(worksFor);
 }
 
+/**
+ * Whether the item `i` still holds work of its person's that is open: a task assigned to them
+ * that is neither done nor cancelled, or an access request of theirs still waiting for an
+ * answer, announced by one of the messages the item gathered. An item is never closed or decided
+ * against while this is true — a conversation that gathered two questions and had one answered
+ * still holds the other.
+ */
+const OPEN_WORK = `
+	exists (
+		select 1 from messages w
+		where w.channel = i.channel and w.seq between i.first_seq and i.last_seq and w.system
+			and (
+				exists (select 1 from tasks t where t.id = w.task and t.assignee = i.principal_id and t.status in ('open', 'claimed'))
+				or exists (select 1 from access_requests r where r.id = w.request and r.status = 'pending' and r.requester <> i.principal_id)
+			)
+	)`;
+
+/**
+ * When the assignment a task now holds began, for the row aliased `t`: the latest `assigned`
+ * event to whoever holds it. What a notice about a task asks is that assignment, not the task —
+ * a task released, its item set aside and the same task assigned again puts a new question, and
+ * only a notice from the current assignment onwards says that question has already been put.
+ * `epoch` for an assignment older than the events, where every notice there is counts as before.
+ */
+const ASSIGNED_SINCE = `coalesce((
+		select max(ev.at) from task_events ev
+		where ev.task = t.id and ev.kind = 'assigned' and ev.assignee = t.assignee
+	), 'epoch'::timestamptz)`;
+
 /** The facts {@link decide} applies the rule to, for items a knowd that had no rule left behind. */
 const UNDECIDED = `
 	select i.id,
@@ -210,8 +247,19 @@ const UNDECIDED = `
 				left join principals co on co.id = cp.owner
 			where c.channel = i.channel), '[]'::jsonb) as parties,
 		m.system as notice,
-		exists (select 1 from tasks t where t.id = m.task and t.assignee = i.principal_id) as task_is_theirs,
-		exists (select 1 from access_requests r where r.id = m.request and r.status = 'pending' and r.requester <> i.principal_id) as request_is_theirs
+		exists (
+			select 1 from tasks t where t.id = m.task and t.assignee = i.principal_id
+				and not exists (
+					select 1 from messages e
+					where e.channel = i.channel and e.task = m.task and e.system and e.seq < m.seq
+						and e.created_at >= ${ASSIGNED_SINCE}
+				)
+		) as task_is_theirs,
+		exists (
+			select 1 from access_requests r where r.id = m.request and r.status = 'pending' and r.requester <> i.principal_id
+				and not exists (select 1 from messages e where e.channel = i.channel and e.request = m.request and e.system and e.seq < m.seq)
+		) as request_is_theirs,
+		${OPEN_WORK} as holds_open_work
 	from inbox_items i
 		join principals pp on pp.id = i.principal_id
 		left join principals po on po.id = pp.owner
@@ -228,6 +276,7 @@ interface UndecidedRow {
 	notice: boolean;
 	task_is_theirs: boolean;
 	request_is_theirs: boolean;
+	holds_open_work: boolean;
 }
 
 /**
@@ -236,6 +285,11 @@ interface UndecidedRow {
  * applied to: that is the message the item is shown by, and the only one an item that gathered
  * several can be judged on now. This is how an item that waited before the rule, and that the
  * rule only shows, stops waiting: it is decided afresh, not deleted.
+ *
+ * An item that still holds open work of theirs is left undecided instead ({@link OPEN_WORK}),
+ * which reads as asking ({@link toItem}): the latest message says nothing about the question an
+ * earlier one put, and a rule that cannot see the whole item must not answer for it. It is
+ * decided when the work it holds is finished and it is next read.
  */
 async function decide(sql: SQL, rows: ItemRow[]): Promise<ItemRow[]> {
 	const open = rows.filter(row => row.asks === null);
@@ -255,40 +309,68 @@ async function decide(sql: SQL, rows: ItemRow[]): Promise<ItemRow[]> {
 			taskIsTheirs: row.task_is_theirs,
 			requestIsTheirs: row.request_is_theirs,
 		});
+		if (!asks && row.holds_open_work) continue;
 		await sql`update inbox_items set asks = ${asks}::boolean where id = ${row.id}::uuid and asks is null`;
 		for (const item of open) if (item.id === row.id) item.asks = asks;
 	}
 	return rows;
 }
 
-/** Of a notice of this instance: what it leaves the person to decide. Nothing, for anything else. */
+/**
+ * Of a notice of this instance: what it leaves the person to decide. Nothing, for anything else.
+ * A task of theirs and a request of theirs are put to them by the notice that announces them and
+ * by that one alone; what follows about the same question — a note on the task, what became of
+ * it — tells them how what they already hold stands, and is only shown.
+ *
+ * What has already been put is the **question**, not the task it is about ({@link
+ * ASSIGNED_SINCE}): a task released and assigned again asks its assignee afresh, however often
+ * that same task was noticed in that conversation before.
+ */
 async function noticeDecisions(sql: SQL, message: Message): Promise<{ assignee: string | null; asker: string | null }> {
 	const nothing = { assignee: null, asker: null };
 	if (!message.system || (message.task === null && message.request === null)) return nothing;
-	const rows: { assignee: string | null; asker: string | null }[] = await sql`
-		select (select t.assignee from tasks t where t.id = ${message.task}::uuid) as assignee,
-			(select r.requester from access_requests r where r.id = ${message.request}::uuid and r.status = 'pending') as asker`;
-	return rows[0] ?? nothing;
+	const rows: { assignee: string | null; asker: string | null; told_before: boolean }[] = await sql`
+		select t.assignee, r.requester as asker,
+			exists (
+				select 1 from messages e
+				where e.channel = ${message.channel} and e.system and e.seq < ${message.seq}
+					and ((e.task = t.id and e.created_at >= ${sql.unsafe(ASSIGNED_SINCE)}) or e.request = r.id)
+			) as told_before
+		from (values (1)) as one (x)
+			left join tasks t on t.id = ${message.task}::uuid
+			left join access_requests r on r.id = ${message.request}::uuid and r.status = 'pending'`;
+	const [row] = rows;
+	if (!row) return nothing;
+	return row.told_before ? nothing : { assignee: row.assignee, asker: row.asker };
 }
 
 /**
  * A direct message committed here, whoever wrote it and wherever: opens or extends the inbox
  * item of each person of this instance it is for, and closes the item of the person who wrote
  * it. A message is FOR a person when someone else's principal wrote it in a conversation in
- * which no agent of theirs takes part, or when their own agent wrote to them alone; otherwise
- * they are reading along with their agent and nothing of it is theirs.
+ * which no agent of theirs takes part, when their own agent wrote to them alone, or when they
+ * observe the conversation; otherwise they are reading along with their agent and nothing of it
+ * is theirs. A person observes a conversation they are no party to by having written in it
+ * (`channel_observers`, migration 040), which is how what their agents say reaches them again.
  *
  * A notice knowd wrote is no different: told to an agent, it is the agent's to act on and its
  * person reads along; told to the person — of a task they created, of an entry of theirs
  * somebody asks for — it is theirs, and gathers in an item like any other message.
  *
  * Whether that item **waits** for them is {@link asksOf}'s to say; an item that gathers a message
- * that asks after one that did not asks from then on.
+ * that asks after one that did not asks from then on. What is **pushed** is decided per message
+ * and not per conversation: a later message that only shows something is told in one line, though
+ * the item it joined keeps waiting, so that a note on a task does not open a dialog again every
+ * time until the item is set aside.
  */
 export async function arrived(ctx: Peering, posted: Posted): Promise<void> {
 	const { sql } = ctx;
 	const { message } = posted;
-	const ids = [...new Set([...posted.participants, message.created_by.id])];
+	// Who it reaches: those who take part, except a person who stopped the conversation, and the
+	// people who observe it — one who wrote in a conversation of their agents and is sent what is
+	// said there from then on (`channel_observers`, migration 040).
+	const decided = posted.direct ? await observingOf(sql, message.channel) : { observers: [], stopped: [] };
+	const ids = [...new Set([...posted.participants, ...decided.observers, message.created_by.id])];
 	const parties: Party[] = await sql`
 		select p.id, p.kind, p.home, p.owner, p.person, o.person as owner_person, p.curator
 		from principals p left join principals o on o.id = p.owner
@@ -296,8 +378,17 @@ export async function arrived(ctx: Peering, posted: Posted): Promise<void> {
 	const author = parties.find(party => party.id === message.created_by.id);
 	if (!author) return;
 	const inChannel = parties.filter(party => posted.participants.includes(party.id));
+	const observing = new Set(decided.observers);
+	const stopped = new Set(decided.stopped);
 	const decisions = await noticeDecisions(sql, message);
-	for (const person of inChannel.filter(party => party.kind === "user" && party.home === null)) {
+	const reaches = parties.filter(
+		party =>
+			party.kind === "user" &&
+			party.home === null &&
+			!stopped.has(party.id) &&
+			(posted.participants.includes(party.id) || observing.has(party.id)),
+	);
+	for (const person of reaches) {
 		const isSelf = (party: Party): boolean => party.id === person.id || (person.person !== null && party.person === person.person);
 		const worksFor = (party: Party): boolean =>
 			party.kind === "agent" && (party.owner === person.id || (person.person !== null && party.owner_person === person.person));
@@ -313,9 +404,10 @@ export async function arrived(ctx: Peering, posted: Posted): Promise<void> {
 			for (const item of answered) await notifyItem(ctx, item.id);
 			continue;
 		}
-		const forThem = worksFor(author)
-			? inChannel.every(party => party.id === author.id || isSelf(party))
-			: !inChannel.some(worksFor);
+		// A conversation they observe is theirs to receive: they said so by writing in it.
+		const forThem =
+			observing.has(person.id) ||
+			(worksFor(author) ? inChannel.every(party => party.id === author.id || isSelf(party)) : !inChannel.some(worksFor));
 		if (!forThem) continue;
 		const asks = asksOf({
 			person,
@@ -330,9 +422,12 @@ export async function arrived(ctx: Peering, posted: Posted): Promise<void> {
 			values (${person.id}::uuid, ${message.channel}, ${author.id}::uuid, ${message.seq}, ${message.seq}, ${asks}::boolean)
 			on conflict (principal_id, channel) where state = 'new' do update
 				set last_seq = greatest(inbox_items.last_seq, excluded.last_seq), messages = inbox_items.messages + 1, updated_at = now(),
-					asks = coalesce(inbox_items.asks, false) or excluded.asks
+					asks = inbox_items.asks or excluded.asks
 			returning id`;
-		for (const item of items) await notifyItem(ctx, item.id);
+		// Three-valued on purpose: an item an older knowd left undecided (null) that gathers a
+		// message which only shows something stays undecided, for {@link decide} to answer with the
+		// whole rule, rather than being set to shown here by a default nobody decided on.
+		for (const item of items) await notifyItem(ctx, item.id, asks);
 	}
 }
 
@@ -343,6 +438,29 @@ async function close(sql: SQL, id: string, state: "dismissed" | "handed", handed
 		set state = ${state}, updated_at = now(), handed_to = ${handed?.to ?? null}::uuid, handoff = ${handed?.handoff ?? null}::uuid,
 			prompt = ${handed?.prompt ?? null}
 		where id = ${id}::uuid and state = 'new'`;
+}
+
+/**
+ * Closes what an access request left waiting once it is answered. The notice that announced it is
+ * the one thing in an inbox that waits for an answer given elsewhere — with `know_access`, in the
+ * web UI, by another person of this instance — and one answer settles it for everyone it was put
+ * to, so an item that asked for it would otherwise wait for ever. The requester's own item is not
+ * one of them: what they are told is the answer, not the question.
+ *
+ * An item that still holds open work of theirs stays open ({@link OPEN_WORK}): every notice to a
+ * person gathers in the one item per conversation, so the item that announced this request may
+ * hold a second request nobody has answered or a task assigned to them as well, and what was
+ * answered here is not what those ask.
+ */
+export async function requestAnswered(ctx: Peering, request: string): Promise<void> {
+	const closed: { id: string }[] = await ctx.sql`
+		update inbox_items i set state = 'answered', updated_at = now()
+		where i.state = 'new'
+			and i.principal_id <> (select r.requester from access_requests r where r.id = ${request}::uuid)
+			and exists (select 1 from messages m where m.channel = i.channel and m.request = ${request}::uuid and m.system)
+			and not ${ctx.sql.unsafe(OPEN_WORK)}
+		returning i.id`;
+	for (const item of closed) await notifyItem(ctx, item.id);
 }
 
 /**
@@ -530,9 +648,10 @@ export async function shareRead(ctx: Peering, caller: Caller, channel: string, s
 		select distinct o.home
 		from principals me
 			join principals o on o.person = me.person and o.home is not null
-			join channel_participants cp on cp.principal_id = o.id and cp.channel = ${channel}
-			join channels c on c.name = cp.channel and c.kind = 'direct'
-		where me.id = ${caller.principal.id}::uuid and me.person is not null`;
+			join channels c on c.name = ${channel} and c.kind = 'direct'
+		where me.id = ${caller.principal.id}::uuid and me.person is not null
+			and (exists (select 1 from channel_participants cp where cp.channel = c.name and cp.principal_id = o.id)
+				or exists (select 1 from channel_observers co where co.channel = c.name and co.principal_id = o.id))`;
 	if (homes.length === 0) return;
 	const read: { id: string }[] = await sql`
 		select id from messages where channel = ${channel} and seq <= ${seq} order by seq desc limit 1`;
@@ -559,9 +678,13 @@ export async function answerRead(ctx: Peering, peer: PeerRow, req: PeerReq<"peer
 		await peers.logUse(sql, { peer: peer.id, principal: actor.id, op: req.op, detail: `#${req.channel}`, allowed: false, reason: "not the same person as anyone here" });
 		throw new PeerError("refused", `${actor.handle} is not proven to be a person of this instance, so what it has read says nothing here`);
 	}
+	// A conversation they take part in, or one of their agents' that they observe: both are theirs
+	// to have read.
 	const found: { seq: string }[] = await sql`
-		select m.seq from messages m join channel_participants cp on cp.channel = m.channel and cp.principal_id = ${me.id}::uuid
-		where m.id = ${req.message}::uuid and m.channel = ${req.channel}`;
+		select m.seq from messages m
+		where m.id = ${req.message}::uuid and m.channel = ${req.channel}
+			and (exists (select 1 from channel_participants cp where cp.channel = m.channel and cp.principal_id = ${me.id}::uuid)
+				or exists (select 1 from channel_observers co where co.channel = m.channel and co.principal_id = ${me.id}::uuid))`;
 	const [upTo] = found;
 	if (!upTo) throw new PeerError("refused", `this instance holds no message ${req.message} in #${req.channel} that the person takes part in (yet)`);
 	await sql`
@@ -782,12 +905,24 @@ export async function blockOn(sql: SQL, from: string | null, acting: string | nu
 
 const SECONDS = { name: "for_seconds", kind: "seconds", label: "Block for (empty: until lifted)", required: false } as const;
 
-function itemNotification(item: InboxItem): Notification {
+/**
+ * One item as a notification. `asks` is the decision for the message this notification is about;
+ * it is the item's own ({@link asksPerson}) wherever a notification stands for the item as a
+ * whole. The two part when a message that only shows something arrives in a conversation that
+ * waits: the item keeps waiting, and that message is told in one line and asks nothing again.
+ */
+function itemNotification(item: InboxItem, asks: boolean = asksPerson(item)): Notification {
 	const id = item.id;
 	// A notice is the instance speaking: there is nobody to reply to, nobody to hand the answering
 	// of it to and nobody to block, so only setting it aside and reading it are offered.
 	const notice = isKnowdPrincipal(item.from);
-	const reply: NotifyAction = { id: "respond", label: "Reply", op: "inbox.respond", params: { id }, inputs: [{ name: "body", kind: "text", label: "Reply", required: true }] };
+	const reply: NotifyAction = {
+		id: "respond",
+		label: "Reply",
+		op: "inbox.respond",
+		params: { id },
+		inputs: [{ name: "body", kind: "text", label: `Your reply to ${item.from.handle}`, required: true }],
+	};
 	const block: NotifyAction = {
 		id: "block",
 		label: "Dismiss and block the sender",
@@ -808,7 +943,7 @@ function itemNotification(item: InboxItem): Notification {
 	// What is only shown to the person offers nothing to answer: a notifier says it in one line, or
 	// leaves it to the inbox. What asks offers the choices below.
 	const actions: NotifyAction[] =
-		item.state !== "new" || !asksPerson(item)
+		item.state !== "new" || !asks
 			? []
 			: [
 					...(notice ? [] : [reply]),
@@ -829,7 +964,7 @@ function itemNotification(item: InboxItem): Notification {
 		item,
 		request: null,
 		actions,
-		asks: asksPerson(item),
+		asks,
 	};
 }
 
@@ -969,13 +1104,17 @@ function proposalNotification(note: ProposalNote, person: Principal): Notificati
 	};
 }
 
-/** Tells the item's person, on the sessions that watch for it, how the item stands now. */
-export async function notifyItem(ctx: Peering, id: string): Promise<void> {
+/**
+ * Tells the item's person, on the sessions that watch for it, how the item stands now. `asks` is
+ * the decision for the message this is about ({@link asksOf}), where one message prompted it:
+ * what only shows something is told in one line even where the item it joins waits for an answer.
+ */
+export async function notifyItem(ctx: Peering, id: string, asks?: boolean): Promise<void> {
 	const watchers = ctx.hub.watchers("notify");
 	if (watchers.length === 0) return;
 	const item = await itemOf(ctx.sql, id);
 	for (const session of watchers) {
-		if (session.caller.principal.id === item.for.id) session.send({ push: "notify", notification: itemNotification(item) });
+		if (session.caller.principal.id === item.for.id) session.send({ push: "notify", notification: itemNotification(item, asks) });
 	}
 }
 

@@ -113,7 +113,11 @@ Conversations on the left with their previews and what is unread, the open one o
 writes (`Enter` sends), `e` attaches a knowledge entry, which is shown as a card, `s` searches the
 messages of this conversation or of every one, `n` starts a direct conversation (with principals or
 addresses) or creates a topic channel, `S` replaces a topic channel's scope. Opening a conversation
-marks it read; a message that is not delivered to a linked instance yet says so.
+marks it read; a message that is not delivered to a linked instance yet says so. A conversation is
+marked with what it delivers to you: one of your agents you are no party to is `your agents'`, you
+read it and nothing in it reaches you; writing in it makes you observe it (`observing`), and `o`
+stops that. A conversation you take part in and have stopped is `stopped` — nothing in it reaches
+you or counts as unread, while you stay a party to it — and `o` there takes it up again.
 
 ### Tasks
 

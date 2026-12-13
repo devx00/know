@@ -1,5 +1,5 @@
 /** Channels, laid out like a messaging app: conversations on the left, the open one on the right. */
-import type { ChannelSummary, EntryDetail, EntryStub, Message } from "@know/protocol";
+import { type ChannelSummary, type Delivery, deliveryOf, delivers, type EntryDetail, type EntryStub, type Message } from "@know/protocol";
 import { count, elsewhereLine, partyNames, removedLine, when, yaml } from "../../format.ts";
 import { type App, type Committed, docFor, type Place, SCOPE_HINT, scopeOf, scopeProblem, View } from "../app.ts";
 import { Feed } from "../feed.ts";
@@ -16,6 +16,15 @@ const SEARCH_LIMIT = 50;
 const SEEK_PAGES = 20;
 const COMPOSE_ROWS = 4;
 const KINDS = ["all", "topic", "direct"] as const;
+/** What a conversation is marked with in the list, by what it delivers to the reader. */
+const ALONG: Record<Delivery, string> = { party: "", observing: "observing · ", stopped: "stopped · ", reading: "your agents' · " };
+/** What the header says about it; nothing for a conversation that is simply the reader's own. */
+const SAYS: Record<Delivery, string | null> = {
+	party: null,
+	observing: "You are observing this conversation of your agents: what is posted here reaches you. o stops it.",
+	stopped: "You stopped this conversation: you read it and nothing in it reaches you, though you are still a party to it. o takes it up again.",
+	reading: "A conversation of your agents: you read it and are no party to it. Writing in it makes you observe it.",
+};
 
 /** What a conversation is called: a topic channel by its name, a direct one by who is in it besides the reader. */
 function channelName(channel: ChannelSummary, me: string | undefined): string {
@@ -56,9 +65,12 @@ class ListPane extends Pane {
 				const right = `${channel.unread > 0 ? `●${channel.unread} ` : ""}${last === null ? "" : clock(last.created_at)}`;
 				const name = `${channel.name === view.open ? "▸ " : ""}${channelName(channel, me)}`;
 				const preview = channel.restricted ? "restricted: not readable by you" : last === null ? "no messages yet" : `${last.created_by.handle}: ${last.removed != null ? removedLine(last) : last.body === "" && last.entry !== null ? "(shared an entry)" : oneLine(last.body)}`;
+				// What the daemon says is delivered, not who takes part: a conversation stopped by a
+				// party to it says so rather than passing for one that is simply theirs.
+				const along = channel.kind === "direct" ? ALONG[deliveryOf(channel)] : "";
 				return [
 					[seg(padEnd(truncate(name, room - width(right) - 1), room - width(right)), channel.unread > 0 ? st.bold : st.plain), seg(right, channel.unread > 0 ? st.warn : st.dim)],
-					[seg(`  ${preview}`, st.dim)],
+					[seg(`  ${along}${preview}`, st.dim)],
 				];
 			},
 			channels.error ?? (channels.loading ? "Loading…" : "No conversation matches. n starts one."),
@@ -188,6 +200,8 @@ class ConversationPane extends Pane {
 		if (summary === undefined) return [];
 		if (summary.kind === "topic") return [[seg(`${oneLine(summary.description)} · scope ${summary.scope.join(", ")} · ${count(summary.messages, "message")}`, st.dim)]];
 		const lines: Line[] = [[seg(`Direct: ${partyNames(summary.participants).join(", ")}`, st.dim)]];
+		const says = SAYS[deliveryOf(summary)];
+		if (says !== null) lines.push([seg(says, st.accent)]);
 		const homes = [...new Set(summary.participants.flatMap(participant => (participant.home === null ? [] : [participant.home])))];
 		if (homes.length > 0) lines.push([seg(`Some take part from ${homes.map(home => this.view.app.peerName(home)).join(", ")}: what is posted is delivered there.`, st.accent)]);
 		return lines;
@@ -394,6 +408,35 @@ class ConversationPane extends Pane {
 			},
 			{ key: "s", label: "search", help: "Search the messages of this conversation, or of every one.", run: () => this.view.search(channel) },
 		];
+		// A conversation of one's agents: one read along in, or one they were made a party to before
+		// people read along in them, which an agent of theirs is in and two others go on talking in.
+		// Who takes part never changes either way.
+		const mine = app.me?.id;
+		const stoppable =
+			summary?.kind === "direct" &&
+			(!summary.joined ||
+				(summary.participants.filter(party => party.id !== mine).length >= 2 &&
+					summary.participants.some(party => party.kind === "agent" && party.owner === mine)));
+		if (summary?.kind === "direct" && stoppable) {
+			const reaches = delivers(summary);
+			actions.push({
+				key: "o",
+				label: reaches ? "stop observing" : "observe",
+				help: reaches
+					? "Stop observing this conversation of your agents: you go on reading it, nothing in it is delivered to you, and writing in it starts observing again."
+					: "Observe this conversation of your agents: what is posted here is delivered to you and counts as unread.",
+				run: () => {
+					app.request({ op: "channel.observe", channel, observing: !reaches }).then(() => {
+						app.store.invalidate("ch|");
+						app.say(
+							reaches
+								? "You no longer observe this conversation; you still read it."
+								: "You are observing this conversation: what is posted here reaches you.",
+						);
+					}, app.fail.bind(app));
+				},
+			});
+		}
 		if (this.#attached !== null) actions.push({ key: "E", label: "detach", help: "Remove the attached entry from the message.", run: () => (this.#attached = null) });
 		if (summary?.kind === "topic") {
 			actions.push({
