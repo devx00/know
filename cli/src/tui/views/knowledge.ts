@@ -589,7 +589,7 @@ export class KnowledgeView extends View {
 			...whoFields(app, find.who),
 			{ kind: "toggle", id: "meaning", label: "By meaning", value: find.meaning, hint: "Search for entries close in meaning to the search text instead of matching its words." },
 			{ kind: "choice", id: "closeness", label: "Closeness", value: find.closeness, options: Object.entries(CLOSENESS).map(([value, floor]) => ({ value, label: `${value} (${floor.toFixed(2)})` })), when: values => values.on("meaning") },
-			{ kind: "text", id: "topic", label: "Topic", value: find.topic, hint: "A topic and everything below it, e.g. accounts.billing." },
+			{ kind: "text", id: "topic", label: "Topic", value: find.topic, hint: "A topic and everything below it, e.g. api.auth." },
 			{ kind: "multi", id: "type", label: "Type", value: find.type, options: () => app.types().map(type => ({ value: type.name, hint: type.description })), hint: "Any of the ticked types." },
 			{ kind: "multi", id: "tags", label: "Tags", value: find.tags, options: () => (app.use("e|tags", () => app.request({ op: "entry.tags" })).data ?? []).map(tag => ({ value: tag.tag, hint: count(tag.entries, "entry", "entries") })), hint: "All of the ticked tags." },
 			{ kind: "text", id: "min", label: "Min. confidence", value: find.min, placeholder: "0 to 1" },

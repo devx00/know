@@ -113,7 +113,7 @@ function NewDirect({ place, me }: { place: ChannelsPlace; me: string | null }) {
 					type="search"
 					value={text}
 					onChange={event => setText(event.target.value)}
-					placeholder="Part of a handle, or @sam, @sam:laptop, @accounts/review"
+					placeholder="Part of a handle, or @sam, @sam:laptop, @api/review"
 					title={`An address names one principal exactly: ${ADDRESS_FORMS}`}
 					maxLength={200}
 					spellCheck={false}

@@ -66,7 +66,7 @@ const ADDRESS = /^@[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*|:[a-z0-9][a-z0-9.
 const PRINCIPAL_REF_MAX = 400;
 /** How a command's usage errors say what names a principal. */
 const PRINCIPAL_USAGE =
-	"a handle (accounts for a project's main agent, accounts/review, user/sam), an address (@sam — this instance and instances of your own only; @sam:laptop for a person of another instance; @sam:laptop/accounts, @accounts/review) or an id; /know agents lists who exists";
+	"a handle (api for a project's main agent, api/review, user/sam), an address (@sam — this instance and instances of your own only; @sam:laptop for a person of another instance; @sam:laptop/api, @api/review) or an id; /know agents lists who exists";
 /** `ScopeSelector`; a `Scope` holds 1 to `SCOPE_MAX` of them. */
 export const SCOPE_SELECTOR = /^(\*|@[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*(\/(\*|[a-z0-9][a-z0-9._-]*))?)$/;
 export const SELECTOR_MAX = 170;

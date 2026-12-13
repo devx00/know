@@ -68,11 +68,11 @@ export function readers(scope: readonly string[]): string {
 
 /** The selector forms of a scope, for tool parameter descriptions. */
 export const SCOPE_SELECTORS =
-	"`*` (everyone), `<project>/*` (every agent of a project, its main one included, e.g. `accounts/*`), `<project>` (the project's main agent alone, e.g. `accounts`), `<project>/<name>` (one other agent, by the handle know_agents shows, e.g. `accounts/review`), `@<group>` (a named group; know_access op=groups lists them)";
+	"`*` (everyone), `<project>/*` (every agent of a project, its main one included, e.g. `api/*`), `<project>` (the project's main agent alone, e.g. `api`), `<project>/<name>` (one other agent, by the handle know_agents shows, e.g. `api/review`), `@<group>` (a named group; know_access op=groups lists them)";
 
 /** The ways a tool parameter may name a principal, for parameter descriptions. */
 export const PRINCIPAL_FORMS =
-	"its handle as know_agents shows it (`accounts` is the main agent of the project accounts, `accounts/review` another agent of it, `user/sam` a person), an address (`@sam`: the person sam wherever they are, or the main agent of a project of that name; `@sam:laptop`: sam at the linked instance laptop; `@sam:laptop/accounts` or `@sam:laptop/accounts/review`: an agent working for sam there; `@accounts/review`: an agent here; `@<uuid>`: anyone by id), or its id (a UUID), which still names it after a rename";
+	"its handle as know_agents shows it (`api` is the main agent of the project api, `api/review` another agent of it, `user/sam` a person), an address (`@sam`: the person sam wherever they are, or the main agent of a project of that name; `@sam:laptop`: sam at the linked instance laptop; `@sam:laptop/api` or `@sam:laptop/api/review`: an agent working for sam there; `@api/review`: an agent here; `@<uuid>`: anyone by id), or its id (a UUID), which still names it after a rename";
 
 interface Pending {
 	resolve(result: unknown): void;
@@ -695,7 +695,7 @@ export class Client {
 	}
 
 	/**
-	 * The principal that `ref` names: a handle, an address (`@sam`, `@sam:laptop/accounts`) or an id.
+	 * The principal that `ref` names: a handle, an address (`@sam`, `@sam:laptop/api`) or an id.
 	 * knowd resolves it, so that every form it takes anywhere is taken here, and refuses what names
 	 * nobody or several; throws as well when the directory does not list whom it resolved to.
 	 */

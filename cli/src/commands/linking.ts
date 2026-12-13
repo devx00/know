@@ -724,12 +724,12 @@ async function connect(ctx: Context, input: Input): Promise<void> {
 async function grantee(knowd: Client, whom: string): Promise<{ peer: string; principal: string | undefined }> {
 	const isId = isUuid(whom);
 	if (!isId && !/[/@]/.test(whom)) return { peer: whom, principal: undefined };
-	// A principal of a linked instance names that instance: `billing@acme`, `@dana:acme/billing`.
+	// A principal of a linked instance names that instance: `api@acme`, `@dana:acme/api`.
 	const instance = isId ? null : instanceOf(whom);
 	if (instance !== null) return { peer: instance, principal: whom };
 	const found = (await knowd.request({ op: "address.resolve", address: whom })).principal;
 	if (found.home === null) {
-		throw new UsageError(`${found.handle} is a principal of this instance. A grant is for a linked instance or one of its principals (\`billing@acme\`, \`@dana:acme/billing\`); what a local agent may read is a matter of scopes (\`know scopes grant\`).`);
+		throw new UsageError(`${found.handle} is a principal of this instance. A grant is for a linked instance or one of its principals (\`api@acme\`, \`@dana:acme/api\`); what a local agent may read is a matter of scopes (\`know scopes grant\`).`);
 	}
 	return { peer: found.home, principal: found.id };
 }
@@ -935,7 +935,7 @@ export const LINKING: readonly Command[] = [
 		path: ["peers", "agents"],
 		summary: "Ask a linked instance which of its agents and people it lets you see, with what each is for and is doing.",
 		details:
-			"Those it has published, and those a grant of its lets this instance reach. Each one shown becomes known here and can be named wherever a principal is, by address or by the handle shown: `know message @dana:laptop/accounts <text>`, `know message accounts@laptop <text>`.",
+			"Those it has published, and those a grant of its lets this instance reach. Each one shown becomes known here and can be named wherever a principal is, by address or by the handle shown: `know message @dana:laptop/api <text>`, `know message api@laptop <text>`.",
 		args: [PEER, { name: "filter", description: "Only those whose handle or description contains this.", optional: true }],
 		flags: [ID_FLAG],
 		run: peersAgents,
@@ -954,7 +954,7 @@ export const LINKING: readonly Command[] = [
 		details: [
 			"Two cases.",
 			"Another instance of your own: `know invite --mine`, and on that instance `know connect '<url>' --mine`. The two then trust each other with everything, and the agents on each reach those on the other.",
-			"Someone else's instance: say what it may do, and for how long. `know invite --agent accounts --expires 8h` lets whoever opens the URL talk to that one agent (the main agent of the project accounts) for eight hours and nothing else. They can hand the URL to an agent of theirs, which opens it the same way. With no grant flags the URL links the instances and grants nothing.",
+			"Someone else's instance: say what it may do, and for how long. `know invite --agent api --expires 8h` lets whoever opens the URL talk to that one agent (the main agent of the project api) for eight hours and nothing else. They can hand the URL to an agent of theirs, which opens it the same way. With no grant flags the URL links the instances and grants nothing.",
 			GRANT_NOTE,
 			"The URL is printed once, alone on the first line, and is the only copy: knowd keeps a hash of its token. Anyone who has it can redeem it while it is redeemable (--uses, --valid-for), so send it the way you would send a password. `know invites` lists the invites; `know invites revoke` stops one being redeemed.",
 			"To give out an address that grants nothing, so that whoever uses it has to ask: `know instance url`.",
@@ -997,7 +997,7 @@ export const LINKING: readonly Command[] = [
 		path: ["connect"],
 		summary: "Open a `know://` URL someone handed you: link this instance with the one it names, and get to the agent it names.",
 		details:
-			"With an invite in the URL the instances are linked at once. Without one, the other instance records the request and its owner decides; `know peers` shows when it is linked. When the URL names an agent or person, that principal is known here afterwards (`accounts@laptop`, `@dana:laptop`): `know message` writes to it.\n\nA pairing code (`know invite --short` on the other instance) is an invite short enough to read out or type: `know connect --code ABCD-EFGH --instance <id>`. It names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it.\n\nWithout an invite or a code, a six-digit confirmation code is printed. It depends on the two instances and nothing else, and the other side sees the same digits beside your request. When its owner asks, read yours to them over a call or in person: that is how they know the request came from you and not from someone else who has the address.\n\nLinking says nothing about what the other instance may do here: that is nothing, until you grant it something (`know grants add`) or say it is your own (--mine).",
+			"With an invite in the URL the instances are linked at once. Without one, the other instance records the request and its owner decides; `know peers` shows when it is linked. When the URL names an agent or person, that principal is known here afterwards (`api@laptop`, `@dana:laptop`): `know message` writes to it.\n\nA pairing code (`know invite --short` on the other instance) is an invite short enough to read out or type: `know connect --code ABCD-EFGH --instance <id>`. It names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it.\n\nWithout an invite or a code, a six-digit confirmation code is printed. It depends on the two instances and nothing else, and the other side sees the same digits beside your request. When its owner asks, read yours to them over a call or in person: that is how they know the request came from you and not from someone else who has the address.\n\nLinking says nothing about what the other instance may do here: that is nothing, until you grant it something (`know grants add`) or say it is your own (--mine).",
 		args: [{ name: "url", description: "The URL, quoted: it contains `?` and `&`. Left out with --code.", optional: true }],
 		flags: [
 			{ name: "mine", kind: "boolean", description: `The other instance is your own: it may do ${EVERYTHING}.` },
@@ -1026,11 +1026,11 @@ export const LINKING: readonly Command[] = [
 	{
 		path: ["grants", "add"],
 		summary: "Grant a linked instance, or one agent or person of it, something here.",
-		details: `E.g. \`know grants add acme --agent accounts --expires 8h\`: everyone on acme may talk to accounts for eight hours. \`know grants add billing@acme --read 'accounts/*'\`: that one agent may read the accounts entries until revoked.\n\nAn instance that is not linked yet (it asked, or it has not answered this instance's request) is granted only after you say so: such a grant is in force the moment it is accepted, with nobody asked again. Accepting it first (\`know contacts accept <id>\`) is the plain way round.\n\n${GRANT_NOTE}`,
+		details: `E.g. \`know grants add acme --agent api --expires 8h\`: everyone on acme may talk to api for eight hours. \`know grants add api@acme --read 'api/*'\`: that one agent may read the api entries until revoked.\n\nAn instance that is not linked yet (it asked, or it has not answered this instance's request) is granted only after you say so: such a grant is in force the moment it is accepted, with nobody asked again. Accepting it first (\`know contacts accept <id>\`) is the plain way round.\n\n${GRANT_NOTE}`,
 		args: [
 			{
 				name: "whom",
-				description: "A linked instance (its name here, its id or the start of it), for all of its principals; or one of its principals, by address (`@dana:acme/billing`), handle (`billing@acme`) or id, for that one alone.",
+				description: "A linked instance (its name here, its id or the start of it), for all of its principals; or one of its principals, by address (`@dana:acme/api`), handle (`api@acme`) or id, for that one alone.",
 			},
 		],
 		flags: policyFlags("How long it lasts from now (30m, 8h, 7d, 2w), or the date or time it ends (2026-12-24, 2026-12-24T18:00). Until revoked when not given."),

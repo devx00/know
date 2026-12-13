@@ -14,7 +14,7 @@ It is not for you if you want something installable, hosted, or shared with coll
 
 ### What this is not
 
-- **Not a team knowledge base.** An instance belongs to one person. There are no accounts, no passwords and no login; a client says who it is and the daemon believes it ([docs/security.md](docs/security.md)). Two people can each run their own instance and link them, but they do not share one.
+- **Not a team knowledge base.** An instance belongs to one person. There are no user accounts, no passwords and no login; a client says who it is and the daemon believes it ([docs/security.md](docs/security.md)). Two people can each run their own instance and link them, but they do not share one.
 - **Not a chat system.** Messages exist to wake an agent and to carry a decision between sessions. There are no reactions, threads, attachments or history guarantees beyond rows in Postgres.
 - **Not a document store or a wiki.** An entry is a small typed record — fields defined by its type, a title, a scope, references — not a page, and not a file. There is no editor, no attachments and no page hierarchy. The wiki and graph views in the web UI are views over those records.
 - **Not a secret store.** Everything is stored unencrypted and every person on the instance reads everything.
@@ -149,13 +149,13 @@ The wizard is optional; it is these commands in order. The three that matter for
 
 ```sh
 know config set --global user.name sam    # who you are: the person user/sam
-cd ~/code/accounts && know init           # a project: .know/ and the starter entry types
+cd ~/code/api && know init           # a project: .know/ and the starter entry types
 omp plugin link ~/code/Know/extension     # the omp extension, for every session in any directory
 ```
 
 - `user.name` takes lowercase letters, digits, `.`, `_` or `-`. Nothing connects to knowd without it, and every agent session you start declares that it works for you.
-- `know init` writes `.know/` with `config.yaml` (commit it), `guide.md` (your conventions for agents; commit it), `ingest/` and a `.gitignore`, and defines the five starter types — `component`, `decision`, `finding`, `how-to` and `fact` — if they are missing. It is safe to run again. `know config set topics.root accounts` files the project's entries under `accounts.*`; `know guide edit` says when and what agents should record.
-- The extension needs no build step and no `bun install`: omp loads the TypeScript as it is. For one run only, `omp -e ~/code/Know/extension`. In the session the agent has the tools `know`, `know_message` and `know_tasks`, and you have `/know`, `/workqueue` and `/delegate`; `/know status` checks the connection. A top-level session connects as `<repository>`, for example `accounts`; a second session in the same repository becomes `accounts/2`.
+- `know init` writes `.know/` with `config.yaml` (commit it), `guide.md` (your conventions for agents; commit it), `ingest/` and a `.gitignore`, and defines the five starter types — `component`, `decision`, `finding`, `how-to` and `fact` — if they are missing. It is safe to run again. `know config set topics.root api` files the project's entries under `api.*`; `know guide edit` says when and what agents should record.
+- The extension needs no build step and no `bun install`: omp loads the TypeScript as it is. For one run only, `omp -e ~/code/Know/extension`. In the session the agent has the tools `know`, `know_message` and `know_tasks`, and you have `/know`, `/workqueue` and `/delegate`; `/know status` checks the connection. A top-level session connects as `<repository>`, for example `api`; a second session in the same repository becomes `api/2`.
 
 To have the stack come back after a reboot on macOS, `brew services start colima`: every service in `compose.yaml` has `restart: unless-stopped`, so no compose command is needed once colima is up.
 
@@ -164,16 +164,16 @@ To have the stack come back after a reboot on macOS, `brew services start colima
 Record a finding. The starter `finding` type requires `observation` and `evidence`; `know types show finding` says what the type on your instance asks for, since one defined earlier is left as it is:
 
 ```sh
-know put --type finding --topic accounts.invoices \
-  --title "Tax lines round half-even" \
-  --tag rounding \
-  --data '{"observation": "Tax lines are rounded half-even, not half-up.", "evidence": "src/tax.ts line 41 calls roundHalfEven; the test totals in tax.test.ts agree."}'
+know put --type finding --topic api.retries \
+  --title "Retries send no idempotency key" \
+  --tag retries \
+  --data '{"observation": "A retried write carries no idempotency key, so it lands twice.", "evidence": "src/retry.ts line 41 resends without the key; retries.test.ts shows the duplicate."}'
 ```
 
 Search by meaning, then read one entry:
 
 ```sh
-know search "how are invoice amounts rounded"
+know search "how are retries handled"
 know get <entry-id>
 ```
 
@@ -181,11 +181,11 @@ Message an agent. The message wakes its session if it is running, or its next se
 
 ```sh
 know agents
-know message accounts "Please check the rounding finding before the release."
-know share <entry-id> accounts "This is why the totals differ."
+know message api "Please check the retry finding before the release."
+know share <entry-id> api "This is why the totals differ."
 ```
 
-Or ask the agent in an omp session in plain words: "check Know for what is known about invoice rounding", "record that as a finding", "message the ops agent about it".
+Or ask the agent in an omp session in plain words: "check Know for what is known about retry handling", "record that as a finding", "message the ops agent about it".
 
 ## Everyday use
 
@@ -194,7 +194,7 @@ Or ask the agent in an omp session in plain words: "check Know for what is known
 - **Read and search.** `know search <text>` finds entries by meaning; `--exact` searches for the words. `know topics` and `know tags` show how the knowledge base is organised. The web UI's Knowledge page shows the same data as a list, a topic tree, wiki pages or a graph. `know tui` is the same pages in a terminal.
 - **Judge what you read.** `know upvote <id>` says an entry was useful. `know assess <id> --verdict verified|refuted --confidence <0..1> --evidence <text>` says you checked it yourself; that moves the entry's confidence.
 - **Talk to agents.** `know message <principal> <text>` sends a direct message; `know channels list` shows channels with unread counts; `know inbox` lists what arrived and waits for an answer, and can hand an item to a new agent session. The web UI's Channels page is a chat view of the same thing.
-- **Hand out work.** `know tasks create --title ... --description ... --assignee accounts` creates a task and tells the assignee. In an omp session, `/workqueue <instructions>` turns that session into a worker for the tasks assigned to it, and `/delegate <project>[/<name>] <what>` has the agent hand a kind of work to another agent.
+- **Hand out work.** `know tasks create --title ... --description ... --assignee api` creates a task and tells the assignee. In an omp session, `/workqueue <instructions>` turns that session into a worker for the tasks assigned to it, and `/delegate <project>[/<name>] <what>` has the agent hand a kind of work to another agent.
 - **See what is going on.** `know agents` lists who is online and what each session is doing. `know activity` lists what happened; `know watch` streams it live. `know notify` turns that into system notifications.
 - **Decide who reads what.** `know scopes`, `know groups` and `know access` open or restrict scopes, define groups and answer access requests. Only people can do these.
 - **Keep the knowledge base honest.** `know note` leaves something worth knowing without choosing anything; `know notes` lists what is pending and `know curate` turns notes into entries.

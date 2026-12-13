@@ -32,7 +32,7 @@ Because of that, a few patterns from the protocol (the slug, the selector, the t
 Transport: one JSON object per WebSocket text frame, on `/ws`.
 
 ```
-client -> server   { "id": 1, "req": { "op": "entry.query", "text": "rounding" } }
+client -> server   { "id": 1, "req": { "op": "entry.query", "text": "retries" } }
 server -> client   { "id": 1, "ok": true, "result": [ ... ] }
 server -> client   { "id": 1, "ok": false, "error": "..." }
 server -> client   { "push": "event" | "message" | "activity", ... }

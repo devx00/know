@@ -453,7 +453,7 @@ export function registerInbox(pi: ExtensionAPI, client: Client): void {
 		if (picked === undefined) return null;
 		if (picked === fresh) return undefined;
 		if (picked !== other) return choices.get(picked);
-		const typed = (await dialogs.input(`${input.label}: a handle (accounts, accounts/review), an address (@accounts, @sam:laptop/accounts) or an id`))?.trim();
+		const typed = (await dialogs.input(`${input.label}: a handle (api, api/review), an address (@api, @sam:laptop/api) or an id`))?.trim();
 		if (typed === undefined || typed === "") return null;
 		try {
 			return principalArg(typed);

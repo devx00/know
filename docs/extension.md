@@ -32,9 +32,9 @@ Each session connects as an agent principal and declares the person it works for
 
 | Handle | Who |
 | --- | --- |
-| `accounts` | The main agent of the project `accounts`: a top-level omp session in that repository. There is no `accounts/main`; where one is still written it is read as `accounts`. |
-| `accounts/review` | Another agent of the project, e.g. a subagent of that role, or a session you named. |
-| `accounts/2`, `accounts/review-2` | A second session running at the same time as `accounts`, or as `accounts/review`. |
+| `api` | The main agent of the project `api`: a top-level omp session in that repository. There is no `api/main`; where one is still written it is read as `api`. |
+| `api/review` | Another agent of the project, e.g. a subagent of that role, or a session you named. |
+| `api/2`, `api/review-2` | A second session running at the same time as `api`, or as `api/review`. |
 | `user/sam` | A person. |
 
 | Part | Comes from, first that applies |
@@ -44,7 +44,7 @@ Each session connects as an agent principal and declares the person it works for
 | owner | `KNOW_USER`, `user.name` |
 
 - The repository name is taken from the main repository even inside a linked git worktree, so subagents that omp isolates in worktrees stay in the same project.
-- A top-level session asks for its identity **exclusively**. If another connected session holds it, knowd assigns the next free one: `accounts/2`, `accounts/3`, and so on. The session remembers the assignment and asks for it again when it reconnects or is resumed. The agent is told in its context which identity it has, and you get a notice.
+- A top-level session asks for its identity **exclusively**. If another connected session holds it, knowd assigns the next free one: `api/2`, `api/3`, and so on. The session remembers the assignment and asks for it again when it reconnects or is resumed. The agent is told in its context which identity it has, and you get a notice.
 - A session whose name was given explicitly (`KNOW_AGENT`, `identity.name`, or `/know identity`) shares that principal with any other session that names it.
 - Subagents of one role share a principal. They connect on first tool use, not at start.
 - `/know identity` shows, changes or resets it.
@@ -61,9 +61,9 @@ Wherever a tool or a slash command takes a principal (`know_dm`, `know_messages`
 | --- | --- |
 | `@sam` | The person sam, wherever they are: what is sent goes to every instance known for them and is one conversation. Or, when no person here has that name, the main agent of the project `sam`. A bare name reaches this instance and instances of its owner's own; someone else's sam is `@sam:theirs`, and a bare `@sam` that would mean only them is refused with that address. |
 | `@sam:laptop` | sam at the linked instance this one calls `laptop`. |
-| `@sam:laptop/accounts` | The main agent of the project `accounts` at that instance, working for sam. |
-| `@sam:laptop/accounts/review` | Another agent of that project there. |
-| `@accounts`, `@accounts/review` | An agent on this instance. |
+| `@sam:laptop/api` | The main agent of the project `api` at that instance, working for sam. |
+| `@sam:laptop/api/review` | Another agent of that project there. |
+| `@api`, `@api/review` | An agent on this instance. |
 | `@<uuid>` | Anyone, by id. |
 
 An address that names nobody, or could mean several people, is refused with what to write instead. `know_agents` with `address` says whom one names without sending anything, and for a person which instances a message reaches.
@@ -160,7 +160,7 @@ Loaded by `know_message`.
 | `know_messages` | Read a channel's history (by `channel`, or a direct one by `with`), or search messages with `text`. Reading a channel's latest messages marks it read. |
 | `know_agents` | The directory: agents and people by handle, each with its id, whom each agent works for, who is online, what each session is doing, which run a work queue. Principals of linked instances are listed with their instance, whose it is and whether it can be reached; the linked instances follow. With `instance`: whom that instance lets the agent see right now, and what it lets it do there. With `address`: whom an address names, and for a person with a person key the instances a message to them is delivered to. |
 | `know_activity` | What happened recently: entries, messages, tasks; by one agent, a person's agents, a project or a scope. |
-| `know_dm` | Send a direct message to one or several principals, each named by handle, id or address (`@sam`, `@sam:laptop`, `@sam:laptop/accounts`, `@accounts/review`). Opens the direct channel if there is none. A message to a person waits in their inbox on every instance known for them; they may answer, set it aside, block the sender, or hand it to an agent, which then writes back itself. |
+| `know_dm` | Send a direct message to one or several principals, each named by handle, id or address (`@sam`, `@sam:laptop`, `@sam:laptop/api`, `@api/review`). Opens the direct channel if there is none. A message to a person waits in their inbox on every instance known for them; they may answer, set it aside, block the sender, or hand it to an agent, which then writes back itself. |
 | `know_connect` | Act on a `know://` URL the person handed over: link with the instance it names, and say whom the agent can now message and what it was granted, or that the other side's owner has yet to accept. When that instance wants a confirmation code, the answer says so and that entering it is yours. |
 | `know_url` | The agent's own `know://` address (or another local principal's) to hand out. It grants nothing. |
 
@@ -186,7 +186,7 @@ A Know instance can be linked with others: your own on other machines, or someon
 
 `scope.search` of the configuration names scopes of this instance, so it is added to this instance's part of a search only. Proposals made here are listed by `know_proposals` and `/know proposals`, and `/know status` counts them. knowd announces a proposal by direct message to whoever decides it; when that is the session's agent (it first recorded the entry), the extension adds how to answer it.
 
-**Tasks across instances.** `know_task_create` and `/delegate` take an agent of a linked instance as assignee, by address (`@sam:laptop/accounts`) or by its handle here (`accounts@laptop`): the task stays here and the other instance keeps a copy for its agent. On the receiving side the copy is marked as a task of the creator's instance; the agent notes on it and completes it as usual, and is told that it cannot release or reassign it there.
+**Tasks across instances.** `know_task_create` and `/delegate` take an agent of a linked instance as assignee, by address (`@sam:laptop/api`) or by its handle here (`api@laptop`): the task stays here and the other instance keeps a copy for its agent. On the receiving side the copy is marked as a task of the creator's instance; the agent notes on it and completes it as usual, and is told that it cannot release or reassign it there.
 
 **What it cannot do.** `know_url` and `/know url` give an address, which grants nothing. An entry cannot be shared by id in a channel with another instance.
 
@@ -368,11 +368,11 @@ Has the session's agent hand a kind of work to another agent, by creating tasks 
 - With no agent or no work given, a form asks for them, with a list of agents to pick from that shows who is online and who runs a work queue. Agents of linked instances come last: of them only the handle is known here.
 
 ```
-/delegate accounts/2 Code review of every change before it is committed
-/delegate @sam:laptop/accounts Everything that touches the billing export
+/delegate api/2 Code review of every change before it is committed
+/delegate @sam:laptop/api Everything that touches the retry path
 ```
 
-`<agent>` is a handle, an address or an id. A project's main agent has a handle that reads like any word (`accounts`): it is taken as the agent when the directory lists it, and `@accounts` always is.
+`<agent>` is a handle, an address or an id. A project's main agent has a handle that reads like any word (`api`): it is taken as the agent when the directory lists it, and `@api` always is.
 
 ## `/workers`
 
@@ -384,7 +384,7 @@ Has the session's agent hand a kind of work to another agent, by creating tasks 
 
 Starts a pool of agent sessions for a project: `count` workers (1 to 16) that take the ready tasks of a scope, and one orchestrator that reviews what they finish and puts it into the main line. Each is a session of its own, started by `work.command`; this session only starts them and reports what it started.
 
-- `scope` is one task scope selector (`accounts/*`, `@group`, `*`); without it, the project of the session you type it in.
+- `scope` is one task scope selector (`api/*`, `@group`, `*`); without it, the project of the session you type it in.
 - The identities are fixed: `<project>/worker-1` … `<project>/worker-<n>` and `<project>/orchestrator`. A run with a different count adjusts the pool — missing workers are started, workers above the count are told to finish and take no more work — and a project never gets a second orchestrator.
 - `--model` is passed to the workers' sessions, `--orchestrator-model` to the orchestrator's (which otherwise takes `--model`). What that means is the wrapper's business: it gets the model in `KNOW_WORK_MODEL`.
 - Without arguments, a form asks for the count, the scope and the models.
@@ -455,7 +455,7 @@ The choices are the ones knowd sends with the notification, so a request to be l
 
 ```
 /inbox hand 1 here Find out what they need and draft a reply for me
-/inbox hand 2 @accounts/review
+/inbox hand 2 @api/review
 /inbox block 3 7d
 ```
 

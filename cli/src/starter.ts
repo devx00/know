@@ -38,7 +38,7 @@ export const STARTER_TYPES: readonly StarterType[] = [
 					type: "string",
 					minLength: 1,
 					maxLength: 120,
-					description: "The name people and code call it by, e.g. `accounts-api`. It identifies the component: recording the same name again is an update.",
+					description: "The name people and code call it by, e.g. `api-api`. It identifies the component: recording the same name again is an update.",
 				},
 				kind: {
 					type: "string",
@@ -72,7 +72,7 @@ export const STARTER_TYPES: readonly StarterType[] = [
 			additionalProperties: false,
 			required: ["decision", "context"],
 			properties: {
-				decision: { type: "string", minLength: 1, description: "What was decided, stated as the rule now in force: \"Invoices are numbered per customer, not globally.\"" },
+				decision: { type: "string", minLength: 1, description: "What was decided, stated as the rule now in force: \"Retries carry an idempotency key, always.\"" },
 				context: { type: "string", minLength: 1, description: "The situation that forced a choice: the problem, the constraints, what mattered most." },
 				alternatives: {
 					type: "array",
@@ -135,7 +135,7 @@ export const STARTER_TYPES: readonly StarterType[] = [
 			additionalProperties: false,
 			required: ["goal", "steps"],
 			properties: {
-				goal: { type: "string", minLength: 1, description: "What following it achieves: \"A new version of accounts-api is running in production.\"" },
+				goal: { type: "string", minLength: 1, description: "What following it achieves: \"A new version of api-api is running in production.\"" },
 				prerequisites: { type: "array", items: { type: "string" }, description: "What must be true or at hand before starting: access, tools, state." },
 				steps: {
 					type: "array",
