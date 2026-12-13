@@ -1744,9 +1744,9 @@ export const Request = z.discriminatedUnion("op", [
 	 */
 	z.object({
 		op: z.literal("peer.connect"),
-		/** A `know://` URL. Left out, `code` and `instance` take its place. */
+		/** A `know://` URL, which may carry an invite (`invite=`) or a pairing code (`code=`). Left out, `code` and `instance` take its place. */
 		url: z.string().min(8).max(2000).optional(),
-		/** A pairing code (`invite.create { short: true }`), with `instance`: the instance to redeem it at. */
+		/** A pairing code (`invite.create { short: true }`), with `instance`: the instance to redeem it at. A URL with `code=` carries both. */
 		code: z.string().min(8).max(9).optional(),
 		instance: InstanceId.optional(),
 		/** Where to dial `instance`, when it was found rather than given by a URL. */
@@ -3373,7 +3373,14 @@ export interface Results {
 	"peer.connect": { peer: PeerInfo; principal: Principal | null; accepted: boolean; granted: Granted | null; confirm: boolean };
 	/** Whether the link is in effect now; `granted` is what the other instance grants once it is. */
 	"peer.confirm": { peer: PeerInfo; linked: boolean; granted: Granted | null };
-	"invite.create": { invite: InviteInfo; url: string };
+	/**
+	 * `url` carries the invite's token. `code_url` is there when the invite was asked for `short`:
+	 * the same invite with the pairing code in place of the token (`know://<id>?code=ABCD-EFGH`),
+	 * which runs out with the code and may be handed over as one link instead of digits read out
+	 * beside an instance id. An instance too old to know `code=` reads such a URL as a plain
+	 * address and asks to be linked without an invite.
+	 */
+	"invite.create": { invite: InviteInfo; url: string; code_url?: string };
 	"invite.list": InviteInfo[];
 	"invite.revoke": InviteInfo;
 	"contact.list": ContactRequest[];

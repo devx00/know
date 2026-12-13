@@ -230,7 +230,7 @@ export function describeGranted(granted: Granted | null, name: string): string {
 export function registerInstanceTools(z: ExtensionAPI["zod"], client: Client, register: RegisterTool): void {
 	// Schemas are hoisted into consts: written inline in the tool definition they infer `unknown` params.
 	const connectParams = z.object({
-		url: z.string().describe("The `know://` URL, whole and exactly as it was given, query string included: the part after `invite=` is what carries access."),
+		url: z.string().describe("The `know://` URL, whole and exactly as it was given, query string included: the part after `invite=`, or after `code=` for one that carries a pairing code, is what carries access."),
 		note: z
 			.string()
 			.describe("Shown to the other instance's owner when the URL carries no invite and they have to approve: who is asking and why, in a sentence.")

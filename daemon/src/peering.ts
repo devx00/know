@@ -1012,7 +1012,7 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 	const url: peers.KnowUrl =
 		req.url !== undefined
 			? peers.parseKnowUrl(req.url)
-			: { instance: req.instance ?? "", principal: null, name: null, hints: req.hints, relays: [], invite: null };
+			: { instance: req.instance ?? "", principal: null, name: null, hints: req.hints, relays: [], invite: null, code: null };
 	const own = await peers.requireInstance(sql);
 	if (url.instance === own.id) {
 		throw new KnowError("that URL names this very instance; its principals are reached directly (principal.list, channel.direct)");
@@ -1035,7 +1035,9 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 				name: own.name,
 				speaks: peers.ownSpeaks(),
 				token: url.invite,
-				code: req.code ?? null,
+				// A code in the URL is the same thing as one read out: the instance it belongs to
+				// is the one the URL names, so nothing else has to be given with it.
+				code: url.code ?? req.code ?? null,
 				to: url.principal,
 				note: req.note,
 				hints: own.hints,
@@ -1101,7 +1103,7 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 			unlinked: owed !== undefined,
 			codeClosed: false,
 			speaks: speaksIn(result.speaks),
-			acceptedBy: url.invite !== null ? "invite" : req.code !== undefined ? "code" : "person",
+			acceptedBy: url.invite !== null ? "invite" : url.code !== null || req.code !== undefined ? "code" : "person",
 		});
 		await learn(tx, row, vouched);
 		return row;

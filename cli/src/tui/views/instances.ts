@@ -574,6 +574,12 @@ function invitesSection(app: App): Section {
 						doc.blank().field("Pairing code", code, st.bold);
 						doc.field("Good until", made.invite.code_until === null ? "it is used" : when(made.invite.code_until));
 						doc.field("With this instance's id", app.use("inst|instance", () => app.request({ op: "instance.get" })).data?.id ?? "(not known yet)", st.dim);
+						// The same code as one link: nothing to read out, and it runs out with the code.
+						if (made.code_url !== undefined) {
+							doc.blank().text(made.code_url, st.bold);
+							doc.link("Copy the link that carries the code", () => app.copy(made.code_url ?? "", "the link with the pairing code"), "copy-code");
+							doc.text("An instance older than this one reads that link as a plain address and asks to be linked without an invite.", st.dim);
+						}
 					}
 					doc.blank();
 					for (const line of inviteWords(made.invite)) doc.text(line, st.dim);
