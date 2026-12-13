@@ -10,7 +10,7 @@ import { count } from "../../format.ts";
 import { useKnowd } from "../../knowd.tsx";
 import { durationWords } from "../instances/parts.tsx";
 import { useInstancesChanged } from "../instances/queries.ts";
-import { Failure, When } from "./parts.tsx";
+import { Failure, MONO_INPUT, When } from "./parts.tsx";
 
 type ResolveRequest = Extract<RequestInput, { op: "contact.resolve" }>;
 
@@ -147,7 +147,7 @@ export function ConfirmCode({ peer }: { peer: PeerInfo }) {
 					size="xs"
 					label="The digits they gave you"
 					value={code}
-					ff="monospace"
+					styles={MONO_INPUT}
 					maxLength={20}
 					autoComplete="off"
 					onChange={event => setCode(event.currentTarget.value)}

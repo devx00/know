@@ -6,9 +6,11 @@
  * own that it creates and drops again, and attaches an endpoint to each (the stand-in in
  * `relay.mjs`, or a real `know-link` with `LINK=real`). Nothing of a particular machine is in
  * here: the Postgres to use comes from `DATABASE_URL`, and the databases and ports are this run's
- * own — several agents share one Postgres, so a run names its databases after itself and takes a
- * block of ports nothing is listening on. `KNOW_TEST_DB_PREFIX`, `KNOW_TEST_PORT` and
- * `KNOW_TEST_RUN` pin them where that is wanted. The same suites run locally and in CI.
+ * own — several agents share one Postgres, so a run names its databases after itself and binds a
+ * block of ports before its daemons take them, rather than only asking whether they are free.
+ * `KNOW_TEST_DB_PREFIX`, `KNOW_TEST_PORT` and `KNOW_TEST_RUN` pin them where that is wanted; the
+ * runner passes the first of them on to each suite. What a run killed outright leaves behind is
+ * swept by the next run a day later (`sweepStale`). The same suites run locally and in CI.
  *
  * knowd runs without Ollama: these suites check linking, messages, tasks and the directory, none
  * of which needs an embedding, so no `EMBED_URL` is set and semantic search is simply not used.
@@ -32,46 +34,79 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
  * What tells this run's databases, ports and endpoint home from another run's. The pool shares one
  * Postgres, and a fixed name meant that one run dropped the database another was creating: the
  * suites failed on `duplicate key value violates unique constraint "pg_database_datname_index"`
- * and a reviewer could trust neither a green set nor a red one. `KNOW_TEST_RUN` pins it where a
- * run has to be found again (CI logs, a debugger).
+ * and a reviewer could trust neither a green set nor a red one. The tag is the time the run began
+ * in base 36 followed by four random characters; the time is what the sweep in `sweepStale` reads
+ * to tell a database of a run that is long over from one of a run going on now. `KNOW_TEST_RUN`
+ * pins it where a run has to be found again (CI logs, a debugger), and a pinned tag carries no
+ * time, so the sweep leaves it alone whatever its age.
  */
-const RUN = process.env.KNOW_TEST_RUN ?? `${process.pid.toString(36)}${randomBytes(2).toString("hex")}`;
-
-/** Whether anything is listening on `port` of this machine. */
-function taken(port) {
-	return new Promise(resolve => {
-		const server = createServer();
-		server.once("error", () => resolve(true));
-		server.once("listening", () => server.close(() => resolve(false)));
-		server.listen(port, "127.0.0.1");
-	});
-}
+export const RUN = process.env.KNOW_TEST_RUN ?? `${Date.now().toString(36)}${randomBytes(2).toString("hex")}`;
 
 /** A run of four instances plus their endpoints: a block that is free from end to end. */
 const PORTS_PER_RUN = 8;
 
-/** The first instance's port; the next instances take the ones after it. */
-async function freePort() {
+/** The ports this run has bound and not yet handed to a daemon. */
+const held = new Map();
+
+/** Binds `port` on this machine and keeps it bound, or gives null when something else holds it. */
+function hold(port) {
+	return new Promise(resolve => {
+		const server = createServer();
+		server.once("error", () => resolve(null));
+		server.once("listening", () => resolve(server));
+		server.listen(port, "127.0.0.1");
+	});
+}
+
+/**
+ * The first instance's port; the next instances take the ones after it. The whole block is bound
+ * here and held until each daemon is started: asking whether a port was free and then letting go
+ * of it told two runs starting at the same moment that the same block was theirs, and the second
+ * run's checks then spoke to the first run's daemon.
+ */
+async function reserveBlock() {
 	const given = process.env.KNOW_TEST_PORT;
-	if (given !== undefined) return Number(given);
 	// From a different place per process, so two runs starting together do not probe the same block.
-	const first = 7600 + (process.pid % 200) * PORTS_PER_RUN;
-	for (let base = first; base < first + 200 * PORTS_PER_RUN; base += PORTS_PER_RUN) {
+	const first = given === undefined ? 7600 + (process.pid % 200) * PORTS_PER_RUN : Number(given);
+	const past = given === undefined ? first + 200 * PORTS_PER_RUN : first + 1;
+	for (let base = first; base < past; base += PORTS_PER_RUN) {
 		const block = [...Array(PORTS_PER_RUN).keys()].map(i => (base + i > 65_000 ? 7600 + i : base + i));
-		const used = await Promise.all(block.map(taken));
-		if (!used.some(Boolean)) return block[0];
+		const servers = await Promise.all(block.map(hold));
+		if (servers.every(server => server !== null)) {
+			for (const [i, server] of servers.entries()) held.set(block[i], server);
+			return block[0];
+		}
+		await Promise.all(servers.map(server => (server === null ? null : new Promise(done => server.close(done)))));
+		// A pinned block is the one that was asked for, so say which port is in the way. Starting a
+		// daemon on it instead would leave the run waiting on an answer from whatever holds it.
+		if (given !== undefined) throw new Error(`KNOW_TEST_PORT=${given}: :${block[servers.indexOf(null)]} is in use`);
 	}
 	throw new Error("no free block of ports for a test run");
 }
 
-const PORT = await freePort();
+/** Taken when the first instances are started, so that importing this module binds nothing: the
+ *  runner imports it for the names and the sweep. */
+let PORT = null;
+
+/** Hands the port that was held for it to the daemon about to be started on it. */
+async function releasePort(port) {
+	const server = held.get(port);
+	if (server === undefined) return;
+	held.delete(port);
+	await new Promise(done => server.close(done));
+}
+
 /** Where a real `know-link` keeps its home and where its log goes; one directory per run. */
 const LINK_HOME = process.env.KNOW_TEST_LINK_HOME ?? join(tmpdir(), `know-test-link-${RUN}`);
 const LINK_BIN = process.env.KNOW_TEST_LINK_BIN ?? join(ROOT, "link/target/release/know-link");
 /** The Postgres the run makes its databases in. The suites never touch a database that was there. */
 const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://know:know@127.0.0.1:5432/postgres";
-/** Prefix of the databases a run creates, so that two runs on one Postgres do not share one. */
-const DB_PREFIX = process.env.KNOW_TEST_DB_PREFIX ?? `know_test_${RUN}`;
+/**
+ * Prefix of the databases a run creates, so that two runs on one Postgres do not share one. The
+ * runner pins it per suite from this very value, so that `KNOW_TEST_DB_PREFIX` names the databases
+ * of a whole run as well as of a suite run on its own.
+ */
+export const DB_PREFIX = process.env.KNOW_TEST_DB_PREFIX ?? `know_t_${RUN}`;
 
 let passed = 0;
 const failures = [];
@@ -176,6 +211,79 @@ async function dropMade() {
 	}
 }
 
+/** `like` reads `_` and `%` as wildcards, so a run tagged `ci` would also match `know_t_ci2_…`. */
+function likeLiteral(text) {
+	return text.replace(/([\\%_])/g, "\\$1");
+}
+
+/**
+ * Drops every database whose name begins with `prefix` and an underscore: what a run, or one suite
+ * of it, made. The runner calls this when a suite was killed before it could drop its own, which
+ * is the one case where nothing else ever would.
+ */
+export async function dropPrefix(prefix) {
+	const admin = new SQL(DATABASE_URL);
+	const dropped = [];
+	try {
+		// Twice, a moment apart: a create the suite had already sent can land after the first pass
+		// reads the catalogue, and a database left on a shared Postgres is what this is all for.
+		for (let pass = 0; pass < 2; pass++) {
+			if (pass > 0) await sleep(500);
+			const pattern = `${likeLiteral(prefix)}\\_%`;
+			// The backslash is the escape character the pattern above uses; `'\\'` is one backslash.
+			const rows = await admin`select datname from pg_database where datname like ${pattern} escape '\\'`;
+			for (const { datname } of rows) {
+				await admin.unsafe(`drop database if exists ${datname} with (force)`);
+				dropped.push(datname);
+			}
+		}
+	} finally {
+		await admin.close();
+	}
+	return dropped;
+}
+
+/** How long a database of another run is left alone: a run of the suites is minutes, never a day. */
+const STALE_MS = 24 * 60 * 60 * 1000;
+/**
+ * What a database of this harness looks like and nothing else: the `know_t_` prefix, the time the
+ * run began in base 36, four random characters, then the suite and the instance letter. The live
+ * `know`, a database of anybody's instance and a pinned `KNOW_TEST_RUN` all fail to match.
+ */
+const HARNESS_DB = /^know_t_([0-9a-z]{8})[0-9a-z]{4}(?:_[0-9a-z]+)+$/;
+
+/** When the run that made `name` began, or null when `name` is not a harness database of a dated run. */
+function startedAt(name) {
+	const match = HARNESS_DB.exec(name);
+	if (match === null) return null;
+	const began = Number.parseInt(match[1], 36);
+	// Only a plausible time counts, so that a name of the right shape but another meaning is left.
+	return began > Date.parse("2025-01-01T00:00:00Z") && began < Date.now() + STALE_MS ? began : null;
+}
+
+/**
+ * Drops harness databases of runs that began over a day ago: a suite killed outright leaves its
+ * databases, and with a name of its own no later run would otherwise come near them. A run of the
+ * suites takes minutes, so a day's grace cannot reach one that is going on now, and the pattern
+ * can match nothing but this harness's own names.
+ */
+export async function sweepStale() {
+	const admin = new SQL(DATABASE_URL);
+	const dropped = [];
+	try {
+		const rows = await admin`select datname from pg_database where datname like ${"know\\_t\\_%"} escape '\\'`;
+		for (const { datname } of rows) {
+			const began = startedAt(datname);
+			if (began === null || Date.now() - began < STALE_MS) continue;
+			await admin.unsafe(`drop database if exists ${datname} with (force)`);
+			dropped.push(datname);
+		}
+	} finally {
+		await admin.close();
+	}
+	return dropped;
+}
+
 function databaseUrl(name) {
 	const url = new URL(DATABASE_URL);
 	url.pathname = `/${name}`;
@@ -200,24 +308,48 @@ function cleanUpOnExit() {
 			dropMade().finally(() => process.exit(1));
 		});
 	}
-	// A suite that throws between its first instance and `stopAll` would otherwise hold its ports.
-	process.on("uncaughtException", err => { killAll(); console.error(err); process.exit(1); });
-	process.on("unhandledRejection", err => { killAll(); console.error(err); process.exit(1); });
+	// A suite that throws between its first instance and `stopAll` would otherwise hold its ports,
+	// and leave its databases: with a name of this run's own, no later run would ever clear them.
+	const fail = err => {
+		killAll();
+		console.error(err);
+		dropMade().catch(() => {}).finally(() => process.exit(1));
+	};
+	process.on("uncaughtException", fail);
+	process.on("unhandledRejection", fail);
 }
 
-/** Waits until knowd on `port` answers `/healthz`, or says what its log held when it never did. */
+/** Waits until the knowd just started on `port` answers `/healthz`, or says what its log held. */
 async function healthy(port, daemon, log) {
-	for (let i = 0; i < 120; i++) {
-		if (daemon.proc.exitCode !== null) throw new Error(`knowd on :${port} exited with ${daemon.proc.exitCode}:\n${log.join("")}`);
+	const deadline = Date.now() + 60_000;
+	const giveUp = () => {
+		// Giving up is not leaving it running: it would hold the port for the next run.
+		stopDaemon(daemon);
+		throw new Error(`knowd on :${port} did not come up:\n${log.join("")}`);
+	};
+	const exited = () => {
+		if (daemon.proc.exitCode === null) return;
+		throw new Error(`knowd on :${port} exited with ${daemon.proc.exitCode}:\n${log.join("")}`);
+	};
+	// knowd prints this once it has the port. Waiting for it, rather than for any answer on the
+	// port, is what tells this run's daemon from another run's: a daemon of another run would answer
+	// `/healthz` just as readily, and this one, having lost the port, exits instead.
+	while (!log.join("").includes(`listening on :${port}`)) {
+		exited();
+		if (Date.now() > deadline) giveUp();
+		await sleep(100);
+	}
+	while (true) {
 		try {
-			const response = await fetch(`http://127.0.0.1:${port}/healthz`);
+			// With a timeout of its own: a listener that takes the connection and says nothing would
+			// otherwise hold this fetch open and the run would hang rather than fail.
+			const response = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(2000) });
 			if (response.ok) return;
-		} catch { /* not up yet */ }
+		} catch { /* not answering yet */ }
+		exited();
+		if (Date.now() > deadline) giveUp();
 		await sleep(250);
 	}
-	// Giving up is not leaving it running: it would hold the port for the next run.
-	stopDaemon(daemon);
-	throw new Error(`knowd on :${port} did not come up:\n${log.join("")}`);
 }
 
 /**
@@ -261,6 +393,7 @@ function stopDaemon(daemon) {
  */
 export async function instances(names, { sources = {} } = {}) {
 	cleanUpOnExit();
+	PORT ??= await reserveBlock();
 	const net = new Network();
 	const out = [];
 	if (REAL) rmSync(LINK_HOME, { recursive: true, force: true });
@@ -268,6 +401,8 @@ export async function instances(names, { sources = {} } = {}) {
 		const letter = "abcd"[i];
 		const port = PORT + i;
 		const database = await freshDatabase(letter);
+		// The port has been this run's since the block was taken; the daemon can have it now.
+		await releasePort(port);
 		const daemon = await startDaemon({ letter, port, source: sources[name] ?? ROOT, database, env: {} });
 		const instance = { name, letter, port, database, daemon, source: sources[name] ?? ROOT };
 		if (REAL) {

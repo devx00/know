@@ -204,9 +204,10 @@ function useBadges(): Record<NonNullable<Item["badge"]>, { count: number; title:
 		unread: { count: unread, title: `${unread} with unread messages` },
 		inbox: { count: waiting, title: `${count(waiting, "conversation")} in which someone wrote to you and you have not answered` },
 		instances: { count: contacts, title: `${count(contacts, "request", "requests")} from other instances` },
+		// Contact requests are People's, not Settings': the badge there is the one that answers them.
 		settings: {
-			count: requests + proposals + contacts,
-			title: `Waiting for an answer: ${count(requests, "access request")}, ${count(proposals, "proposal")}, ${count(contacts, "request", "requests")} from other instances`,
+			count: requests + proposals,
+			title: `Waiting for an answer: ${count(requests, "access request")}, ${count(proposals, "proposal")}`,
 		},
 	};
 }
