@@ -59,7 +59,8 @@ concrete prose with no marketing and no invented numbers. One change per pull re
 reason in its description, and commit subjects like `fix(cli): ...`.
 
 The repository is public. Fixtures, examples, tests and docs use invented people, projects and
-machines only (`sam`, `dana`, `pat`, `accounts`, `ledger`, `laptop`, `acme`): never a real
+machines only (`sam`, `dana`, `pat`, `api`, `webapp`, `infra`, `laptop`, `acme`), and nothing
+themed on money (no accounts, billing, invoices or ledgers in examples): never a real
 person's name or handle, a real machine or host name, a home path or an address. A reviewer sends
 back a branch that has one.
 
