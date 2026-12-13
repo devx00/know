@@ -65,6 +65,8 @@ import "@mantine/core/styles/Title.css";
 import "@mantine/core/styles/NumberInput.css";
 import "@mantine/core/styles/Fieldset.css";
 import "@mantine/core/styles/Combobox.css";
+import "@mantine/core/styles/Pill.css";
+import "@mantine/core/styles/PillsInput.css";
 import "@mantine/spotlight/styles.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
