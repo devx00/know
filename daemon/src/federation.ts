@@ -716,7 +716,7 @@ interface CopyRow {
  * types its reference fields name, which have to exist before it can be defined. `under`: the
  * types on whose behalf this one is wanted.
  */
-async function adoptType(ctx: Peering, caller: Caller, peer: PeerRow, name: string, version: number | undefined, under: string[]): Promise<TypeDef> {
+export async function adoptType(ctx: Peering, caller: Caller, peer: PeerRow, name: string, version: number | undefined, under: string[]): Promise<TypeDef> {
 	const { sql } = ctx;
 	try {
 		return await store.getType(sql, name);
@@ -743,6 +743,12 @@ async function adoptType(ctx: Peering, caller: Caller, peer: PeerRow, name: stri
 		notify: theirs.notify,
 	});
 	return store.getType(sql, name);
+}
+
+/** A peer's definition of a type, to compare with this instance's before anything of it is written. */
+export async function peerType(ctx: Peering, caller: Caller, instance: string, name: string, version: number | undefined): Promise<TypeDef> {
+	const asked = await carry(ctx, caller, instance, { op: "type.get", name, version }, `reading the type ${name}`);
+	return objectOf<TypeDef>(asked.result, asked.peer);
 }
 
 /** Copies an entry of a peer here, or brings the copy made earlier up to date. */

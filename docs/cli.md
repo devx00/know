@@ -644,7 +644,7 @@ know config set --global notify.backend terminal-notifier
 know config set --global notify.command 'jq -r .title >> ~/know-notifications.log'
 ```
 
-Tells you of each message that opens or adds to an inbox item, each request from another instance that waits for you, and each proposed write that waits for you. `notify.backend` says how:
+Tells you of what asks you: a message whose recipients name you, a request from another instance, a proposed write, a task assigned to you, a report held at your desk. What is only shown to you — this instance's notices about a task you did not have assigned, what curation reports, a conversation an agent of yours is dealing with — is never a system notification; it is in `know inbox`, where it is marked `shown` rather than `new`, and in the web UI. `notify.backend` says how what does ask is shown:
 
 | Backend | How |
 | --- | --- |
@@ -763,7 +763,7 @@ know connect 'know://9843…/1481…?name=infra' --note "Dana from Acme: release
 ```
 
 - With an invite in the URL the instances are linked at once, and the answer says what the other instance lets you do there.
-- A URL with `code=` carries a pairing code instead of a token (`know invite --short` prints both). It links at once in the same way, but it is the code that is being redeemed: ten minutes at most, and a few wrong tries end the invite. There is nothing to pass with it — the instance is the one the URL names — so `--code` and `--instance` are for a code read out to you rather than linked.
+- A URL with `code=` carries a pairing code instead of a token (`know invite --short` prints both). It links at once in the same way, but it is the code that is being redeemed: ten minutes at most, and a few wrong tries end the invite. There is nothing to pass with it — the instance is the one the URL names — so `--code` and `--instance` are for a code read out to you rather than linked. The dash in the code may be left out, and a URL carrying both `invite=` and `code=` is refused: only one of the two can be spent, so the URL has to say which.
 - Without one, the other instance records the request (with `--note`) and its owner decides. `know peers` shows the instance as asked until then.
 - When the URL names an agent or person, it is known here afterwards (`api@laptop`, `@dana:laptop`).
 - `--code ABCD-EFGH --instance <id>` redeems a pairing code (`know invite --short` on the other instance) in place of a URL. A code names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it; `--hint <address>` says where to dial it when this instance has not found it on the network. A code works for ten minutes at most, and a few wrong tries end the invite it belongs to.
@@ -883,6 +883,24 @@ know pairing set --requests auto --agent support --expires 8h
 ```
 
 What happens to a request to be linked that carries no invite: `invite` turns it away, `ask` (the default) leaves it for you in `know contacts`, `auto` accepts it at once with the grant the same command gives (`--agent`, `--read`, `--write`, `--tasks`, `--expires`). **`auto` is a risk**: any instance that finds this one, by its address, on the local network or through a hub, is let in without anyone being asked. It is off unless you turn it on, `know pairing set` asks before it does, and knowd refuses `auto` unless the grant is said, so that what strangers get is never left open. `--confirm on` makes each request to be linked carry six digits that you give to the person asking; the link waits until they enter them.
+
+### `know replicas`, `know replicas list|add|set|remove`
+
+```sh
+know replicas                                                      # every subscription: what it pulls, how far it has got, what it skipped
+know replicas add acme --scope api.retries --local-scope api/*     # from someone else's instance: say what the copies are scoped as here
+know replicas add acme --scope api.retries --type finding --every 300
+know replicas add workstation                                      # a peer of tier `mine`: everything you may read there, keeping its own scopes
+know replicas set 4f2a --scope api.retries --scope webapp.deploys --run
+know replicas set 4f2a --all-types --on-revoke retire
+know replicas remove 4f2a
+```
+
+A subscription pulls one way from one linked instance; the copies it brings are read-only here, and changing one means writing to the instance it came from ([replication.md](replication.md)). Both instances need the `replication` capability, and this one needs the read grant covering what it asks for.
+
+`--scope <selector>` (repeatable) is what to pull, read as the source reads it; left out it asks for everything you may read there, which only a peer of tier `mine` may do. `--type <name>` (repeatable) narrows it to those entry types, and `know replicas set --all-types` widens it back to every type. `--local-scope <selector>` (repeatable) is what the copies are scoped as here: required for a peer of tier `peer`, whose selectors mean nothing on this instance, and left out for one of tier `mine`, whose copies keep the source's own scopes. `--every <seconds>` (60 to 86400, 900 by default) is how often a pass runs while the peer is connected, and `know replicas set --run` runs one now. `--on-revoke keep|retire|hide` says what becomes of the copies when the access behind them ends; `keep` is the default.
+
+The listing gives each subscription a block: the peer and whose instance it is, what it pulls and what the copies are scoped as here, how far it has got (the source's feed position), when it last ran and whether it is idle, running or failed, how many entries it holds and how many of those are snapshots fetched for a reference, the last error if there was one, and what it skipped — each entry's title and id, why it was passed over, and when. `--json` prints the subscriptions as they are. `know replicas remove` stops one; what it copied stays here, still read-only.
 
 ## The desk: reports without linking
 

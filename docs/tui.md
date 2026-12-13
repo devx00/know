@@ -102,7 +102,10 @@ What arrived for you and waits: one item per conversation in which someone wrote
 have not answered since. `r` answers in the conversation, `d` sets it aside — and can block the
 sender, the person they are or work for, or their whole instance, for a time or until lifted —
 and `h` hands it to an agent: an existing one, which is sent the conversation and your instruction,
-or a new session, which the host starts. `t` shows what was answered, set aside or handed on.
+or a new session, which the host starts. `t` shows what was answered, set aside or handed on. An
+item that is only shown to you — a notice of this instance about a task you did not have assigned,
+a conversation an agent of yours is dealing with — is listed and can be acted on like any other,
+but carries no ● and is left out of the count on the tab: it waits for nobody.
 
 ### Channels
 

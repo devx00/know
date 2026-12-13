@@ -1,5 +1,6 @@
 // knowd's own agent (`know/knowd`) and the messages it writes: the handle is reserved, the
-// `system` flag on a message is knowd's alone, and a notice channel is nobody's conversation.
+// `system` flag on a message is knowd's alone, a notice channel is nobody's conversation, and
+// which of its notices wait for a person and which are only shown to them.
 // Run with `bun daemon/test/run.mjs system`.
 import { SQL } from "bun";
 import { check, connect, done, instances, refused, section, stopAll, until } from "../harness/lib.mjs";
@@ -77,30 +78,40 @@ await sam.req({ op: "notify.watch" });
 await api.req({ op: "task.note", id: task.id, body: "which of the two keys is the live one?" });
 const noted = await sam.push(p => p.push === "notify" && p.notification.kind === "message" && p.notification.body.includes("noted"));
 check("the note on their task is pushed to them", noted !== null, sam.pushes);
+// The rule: a note one agent writes on a task the person did not have assigned is shown to them,
+// not asked of them. Nothing waits, and the notifier is given nothing to offer.
+check("but asks nothing of them", noted?.notification.asks === false, noted?.notification);
+check("so the notification offers nothing to answer", noted?.notification.actions.length === 0, noted?.notification.actions);
 await api.req({ op: "task.complete", id: task.id, result: "both keys are rolled" });
 const completed = await sam.push(p => p.push === "notify" && p.notification.kind === "message" && p.notification.body.includes("completed"));
 check("and so is its completion", completed !== null, sam.pushes);
+check("which asks nothing of them either", completed?.notification.asks === false, completed?.notification);
 const inbox = await sam.req({ op: "inbox.list" });
 const item = inbox.find(entry => entry.from?.handle === "know/knowd");
-check("both wait in their inbox, as the one conversation", item?.state === "new" && item.messages === 2, inbox);
+check("both gather in their inbox, as the one conversation", item?.state === "new" && item.messages === 2, inbox);
 check("whose last message is the completion", item?.last?.body.includes("completed") === true, item?.last);
 check("and is marked as the instance's own", item?.last?.system === true, item?.last);
+check("the item is shown and does not wait", item?.asks === false, item);
+check("so a client counts nothing as waiting for them", inbox.filter(entry => entry.state === "new" && entry.asks !== false).length === 0, inbox);
+
+section("a conversation between two of their agents");
+const between = await api.req({ op: "channel.direct", with: ["webapp"] });
+const aside = await api.req({ op: "channel.post", channel: between.name, body: "which of us renews it?" });
+await until(async () => (await webapp.req({ op: "channel.history", channel: between.name })).find(message => message.id === aside.id));
+const alongside = await sam.req({ op: "inbox.list", state: "all" });
+check("makes nothing in the inbox of the person who reads along", alongside.every(entry => entry.channel !== between.name), alongside);
 
 section("what the item of a notice is called, and what can be done to it");
 const told = completed.notification;
 const headline = told.body.split("\n").map(line => line.trim()).find(line => line !== "");
 check("the item is named by what the last notice says happened", told.title === headline, { title: told.title, headline });
 check("and not by knowd, which wrote every one of them", !told.title.includes("know/knowd"), told.title);
-const offered = told.actions.map(action => action.id);
-check("nothing is offered that would have knowd answer", !offered.includes("respond") && !offered.includes("hand"), offered);
-check("nor anything that would block this instance", !offered.includes("block"), offered);
-check("setting it aside and reading it are offered", offered.includes("dismiss") && offered.includes("open"), offered);
 
 section("knowd is not a sender one can block");
 const blockedFromItem = await refused(sam.req({ op: "inbox.dismiss", id: item.id, block: { what: "principal" } }));
 check("blocking the writer of a notice is refused", blockedFromItem !== null, blockedFromItem?.message);
 check("and says it would silence the person's own instance", blockedFromItem?.message.includes("silence your own instance") === true, blockedFromItem?.message);
-check("the item still waits for them", (await sam.req({ op: "inbox.list" })).some(entry => entry.id === item.id && entry.state === "new"), item?.id);
+check("the item is still open for them", (await sam.req({ op: "inbox.list" })).some(entry => entry.id === item.id && entry.state === "new"), item?.id);
 const blockedByName = await refused(sam.req({ op: "block.create", principal: "know/knowd" }));
 check("blocking it by name is refused the same way", blockedByName?.message.includes("silence your own instance") === true, blockedByName?.message);
 check("and nothing was written down", (await sam.req({ op: "block.list" })).every(block => block.principal?.handle !== "know/knowd"), await sam.req({ op: "block.list" }));
@@ -128,6 +139,16 @@ check("the agent is told it is a notice of this instance", brief?.body.includes(
 check("and is not told to answer knowd", brief?.body.includes("open your own conversation") === false, brief?.body);
 check("but to do what the notice asks and report back", brief?.body.includes("reads no answer") === true, brief?.body);
 
+section("a notice that does leave them something to decide");
+const assigned = await api.req({ op: "task.create", title: "decide which key stays", description: "say which of the two keys is the live one", assignee: sam.me.id });
+const asking = await until(async () => (await sam.req({ op: "inbox.list" })).find(entry => entry.last?.task === assigned.id) ?? null);
+check("a task assigned to the person waits for them", asking?.asks === true, asking);
+check("and a client counts it", (await sam.req({ op: "inbox.list" })).filter(entry => entry.state === "new" && entry.asks !== false).length === 1, await sam.req({ op: "inbox.list" }));
+const choices = (await until(async () => (await sam.req({ op: "notify.watch" })).find(notification => notification.item?.id === asking.id) ?? null)).actions.map(action => action.id);
+check("nothing is offered that would have knowd answer", !choices.includes("respond") && !choices.includes("hand"), choices);
+check("nor anything that would block this instance", !choices.includes("block"), choices);
+check("setting it aside and reading it are offered", choices.includes("dismiss") && choices.includes("open"), choices);
+
 section("a person's channels");
 const mine = await sam.req({ op: "channel.list" });
 check("their agent's notice channel is not in a person's list", !mine.some(channel => channel.name === notices.name), mine.map(channel => channel.name));
@@ -151,6 +172,17 @@ const since = await until(async () => {
 check("the next notice is knowd's again", since?.created_by.handle === "know/knowd", since?.created_by);
 check("made afresh and owned by nobody", since?.created_by.owner === null, since?.created_by);
 check("and is marked as the instance's own", since?.system === true, since);
+section("items an older knowd left behind");
+// Before the rule there was nothing to decide with, so those rows carry no answer (migration 035
+// adds the column empty). Nothing is deleted: the first read decides each by the same rule, which
+// is how one that waited and is now only shown stops waiting.
+await db`update inbox_items set asks = null`;
+const decided = await sam.req({ op: "inbox.list", state: "all" });
+check("the item of a notice about someone else's task is decided as shown", decided.find(entry => entry.id === item.id)?.asks === false, decided.find(entry => entry.id === item.id));
+check("the item of a task assigned to them still waits", decided.find(entry => entry.id === asking.id)?.asks === true, decided.find(entry => entry.id === asking.id));
+const written = await db`select id, asks from inbox_items where asks is null`;
+check("and what was decided is written down, so it is decided once", written.length === 0, written);
+
 await db.close();
 
 await stopAll(list);

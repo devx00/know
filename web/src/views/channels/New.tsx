@@ -288,7 +288,7 @@ function NewDirect({ place, me }: { place: ChannelsPlace; me: string | null }) {
 									<Badge size="xs" variant="light" color={principal.online ? "teal" : "gray"} tt="none">
 										{principal.online ? "online" : "offline"}
 									</Badge>
-									<Text size="xs" c="var(--mantine-primary-color-filled)" ml="auto">
+									<Text size="xs" c="var(--mantine-color-anchor)" ml="auto">
 										{picked ? "Chosen" : "Add"}
 									</Text>
 								</Group>

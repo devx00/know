@@ -1,4 +1,5 @@
 /** What the Inbox and the block list read from knowd. A message arriving asks again (see `followDaemon`); the rest is asked for every few seconds. */
+import { asksPerson } from "@know/protocol";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { useConnectionState, useKnowd } from "../../knowd.tsx";
@@ -28,10 +29,10 @@ export function useInbox(state: "open" | "all") {
 	});
 }
 
-/** How many conversations wait for the person's answer; 0 while that is not known. */
+/** How many conversations wait for the person's answer; 0 while that is not known. Only what knowd says asks them is counted: the rest is shown, not waiting. */
 export function useInboxWaiting(): number {
 	const inbox = useInbox("open");
-	return inbox.error ? 0 : (inbox.data?.filter(item => item.state === "new").length ?? 0);
+	return inbox.error ? 0 : (inbox.data?.filter(item => item.state === "new" && asksPerson(item)).length ?? 0);
 }
 
 /** The hand-offs to new sessions, with what became of each. `enabled` false: not asked. */

@@ -179,6 +179,7 @@ const NEEDS: Partial<Record<PeerRequest["op"], Capability>> = {
 	"peer.proposal": "proposals",
 	"peer.read": "inbox.read",
 	"peer.feed": "replication",
+	"peer.nudge": "replication",
 	"hub.publish": "hub",
 	"hub.query": "hub",
 	"hub.introduce": "hub",
@@ -1149,19 +1150,24 @@ export interface KnowUrl extends Whereabouts {
 	code: string | null;
 }
 
-/** A pairing code as a URL carries it: the shape `newCode` makes, so that a typo is refused here. */
+/**
+ * A pairing code as a URL carries it: the shape `newCode` makes, so that a typo is refused here.
+ * The dash is optional, as it is for a code typed in: a URL is often retyped by hand too.
+ */
 function readCode(said: string | null, malformed: (why: string) => KnowError): string | null {
 	if (said === null) return null;
-	const code = said.toUpperCase();
-	if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code)) throw malformed("its `code` is no pairing code: one reads ABCD-EFGH, eight characters with a dash");
-	return code;
+	const code = said.toUpperCase().replace(/-/g, "");
+	if (!/^[A-Z2-9]{8}$/.test(code)) throw malformed("its `code` is no pairing code: one reads ABCD-EFGH, eight characters");
+	return `${code.slice(0, 4)}-${code.slice(4)}`;
 }
 
 /** Parameters this version does not know are ignored, so that later ones can add theirs. */
 export function parseKnowUrl(text: string): KnowUrl {
+	// The URL is not echoed: it carries the invite's token or its pairing code, and this text
+	// travels back to whoever asked and into whatever logs them.
 	const malformed = (why: string): KnowError =>
 		new KnowError(
-			`\`${text.slice(0, 120)}\` is not a know:// URL (${why}); expected know://<instance id>[/<principal id>]?name=...&hint=...&relay=...&invite=..., as invite.create or peer.url of the other instance print it. Ask whoever gave it to you for the whole URL`,
+			`that is not a know:// URL (${why}); expected know://<instance id>[/<principal id>]?name=...&hint=...&relay=...&invite=... (or &code=... in place of the invite), as invite.create or peer.url of the other instance print it. Ask whoever gave it to you for the whole URL`,
 		);
 	let url: URL;
 	try {
@@ -1175,14 +1181,18 @@ export function parseKnowUrl(text: string): KnowUrl {
 	if (!isPublicKey(instance.data)) throw malformed("its instance id is no public key: a character is probably wrong or missing");
 	const path = url.pathname.replace(/^\/+|\/+$/g, "");
 	if (path !== "" && !isUuid(path)) throw malformed("its path is not a principal id");
+	const invite = url.searchParams.get("invite");
+	const code = readCode(url.searchParams.get("code"), malformed);
+	// Both would leave it to this side which one links, and the other unspent and uncounted.
+	if (invite !== null && code !== null) throw malformed("it carries both an `invite` token and a `code`, and only one of them can be redeemed");
 	return {
 		instance: instance.data,
 		principal: path === "" ? null : path.toLowerCase(),
 		name: url.searchParams.get("name"),
 		hints: url.searchParams.getAll("hint"),
 		relays: url.searchParams.getAll("relay"),
-		invite: url.searchParams.get("invite"),
-		code: readCode(url.searchParams.get("code"), malformed),
+		invite,
+		code,
 	};
 }
 
@@ -1766,11 +1776,12 @@ export async function mintCode(sql: SQL, invite: string, seconds: number): Promi
 }
 
 /**
- * Spends one use of the invite a pairing code names. A wrong code is counted against the invite
- * and against the instance that sent it: five from one instance, or twenty in all, end it, so
- * that guessing eight characters is not worth trying.
+ * Spends one use of the invite a pairing code names. Counting a wrong try is `countWrongTry`'s,
+ * and is deliberately not done here: this runs inside the pairing transaction, which rolls back
+ * when the code is wrong, and a count taken on a second connection while that transaction is open
+ * holds two of the pool at once — enough wrong codes at once and the daemon answers nobody.
  */
-export async function redeemCode(tx: SQL, code: string, from: string): Promise<RedeemedInvite> {
+export async function redeemCode(tx: SQL, code: string): Promise<RedeemedInvite> {
 	const rows: RedeemedInvite[] = await tx`
 		update invites set used = used + 1
 		where code_hash = ${codeHash(code)} and code_until > now() and revoked_at is null and used < uses
@@ -1779,23 +1790,36 @@ export async function redeemCode(tx: SQL, code: string, from: string): Promise<R
 			write_mode, tasks, grant_expires_at, grant_expires_in, per_principal, created_by`;
 	const [invite] = rows;
 	if (invite) return invite;
-	const live: { id: string }[] = await tx`
-		select id from invites where code_hash is not null and code_until > now() and revoked_at is null`;
-	for (const one of live) {
-		const tries: { wrong: number }[] = await tx`
-			insert into invite_tries (invite, instance, wrong) values (${one.id}::uuid, ${from}, 1)
-			on conflict (invite, instance) do update set wrong = invite_tries.wrong + 1, last_at = now()
-			returning wrong`;
-		const total: { code_wrong: number }[] = await tx`
-			update invites set code_wrong = code_wrong + 1 where id = ${one.id}::uuid returning code_wrong`;
-		if ((tries[0]?.wrong ?? 0) >= 5 || (total[0]?.code_wrong ?? 0) >= 20) {
-			await tx`update invites set code_hash = null, code_until = null, revoked_at = now() where id = ${one.id}::uuid`;
-		}
-	}
 	throw new PeerError(
 		"invite_unknown",
 		"that pairing code is not one this instance is waiting for, or it has run out: a code lasts ten minutes. Ask whoever read it to you for a new one (invite.create there, `short`)",
 	);
+}
+
+/**
+ * Counts a wrong pairing code against every invite with a live code — a wrong code names none of
+ * them — and against the instance that sent it: five from one instance, or twenty in all, end the
+ * code, so that guessing eight characters is not worth trying. Only the code ends: the invite's
+ * token link is unguessable and was never under attack, so a stranger who knows the instance id
+ * cannot end an invite by guessing.
+ *
+ * Call it once the pairing transaction is over, since that transaction rolls back and would take
+ * the count with it.
+ */
+export async function countWrongTry(sql: SQL, from: string): Promise<void> {
+	const live: { id: string }[] = await sql`
+		select id from invites where code_hash is not null and code_until > now() and revoked_at is null`;
+	for (const one of live) {
+		const tries: { wrong: number }[] = await sql`
+			insert into invite_tries (invite, instance, wrong) values (${one.id}::uuid, ${from}, 1)
+			on conflict (invite, instance) do update set wrong = invite_tries.wrong + 1, last_at = now()
+			returning wrong`;
+		const total: { code_wrong: number }[] = await sql`
+			update invites set code_wrong = code_wrong + 1 where id = ${one.id}::uuid returning code_wrong`;
+		if ((tries[0]?.wrong ?? 0) >= 5 || (total[0]?.code_wrong ?? 0) >= 20) {
+			await sql`update invites set code_hash = null, code_until = null where id = ${one.id}::uuid`;
+		}
+	}
 }
 
 /** A person of this instance to record as the author of what the instance did by itself; its first, when there are several. */
