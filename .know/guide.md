@@ -41,6 +41,31 @@ Run the ones your change touches, and say which you ran:
 - The scripts under `daemon/test/` against your own scratch daemon (`KNOWD=ws://127.0.0.1:<your
   port>/ws bun daemon/test/<name>.check.ts`) — anything that touches tasks, entries or the desk.
   Each script's head says what it needs. `daemon/test/tasks.check.ts` must stay green.
+- The daemon's suites (`bun daemon/test/run.mjs`, CONTRIBUTING.md) share one Postgres with every
+  other agent on this machine: set `KNOW_TEST_DB_PREFIX` and `KNOW_TEST_PORT` to values of your
+  own, or another agent's run will look like your failure.
+
+## Before you hand a task over, or say a review passed
+
+Most rounds this project has lost went to the same few misses. Do these, and say in the hand-over
+that you did:
+
+- Use realistic data. A page, a list or a feed is checked with more than a screenful and more
+  than one page of results, never against an empty daemon.
+- Go through the command or the page a person would use (`know …`, the browser), not an op sent
+  by hand or a session you declared yourself. Any command a message tells someone to run: run it.
+- Look at a UI change: screenshots at 1280, 900 and 420 wide, light and dark. Measuring heights
+  and attributes does not show that it has no colours.
+- Prove each new check: remove the one line it guards and watch it fail, then put the line back.
+  A check that passes without the fix tests nothing.
+- A rule added for one state: check the other states too (off as well as on, absent as well as
+  present, an older peer or client, nothing granted).
+- After a fix round or a rebase, run everything again, not only what the finding named. A rebase
+  has silently dropped changes here more than once.
+- Search for a thing itself, not for the spellings you expect; and when a search comes back
+  empty, make sure the tool could have matched.
+- A push to a pull request branch gets a note on its task in the same turn: the head, what was
+  reviewed, what was run.
 
 ## Changing the daemon
 

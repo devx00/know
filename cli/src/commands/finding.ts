@@ -197,7 +197,7 @@ async function hubIntroduce(ctx: Context, input: Input): Promise<void> {
 	const result = await knowd.request({ op: "hub.introduce", hub, instance, note: input.text("note") });
 	ctx.show(result, () =>
 		result.asked
-			? `Asked ${hub} to introduce this instance. The other instance gets a request to be linked, with this instance's card${input.text("note") === undefined ? "" : " and your note"}; its owner decides. \`know peers\` shows when it is linked.`
+			? `Asked ${hub} to introduce this instance. The other instance gets a request to be linked, with this instance's card${input.text("note") === undefined ? "" : " and your note"}; its owner decides.${result.confirm === true ? " It asks for digits: its owner gives them to you, and `know peers` shows the command that enters them." : ""} \`know peers\` shows when it is linked.`
 			: `${hub} could not pass the request on: the instance is not listed there any more, or cannot be reached.`,
 	);
 }
