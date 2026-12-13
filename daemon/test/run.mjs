@@ -32,7 +32,14 @@ if (unknown.length > 0) {
 
 /** Each suite gets ports of its own, so that a failed run leaves nothing in the way of the next. */
 const PORT_SPAN = 10;
-const base = Number(process.env.KNOW_TEST_PORT ?? 7601);
+/**
+ * What tells this run from another agent's on the same Postgres. Fixed names were the whole of the
+ * trouble: two runs dropped and created each other's databases and both sets of results were
+ * worthless. `KNOW_TEST_RUN` pins it; `KNOW_TEST_PORT`, when it is set, still fixes the ports, and
+ * when it is not each suite's harness takes a free block of its own.
+ */
+const run = process.env.KNOW_TEST_RUN ?? `${process.pid.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const given = process.env.KNOW_TEST_PORT;
 const results = [];
 for (const [i, name] of chosen.entries()) {
 	console.log(`\n═══ ${name}`);
@@ -40,7 +47,12 @@ for (const [i, name] of chosen.entries()) {
 	const code = await new Promise(resolve => {
 		const proc = spawn(process.execPath, [join(here, "suites", `${name}.mjs`)], {
 			cwd: root,
-			env: { ...process.env, KNOW_TEST_PORT: String(base + i * PORT_SPAN), KNOW_TEST_DB_PREFIX: `know_test_${name}`, KNOW_TEST_LINK_HOME: `/tmp/know-test-link-${name}` },
+			env: {
+				...process.env,
+				...(given === undefined ? {} : { KNOW_TEST_PORT: String(Number(given) + i * PORT_SPAN) }),
+				KNOW_TEST_DB_PREFIX: `know_t_${run}_${name}`,
+				KNOW_TEST_LINK_HOME: `/tmp/know-test-link-${run}-${name}`,
+			},
 			stdio: "inherit",
 		});
 		proc.on("exit", code => resolve(code ?? 1));
