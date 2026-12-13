@@ -9,6 +9,10 @@
 export const UPDATE_RULE =
 	"Recording never replaces. Without `update: true` it only creates, and an existing key is refused with that entry's id: read that entry, and call again with `update: true` and a `change` only if it should be replaced. Never change the key to get around the refusal.";
 
+/** Entity catalogs describe identities; knowledge about them is filed separately and linked. */
+export const CATALOG_TOPIC_RULE =
+	"Entity-catalog topics such as `services`, `tools` and `software` hold descriptions of the entities themselves, using whichever existing type fits (including service, tool, software, component or a suitable dynamic type), not a fixed type allowlist. Subject-specific findings, decisions, how-tos and facts belong in appropriate non-catalog topics and link the actual entities through schema-declared reference fields (`about` on the starter types). Do not copy a subject entity's catalog topic onto related records or imitate existing misfiled records. Reuse suitable non-catalog topics; when none fits, ordinary `findings`, `decisions` or `procedures` roots are valid rather than dumping knowledge in catalogs. Search for and reuse each entity's identity first. Add a missing identity only with an existing suitable type and source-supported facts; reference only entries that actually exist, never invented ids. A rare claim genuinely about the whole catalog or a large collection may stay in its catalog topic only with an explicit justification of that breadth. Pending notes keep their holding topics until curated.";
+
 /** What must not be recorded where everyone reads it. */
 export const SENSITIVE_RULE =
 	"Anything secret or internal (credentials, tokens, personal data, unreleased plans, material the person you work for marked private) is recorded with a narrowed scope, your project's `<project>/*` unless the conventions say otherwise, and a `summary` that does not give the content away. When unsure, narrow it.";

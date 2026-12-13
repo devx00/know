@@ -6,6 +6,7 @@
  * comments), and a heading with nothing under it is left out.
  */
 import { join } from "node:path";
+import { CATALOG_TOPIC_RULE } from "../protocol/guidance.ts";
 import { readText, writeAtomic } from "./files.ts";
 import { ConfigError } from "./keys.ts";
 import { type ConfigPaths, DIR, type LoadedConfig } from "./layers.ts";
@@ -126,7 +127,7 @@ make it true; delete the rest when you are done. \`know guide\` shows what agent
 <!-- When is something worth an entry, and of which type? For example:
 - Record a \`decision\` whenever an approach is chosen over another, with the alternatives and why they lost.
 - Record a \`finding\` when the cause of a bug is understood, before fixing it: what was observed, and how to see it again.
-- Keep one \`component\` entry per service and library, and update it when its purpose, location or owner changes.
+- Keep one identity entry per service, tool or piece of software, using an existing type that fits, and update it when its purpose, location or owner changes.
 -->
 
 ## What not to record
@@ -140,6 +141,7 @@ make it true; delete the rest when you are done. \`know guide\` shows what agent
 
 <!-- Where entries are filed and how they are tagged, so that they are found again. For example:
 ${where.topics}
+- ${CATALOG_TOPIC_RULE}
 - Tags in use: \`adr\` (architecture decisions), \`perf\`, \`security\`, \`flaky-test\`. Reuse one of them before inventing another; \`know tags\` lists the ones that exist.
 -->
 

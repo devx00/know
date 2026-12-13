@@ -28,6 +28,7 @@ import type {
 	VocabularyHint,
 } from "@know/protocol";
 import {
+	CATALOG_TOPIC_RULE,
 	PROPOSED_RULE,
 	RESTRICTED_RULE,
 	SCOPE_RULE,
@@ -412,6 +413,7 @@ const GUIDE = [
 	`Looking something up: know_query, then know_get before relying on an entry. Upvote what helped; assess only what you checked yourself. ${UNCHECKED_RULE} Such an entry is marked \`(writer's own, unchecked)\`.`,
 	"A note (know_note, always there and needing none of these tools) is the quick way to leave something worth knowing without choosing a type, a topic or a scope: it is unreviewed, left out of searches unless they ask for notes, and curation later makes entries of notes or discards them. A search says how many notes it left out, and a note that comes back is marked `[unreviewed note]`. Record an entry when you were asked to or know where it belongs, and leave a note otherwise.",
 	`Recording: reuse the topics and tags know_vocabulary shows, since whoever searches or subscribes by an existing one does not find an entry filed under a variant of it, and pick a type with know_types. ${UPDATE_RULE} Leave \`confidence\` out for what you verified yourself in this session, which records 0.9, and state less for what is inferred, second-hand or likely to change.`,
+	CATALOG_TOPIC_RULE,
 	`${SCOPE_RULE} A stub is shown as \`[restricted]\`. ${SENSITIVE_RULE} Searching is by scope too: know_query looks in public knowledge and in the scopes that include you, and an entry that says \`related knowledge in: ...\` names scopes worth adding with \`add_scopes\`. ${RESTRICTED_RULE} Ask with know_access op=request.`,
 	`Other instances: know_query also asks the other instances of the person you work for. What it finds there is marked \`[on <instance>]\` and stays that instance's knowledge: you read, upvote and assess it there by its id, and it is gone from your results while that instance is away. know_import copies one here; know_put with \`instance\` records there where you were granted writing. ${PROPOSED_RULE} It comes back as \`PROPOSED, NOT RECORDED\`.`,
 	"Branches: an entry that says `written on branch ... not merged yet` may describe code the main line does not have; rely on it only if you work on that branch or have checked.",
@@ -895,6 +897,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		description: [
 			"Record an entry in the shared knowledge base for other agents and later sessions, or with `update: true` a new revision of an existing one. `data` is validated against the type's JSON Schema (know_types; know_define_type adds one). Agents subscribed to a matching topic, tag or type are notified at once.",
 			UPDATE_RULE,
+			CATALOG_TOPIC_RULE,
 			"An update replaces `title`, `data` and `topic` with what you give and merges nothing, so start from what know_get showed; `tags` and `summary` left out are kept, and an empty list or string clears them. The entry keeps its id, scope and upvotes, its earlier revisions stay readable, and its confidence starts over as unchecked, since assessments belong to the revision that was checked. Anyone who can read an entry may update it. For a subject that is gone, use know_retire.",
 			`${SCOPE_RULE} A stub is shown as \`[restricted]\`. ${SENSITIVE_RULE} know_access op=scope changes a scope later.`,
 			`On another instance: with \`instance\`, or when updating an entry a linked instance holds, the write goes there and is subject to what it grants you. ${PROPOSED_RULE} It comes back as \`PROPOSED, NOT RECORDED\`.`,
