@@ -28,6 +28,9 @@ create table replicas (
 	state text not null default 'idle' check (state in ('idle', 'running', 'failed')),
 	-- Seconds between passes while the peer is connected.
 	every_seconds int not null default 900 check (every_seconds between 60 and 86400),
+	-- Passes that have finished, which is what says a request for one was not dropped: two asked
+	-- for while one was going must leave one more run behind them, not none.
+	runs int not null default 0,
 	last_at timestamptz,
 	last_error text,
 	-- Whom the copies are written by, and whose read filter the source answers under.

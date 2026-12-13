@@ -57,6 +57,7 @@ interface ReplicaRow {
 	on_revoke: Replica["on_revoke"];
 	state: Replica["state"];
 	every_seconds: number;
+	runs: number;
 	last_at: Date | null;
 	last_error: string | null;
 	created_by: Replica["created_by"];
@@ -67,7 +68,7 @@ interface ReplicaRow {
 
 const SELECT = (sql: SQL) => sql`
 	select r.id, r.peer, pe.name as peer_name, pe.tier, r.scopes, r.types, r.mode, r.local_scope,
-		r.cursor::text as cursor, r.on_revoke, r.state, r.every_seconds, r.last_at, r.last_error,
+		r.cursor::text as cursor, r.on_revoke, r.state, r.every_seconds, r.runs, r.last_at, r.last_error,
 		know_principal(p) as created_by, r.created_at,
 		(select count(*) from entry_origins o where o.replica = r.id)::text as entries,
 		(select count(*) from entry_origins o where o.replica = r.id and o.snapshot)::text as snapshots
@@ -91,6 +92,7 @@ async function toReplica(sql: SQL, row: ReplicaRow): Promise<Replica> {
 		on_revoke: row.on_revoke,
 		state: row.state,
 		every_seconds: row.every_seconds,
+		runs: row.runs,
 		last_at: row.last_at?.toISOString() ?? null,
 		last_error: row.last_error,
 		entries: Number(row.entries),
@@ -216,20 +218,56 @@ export async function removeReplica(sql: SQL, caller: Caller, req: Req<"replica.
 	await sql`delete from replicas where id = ${req.id}::uuid`;
 	clearTimeout(timers.get(req.id));
 	timers.delete(req.id);
-	running.delete(req.id);
+	passes.forget(req.id);
 	return {};
 }
 
 // ─── The loop ───────────────────────────────────────────────────────────────────────────────
 
 const timers = new Map<string, Timer>();
-const running = new Set<string>();
+
 /**
- * Subscriptions asked to run while a pass of theirs was going. Dropping such a request would lose
- * the write that caused it until the interval came round: a nudge, or a person pressing run, often
- * arrives while the pass it belongs to is still finishing.
+ * One pass of a subscription at a time, and no request for one lost.
+ *
+ * Two passes of the same subscription at once would ask the same feed from the same cursor and
+ * write the same entries twice, so a request that arrives during a pass cannot simply run. Nor can
+ * it be dropped: a nudge, or a person pressing run, usually arrives *because* something was
+ * written, and for a subscription whose interval is a day, dropping it loses that write for a day.
+ * So it is kept, and one further pass follows — one, however many requests arrived, since a pass
+ * reads the log to its end anyway.
+ *
+ * It is a class with no daemon in it so that the rule can be checked on its own: whether a pass
+ * follows is otherwise visible only in the timing of two requests against a live subscription,
+ * which is the kind of thing a check pretends to pin and does not.
  */
-const again = new Set<string>();
+export class Passes {
+	readonly #running = new Set<string>();
+	readonly #again = new Set<string>();
+
+	/** Whether the caller should run a pass now; false means one is going and this was noted. */
+	begin(id: string): boolean {
+		if (this.#running.has(id)) {
+			this.#again.add(id);
+			return false;
+		}
+		this.#running.add(id);
+		return true;
+	}
+
+	/** The pass has finished: whether another was asked for while it ran and should follow. */
+	end(id: string): boolean {
+		this.#running.delete(id);
+		return this.#again.delete(id);
+	}
+
+	/** The subscription is gone: it has no pass and is owed none. */
+	forget(id: string): void {
+		this.#running.delete(id);
+		this.#again.delete(id);
+	}
+}
+
+const passes = new Passes();
 /** How long the next failure waits, per subscription. */
 const backoff = new Map<string, number>();
 
@@ -276,11 +314,7 @@ function later(ctx: Peering, id: string, ms: number): void {
  */
 async function pass(ctx: Peering, id: string): Promise<void> {
 	const { sql } = ctx;
-	if (running.has(id)) {
-		again.add(id);
-		return;
-	}
-	running.add(id);
+	if (!passes.begin(id)) return;
 	try {
 		const row = await oneReplica(sql, id).catch(() => null);
 		if (row === null) return;
@@ -293,19 +327,18 @@ async function pass(ctx: Peering, id: string): Promise<void> {
 		try {
 			const brought = await walk(ctx, row);
 			backoff.delete(id);
-			await sql`update replicas set state = 'idle', last_at = now(), last_error = null where id = ${id}::uuid`;
+			await sql`update replicas set state = 'idle', runs = runs + 1, last_at = now(), last_error = null where id = ${id}::uuid`;
 			if (brought > 0) console.log(`replication: ${brought} entries from ${row.peer_name}`);
 			later(ctx, id, row.every_seconds * 1000);
 		} catch (err: unknown) {
 			const why = err instanceof Error ? err.message : String(err);
-			await sql`update replicas set state = 'failed', last_at = now(), last_error = ${why.slice(0, 1000)} where id = ${id}::uuid`;
+			await sql`update replicas set state = 'failed', runs = runs + 1, last_at = now(), last_error = ${why.slice(0, 1000)} where id = ${id}::uuid`;
 			const wait = Math.min(backoff.get(id) ?? RETRY_MIN_MS, RETRY_MAX_MS);
 			backoff.set(id, wait * 2);
 			later(ctx, id, wait);
 		}
 	} finally {
-		running.delete(id);
-		if (again.delete(id)) void pass(ctx, id);
+		if (passes.end(id)) void pass(ctx, id);
 	}
 }
 

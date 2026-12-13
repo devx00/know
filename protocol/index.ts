@@ -2802,6 +2802,8 @@ export interface Replica {
 	state: "idle" | "running" | "failed";
 	/** Seconds between passes while the peer is connected. */
 	every_seconds: number;
+	/** How many passes have finished. */
+	runs: number;
 	/** When a pass last finished; null before the first. */
 	last_at: string | null;
 	/** Why the last pass stopped, if it did. */

@@ -5,6 +5,7 @@
 // subscription pulls from, where the source's selectors mean nothing.
 // Run with `bun daemon/test/run.mjs replication`.
 import { check, connect, done, instances, linkBy, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
+import { Passes } from "../../src/replication.ts";
 
 const { list } = await instances(["alpha", "bravo", "charlie"]);
 const [A, B, C] = list;
@@ -174,6 +175,39 @@ const arrived = await until(async () => {
 	return got !== null && got.restricted !== true ? got : null;
 }, 20000);
 check("a write at the source reaches the subscriber without it being asked", arrived?.title === "Written while bravo was idle", arrived?.title);
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a run asked for while a pass is going");
+// The rule on its own: whether a further pass follows is otherwise visible only in the timing of
+// two requests, which is the kind of thing a check pretends to pin and does not.
+const passes = new Passes();
+check("one pass at a time", passes.begin("one") === true && passes.begin("one") === false);
+check("and the request made during it is kept", passes.end("one") === true);
+check("one further pass, however many asked", (() => {
+	passes.begin("two");
+	passes.begin("two");
+	passes.begin("two");
+	return passes.end("two") === true && passes.begin("two") === true && passes.end("two") === false;
+})());
+check("a subscription that is gone is owed nothing", (() => {
+	passes.begin("three");
+	passes.begin("three");
+	passes.forget("three");
+	return passes.begin("three") === true && passes.end("three") === false;
+})());
+
+// And the wiring of it, against the live subscription: two runs asked for without waiting for the
+// first means the second arrives while the first pass is still going. Both must leave a finished
+// pass behind, or the second was dropped — which for a subscription on a day's interval loses
+// whatever caused it for a day.
+const before = (await sam.req({ op: "replica.list" })).find(one => one.id === mine.id)?.runs ?? 0;
+const two = [sam.req({ op: "replica.set", id: mine.id, run: true }), sam.req({ op: "replica.set", id: mine.id, run: true })];
+await Promise.all(two);
+const after = await until(async () => {
+	const one = (await sam.req({ op: "replica.list" })).find(r => r.id === mine.id);
+	return one?.runs >= before + 2 && one.state !== "running" ? one : null;
+}, 20000);
+check("two runs asked for at once leave two passes behind, not one", after !== null, { before, after: after?.runs });
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("stopping");
