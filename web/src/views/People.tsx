@@ -15,7 +15,7 @@ import { go, placeHref, usePlace } from "../route.ts";
 import { useBlocks } from "./inbox/queries.ts";
 import { useContacts, useDiscovery, useInstance, usePeers, usePeople, usePersonStatus } from "./instances/queries.ts";
 import { Blocks } from "./people/blocks.tsx";
-import { FoundInstances, MyAddress } from "./people/found.tsx";
+import { ConnectButton, FoundInstances, MyAddress } from "./people/found.tsx";
 import { Instance } from "./people/instance.tsx";
 import { agentsOf, buildOverview, filterInstances, filterPeople, type Filters, NO_FILTERS, type PersonRow, unclaimed } from "./people/model.ts";
 import { Note } from "./people/parts.tsx";
@@ -68,23 +68,30 @@ export function People() {
 	);
 	const shownPeople = useMemo(() => filterPeople(overview.people, filters), [overview, filters]);
 	const shownInstances = useMemo(() => filterInstances(overview.instances, filters), [overview, filters]);
-	const connected = overview.instances.filter(row => row.connected === true).length;
+	// This instance is always here, so counting it among the connected would never say anything.
+	const connected = overview.instances.filter(row => !row.here && row.connected === true).length;
 	// The principal of the person using the page, who is not offered a button to message themselves.
 	const own = overview.people.find(person => person.you)?.local?.id ?? null;
 	return (
-		<ScrollArea h="100%" type="auto">
-			{/* `miw={0}` so a long line inside shrinks with the window rather than widening the page. */}
+		<ScrollArea h="100%" type="auto" offsetScrollbars="y">
+			{/* `offsetScrollbars` keeps the cards clear of the scrollbar instead of under it, and
+			    `miw={0}` so a long line inside shrinks with the window rather than widening the page. */}
 			<Stack gap="md" pb="xl" maw={1100} miw={0}>
 				<Group justify="space-between" align="flex-start" wrap="wrap">
 					<Stack gap={2}>
 						<Title order={2}>People</Title>
 						<Text size="sm" c="dimmed">
-							{count(overview.people.length, "person", "people")} on {count(overview.instances.length, "instance")},{" "}
-							{connected === 0 ? "none connected now" : `${connected} connected now`}
+							{count(overview.people.length, "person", "people")} on {count(overview.instances.length, "instance")}
+							{/* Only the others can be connected: this one is the one the page is read from. */}
+							{overview.instances.length > 1 &&
+								(connected === 0 ? ", none of the others connected now" : `, ${count(connected, "other instance")} connected now`)}
 							{overview.waiting.length > 0 && `, ${count(overview.waiting.length, "request")} waiting for you`}.
 						</Text>
 					</Stack>
-					<MyAddress />
+					<Group gap="xs">
+						<ConnectButton />
+						<MyAddress />
+					</Group>
 				</Group>
 				{/* Four names do not fit a narrow window side by side, and none of them may be cut
 				    off: the switch scrolls sideways instead. */}

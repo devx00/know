@@ -1,5 +1,5 @@
 /** The pieces the People page's own views share, in Mantine. */
-import { Alert, Anchor, Badge, Box, Button, Group, Loader, Popover, Stack, Text } from "@mantine/core";
+import { Alert, Anchor, Badge, Box, Button, Group, Loader, Popover, Stack, Text, type TextInputProps } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import type { Principal } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
@@ -9,6 +9,12 @@ import { fullTime, shortTime } from "../../format.ts";
 import { useKnowd } from "../../knowd.tsx";
 import { channelHref, go } from "../../route.ts";
 import { useConnectionState } from "../../knowd.tsx";
+
+/**
+ * Monospace in the field itself. `ff="monospace"` on a Mantine input sets its root, so the label
+ * above the field is drawn in monospace too, which is not what any of these fields mean.
+ */
+export const MONO_INPUT: TextInputProps["styles"] = { input: { fontFamily: "var(--mantine-font-family-monospace)" } };
 
 /**
  * A button for something far-reaching or not undoable: it opens with what the action does, and

@@ -7,7 +7,7 @@ import { Discovery } from "./Discovery.tsx";
 import { Groups } from "./Groups.tsx";
 import { Identity } from "./Identity.tsx";
 import { Instances } from "./Instances.tsx";
-import { usePendingContacts, usePersonStatus } from "./instances/queries.ts";
+import { usePersonStatus } from "./instances/queries.ts";
 import { Pairing } from "./Pairing.tsx";
 import { Proposals } from "./Proposals.tsx";
 import { usePendingProposals } from "./proposals/queries.ts";
@@ -34,11 +34,11 @@ type Section = (typeof SECTIONS)[number]["id"];
 export function Config() {
 	const { path } = usePlace();
 	const offers = usePersonStatus();
+	// Requests from other instances are answered on the People page, so no section here waits on them.
 	const waiting: Partial<Record<Section, number>> = {
 		access: useAccessRequests("pending").data?.length ?? 0,
 		proposals: usePendingProposals(),
 		identity: offers.error ? 0 : (offers.data?.offers.length ?? 0),
-		instances: usePendingContacts(),
 	};
 	// The agents that linked instances may see were a part of Instances before Discovery held them.
 	const named = path[0] === "instances" && path[1] === "discovery" ? "discovery" : path[0];
