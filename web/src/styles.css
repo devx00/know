@@ -73,6 +73,24 @@
 :root:root[data-mantine-color-scheme="dark"] {
 	--mantine-color-red-filled: #b02525;
 	--mantine-color-red-filled-hover: #991f1f;
+	/* The same for the primary, and for indigo named outright (filled badges): Mantine fills them
+	   at the primary shade and writes white on it, which measured 4.32:1 in light and 2.97:1 in
+	   dark. This variable is the FILL only: text, borders and the focus ring that want the accent
+	   use `--mantine-color-anchor`, which stays light on dark. */
+	--mantine-primary-color-filled: #3b5bdb;
+	--mantine-primary-color-filled-hover: #364fc7;
+	--mantine-color-indigo-filled: #3b5bdb;
+	--mantine-color-indigo-filled-hover: #364fc7;
+}
+
+/* Mantine draws the focus ring and an input's focused border in the filled primary, which is now
+   too dark to see against a dark surface (2.74:1 and 2.40:1). */
+:root[data-mantine-color-scheme="dark"] :focus-visible {
+	outline-color: var(--mantine-color-anchor);
+}
+:root[data-mantine-color-scheme="dark"] .mantine-Input-wrapper,
+:root[data-mantine-color-scheme="dark"] .mantine-Input-input {
+	--input-bd-focus: var(--mantine-color-anchor);
 }
 
 :root[data-mantine-color-scheme="dark"] {

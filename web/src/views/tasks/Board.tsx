@@ -235,7 +235,7 @@ function Column({
 		minWidth: collapsed ? STRIP_WIDTH : COLUMN_WIDTH,
 		minHeight: 0,
 		borderStyle: accepts ? "dashed" : undefined,
-		borderColor: accepts ? "var(--mantine-primary-color-filled)" : undefined,
+		borderColor: accepts ? "var(--mantine-color-anchor)" : undefined,
 		background: accepts && over ? "var(--mantine-primary-color-light)" : undefined,
 	};
 
@@ -397,7 +397,7 @@ function TaskCard({
 			style={{
 				cursor: draggable ? "grab" : "pointer",
 				opacity: moving ? 0.55 : undefined,
-				borderColor: selected ? "var(--mantine-primary-color-filled)" : undefined,
+				borderColor: selected ? "var(--mantine-color-anchor)" : undefined,
 				overflowWrap: "anywhere",
 			}}
 		>
