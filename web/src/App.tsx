@@ -229,7 +229,12 @@ function NavItem({ item, place, badges, onGo }: { item: Item; place: Place; badg
 					</Badge>
 				) : null
 			}
-			onClick={onGo}
+			onClick={() => {
+				// Mantine cancels the click on a link that has links under it, to fold them; the
+				// fold here follows the page, so the click has to do the navigating itself.
+				if (under.length > 0) window.location.hash = item.href;
+				onGo();
+			}}
 		>
 			{under.length === 0 ? null : under.map(child => <NavItem key={child.label} item={child} place={place} badges={badges} onGo={onGo} />)}
 		</NavLink>
