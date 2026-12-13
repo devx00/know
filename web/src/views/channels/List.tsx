@@ -1,5 +1,5 @@
 /** The left pane of Messaging: the inbox pinned at the top, then every conversation, most recently active first, with what was last said in it. */
-import type { ChannelSummary, Message, Principal } from "@know/protocol";
+import { type ChannelSummary, type Delivery, deliveryOf, delivers, type Message, type Principal } from "@know/protocol";
 import { Anchor, Badge, Box, Button, Group, NavLink, ScrollArea, Stack, Text, TextInput, Tooltip } from "@mantine/core";
 import { IconInbox, IconPlus, IconSearch } from "@tabler/icons-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
@@ -46,6 +46,22 @@ function useNarrowPane(pane: RefObject<HTMLDivElement | null>): boolean {
 	}, [pane]);
 	return narrow;
 }
+/** What a conversation is marked with in the list, where it is not simply one the reader is a party to. */
+const ALONG: Record<Delivery, { label: string; title: string } | null> = {
+	party: null,
+	observing: {
+		label: "observing",
+		title: "You observe this conversation of your agents, so what is posted here is delivered to you and counts as unread",
+	},
+	stopped: {
+		label: "stopped",
+		title: "You stopped this conversation: you read it, and nothing in it is delivered to you or counts as unread",
+	},
+	reading: {
+		label: "your agents'",
+		title: "A conversation of your agents: you read it, and nothing in it is delivered to you or counts as unread",
+	},
+};
 
 /** A channel with what `watch` pushed since the list was last fetched laid over it. */
 interface Row {
@@ -65,7 +81,9 @@ function rowsOf(channels: readonly ChannelSummary[], pushed: readonly Message[],
 		return {
 			summary,
 			latest,
-			unread: summary.unread + fresh.filter(message => message.created_by.id !== me && message.seq > summary.read_seq).length,
+			// Unread follows what is delivered: a conversation the reader stopped, or only reads
+			// along in, counts nothing however much is said in it.
+			unread: delivers(summary) ? summary.unread + fresh.filter(message => message.created_by.id !== me && message.seq > summary.read_seq).length : 0,
 			active: latest?.created_at ?? summary.created_at,
 		};
 	});
@@ -255,6 +273,9 @@ function sender(principal: Principal, me: string | null): string {
 function ConversationRow({ row, me, selected, to }: { row: Row; me: string | null; selected: boolean; to: string }) {
 	const { summary, latest, unread } = row;
 	const direct = summary.kind === "direct";
+	// What the daemon says is delivered here, not who takes part: a conversation stopped by one
+	// who is still a party to it is marked as stopped rather than left unmarked.
+	const along = direct ? ALONG[deliveryOf(summary)] : null;
 	const others = counterparts(summary, me);
 	const restricted = summary.restricted
 		? "Outside your scope: its messages cannot be read"
@@ -278,6 +299,11 @@ function ConversationRow({ row, me, selected, to }: { row: Row; me: string | nul
 					{restricted !== null && (
 						<Badge size="xs" variant="outline" color="gray" title={restricted} style={{ flex: "none" }}>
 							restricted
+						</Badge>
+					)}
+					{along !== null && (
+						<Badge size="xs" variant="light" color={delivers(summary) ? "teal" : "gray"} title={along.title} tt="none" style={{ flex: "none" }}>
+							{along.label}
 						</Badge>
 					)}
 					{latest !== null && (

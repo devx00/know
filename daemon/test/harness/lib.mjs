@@ -512,13 +512,13 @@ export async function linkBy(inviter, joiner, gives = {}, tier = "peer") {
 }
 
 /**
- * A working tree of `ref` (a tag or commit) beside this one, for the compatibility check: the
- * baseline of the compatibility window has to run as it was, with the dependencies it had. It is
- * made with git and `bun install`; `KNOW_TEST_BASELINE_DIR` names one that was prepared already,
- * for running the suite where git is not (a bun container, say).
+ * A working tree of `ref` (a tag or commit) beside this one: an older build has to run as it was,
+ * with the dependencies it had. It is made with git and `bun install`; `prepared` names one made
+ * already, for running a suite where git is not (a bun container, say), and defaults to
+ * `KNOW_TEST_BASELINE_DIR`. A suite that needs a second, older side passes a directory of its
+ * own rather than taking that one: two fixtures, two trees.
  */
-export function baseline(ref) {
-	const prepared = process.env.KNOW_TEST_BASELINE_DIR;
+export function baseline(ref, prepared = process.env.KNOW_TEST_BASELINE_DIR) {
 	if (prepared) return prepared;
 	const dir = join(tmpdir(), `know-baseline-${ref.replace(/[^\w.-]/g, "-")}`);
 	rmSync(dir, { recursive: true, force: true });

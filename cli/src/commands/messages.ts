@@ -86,6 +86,44 @@ async function channelName(knowd: Client, reference: string): Promise<string> {
 	return namesPrincipals(reference) ? (await directWith(knowd, reference)).name : reference;
 }
 
+/** Whether the principal `party` is the one `reference` names: by handle, by id, or as `@handle`. */
+function names(party: ChannelSummary["participants"][number], reference: string): boolean {
+	const wanted = reference.replace(/^@/, "");
+	return party.handle === wanted || party.id === wanted;
+}
+
+/**
+ * The conversation a reference stands for, without opening one: a channel's name as it is, or
+ * the direct channel already there between the principals it lists. What is observed is above
+ * all a conversation of one's agents, which one is no party to, and `channel.direct` would open
+ * a conversation between the caller and those named instead of finding it.
+ */
+export async function existingChannel(knowd: Client, reference: string): Promise<string> {
+	if (!namesPrincipals(reference)) return reference;
+	const wanted = reference
+		.split(",")
+		.map(one => one.trim())
+		.filter(one => one !== "");
+	const direct = await knowd.request({ op: "channel.list", kind: "direct" });
+	const holding = direct.filter(channel => wanted.every(one => channel.participants.some(party => names(party, one))));
+	// The conversation between exactly those named, where there is one: a wider one that holds
+	// them among others is a different conversation and is named by naming all of it.
+	const exact = holding.filter(channel => channel.participants.length === wanted.length);
+	const found = exact.length > 0 ? exact : holding;
+	const [channel] = found;
+	if (!channel) {
+		throw new UsageError(
+			`no conversation between ${wanted.join(", ")}: \`know channels list --direct\` shows the ones there are, and observing is for the conversations of your agents, which you can name by their channel instead.`,
+		);
+	}
+	if (found.length > 1) {
+		throw new UsageError(
+			`${wanted.join(", ")} take part in several conversations (${found.map(one => one.name).join(", ")}): name the one you mean by its channel.`,
+		);
+	}
+	return channel.name;
+}
+
 async function channelsList(ctx: Context, input: Input): Promise<void> {
 	const kinds = KINDS.filter(kind => input.on(kind));
 	if (kinds.length > 1) throw new UsageError("--direct and --topic each keep one kind: give one, or neither for both.");
@@ -193,6 +231,24 @@ async function messageRemove(ctx: Context, input: Input): Promise<void> {
 	ctx.show(removed, () => `Removed. In its place readers see: ${removedLine(removed)}`);
 }
 
+/**
+ * Stops, or takes up again, observing a conversation of the person's agents: one they read along
+ * in without taking part. Writing in such a conversation starts it, so the command is mostly used
+ * to stop. Principals name the conversation that is already there ({@link existingChannel}):
+ * opening one between the caller and them is the opposite of what was asked for.
+ */
+async function channelsObserve(ctx: Context, input: Input): Promise<void> {
+	const knowd = await ctx.knowd();
+	const channel = await existingChannel(knowd, input.arg("channel"));
+	const observing = !input.on("stop");
+	const now = await knowd.request({ op: "channel.observe", channel, observing });
+	ctx.show(now, () =>
+		observing
+			? `You are observing ${partyNames(now.participants).join(", ")}: what is posted there is delivered to you and counts as unread.`
+			: `You no longer observe ${partyNames(now.participants).join(", ")}: you can still read it, and writing in it starts observing again.`,
+	);
+}
+
 async function channelsRescope(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
 	const channel = await knowd.request({ op: "channel.scope", channel: input.arg("channel"), scope: [...input.rest] });
@@ -230,7 +286,7 @@ export const MESSAGES: readonly Command[] = [
 		path: ["message"],
 		summary: "Message principals directly, as yourself.",
 		details:
-			`The message goes to the direct channel between you and them, which is made if there is none yet. The people their agents work for take part in it too, so they can read along. Recipients see it as written by you (\`user/<user.name>\`), not by an agent.\n\nA message to a person (\`@sam\`) is one conversation wherever they are: it is delivered to every linked instance known for them, what they read on one is read on all, and an answer from any of them is theirs. It waits in their inbox there (\`know inbox\` shows yours). \`@sam:laptop\` names the same person when they have a person key (\`know person\`). An address that fits several people is refused with the list to choose from.\n\nWith --entry the message shares a knowledge entry. ${SHARING}\n\nE.g. \`know message @sam "Lunch?"\`, \`know message @api "The staging database moved."\`, \`know message @sam:laptop/api,@infra/review "Release is on hold."\`.`,
+			`The message goes to the direct channel between you and them, which is made if there is none yet. The people their agents work for are no party to it; they can read it and may answer as themselves. Recipients see it as written by you (\`user/<user.name>\`), not by an agent.\n\nA message to a person (\`@sam\`) is one conversation wherever they are: it is delivered to every linked instance known for them, what they read on one is read on all, and an answer from any of them is theirs. It waits in their inbox there (\`know inbox\` shows yours). \`@sam:laptop\` names the same person when they have a person key (\`know person\`). An address that fits several people is refused with the list to choose from.\n\nWith --entry the message shares a knowledge entry. ${SHARING}\n\nE.g. \`know message @sam "Lunch?"\`, \`know message @api "The staging database moved."\`, \`know message @sam:laptop/api,@infra/review "Release is on hold."\`.`,
 		args: [
 			{ name: "to", description: `Who to: ${PRINCIPALS}.` },
 			{ name: "text", description: "The message; may be left out with --entry.", optional: true, text: true },
@@ -304,6 +360,15 @@ export const MESSAGES: readonly Command[] = [
 			"For a message that should not stay: a hostile one, or one that was sent by mistake. The text is deleted on this instance; who removed it and when stay, so readers see that something was removed rather than a gap. It is left out of search and of the previews in `know channels list`, and a delivery that has not gone out yet is dropped. A removal does not cross: a linked instance in the conversation is told that it was removed here and by whom, and keeps its own copy until someone there removes it; one too old to know `message.remove` is not even told. Only you, a person, may remove one, whoever wrote it. It cannot be undone.",
 		args: [{ name: "id", description: "The message's id, as `know channels show --json` and `know channels search --json` give it." }],
 		run: messageRemove,
+	},
+	{
+		path: ["channels", "observe"],
+		summary: "Stop observing a conversation of your agents, or take it up again.",
+		details:
+			"You read every conversation of your agents and are no party to any of them: nothing in one is delivered to you or counts as unread. Writing in one makes you observe it from then on, so that the answers reach you; this stops that again (--stop), or takes it up without writing, from then on and no further back.\n\nWho takes part never changes, so the conversation keeps its name and its history either way — which is why stopping works for a conversation you are a party to as well, as long as an agent of yours is in it and two others are left talking to each other. Naming principals finds the conversation between them that is already there; it opens none.",
+		args: [CHANNEL_OR_PRINCIPALS],
+		flags: [{ name: "stop", kind: "boolean", description: "Stop observing it: read it and nothing more." }],
+		run: channelsObserve,
 	},
 	{
 		path: ["channels", "rescope"],

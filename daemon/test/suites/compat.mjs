@@ -76,9 +76,15 @@ check("the old side records it too", aOnC?.status === "accepted", aOnC?.status);
 check("the new side records what the baseline speaks", cOnA?.speaks?.protocol === 1 && cOnA.speaks.min === 1, cOnA?.speaks);
 // Every capability added since the baseline tag is one the baseline cannot report: `message.remove`
 // (a removal here is not sent to it and it keeps its copy), `replication` (the source's half of it)
-// and `task.edit` (a task of one of its principals is not rewritten here). The flows below are
-// what still works.
-check("and misses only what this build has added since the baseline", [...(cOnA?.missing ?? [])].sort().join(",") === "message.remove,replication,task.edit", cOnA?.missing);
+// and `task.edit` (a task of one of its principals is not rewritten here) and `channel.observe`
+// (it has no observing, so a direct channel towards it keeps the old shape, owners as participants
+// and all: it accepts a message only from a participant, so dropping them would stop its people
+// writing in their own agents' conversations). The flows below are what still works.
+check(
+	"and misses only what this build has added since the baseline",
+	[...(cOnA?.missing ?? [])].sort().join(",") === "channel.observe,message.remove,replication,task.edit",
+	cOnA?.missing,
+);
 check("the two are not outdated to each other", cOnA?.outdated === null, cOnA?.outdated);
 check("the old side ignores the fields it does not know", aOnC?.name === "alpha" && aOnC.given_name === "alpha", aOnC);
 
@@ -96,6 +102,32 @@ await agentC.req({ op: "channel.post", channel: channel.name, body: "from the ol
 await sleep(500);
 const seenHere = await agentA.req({ op: "channel.history", channel: channel.name, limit: 10 });
 check("and one comes back", seenHere.some(m => m.body === "from the old build"), seenHere.map(m => m.body));
+
+// Towards an instance that does not speak `channel.observe` the channel keeps the old shape: the
+// owners of the agents are participants of it there, and the person here can post into it, which
+// an instance that takes a message only from a participant would otherwise refuse.
+const oldSide = (await agentC.req({ op: "channel.list" })).find(ch => ch.name === channel.name);
+check(
+	"a channel towards the baseline keeps the owners as participants",
+	oldSide?.participants.some(principal => principal.kind === "user"),
+	oldSide?.participants.map(principal => principal.handle),
+);
+const personHere = await connect(A.port, { kind: "user", name: "mia" });
+// Caught rather than awaited: the baseline refuses a message from someone it holds as no
+// participant, and a refusal here is the defect this check is about, not a broken run.
+const postedThere = await personHere.req({ op: "channel.post", channel: channel.name, body: "from the person here" }).then(
+	() => null,
+	err => err.message,
+);
+check("the baseline takes the person's message rather than refusing it", postedThere === null, postedThere);
+await sleep(700);
+const atBaseline = await agentC.req({ op: "channel.history", channel: channel.name, limit: 10 });
+check(
+	"so the person here can still write in their agent's conversation there",
+	atBaseline.some(m => m.body === "from the person here"),
+	atBaseline.map(m => m.body),
+);
+personHere.close();
 
 await c.req({ op: "type.define", name: "fact", description: "a fact", schema: { type: "object", properties: { title: { type: "string" }, body: { type: "string" } }, required: ["title"] } });
 await agentC.req({ op: "entry.put", type: "fact", topic: "across.versions", title: "kept on the old instance", data: { title: "kept on the old instance", body: "found across versions" }, scope: ["*"] });

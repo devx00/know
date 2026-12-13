@@ -10,8 +10,8 @@
  * `harness/lib.mjs`); nothing but Postgres has to be there, and no instance of anybody's is
  * touched. Ollama is not needed: none of these checks uses semantic search.
  *
- * `compat` is left out unless it is named or `KNOW_TEST_COMPAT=1`: it builds a working tree of the
- * baseline tag and installs its dependencies, which takes minutes.
+ * `compat` and `upgrade` are left out unless named or `KNOW_TEST_COMPAT=1`: each needs a working
+ * tree of the baseline tag with its dependencies installed, which takes minutes.
  */
 import { spawn } from "node:child_process";
 import { readdirSync } from "node:fs";
@@ -23,7 +23,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
 const all = readdirSync(join(here, "suites")).filter(name => name.endsWith(".mjs")).map(name => name.replace(/\.mjs$/, "")).sort();
 const asked = process.argv.slice(2);
-const slow = new Set(["compat"]);
+// Each needs a working tree of the baseline tag, which takes minutes to make and install.
+const slow = new Set(["compat", "upgrade"]);
 const chosen = asked.length > 0 ? asked : all.filter(name => !slow.has(name) || process.env.KNOW_TEST_COMPAT === "1");
 const unknown = chosen.filter(name => !all.includes(name));
 if (unknown.length > 0) {

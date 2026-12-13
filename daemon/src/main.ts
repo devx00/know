@@ -545,6 +545,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return {};
 		case "channel.scope":
 			return channels.setChannelScope(sql, caller, req);
+		case "channel.observe":
+			return channels.observeChannel(sql, caller, req);
 
 		case "session.update":
 			if (req.title !== undefined) {
@@ -671,6 +673,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "access.resolve": {
 			const { request, notice } = await access.resolveAccess(sql, caller, req);
 			hub.publish({ kind: "message", ...notice });
+			// The question is settled, so what it left waiting in an inbox stops waiting with it.
+			await inbox.requestAnswered(crossing, request.id);
 			return request;
 		}
 

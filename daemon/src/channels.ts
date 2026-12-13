@@ -105,6 +105,10 @@ interface ChannelRow extends PrincipalColumns {
 	/** As JSON: the latest message without its channel, `created_at` as Postgres writes it; null when unreadable or none. */
 	last_message: Omit<Message, "channel"> | null;
 	joined: boolean;
+	/** Whether what is posted in it is delivered to the caller: the one thing a client reads. */
+	delivered: boolean;
+	/** What the caller decided about this direct channel; null where they decided nothing. */
+	observing: boolean | null;
 	read_seq: string;
 	unread: number;
 }
@@ -171,23 +175,40 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 			v.takes_part or exists (
 				select 1 from channel_members m where m.channel = c.name and m.session_id = ${caller.session}
 			) as joined,
+			o.observing,
+			d.delivered,
 			r.read_seq,
-			case when v.readable then (
+			-- Unread follows delivery and nothing else, which is why both read the same column: what
+			-- is said in a conversation a person only reads along in, or stopped, is not theirs to
+			-- answer and none of it is unread for them. Counted from when they took observing up and
+			-- no further back, so that starting again hands nobody what they stepped away from.
+			case when d.delivered then (
 				select count(*)::int from messages m
 				where m.channel = c.name and m.created_by <> ${me}::uuid and m.seq > r.read_seq
+					and (v.observed_since is null or m.created_at >= v.observed_since)
 			) else 0 end as unread
 		from channels c
 			join principals p on p.id = c.created_by
+			left join channel_observers o on o.channel = c.name and o.principal_id = ${me}::uuid
 			cross join lateral (
 				select know_can_read_channel(c, ${me}::uuid) as readable,
 					exists (
 						select 1 from channel_participants cp where cp.channel = c.name and cp.principal_id = ${me}::uuid
 					) as takes_part,
+					o.observing as observes,
+					o.since as observed_since,
 					exists (
 						select 1 from principals k
 						where k.id = c.created_by and k.handle = ${KNOWD_HANDLE} and k.home is null
 					) as notices
 			) v
+			-- What is posted in this channel reaches the caller: they may read it, and for a direct
+			-- one either they decided to observe it (channel_observers, migration 040) or, where
+			-- they decided nothing, they take part in it. The daemon says this once; no client
+			-- works it out from who takes part.
+			cross join lateral (
+				select v.readable and (c.kind <> 'direct' or coalesce(v.observes, v.takes_part)) as delivered
+			) d
 			cross join lateral (
 				select count(*)::int as messages, max(created_at) as last_message_at
 				from messages where channel = c.name
@@ -203,7 +224,7 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 			-- the agent; those belong to the agent and stay out of a person's list and unread counts.
 			-- Notices addressed to the person themselves, with no agent of theirs in the channel, are
 			-- theirs and are listed like any other conversation.
-			and not (${hidesNotices}::boolean and c.kind = 'direct' and v.notices and exists (
+			and not (${hidesNotices}::boolean and c.kind = 'direct' and v.notices and not d.delivered and exists (
 				select 1 from channel_participants cp
 					join principals who on who.id = cp.principal_id
 					left join principals works_for on works_for.id = who.owner
@@ -248,6 +269,9 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 							created_at: new Date(r.last_message.created_at).toISOString(),
 						},
 			joined: r.joined,
+			delivered: r.delivered,
+			// Left out where they decided nothing, so that a stop is told apart from never having started.
+			...(r.observing === null ? {} : { observing: r.observing ? ("on" as const) : ("off" as const) }),
 			read_seq: Number(r.read_seq),
 			unread: r.unread,
 		}),
@@ -267,7 +291,6 @@ export interface DirectRow {
 /** Row shape of the principal lookup in {@link openDirect}. */
 interface NamedRow {
 	id: string;
-	owner: string | null;
 }
 
 const listed = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
@@ -353,12 +376,38 @@ export async function rekeyDirect(tx: SQL, principals: string[]): Promise<void> 
 			insert into channel_participants (channel, principal_id)
 			select ${now}, principal_id from channel_participants where channel = ${was}
 			on conflict do nothing`;
+		// Every column of the row, not the ones this merge happens to need: a copy that leaves one
+		// out is how a decision is lost, and the column left out here was the decision itself. Where
+		// the two rows disagree the stop wins, and the later `since` with it — a merge may only
+		// reduce what reaches a person, never hand them delivery they never asked for; Observe
+		// takes it up again, while an unasked-for delivery cannot be undone.
+		await tx`
+			insert into channel_observers (channel, principal_id, observing, since)
+			select ${now}, principal_id, observing, since from channel_observers where channel = ${was}
+			on conflict (channel, principal_id) do update
+				set observing = channel_observers.observing and excluded.observing,
+					since = greatest(channel_observers.since, excluded.since)`;
 		await tx`
 			insert into channel_reads (channel, principal_id, read_seq)
 			select ${now}, principal_id, read_seq from channel_reads where channel = ${was}
 			on conflict (channel, principal_id) do update set read_seq = greatest(channel_reads.read_seq, excluded.read_seq)`;
 		await tx`update messages set channel = ${now} where channel = ${was}`;
-		// One open item per person and conversation: the older conversation's gives way.
+		// One open item per person and conversation. What the older one gathered is folded into the
+		// one that survives before it gives way, rather than dropped with it: its messages go on
+		// waiting, and an item that asked something goes on asking. A merge may leave a person more
+		// to answer, never quietly withdraw a question they still hold.
+		await tx`
+			update inbox_items o
+			set first_seq = least(o.first_seq, g.first_seq), last_seq = greatest(o.last_seq, g.last_seq),
+				messages = o.messages + g.messages,
+				asks = case
+					when coalesce(o.asks, false) or coalesce(g.asks, false) then true
+					when o.asks is null or g.asks is null then null
+					else false end,
+				updated_at = now()
+			from inbox_items g
+			where o.channel = ${now} and o.state = 'new' and g.channel = ${was} and g.state = 'new'
+				and g.principal_id = o.principal_id`;
 		await tx`
 			update inbox_items set state = 'dismissed', updated_at = now()
 			where channel = ${was} and state = 'new' and exists (
@@ -366,6 +415,7 @@ export async function rekeyDirect(tx: SQL, principals: string[]): Promise<void> 
 				where o.channel = ${now} and o.state = 'new' and o.principal_id = inbox_items.principal_id)`;
 		await tx`update inbox_items set channel = ${now} where channel = ${was}`;
 		await tx`update handoffs set channel = ${now} where channel = ${was}`;
+		await tx`delete from channel_observers where channel = ${was}`;
 		await tx`delete from channel_reads where channel = ${was}`;
 		await tx`delete from channel_participants where channel = ${was}`;
 		await tx`delete from channels where name = ${was}`;
@@ -374,11 +424,11 @@ export async function rekeyDirect(tx: SQL, principals: string[]): Promise<void> 
 
 /**
  * The direct channel between `me` and the principals with the ids `others`, made if there is none
- * yet. Its participants are those principals and the person each agent among them works for, so
- * that people can read along with their agents and speak as themselves. Which channel it is
- * depends only on that full set: an agent that answers by naming everyone it saw in the channel,
- * owners included, lands in the same one. An agent whose owner changes therefore gets a new
- * channel with the same peers.
+ * yet. Its participants are exactly those principals: the person an agent among them works for
+ * reads the conversation and may answer in it as themselves, which makes them observe it
+ * ({@link observeChannel}), but they are no party to it and nothing in it is addressed to them.
+ * Which channel it is depends only on who it is between, so an agent that answers by naming
+ * everyone it saw in the channel lands in the same one.
  */
 async function openDirect(sql: SQL, me: Principal, others: string[]): Promise<DirectRow> {
 	const between = [...new Set([me.id, ...others])];
@@ -388,11 +438,11 @@ async function openDirect(sql: SQL, me: Principal, others: string[]): Promise<Di
 		);
 	}
 	const known: NamedRow[] = await sql`
-		select id, owner from principals where id = any(${sql.array(between, "TEXT")}::text[]::uuid[])`;
+		select id from principals where id = any(${sql.array(between, "TEXT")}::text[]::uuid[])`;
 	if (known.length !== between.length) {
 		throw new Error(`of the principals ${between.join(", ")} only ${known.length} exist`);
 	}
-	return ensureDirect(sql, me.id, [...between, ...known.flatMap(row => (row.owner === null ? [] : [row.owner]))]);
+	return ensureDirect(sql, me.id, between);
 }
 
 /** A direct channel the caller takes part in, as it is listed. */
@@ -410,6 +460,146 @@ export async function directChannel(sql: SQL, caller: Caller, others: Principal[
 		others.map(principal => principal.id),
 	);
 	return directSummary(sql, caller, name);
+}
+
+/** What the people of this instance decided about a direct channel (`channel_observers`). */
+export interface Observing {
+	/** Those who observe it: what is posted reaches them whether they take part in it or not. */
+	observers: string[];
+	/** Those who stopped it: it reaches them no longer, though they take part in it. */
+	stopped: string[];
+}
+
+/**
+ * What the people of this instance decided about the direct channel `name`. Whoever decided
+ * nothing is in neither list: the conversation reaches them where they take part in it.
+ */
+export async function observingOf(sql: SQL, name: string): Promise<Observing> {
+	const rows: { principal_id: string; observing: boolean }[] = await sql`
+		select co.principal_id, co.observing from channel_observers co where co.channel = ${name} order by co.principal_id`;
+	return {
+		observers: rows.flatMap(row => (row.observing ? [row.principal_id] : [])),
+		stopped: rows.flatMap(row => (row.observing ? [] : [row.principal_id])),
+	};
+}
+
+/**
+ * Records that `who` observes the direct channel `name` from now on. One who observes it already
+ * keeps the `since` they started with, so that what has reached them goes on being theirs; one
+ * who had stopped starts afresh, and is handed nothing of what they stepped away from. A party to
+ * the conversation who never stopped it is left without a row at all: what is posted there
+ * reaches them because they take part, from before this was ever asked. Who takes part is
+ * untouched either way, so the channel keeps the name its participants give it: observing is a
+ * state beside them, not a seat in the conversation.
+ */
+export async function startObserving(sql: SQL, name: string, who: string): Promise<void> {
+	await sql`
+		insert into channel_observers (channel, principal_id, observing)
+		select ${name}, ${who}::uuid, true
+		where not exists (
+				select 1 from channel_participants cp where cp.channel = ${name} and cp.principal_id = ${who}::uuid
+			)
+			or exists (
+				select 1 from channel_observers co where co.channel = ${name} and co.principal_id = ${who}::uuid and not co.observing
+			)
+		on conflict (channel, principal_id) do update
+			set observing = true, since = case when channel_observers.observing then channel_observers.since else now() end`;
+}
+
+/**
+ * Records that `who` stopped the direct channel `name`: nothing posted there reaches them from
+ * now on, whether they take part in it or not. Taking part is left exactly as it was — the name a
+ * conversation is addressed by is made of its participants, here and on every instance that holds
+ * it, so stopping must not rewrite it.
+ */
+export async function stopObserving(sql: SQL, name: string, who: string): Promise<void> {
+	await sql`
+		insert into channel_observers (channel, principal_id, observing) values (${name}, ${who}::uuid, false)
+		on conflict (channel, principal_id) do update set observing = false`;
+}
+
+/**
+ * Records that a person of the instance `home`, who is no party to the direct channel `name`,
+ * observes it, and says whether they may: only where an agent of theirs takes part, which is the
+ * conversation of their agents that they read along in there. What a peer's person writes in one
+ * is taken here as what a person of this instance writes in theirs, including that writing in one
+ * they had stopped takes it up again.
+ */
+export async function observeAsOwner(sql: SQL, name: string, who: string, home: string): Promise<boolean> {
+	const rows: { principal_id: string }[] = await sql`
+		insert into channel_observers (channel, principal_id, observing)
+		select c.name, them.id, true
+		from channels c, principals them
+		where c.name = ${name} and c.kind = 'direct'
+			and them.id = ${who}::uuid and them.kind = 'user' and them.home = ${home}
+			and exists (
+				select 1 from channel_participants cp join principals a on a.id = cp.principal_id
+				where cp.channel = c.name and a.kind = 'agent' and a.owner = them.id)
+		on conflict (channel, principal_id) do update
+			set observing = true, since = case when channel_observers.observing then channel_observers.since else now() end
+		returning principal_id`;
+	return rows.length > 0;
+}
+
+/** What {@link observeChannel} decides on: how the caller stands to the channel now. */
+interface StandingRow {
+	takes_part: boolean;
+	/** What they decided about it, null where they decided nothing. */
+	observes: boolean | null;
+	/** How many others take part in it. */
+	others: number;
+	/** Whether an agent of theirs takes part in it: the mark of a conversation they read along in. */
+	own_agent: boolean;
+}
+
+/**
+ * A person takes up observing a conversation, or gives it up again. Giving it up is the same act
+ * whether they read along in it or take part in it — it says what is to reach them, and never
+ * touches who takes part — but it is refused for their own conversations: one between them and
+ * nobody but their own agent, or one with no agent of theirs in it at all, is addressed to them,
+ * and stopping it would leave what is said there reaching nobody. An agent is refused outright —
+ * it is either a participant of a direct channel or cannot read it at all.
+ */
+export async function observeChannel(sql: SQL, caller: Caller, req: Req<"channel.observe">): Promise<ChannelSummary> {
+	const channel = await requireReadable(sql, caller, req.channel);
+	const me = caller.principal.id;
+	if (caller.principal.kind !== "user") {
+		throw new KnowError(
+			"only a person observes a conversation: an agent either takes part in a direct channel, and is sent what is posted there, or cannot read it at all",
+		);
+	}
+	if (channel.kind !== "direct") {
+		throw new KnowError(`#${req.channel} is a topic channel: join or leave it (channel.join, channel.leave) instead of observing it`);
+	}
+	const [standing]: StandingRow[] = await sql`
+		select exists (
+				select 1 from channel_participants cp where cp.channel = ${req.channel} and cp.principal_id = ${me}::uuid
+			) as takes_part,
+			(select co.observing from channel_observers co where co.channel = ${req.channel} and co.principal_id = ${me}::uuid) as observes,
+			(select count(*)::int from channel_participants cp where cp.channel = ${req.channel} and cp.principal_id <> ${me}::uuid) as others,
+			exists (
+				select 1 from channel_participants cp join principals a on a.id = cp.principal_id
+				where cp.channel = ${req.channel} and a.kind = 'agent' and a.owner = ${me}::uuid
+			) as own_agent`;
+	if (!standing) throw new Error(`#${req.channel} vanished while ${caller.principal.handle} changed observing it`);
+	if (req.observing && standing.takes_part && standing.observes !== false) {
+		throw new KnowError(
+			`you take part in #${req.channel}, so what is posted there is already delivered to you and there is nothing to take up; observing is for the conversations of your agents, which you read along in`,
+		);
+	}
+	// A conversation of their agents is one where an agent of theirs takes part and two parties or
+	// more are left to talk to each other with the person reading along. Their own agent writing to
+	// them alone is not one, and neither is a conversation with somebody else's principals.
+	if (!req.observing && standing.takes_part && !(standing.own_agent && standing.others >= 2)) {
+		throw new KnowError(
+			`#${req.channel} is a conversation of your own: you are a party to it and what is posted there is addressed to you, so there is nothing to stop. Stopping is for the conversations of your agents, which you read along in`,
+		);
+	}
+	if (req.observing) await startObserving(sql, req.channel, me);
+	else await stopObserving(sql, req.channel, me);
+	const [summary] = await selectChannels(sql, caller, { name: req.channel });
+	if (!summary) throw new Error(`#${req.channel} is not visible to ${caller.principal.handle} after observing it changed`);
+	return summary;
 }
 
 /** A participant of a direct channel, as far as delivery between instances needs it. */
@@ -747,7 +937,13 @@ export async function checkPost(sql: SQL, caller: Caller, req: Req<"channel.post
 	return channel;
 }
 
-/** Posts what {@link checkPost} allowed, under `id` when the message already has one. */
+/**
+ * Posts what {@link checkPost} allowed, under `id` when the message already has one. A person who
+ * writes in a conversation of their agents observes it from then on: what is posted there is
+ * delivered to them until they stop ({@link observeChannel}), and writing in one they had stopped
+ * takes it up again. Who takes part is not touched, so the channel is the same channel under the
+ * same name before and after.
+ */
 export async function commitPost(
 	sql: SQL,
 	caller: Caller,
@@ -755,6 +951,7 @@ export async function commitPost(
 	channel: FoundRow,
 	id?: string,
 ): Promise<Posted> {
+	if (channel.kind === "direct" && caller.principal.kind === "user") await startObserving(sql, req.channel, caller.principal.id);
 	return {
 		message: await insertMessage(sql, caller, req.channel, req.body, { entry: req.entry, read: true, id }),
 		direct: channel.kind === "direct",
@@ -850,9 +1047,14 @@ export interface MessageReplay {
 /**
  * Replay path of a topic channel's feed and of the owner's: what has not been sent yet, in log
  * order. The scope is checked here, on every read, so a member the channel's scope stops
- * admitting stops receiving. Direct channels are part of it for the owner only — every direct
- * channel of this instance is one of their conversations — and an agent is sent those through its
- * inbox ({@link inboxAfter}), from where it has read each of them.
+ * admitting stops receiving. A direct channel is part of the owner's by the rule their channel
+ * list counts unread by ({@link listChannels}): what they decided about the conversation where
+ * they decided anything, and otherwise whether they take part in it — and from when they took
+ * observing up, never further back. This is the half of what a session is sent that it did not
+ * ask for, so a conversation of their agents they only read along in delivers nothing here;
+ * reading one is another matter and stays open to them (`channel.history`, `activity.list`).
+ * An agent is sent the direct channels it takes part in through its inbox ({@link inboxAfter}),
+ * from where it has read each of them.
  */
 export async function messagesAfter(sql: SQL, q: MessageReplay): Promise<Message[]> {
 	const channel = q.channel ?? null;
@@ -871,7 +1073,19 @@ export async function messagesAfter(sql: SQL, q: MessageReplay): Promise<Message
 			left join principals eb on eb.id = m.elsewhere_by
 			join channels c on c.name = m.channel
 		where m.seq > ${q.afterSeq}
-			and (c.kind = 'topic' or ${owner}::boolean)
+			and (
+				c.kind = 'topic'
+				or (${owner}::boolean and (
+					coalesce(
+						(select co.observing from channel_observers co where co.channel = c.name and co.principal_id = ${q.reader.id}::uuid),
+						exists (select 1 from channel_participants cp where cp.channel = c.name and cp.principal_id = ${q.reader.id}::uuid)
+					)
+					and not exists (
+						select 1 from channel_observers co
+						where co.channel = c.name and co.principal_id = ${q.reader.id}::uuid and m.created_at < co.since
+					)
+				))
+			)
 			and know_can_read_channel(c, ${q.reader.id})
 			and (${channel}::text is null or m.channel = ${channel})
 			and (${notSession}::text is null or m.session_id <> ${notSession})

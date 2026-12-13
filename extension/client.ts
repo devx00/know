@@ -470,6 +470,11 @@ export class Client {
 		this.#syncWorkqueue();
 	}
 
+	/** What this session's work queue takes; null when it runs none. */
+	get workqueue(): string | null {
+		return this.#workqueue;
+	}
+
 	/** Tells knowd of the work queue if what it has differs; the next `hello` does while disconnected. */
 	#syncWorkqueue(): void {
 		const workqueue = this.#workqueue;

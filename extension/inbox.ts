@@ -26,6 +26,8 @@ import {
 	type Message,
 	type Notification,
 	type NotifyAction,
+	type Principal,
+	type PrincipalInfo,
 	type RequestInput,
 	type ResponseFrame,
 	type Results,
@@ -46,6 +48,8 @@ const CLAIM_KEPT_MS = 14 * 86_400_000;
 /** `block.create` and `inbox.dismiss`: the shortest time a block may last, in seconds. */
 const BLOCK_MIN_S = 60;
 const PREVIEW = 160;
+/** How much of the first line of what was written stands in the title of a dialog about it. */
+const SAID = 160;
 /** How many agents the choice of whom to hand a conversation to lists before "another". */
 const AGENTS_OFFERED = 12;
 
@@ -334,13 +338,19 @@ const STATE: Record<InboxItem["state"], string> = {
 	handed: "handed to an agent",
 };
 
-function formatItem(item: InboxItem, number: number): string {
+/**
+ * One item of a list, with the state it is in. An open item that only **shows** something is
+ * marked as such: the list it stands in is headed "Waiting for …", and nothing of it waits.
+ */
+export function formatItem(item: InboxItem, number: number): string {
 	const state =
 		item.state === "handed"
 			? item.handed_to !== null
 				? `handed to ${item.handed_to.handle}`
 				: "handed to a new session, which has not started yet"
-			: STATE[item.state];
+			: item.state === "new" && !asksPerson(item)
+				? "shown, not waiting"
+				: STATE[item.state];
 	const lines = [
 		`${number}. from ${item.from.handle}: ${state}; ${item.messages} message${item.messages === 1 ? "" : "s"}, latest ${item.last.created_at} by ${item.last.created_by.handle}`,
 		indent(oneLine(item.last.body, PREVIEW) || "(no text)"),
@@ -405,6 +415,208 @@ function outcome(action: NotifyAction, result: unknown): string {
 	return `Done: ${action.label}.`;
 }
 
+/** What a dialog is about, as much of it as {@link dialogTitle} says: who wrote, and what. */
+export interface About {
+	from: { handle: string } | null;
+	/** What it is called when nobody wrote it: a request of another instance, a proposed write. */
+	title: string;
+	body: string;
+}
+
+/**
+ * What every dialog about one thing is titled with: who wrote and the first line of what they
+ * wrote, then what this dialog asks for. A field carrying its bare label ("Reply") says nothing
+ * of what it belongs to, and a field waits as long as the person is away from the session, by
+ * which time the notice that preceded it is far up the transcript.
+ */
+export function dialogTitle(about: About, label: string): string {
+	const said = oneLine(about.body.split("\n").find(line => line.trim() !== "") ?? "", SAID);
+	const who = about.from === null ? about.title : `${about.from.handle} wrote`;
+	return `${who}${said === "" ? "" : `: ${said}`}\n${label}`;
+}
+
+/**
+ * How much of what arrives for the person a session may show, by what the session is. A session
+ * that runs a work queue works through tasks as they arrive with nobody in front of it: it leaves
+ * the person's notifications to a session of theirs that runs no queue while one is connected
+ * (`none`: it does not even claim them), and shows no dialog when it is the only one (`line`).
+ * `queue` is what this session's queue takes, `theirs` the directory and `person` the id of the
+ * person this session works for.
+ *
+ * A person's own connections (`role: "person"`) are not sessions of that kind: every watching
+ * session opens one beside its agent's, so counting them would make every worker stand down.
+ */
+export function queueCap(queue: string | null, theirs: PrincipalInfo[], person: string | null): "ask" | "line" | "none" {
+	if (queue === null) return "ask";
+	if (person === null) return "line";
+	const waits = theirs.some(
+		principal =>
+			(principal.id === person || principal.owner === person) &&
+			principal.home === null &&
+			principal.sessions.some(session => session.workqueue === null && (session.client?.role ?? (principal.kind === "user" ? "person" : "agent")) !== "person"),
+	);
+	return waits ? "none" : "line";
+}
+
+/** What the dialogs about one thing need of the session they are put up in. */
+export interface Dialogs {
+	ui: ExtensionUIContext;
+	/** This session's own agent, offered first as the one to hand a conversation to; null before `hello`. */
+	me: Principal | null;
+	/** The agents that can be handed to, as the directory holds them. */
+	agents(): Promise<PrincipalInfo[]>;
+	/** Sends the request of the action the person chose, as the person. */
+	act(request: ActionRequest): Promise<unknown>;
+	/** Draws a conversation that was read where the person keeps it in front of them. */
+	drew(label: string, messages: Message[]): void;
+	warn(message: string): void;
+}
+
+/** What is said when a dialog about a notification was left unanswered for its time. */
+const LEFT = "know: left in your inbox; /inbox shows it and lets you act on it";
+
+/**
+ * Puts one dialog up for the time the notification it belongs to has: `late` when that time ran
+ * out, so that every field, and not only the first choice, hands the thing back to `/inbox`.
+ */
+async function put<T>(show: (options: { timeout?: number; onTimeout: () => void }) => Promise<T>, timeout: number | undefined): Promise<{ value: T } | "late"> {
+	let late = false;
+	const value = await show({
+		timeout,
+		onTimeout: () => {
+			late = true;
+		},
+	});
+	return late ? "late" : { value };
+}
+
+/**
+ * Asks for one parameter of an action, under the title of the thing it is about. The value is in
+ * `value`, `undefined` there for one left out; `null`: the person backed out of the action;
+ * `late`: nobody answered it within the time.
+ */
+async function ask(dialogs: Dialogs, input: NotifyAction["inputs"][number], about: About, timeout: number | undefined): Promise<{ value: unknown } | null | "late"> {
+	const { ui } = dialogs;
+	const titled = (label: string): string => dialogTitle(about, label);
+	if (input.kind === "text") {
+		const given = await put(options => ui.input(titled(input.required ? input.label : `${input.label} (optional: leave empty for none)`), undefined, options), timeout);
+		if (given === "late") return "late";
+		const value = given.value?.trim();
+		if (value === undefined) return null;
+		if (value !== "") return { value };
+		return input.required ? null : { value: undefined };
+	}
+	if (input.kind === "seconds") {
+		const choices: Record<string, number> = { "1 hour": 3_600, "1 day": 86_400, "1 week": 604_800, "30 days": 2_592_000 };
+		const forGood = "Until I lift it";
+		const other = "Another length of time…";
+		const chosen = await put(options => ui.select(titled(input.label), [...Object.keys(choices), ...(input.required ? [] : [forGood]), other], options), timeout);
+		if (chosen === "late") return "late";
+		const picked = chosen.value;
+		if (picked === undefined) return null;
+		if (picked === forGood) return { value: undefined };
+		if (picked !== other) return { value: choices[picked] };
+		const given = await put(options => ui.input(titled(`${input.label}: a number and m, h, d or w, e.g. 30m, 12h, 7d, 2w`), undefined, options), timeout);
+		if (given === "late") return "late";
+		const typed = given.value;
+		if (typed === undefined) return null;
+		const length = seconds(typed);
+		if (length === null) {
+			ui.notify(`know: "${typed}" is not a length of time of at least a minute (30m, 12h, 7d, 2w); nothing was done`, "warning");
+			return null;
+		}
+		return { value: length };
+	}
+	const me = dialogs.me;
+	const choices = new Map<string, string | undefined>();
+	if (me !== null) choices.set(`This session's agent (${me.handle})`, me.id);
+	try {
+		const agents = (await dialogs.agents())
+			.filter(principal => principal.kind === "agent" && principal.id !== me?.id)
+			.sort((a, b) => Number(b.online) - Number(a.online) || b.last_seen.localeCompare(a.last_seen))
+			.slice(0, AGENTS_OFFERED);
+		for (const agent of agents) {
+			const title = agent.sessions.find(session => session.title !== null)?.title;
+			const state = agent.home !== null ? "on a linked instance" : agent.online ? "online" : "offline: wakes its next session";
+			choices.set(`${agent.handle} (${state}${title ? `: ${oneLine(title, 60)}` : ""})`, agent.id);
+		}
+	} catch (err) {
+		dialogs.warn(`know: the agents to hand to could not be listed: ${errorText(err)}`);
+	}
+	const other = "Another agent, by handle or address…";
+	const fresh = "A new session (started by `know handoff --watch` on one of your machines; waits until one takes it)";
+	const chosen = await put(options => ui.select(titled(input.label), [...choices.keys(), other, ...(input.required ? [] : [fresh])], options), timeout);
+	if (chosen === "late") return "late";
+	const picked = chosen.value;
+	if (picked === undefined) return null;
+	if (picked === fresh) return { value: undefined };
+	if (picked !== other) return { value: choices.get(picked) };
+	const given = await put(options => ui.input(titled(`${input.label}: a handle (api, api/review), an address (@api, @sam:laptop/api) or an id`), undefined, options), timeout);
+	if (given === "late") return "late";
+	const typed = given.value?.trim();
+	if (typed === undefined || typed === "") return null;
+	try {
+		return { value: principalArg(typed) };
+	} catch (err) {
+		ui.notify(`know: ${errorText(err)}; nothing was done`, "warning");
+		return null;
+	}
+}
+
+/**
+ * Asks for what `action` needs and sends its request as the person. `done`: it was carried out;
+ * `shown`: it only showed something (reading the conversation), so the choice is offered again;
+ * `backed-out`: the person left a dialog; `late`: one of them went unanswered for its time.
+ */
+async function perform(dialogs: Dialogs, action: NotifyAction, about: About, timeout: number | undefined): Promise<"done" | "shown" | "backed-out" | "late"> {
+	const req: ActionRequest = { ...structuredClone(action.params), op: action.op };
+	for (const input of action.inputs) {
+		const given = await ask(dialogs, input, about, timeout);
+		if (given === null) return "backed-out";
+		if (given === "late") return "late";
+		if (given.value !== undefined) setPath(req, input.name, given.value);
+	}
+	const result = await dialogs.act(req);
+	if (action.id === "open" && Array.isArray(result)) {
+		dialogs.drew(action.label, result as Message[]);
+		return "shown";
+	}
+	dialogs.ui.notify(`know: ${outcome(action, result)}`, "info");
+	return "done";
+}
+
+/**
+ * Offers the actions of one thing and carries out the one chosen, until one settles it. Every
+ * dialog of it is titled with who wrote and what ({@link dialogTitle}) and stands for the same
+ * `timeout`, after which the thing is left in `/inbox` and the person told so.
+ */
+export async function choose(dialogs: Dialogs, about: About, actions: NotifyAction[], timeout?: number): Promise<void> {
+	const { ui } = dialogs;
+	// First of the list, where a stray Enter lands: leaving a thing where it is costs nothing,
+	// while answering it, blocking its sender or handing it over in passing cannot be taken back.
+	const later = "Later (it stays in /inbox)";
+	const offered = actions.filter(action => action.op !== "");
+	const title = dialogTitle(about, "What do you want to do?");
+	for (;;) {
+		const chosen = await put(options => ui.select(title, [later, ...offered.map(action => action.label)], options), timeout);
+		if (chosen === "late") {
+			ui.notify(LEFT, "info");
+			return;
+		}
+		const action = offered.find(candidate => candidate.label === chosen.value);
+		if (action === undefined) return;
+		try {
+			const what = await perform(dialogs, action, about, timeout);
+			if (what === "shown") continue;
+			if (what === "late") ui.notify(LEFT, "info");
+			else if (what === "backed-out") ui.notify("know: nothing was done; it stays in /inbox", "info");
+		} catch (err) {
+			ui.notify(`know: ${action.label} failed: ${errorText(err)}`, "error");
+		}
+		return;
+	}
+}
+
 export function registerInbox(pi: ExtensionAPI, client: Client): void {
 	const link = new PersonLink(pi, client);
 	let ui: ExtensionUIContext | null = null;
@@ -418,119 +630,23 @@ export function registerInbox(pi: ExtensionAPI, client: Client): void {
 
 	const warn = (message: string): void => pi.logger.warn(message);
 
-	/** Asks for one parameter of an action. Undefined: left out; null: the person backed out of the action. */
-	const ask = async (dialogs: ExtensionUIContext, input: NotifyAction["inputs"][number]): Promise<unknown> => {
-		if (input.kind === "text") {
-			const value = (await dialogs.input(input.required ? input.label : `${input.label} (optional: leave empty for none)`))?.trim();
-			if (value === undefined) return null;
-			if (value !== "") return value;
-			return input.required ? null : undefined;
-		}
-		if (input.kind === "seconds") {
-			const choices: Record<string, number> = { "1 hour": 3_600, "1 day": 86_400, "1 week": 604_800, "30 days": 2_592_000 };
-			const forGood = "Until I lift it";
-			const other = "Another length of time…";
-			const picked = await dialogs.select(input.label, [...Object.keys(choices), ...(input.required ? [] : [forGood]), other]);
-			if (picked === undefined) return null;
-			if (picked === forGood) return undefined;
-			if (picked !== other) return choices[picked];
-			const typed = await dialogs.input(`${input.label}: a number and m, h, d or w, e.g. 30m, 12h, 7d, 2w`);
-			if (typed === undefined) return null;
-			const length = seconds(typed);
-			if (length === null) {
-				dialogs.notify(`know: "${typed}" is not a length of time of at least a minute (30m, 12h, 7d, 2w); nothing was done`, "warning");
-				return null;
-			}
-			return length;
-		}
-		const me = client.principal;
-		const choices = new Map<string, string | undefined>();
-		if (me !== null) choices.set(`This session's agent (${me.handle})`, me.id);
-		try {
-			const agents = (await client.directory())
-				.filter(principal => principal.kind === "agent" && principal.id !== me?.id)
-				.sort((a, b) => Number(b.online) - Number(a.online) || b.last_seen.localeCompare(a.last_seen))
-				.slice(0, AGENTS_OFFERED);
-			for (const agent of agents) {
-				const title = agent.sessions.find(session => session.title !== null)?.title;
-				const state = agent.home !== null ? "on a linked instance" : agent.online ? "online" : "offline: wakes its next session";
-				choices.set(`${agent.handle} (${state}${title ? `: ${oneLine(title, 60)}` : ""})`, agent.id);
-			}
-		} catch (err) {
-			warn(`know: the agents to hand to could not be listed: ${errorText(err)}`);
-		}
-		const other = "Another agent, by handle or address…";
-		const fresh = "A new session (started by `know handoff --watch` on one of your machines; waits until one takes it)";
-		const picked = await dialogs.select(input.label, [...choices.keys(), other, ...(input.required ? [] : [fresh])]);
-		if (picked === undefined) return null;
-		if (picked === fresh) return undefined;
-		if (picked !== other) return choices.get(picked);
-		const typed = (await dialogs.input(`${input.label}: a handle (api, api/review), an address (@api, @sam:laptop/api) or an id`))?.trim();
-		if (typed === undefined || typed === "") return null;
-		try {
-			return principalArg(typed);
-		} catch (err) {
-			dialogs.notify(`know: ${errorText(err)}; nothing was done`, "warning");
-			return null;
-		}
-	};
-
-	/**
-	 * Asks for what `action` needs and sends its request as the person. `done`: it was carried out;
-	 * `shown`: it only showed something (reading the conversation), so the choice is offered again;
-	 * `backed-out`: the person left a dialog.
-	 */
-	const perform = async (dialogs: ExtensionUIContext, action: NotifyAction): Promise<"done" | "shown" | "backed-out"> => {
-		const req: ActionRequest = { ...structuredClone(action.params), op: action.op };
-		for (const input of action.inputs) {
-			const value = await ask(dialogs, input);
-			if (value === null) return "backed-out";
-			if (value !== undefined) setPath(req, input.name, value);
-		}
-		const result = await link.act(req);
-		if (action.id === "open" && Array.isArray(result)) {
-			const messages = result as Message[];
+	/** What the dialogs put up on `surface` need of this session, as it stands when they are. */
+	const dialogsOf = (surface: ExtensionUIContext): Dialogs => ({
+		ui: surface,
+		me: client.principal,
+		agents: () => client.directory(),
+		act: request => link.act(request),
+		drew: (label, messages) =>
 			// Drawn rather than shown in a dialog: a conversation is longer than a notice, and the
 			// person keeps it in front of them while they decide. It never reaches the model.
 			pi.sendMessage({
 				customType: OUTPUT_TYPE,
-				content: `${action.label}\n\n${messages.length === 0 ? "No messages." : messages.map(message => formatMessage(message, false)).join("\n\n")}`,
+				content: `${label}\n\n${messages.length === 0 ? "No messages." : messages.map(message => formatMessage(message, false)).join("\n\n")}`,
 				display: true,
 				excludeFromContext: true,
-			});
-			return "shown";
-		}
-		dialogs.notify(`know: ${outcome(action, result)}`, "info");
-		return "done";
-	};
-
-	/** Offers the actions of one thing and carries out the one chosen, until one settles it. */
-	const choose = async (dialogs: ExtensionUIContext, title: string, actions: NotifyAction[], timeout?: number): Promise<void> => {
-		const later = "Later (it stays in /inbox)";
-		const offered = actions.filter(action => action.op !== "");
-		for (;;) {
-			let timedOut = false;
-			const picked = await dialogs.select(title, [...offered.map(action => action.label), later], {
-				timeout,
-				onTimeout: () => {
-					timedOut = true;
-				},
-			});
-			const action = offered.find(candidate => candidate.label === picked);
-			if (action === undefined) {
-				if (timedOut) dialogs.notify("know: left in your inbox; /inbox shows it and lets you act on it", "info");
-				return;
-			}
-			try {
-				const what = await perform(dialogs, action);
-				if (what === "shown") continue;
-				if (what === "backed-out") dialogs.notify("know: nothing was done; it stays in /inbox", "info");
-			} catch (err) {
-				dialogs.notify(`know: ${action.label} failed: ${errorText(err)}`, "error");
-			}
-			return;
-		}
-	};
+			}),
+		warn,
+	});
 
 	/**
 	 * What the notice says: knowd's title and body. The body carries what the person has to act on,
@@ -543,58 +659,78 @@ export function registerInbox(pi: ExtensionAPI, client: Client): void {
 	};
 
 	/**
+	 * How much of what arrives for the person this session may show at all ({@link queueCap}): it
+	 * reads the directory for the person's other sessions, which only a session running a work
+	 * queue needs. A worker that cannot reach the directory holds to its line and opens no dialog.
+	 */
+	const showsAtMost = async (): Promise<"ask" | "line" | "none"> => {
+		const queue = client.workqueue;
+		if (queue === null) return "ask";
+		try {
+			return queueCap(queue, await client.directory(), client.principal?.owner ?? null);
+		} catch (err) {
+			warn(`know: the other sessions of this person could not be listed: ${errorText(err)}`);
+			return "line";
+		}
+	};
+
+	/**
 	 * Whether `notification` is this session's to show, and how: `ask` offers the person a choice,
 	 * `line` says it in one passive line and asks nothing. Which of the two it is is knowd's to say
-	 * ({@link asksPerson}), so that every client agrees on what interrupts a person. Either way a
-	 * session shows it only once it claimed it against the others on this machine. knowd sends a
-	 * notification again when what it is about changes (an item answered elsewhere), and such a
-	 * replacement offers no action: there is nothing left to tell the person.
+	 * ({@link asksPerson}), so that every client agrees on what interrupts a person, and `cap` what
+	 * this session may make of that. Either way a session shows it only once it claimed it against
+	 * the others on this machine. knowd sends a notification again when what it is about changes
+	 * (an item answered elsewhere), and such a replacement offers no action: there is nothing left
+	 * to tell the person.
 	 */
-	const toShow = (notification: Notification): "ask" | "line" | null => {
-		latest.set(notification.id, notification);
+	const toShow = (notification: Notification, cap: "ask" | "line" | "none"): "ask" | "line" | null => {
+		if (cap === "none") return null;
 		if (!asksPerson(notification)) {
 			if (notification.item !== null && notification.item.state !== "new") return null;
 			return claim(notification, client.sessionId ?? "", warn) ? "line" : null;
 		}
 		if (notification.actions.filter(action => action.op !== "").length === 0) return null;
-		return claim(notification, client.sessionId ?? "", warn) ? "ask" : null;
+		if (!claim(notification, client.sessionId ?? "", warn)) return null;
+		return cap;
 	};
 
 	const watcher = {
 		/** What waited before this session looked: told in one line, since nobody wants a queue of dialogs on start. */
 		waiting(list: Notification[]): void {
-			const mine = list.filter(notification => asksPerson(notification) && toShow(notification) === "ask");
-			if (mine.length === 0 || ui === null) return;
-			const titles = mine.slice(0, 3).map(notification => notification.title);
-			ui.notify(
-				`know: ${mine.length === 1 ? "something waits" : `${mine.length} things wait`} for you: ${titles.join("; ")}${mine.length > titles.length ? "; and more" : ""}. /inbox shows what was written to you and lets you answer, set aside, block or hand it to an agent.`,
-				"info",
-			);
+			for (const notification of list) latest.set(notification.id, notification);
+			void (async () => {
+				const cap = await showsAtMost();
+				const mine = list.filter(notification => asksPerson(notification) && toShow(notification, cap) !== null);
+				if (mine.length === 0 || ui === null) return;
+				const titles = mine.slice(0, 3).map(notification => notification.title);
+				ui.notify(
+					`know: ${mine.length === 1 ? "something waits" : `${mine.length} things wait`} for you: ${titles.join("; ")}${mine.length > titles.length ? "; and more" : ""}. /inbox shows what was written to you and lets you answer, set aside, block or hand it to an agent.`,
+					"info",
+				);
+			})().catch(err => warn(`know: what waits for you could not be told: ${errorText(err)}`));
 		},
 		arrived(notification: Notification): void {
-			const how = toShow(notification);
-			if (how === null) return;
-			const dialogs = ui;
-			if (dialogs === null) return;
-			dialogs.notify(headline(notification), "info");
-			// Shown and not asked: that one line is the whole of it. It is in /inbox like anything
-			// else, and the person can act on it there; nothing here waits for them to.
-			if (how === "line") return;
-			prompts = prompts
-				.then(async () => {
-					// Replaced while it waited its turn: the later one is in the queue, or another session shows it.
-					if (latest.get(notification.id) !== notification) return;
-					// The body goes into the choice as well: what it says (the digits to hand over, say) is
-					// what the person decides on, and the notice beside it may already have scrolled away.
-					const said = oneLine(notification.body, 300);
-					await choose(
-						dialogs,
-						`${notification.title}: what do you want to do?${said === "" ? "" : `\n${said}`}`,
-						notification.actions,
-						PROMPT_TIMEOUT_MS,
-					);
-				})
-				.catch(err => warn(`know: a notification could not be shown: ${errorText(err)}`));
+			latest.set(notification.id, notification);
+			void (async () => {
+				const how = toShow(notification, await showsAtMost());
+				if (how === null) return;
+				const dialogs = ui;
+				if (dialogs === null) return;
+				dialogs.notify(headline(notification), "info");
+				// Shown and not asked: that one line is the whole of it. It is in /inbox like anything
+				// else, and the person can act on it there; nothing here waits for them to.
+				if (how === "line") return;
+				prompts = prompts
+					.then(async () => {
+						// Replaced while it waited its turn: the later one is in the queue, or another session shows it.
+						if (latest.get(notification.id) !== notification) return;
+						// Every dialog of it carries who wrote and the first line of what they wrote
+						// ({@link dialogTitle}) and stands for the same time: what the person decides on has
+						// to be in front of them, and the notice beside it may long have scrolled away.
+						await choose(dialogsOf(dialogs), notification, notification.actions, PROMPT_TIMEOUT_MS);
+					})
+					.catch(err => warn(`know: a notification could not be shown: ${errorText(err)}`));
+			})().catch(err => warn(`know: a notification could not be shown: ${errorText(err)}`));
 		},
 	};
 
@@ -701,7 +837,7 @@ export function registerInbox(pi: ExtensionAPI, client: Client): void {
 					const none = "Nothing now";
 					const picked = await ctx.ui.select("Act on which one?", [...labels.keys(), none]);
 					const item = picked === undefined ? undefined : labels.get(picked);
-					if (item !== undefined) await choose(ctx.ui, `From ${item.from.handle}: what do you want to do?`, actionsOf(item));
+					if (item !== undefined) await choose(dialogsOf(ctx.ui), { from: item.from, title: `From ${item.from.handle}`, body: item.last.body }, actionsOf(item));
 					return;
 				}
 				const [first, more] = shift(rest);

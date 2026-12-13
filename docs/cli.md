@@ -521,7 +521,7 @@ know share <entry-id> api,infra "this is why the job fails"
 
 Sharing gives nobody access: to whoever may not read the entry it shows as restricted.
 
-### `know channels list|show|search|create|post|rescope`
+### `know channels list|show|search|create|post|observe|rescope`
 
 ```sh
 know channels list                   # most recently active first, with unread counts
@@ -534,10 +534,13 @@ know channels search "rollback" --channel releases
 know channels create deploys --description "Deploy announcements" --scope 'infra/*' --scope 'api/*'
 know channels post releases "Tagging 2.4.0 at noon."
 know channels post releases --entry <entry-id>
+know channels observe @api,@webapp --stop   # stop observing a conversation of your agents
 know channels rescope deploys '*'
 ```
 
 Showing the latest messages of a channel marks that channel, and no other, as read up to the newest one shown. Older pages (`--before`) change nothing.
+
+Every conversation is marked with what it delivers to you, which the daemon works out and no client guesses at. One of your agents that you are no party to is marked **your agents', read only**, and nothing in it is delivered to you or counts as unread. Writing in one makes you observe it — marked **observing** — and `know channels observe <channel> --stop` ends that; writing in it again starts it over. A conversation you take part in and have stopped is marked **stopped, nothing delivered to you**, and `know channels observe <channel>` takes it up again. Who takes part never changes with any of this, so the conversation keeps its name.
 
 A message to a principal of a linked instance is delivered to that instance first. If it refuses (no grant lets you reach that agent), nothing is posted and you are told why; a contact request is left with its owner. If it cannot be reached, the message is posted here, reported as not delivered yet, and goes out when the instance is back.
 
