@@ -1,3 +1,6 @@
+import { ColorSchemeScript, MantineProvider } from "@mantine/core";
+import "@mantine/core/styles.css";
+import "@mantine/spotlight/styles.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -7,6 +10,8 @@ import { Connection } from "./connection.ts";
 import { followDaemon } from "./data.ts";
 import { KnowdContext } from "./knowd.tsx";
 import { LiveFeed } from "./live.ts";
+import { theme } from "./theme.ts";
+// After Mantine's, so that what is still hand-written wins where the two meet.
 import "./styles.css";
 
 const connection = new Connection();
@@ -44,11 +49,15 @@ createRoot(root).render(
 	<StrictMode>
 		{/* Without this a render that throws anywhere leaves an empty window, and a reload finds the same text again. */}
 		<Boundary fallback={<Lost />}>
+		{/* `auto` follows the system; the script writes the scheme before the first paint, so it does not flash. */}
+		<ColorSchemeScript defaultColorScheme="auto" />
+		<MantineProvider theme={theme} defaultColorScheme="auto">
 			<QueryClientProvider client={queryClient}>
 				<KnowdContext value={knowd}>
 					<App />
 				</KnowdContext>
 			</QueryClientProvider>
+		</MantineProvider>
 		</Boundary>
 	</StrictMode>,
 );
