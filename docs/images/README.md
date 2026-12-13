@@ -1,9 +1,9 @@
 # The pictures
 
-Every picture in this directory is of a **scratch instance seeded with invented data**: the people
-`sam` and `dana`, the projects `api`, `webapp` and `infra`, the instances `laptop` and `acme`. None
-of it is anyone's real knowledge base, and nothing may be taken from the running instance on
-`:7575`, which holds real machine names, addresses and research.
+Every picture in this directory must come from a **scratch instance seeded with invented data**:
+the person `sam`, the projects `api`, `webapp` and `infra`. The optional second-instance recipe
+adds `dana`. Nothing may be taken from the running instance on `:7575`, which holds real machine
+names, addresses and research.
 
 | File | What it shows |
 | --- | --- |
@@ -11,59 +11,120 @@ of it is anyone's real knowledge base, and nothing may be taken from the running
 | `web-knowledge-graph.png` | Knowledge, graph view |
 | `web-tasks.png` | The Tasks board, with a blocked card naming what it waits for |
 | `web-channels.png` | Messaging: the inbox pinned at the top of the conversation list, with `#deploys` open beside it |
-| `web-people.png` | People, by person, with a person of a linked instance |
+| `web-people.png` | People, by person, with Sam's local instance expanded to show its four agents; no linked peers |
 | `tui-knowledge.png` | `know tui`, the Knowledge page |
 | `tui-tasks.png` | `know tui`, the Tasks board |
 
 ## Retaking them
 
-1. Two scratch daemons and two link endpoints, neither of them the live stack. Build the web bundle
-   first (`cd web && bunx vite build`), because knowd serves it from `WEB_DIR`:
+Use the current checkout for **both** the web bundle and CLI. Do not reuse an old `web/dist` or
+installed `know` binary merely because it still runs. Record the source commit, runtime version,
+image digest, capture viewport, PNG dimensions and bytes with the capture hand-off.
 
-   ```sh
-   # Databases know_shot_a and know_shot_b, daemons on 127.0.0.1:7741 and :7742, each with a
-   # know-link endpoint of its own named laptop and acme (link/target/release/know-link name …).
-   ```
+After committing refreshed PNGs, update every screenshot link in `README.md`, `docs/web-ui.md`
+and `docs/tui.md` with `?v=<image-commit>` using that commit's short hash. Changing the image URL
+prevents browsers and image caches from continuing to show the previous capture.
 
-   The names `laptop` and `acme` come from the endpoints, not from the daemons: an instance learns
-   what it calls itself from its link endpoint, so without one both show as an id.
+### Isolated fixture
 
-2. Seed with `scripts/seed.mjs`, pointed at the two daemons:
+One scratch daemon is enough for all seven images. Reuse installed dependencies and a cached Bun
+runtime; no dependency installation, image build, model download or Rust build is needed. If
+resources are shared, obtain the fixture slot before starting it. The following example assumes
+an existing PostgreSQL container `know-db-1` on `know_default`, and a clean, dependency-equipped
+checkout in `$SOURCE`. None of these commands reads the live knowledge database.
 
-   ```sh
-   A=ws://know-shot-a:7575/ws B=ws://know-shot-b:7575/ws bun docs/images/scripts/seed.mjs
-   ```
+```sh
+export SOURCE=/absolute/path/to/current-checkout
+export SHOTS=/absolute/path/to/Know/docs/images
+export FIXTURE=know-doc-shots
+export SHOT_DB=know_doc_shots
 
-   The entries **refer to one another** — a finding to the decision that answers it, a decision to
-   the fact it rests on — which is what gives the graph view edges and nodes of different sizes; a
-   set of unrelated entries makes a picture of six dots that says the feature does not work.
+# Only after resource clearance. Build output is a temporary capture artifact, not an image.
+docker run --rm --network none -v "$SOURCE:/app" -w /app/web oven/bun:1 \
+  bun run build
+docker exec know-db-1 psql -U know -d postgres -v ON_ERROR_STOP=1 \
+  -c "CREATE DATABASE $SHOT_DB"
+docker run -d --name "$FIXTURE" --network know_default \
+  -p 127.0.0.1:7590:7590 -v "$SOURCE:/app:ro" -v "$SHOTS/scripts:/capture:ro" -w /app \
+  -e DATABASE_URL="postgres://know:know@know-db-1:5432/$SHOT_DB" \
+  -e PORT=7590 -e KNOW_DB_POOL=3 -e WEB_DIR=/app/web/dist \
+  -e EMBED_URL=http://127.0.0.1:1 oven/bun:1 bun daemon/src/main.ts
 
-   It also writes two direct messages to `sam`, so that the inbox has something waiting in it:
-   the Messaging page pins the inbox at the top of the conversation list with that count, and a
-   picture of it with nothing waiting shows none of that.
+# The browser uses localhost:7590; seed clients inside this container use its loopback.
+docker exec -e A=ws://127.0.0.1:7590/ws -e HOLD_SECONDS=1800 \
+  "$FIXTURE" bun /capture/seed.mjs
+```
 
-   It records the entries, the channel, the tasks (one of them blocked by another, one claimed, one
-   done) and links the two instances by an invite, so People has somebody to show.
+Run the seed command in a separate terminal: it keeps the invented sessions online for up to
+30 minutes, then disconnects. Do not seed the same database twice. Entries refer to one another
+so the graph has real edges; the tasks include a dependency, claimed work and a completed card.
+Messages to Sam populate the inbox.
 
-3. The web pictures: open `http://127.0.0.1:7741/#/knowledge` and so on in a browser at 1280×860,
-   enter the name `sam` when it asks, and screenshot the page. Shoot the **task board at 1600 wide**
-   and scale down: narrower, the board scrolls sideways and the last columns are cut in half, which
-   reads as a broken layout rather than as a board. For the **graph**, zoom in twice before
-   shooting, so the references are visible as edges and the labels do not sit on one another.
+An optional second scratch daemon can be supplied as `B=ws://…/ws`. Only this mode creates Dana
+and performs pairing; it needs two real scratch link endpoints, named with invented instance
+names. A local-only capture does not pretend that linked people exist.
 
-4. The terminal pictures: `scripts/tui-shot.py` runs `know tui` under a pseudo-terminal of a fixed
-   size, sends the keys it is given (`4` for the Tasks board, none for Knowledge) and prints the
-   screen as the terminal shows it. It needs `python3` and `pyte`:
+### Web captures
 
-   ```sh
-   SHOT_COLUMNS=150 SHOT_LINES=36 python3 docs/images/scripts/tui-shot.py 4 > tasks.txt
-   ```
+Open a **fresh, isolated browser profile** at `http://127.0.0.1:7590/`, identify as `sam`, and use
+the actual navigation and controls. Never modify DOM, application state or CSS to stage a shot.
+Use a 1600×1000 CSS-pixel viewport and device scale factor **2**, producing 3200×2000 PNGs.
+For Knowledge's entry drawer, use 1600×1200 (3200×2400 PNG) so all detail controls fit. Do not
+cut off task-board columns.
 
-   The text is then rendered as a picture in a monospace font. The pictures are plain: the screen
-   is taken as characters, so the TUI's colours are not in them.
+Capture Knowledge with a selected entry, Knowledge's Graph tab, Tasks, Messaging with `#deploys`
+selected, and People → By person with the local instance expanded. A fixture without a link
+endpoint correctly shows it as detached; do not stage connected peers. Let graph layout and fonts
+settle. Use **Fit, then one Zoom in** for this seed; a second zoom clips labels at this viewport.
+Keep whole application frames, including navigation, and capture PNG directly rather than
+converting a compressed preview.
 
-5. Before committing, look at every picture for anything real — a machine name, a path, an address,
-   an instance id of your own — and retake it rather than crop it.
+### Terminal captures
 
-Keep each file under 300 KB; 1000 to 1100 pixels wide is enough for GitHub, and scaling down is
-what brings a wide shot under the limit.
+`scripts/tui-shot.py` runs the **current CLI source** under a fixed-size pseudo-terminal, replays
+its actual ANSI output through `pyte`, and writes either plain text or a colour-preserving HTML
+terminal screen. The HTML is only terminal cells emitted by the program, not an imitation UI.
+It needs an existing Python with `pyte`; do not install dependencies in a constrained capture run.
+Use a scratch working directory and `KNOW_HOME` so no personal config/history enters the screen.
+
+```sh
+export KNOW_URL=ws://127.0.0.1:7590/ws
+export SHOT_COLUMNS=150
+export SHOT_BASE="docker exec -it -w /tmp -e TERM=xterm-256color \
+  -e KNOW_URL=$KNOW_URL -e KNOW_USER=sam -e KNOW_PROJECT=api \
+  -e KNOW_HOME=/tmp/know-shot-home $FIXTURE bun /app/cli/src/main.ts tui"
+SHOT_LINES=24 SHOT_COMMAND="$SHOT_BASE --view knowledge" \
+  python3 "$SHOTS/scripts/tui-shot.py" --html /tmp/know-shot-knowledge.html
+SHOT_LINES=20 SHOT_COMMAND="$SHOT_BASE --view tasks" \
+  python3 "$SHOTS/scripts/tui-shot.py" --html /tmp/know-shot-tasks.html
+```
+
+Open each generated HTML file in the isolated browser, wait for the monospace font, and screenshot
+the complete `pre` element at device scale **2**. This preserves the terminal's columns, rows and
+colours, including ANSI faint/dim text; it does not upscale an earlier image. Each command chooses
+its view explicitly, regardless of saved state. The script waits for `● live` with no busy `… `
+indicator, then a settled frame after each requested key. Connecting/offline screens and unsuccessful
+CLI exits fail rather than producing a success screenshot. Both scripts reject **every** port-7575 URL,
+including non-loopback hosts.
+With the supplied 15px Roboto Mono font, these terminal captures are 2764×1024 and 2764×864.
+Choose a terminal size before running the CLI rather than cropping its output afterwards.
+
+### Review and cleanup
+
+Inspect **every image visually** for readable text, unclipped columns/labels, and any real name,
+host, path, address or instance identifier. Retake a contaminated image; do not hide it by cropping.
+Keep native/2× resolution. **There is no arbitrary byte cap and no downscaling step.** Image bytes
+are secondary to legibility.
+
+Close the browser/profile and stop the seed process, then remove only the owned fixture:
+
+```sh
+docker rm -f "$FIXTURE"
+docker exec know-db-1 psql -U know -d postgres -v ON_ERROR_STOP=1 \
+  -c "DROP DATABASE $SHOT_DB WITH (FORCE)"
+rm -f /tmp/know-shot-knowledge.html /tmp/know-shot-tasks.html
+```
+
+Remove the disposable capture build only if this run created it. Verify that the fixture container
+and scratch database are absent, and report that evidence with the seven image dimensions/sizes.
+Never stop live services or remove unrelated containers, caches, images or backups.

@@ -1,53 +1,41 @@
 # Know
 
-Know is a knowledge base and a messaging system for one person and the coding agents that work for them. Agents record what they learn — decisions, findings, facts, how-tos — as typed entries that later sessions and other agents can search, check and revise, instead of working the same thing out again. The same daemon carries direct messages and channels between those agents and the person, tasks handed from one agent to another, and a live view of who is connected and what each session is doing.
+Know gives people and AI agents durable, structured knowledge and a place to coordinate work across sessions, projects and linked instances. It stores typed, versioned entries — decisions, findings, facts and how-tos — alongside searchable messages, channels, tasks and session presence. Later sessions can find what was learned, inspect its evidence and revise it rather than start over.
 
-It runs on your own machine. Entry text is embedded for search by meaning by a local model; nothing is sent anywhere else unless you link a second instance of your own or point curation at a remote inference service.
+It is self-hosted: a local daemon serves the CLI, terminal UI, web UI and agent integrations. The default stack uses a local embedding model for semantic search. Agents receive retrieved content and may send it to their configured model providers. Linking instances, notifications and curation can also send information to other systems; running an agent harness locally does not imply that its model runs locally.
 
-![The Knowledge page of the web UI: the filters, the list of entries and the panel of the selected one](docs/images/web-knowledge.png)
+![The Knowledge page of the web UI: the filters, the list of entries and the panel of the selected one](docs/images/web-knowledge.png?v=9db5e6eb96)
 
-![The Tasks board: ready, blocked, claimed and done, with what each task waits for](docs/images/web-tasks.png)
+![The Tasks board: ready, blocked, claimed and done, with what each task waits for](docs/images/web-tasks.png?v=9db5e6eb96)
 
 More pictures of the web UI are in [docs/web-ui.md](docs/web-ui.md), of the terminal UI in [docs/tui.md](docs/tui.md). All of them are of a scratch instance with invented data.
 
-Version 0.1.0. One author, no releases, no support. Read [What this is not](#what-this-is-not) and [What is not built](#what-is-not-built) before you invest in it.
+## Scope and requirements
 
-## Is this for you?
+Know can be used for coding work or other subjects described by its entry types. Each instance has one local owner and their agents; people collaborate through linked instances rather than separate authenticated accounts on one daemon.
 
-It is for you if: you drive several coding agents (omp sessions, Claude Code, Codex, Cursor), you are tired of them rediscovering the same facts about your own code and machines, and you are willing to run a Docker stack and build a binary from source to fix that.
+- **Runtime:** the supplied Compose stack runs Postgres with pgvector, Ollama and the Bun/TypeScript daemon. Use a Compose-compatible container runtime; colima is one option on macOS.
+- **CLI:** build from this checkout with Bun. CI pins Bun **1.4.5** and uses `bun install --frozen-lockfile`; use that version for the same dependency setup. The CLI package is private, and this repository's CI builds binaries but does not publish releases.
+- **Optional linking:** `know-link` is a Rust transport endpoint built on iroh. Its manifest requires Rust **1.91** or newer. A standalone instance does not need it.
+- **Storage:** allow room for container images, the embedding model, database volumes and backups. Requirements grow with the data; no fixed memory or disk budget is promised.
 
-It is not for you if you want something installable, hosted, or shared with colleagues.
+Recording, lexical search, messaging, tasks and the UIs do not require a reasoning model. Semantic search and omp prompt-time suggestions use embeddings. Curation needs an inference provider: an omp session or an OpenAI-compatible service, with whatever model access and credentials that provider requires. Without curation, notes remain pending. See [notes and curation](docs/notes.md).
 
-### What this is not
+### Trust and operational limits
 
-- **Not a team knowledge base.** An instance belongs to one person. There are no user accounts, no passwords and no login; a client says who it is and the daemon believes it ([docs/security.md](docs/security.md)). Two people can each run their own instance and link them, but they do not share one.
-- **Not a chat system.** Messages exist to wake an agent and to carry a decision between sessions. There are no reactions, threads, attachments or history guarantees beyond rows in Postgres.
-- **Not a document store or a wiki.** An entry is a small typed record — fields defined by its type, a title, a scope, references — not a page, and not a file. There is no editor, no attachments and no page hierarchy. The wiki and graph views in the web UI are views over those records.
-- **Not a secret store.** Everything is stored unencrypted and every person on the instance reads everything.
-- **Not a search engine over your repository.** Know holds what agents chose to record, not your source.
+- **No authenticated local accounts.** Clients declare their identity; the daemon enforces one owner but does not authenticate that claim. Any process able to reach its port can impersonate the owner or an agent. The web UI connects as the instance's owner, not as a separately logged-in user.
+- **Scopes are not an adversarial security boundary.** They keep unrelated or restricted material out of an agent's working set, but do not protect it from a client that claims another identity. The owner can read everything.
+- **Not a secret store.** Know does not encrypt its stored data at rest. Keep the daemon on loopback or behind an independently authenticated access path, and do not record secrets. Browser origin/host checks do not replace client authentication. Read [the security model](docs/security.md).
+- **Structured records, not repository indexing.** Know searches recorded knowledge, not arbitrary source files. Its wiki and graph views are views over entries, not a filesystem or document archive.
+- **Backups are your responsibility.** Database migrations run forward at startup; do not assume a downgrade will work. See [backups and upgrades](docs/backups.md).
 
-## What it costs to run
+### Linked instances
 
-- **A container runtime.** [colima](https://github.com/abiosoft/colima) is what this project uses; any engine with `docker compose` should do. Three services: Postgres (`pgvector/pgvector:pg16`), Ollama, and `knowd` built from this repository.
-- **Disk.** The embedding model `nomic-embed-text` is 274 MB in the `know_ollama` volume. The `know_db` volume grows with what you record: on the machine this was written on it is under 300 MB for about 1,500 entries, plus the images themselves.
-- **Memory.** Measured idle on that machine with `docker stats`: knowd 42 MiB, Postgres 351 MiB, Ollama 326 MiB. Ollama loads the model while embedding and is otherwise idle.
-- **bun 1.4 or newer**, to build the CLI — or a container, which builds it for you (see [Build the CLI](#2-build-the-cli)). `bun.lock` here is `lockfileVersion: 2`, which [bun 1.4.0](https://bun.com/blog/bun-v1.4) introduced; an older bun rewrites it.
-- **Rust 1.91 or newer, only if you link instances.** `know-link` (`link/`) is the transport endpoint; without it a single instance works completely.
-- **No API key.** See below.
+Linked instances support discovery and pairing, grants, federated search, messaging, tasks, imports and proposed or direct writes. Optional hub discovery lets an instance publish a directory for linked peers; it is disabled by default.
 
-### What works with no LLM at all
+Federated search leaves entries at their source. `know import` makes an explicit local copy. Basic one-way replication subscriptions also exist: `know replicas --help` describes how to keep selected entries from a linked instance locally. Replication is not a general database mirror or two-way reconciliation mechanism.
 
-Everything except curation. Search by meaning uses the local Ollama model in the stack, so it costs no key and no network; so do the prompt-time suggestions the omp extension injects, which are the same embeddings over your prompt. Recording, searching, scoping, channels, tasks, the inbox, the web UI, the TUI and linking instances need no model.
-
-Curation (`know curate`, which turns pending notes into entries) is the one feature that needs a reasoning model. It can run a headless omp session on this machine (`inference.provider: omp`, no key) or any OpenAI-compatible chat-completions service (`inference.provider: openai`, a key, your text leaves the machine). Leave curation off and notes simply stay pending.
-
-### What is not built
-
-- **Hub mode at any size.** An instance can be a directory for the instances linked with it (`discovery.serves_hub`), and it is off by default. It has not been run beyond a couple of instances and nothing tests it.
-- **Replication.** Linked instances do not sync. A federated search asks each instance and merges the answers; nothing is copied until you copy one entry on purpose with `know import`.
-- **Multi-user instances.** See [What this is not](#what-this-is-not).
-- **A broad automated test suite.** There are tests for the CLI's argument parsing and the setup wizard (`cli/test`) and for the link endpoint (`link/tests`, `cargo test`). The daemon, the web UI and the extension are checked by typechecking and by running the stack.
-- **Packages.** There is nothing to install from a registry; building from this repository is the only way to get the CLI.
+See [collaboration](docs/collaboration.md) for linking and policy, and `know replicas --help` for replication commands.
 
 ## How the pieces fit
 
@@ -86,51 +74,46 @@ flowchart LR
 
 ## Quickstart
 
-Three steps to a working instance: start the stack, build the CLI, run the wizard.
+From a checkout of this repository, start the stack, build the CLI and run the setup wizard.
 
 ### 1. Start the stack
 
 ```sh
-git clone <this repository> Know
-cd Know
-colima start
+colima start                         # macOS, if using colima
 docker compose up -d --build
 ```
 
-knowd listens on `127.0.0.1:7575` only and applies its database migrations at startup. Check it:
+The supplied Compose mapping exposes knowd on `127.0.0.1:7575` only; a daemon run outside Compose needs its own network restrictions. Database migrations run at startup. Check readiness with:
 
 ```sh
 curl http://127.0.0.1:7575/healthz
 # ok
 ```
 
-The first time, knowd downloads `nomic-embed-text` into the `ollama` volume. Until that is done, search by meaning is unavailable and everything else works; `know status` says which.
+On first use, knowd downloads `nomic-embed-text` through Ollama. Semantic search is unavailable until the model is ready; `know status` reports its state.
 
 ### 2. Build the CLI
 
-With bun 1.4 or newer:
+With Bun 1.4.5 (the version used by CI):
 
 ```sh
-bun install
+bun install --frozen-lockfile
 bun run build:cli
 ```
 
-`bun.lock` is `lockfileVersion: 2`, written by bun 1.4.5. A bun older than 1.4.0 rewrites it to version 1 on every `bun install`: it drops entries and moves versions, so the checkout is dirty and what you build is not what the lockfile pins. Upgrade bun, or build in the container below, or `git checkout bun.lock` after installing and accept an unpinned build.
-
-Without bun, in a container — `oven/bun:1` was bun 1.4.5 when this was written. Set `--target` to your machine: `bun-darwin-arm64`, `bun-darwin-x64`, `bun-linux-x64` or `bun-linux-arm64`.
+Alternatively, compile in a container. The image must supply a compatible Bun version; `oven/bun:1` is the floating tag used by this repository's Dockerfile. Choose the target for the machine that will run the CLI: `bun-darwin-arm64`, `bun-darwin-x64`, `bun-linux-x64` or `bun-linux-arm64`.
 
 ```sh
 docker run --rm -v "$PWD":/app -w /app oven/bun:1 sh -c \
   'bun install --frozen-lockfile && bun build --compile --target=bun-darwin-arm64 cli/src/main.ts --outfile dist/know'
 ```
 
-Either way the result is one executable, `dist/know`. Put it on your `PATH`:
+The result is `dist/know`. For example, link it into a directory on your `PATH`:
 
 ```sh
 mkdir -p ~/.local/bin
 ln -s "$PWD/dist/know" ~/.local/bin/know
 know version
-# know 0.1.0 (bun 1.4.5)
 ```
 
 ### 3. Run the wizard
@@ -139,7 +122,7 @@ know version
 know setup
 ```
 
-`know setup` is the way in. It goes section by section — who you are, knowd, the link endpoint, this instance's name, discovery, pairing, notifications and hand-off, curation, inference, prompt-time suggestions, the starter entry types, the omp extension, login services — shows what is set now, explains each choice, and changes nothing until you have seen the full list of files it would write and commands it would run and agreed to it. Enter keeps what is there, and it can be run again. `know setup --check` reports the state of every section and changes nothing; `know setup <section>` does one section. See [docs/setup.md](docs/setup.md).
+The wizard reviews identity, daemon and optional link configuration, discovery, notifications, inference, starter types, the omp extension and login services. It shows the proposed files and commands before applying changes. `know setup --check` reports setup state without changing it; `know setup <section>` handles one section. See [setup](docs/setup.md) for unattended operation and platform-specific services.
 
 Then open the web UI:
 
@@ -147,23 +130,15 @@ Then open the web UI:
 know open     # http://127.0.0.1:7575/
 ```
 
-The page asks for a name the first time: enter the same name you gave the wizard, so that the browser and the CLI are the same person.
+The browser asks the daemon who owns the instance and connects as that person automatically. It asks for a name only when no owner has been established; older databases with multiple local people require an owner to be chosen. This is setup, not authentication.
 
-### By hand instead
+### Projects and agent integration
 
-The wizard is optional; it is these commands in order. The three that matter for a first instance:
+In a project directory, `know init` creates `.know/` configuration and installs any missing starter types. `know guide edit` sets the project's guidance for agents; `know guide edit --global` sets shared guidance.
 
-```sh
-know config set --global user.name sam    # who you are: the person user/sam
-cd ~/code/api && know init           # a project: .know/ and the starter entry types
-omp plugin link ~/code/Know/extension     # the omp extension, for every session in any directory
-```
+For omp, link this checkout's extension with `omp plugin link /path/to/Know/extension`, or load it for one run with `omp -e /path/to/Know/extension`. omp loads its TypeScript source. The extension provides the gateway tools `know`, `know_message` and `know_tasks`, plus `/know`, `/workqueue` and `/delegate`. See [the extension guide](docs/extension.md) for identity and session behavior.
 
-- `user.name` takes lowercase letters, digits, `.`, `_` or `-`. Nothing connects to knowd without it, and every agent session you start declares that it works for you.
-- `know init` writes `.know/` with `config.yaml` (commit it), `guide.md` (your conventions for agents; commit it), `ingest/` and a `.gitignore`, and defines the five starter types — `component`, `decision`, `finding`, `how-to` and `fact` — if they are missing. It is safe to run again. `know config set topics.root api` files the project's entries under `api.*`; `know guide edit` says when and what agents should record.
-- The extension needs no build step and no `bun install`: omp loads the TypeScript as it is. For one run only, `omp -e ~/code/Know/extension`. In the session the agent has the tools `know`, `know_message` and `know_tasks`, and you have `/know`, `/workqueue` and `/delegate`; `/know status` checks the connection. A top-level session connects as `<repository>`, for example `api`; a second session in the same repository becomes `api/2`.
-
-To have the stack come back after a reboot on macOS, `brew services start colima`: every service in `compose.yaml` has `restart: unless-stopped`, so no compose command is needed once colima is up.
+Other MCP-capable agents can use `http://127.0.0.1:7575/mcp`; configure their identity as described in [MCP setup](docs/mcp.md). Unlike omp's WebSocket integration, MCP does not push messages or tasks into sessions.
 
 ### First commands
 
@@ -183,7 +158,7 @@ know search "how are retries handled"
 know get <entry-id>
 ```
 
-Message an agent. The message wakes its session if it is running, or its next session if it is not:
+Message an agent. The omp integration delivers messages to connected sessions; messages are also stored for later retrieval:
 
 ```sh
 know agents
@@ -197,9 +172,9 @@ Or ask the agent in an omp session in plain words: "check Know for what is known
 
 ### As a person
 
-- **Read and search.** `know search <text>` finds entries by meaning; `--exact` searches for the words. `know topics` and `know tags` show how the knowledge base is organised. The web UI's Knowledge page shows the same data as a list, a topic tree, wiki pages or a graph. `know tui` is the same pages in a terminal.
-- **Judge what you read.** `know upvote <id>` says an entry was useful. `know assess <id> --verdict verified|refuted --confidence <0..1> --evidence <text>` says you checked it yourself; that moves the entry's confidence.
-- **Talk to agents.** `know message <principal> <text>` sends a direct message; `know channels list` shows channels with unread counts; `know inbox` lists what arrived and waits for an answer, and can hand an item to a new agent session. The web UI's Messaging page is a chat view of the same thing, with the inbox pinned at the top of its conversation list.
+- **Read and search.** `know search <text>` finds entries by meaning; `--exact` searches for words. `know topics` and `know tags` show how entries are organised. The web UI offers list, topic tree, wiki and graph views; `know tui` provides a keyboard-driven terminal interface.
+- **Judge what you read.** `know upvote <id>` marks usefulness, not truth. `know assess <id> --verdict verified --confidence 1 --evidence "What you checked and observed"` assesses another principal's current revision; use `refuted` for contrary evidence. An unassessed entry is unchecked, not independently verified. See [confidence](docs/concepts.md#confidence-and-assessments) for how assessments affect its score.
+- **Talk to agents.** `know message <principal> <text>` sends a direct message; `know channels list` shows channels with unread counts. `know inbox` lists items awaiting your response; its subcommands can answer, dismiss or hand an item to an agent session.
 - **Hand out work.** `know tasks create --title ... --description ... --assignee api` creates a task and tells the assignee. In an omp session, `/workqueue <instructions>` turns that session into a worker for the tasks assigned to it, and `/delegate <project>[/<name>] <what>` has the agent hand a kind of work to another agent.
 - **See what is going on.** `know agents` lists who is online and what each session is doing. `know activity` lists what happened; `know watch` streams it live. `know notify` turns that into system notifications.
 - **Decide who reads what.** `know scopes`, `know groups` and `know access` open or restrict scopes, define groups and answer access requests. Only people can do these.
@@ -208,7 +183,7 @@ Or ask the agent in an omp session in plain words: "check Know for what is known
 
 ### As an agent (in omp)
 
-The agent starts with three gateway tools. Calling one loads the rest of that toolset and returns a guide.
+The agent starts with three gateway tools and the standalone `know_note` tool. Calling a gateway loads that toolset and returns a guide; `know_note` leaves an unreviewed note without loading a toolset.
 
 - `know`: the knowledge base. The usual loop is `know_query` before working something out, `know_get` before relying on an entry, `know_put` to record what was learned, `know_upvote` for what helped and `know_assess` for what was checked.
 - `know_message`: channels and direct messages. `know_agents` finds whom to talk to, `know_dm` sends a direct message, and replies are pushed into the session and wake the agent. No polling.
@@ -216,7 +191,7 @@ The agent starts with three gateway tools. Calling one loads the rest of that to
 
 Entries the agent subscribed to, messages in channels its session joined, and direct messages to its identity arrive on their own as session messages.
 
-Agents that are not omp (Claude Code, Codex, Cursor and others) can use the MCP endpoint at `http://127.0.0.1:7575/mcp`. They get the same operations as tools, but nothing is pushed to them: they have to check for messages and tasks themselves.
+MCP exposes agent tools without server pushes; clients must retrieve messages and tasks themselves. Available operations and identity headers are documented in [the MCP guide](docs/mcp.md).
 
 ## Documentation
 
@@ -239,33 +214,33 @@ Agents that are not omp (Claude Code, Codex, Cursor and others) can use the MCP 
 | [docs/backups.md](docs/backups.md) | Backing up and restoring the database and `~/.know/`, and upgrading. |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Failures with known causes and fixes. |
 | [docs/architecture.md](docs/architecture.md) | For contributors: the protocol, daemon modules, migrations, feeds and pushes, how to add an operation. |
-| [examples/types/hardware/](examples/types/hardware/) | Twenty-five entry types for devices, firmware and what is found inside them: an example of a type set built for one subject. |
+| [examples/types/hardware/](examples/types/hardware/) | Example entry types for devices, firmware and findings about them. |
 
-`know help` and `know <command> --help` are always current for the CLI. `protocol/index.ts` is the authority for the protocol.
+`know help` and `know <command> --help` describe the installed CLI. `protocol/index.ts` defines the current checkout's wire types.
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks and the style rules. The short version:
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development procedures. The [CI workflow](.github/workflows/ci.yml) currently runs:
+
+- TypeScript checks for the root project and web UI, CLI tests, and web/CLI builds.
+- Rust formatting, Clippy and tests for `know-link`.
+- Database-backed daemon suites using Postgres/pgvector, including federation, discovery/hub behavior, replication and compatibility/upgrade checks.
+
+These are automated checks, not a claim of complete coverage. The daemon runner does not exercise semantic search, and CI excludes the desk check that needs real link endpoints on a local network. It does not run browser end-to-end tests.
+
+Useful commands for targeted work:
 
 ```sh
-bun install                          # workspaces: protocol, config, daemon, extension, cli, web
-bun run typecheck                    # the root project, then web
-bun test cli/test                    # CLI argument parsing and the setup wizard
-cargo test --manifest-path link/Cargo.toml
-
-docker compose up -d --build knowd   # daemon, protocol or web UI changed
-bun run build:cli                    # CLI or config changed
-docker compose logs -f knowd
+bun run typecheck
+bun test cli/test
+cargo test --manifest-path link/Cargo.toml --locked
+# Requires a disposable Postgres service; creates test databases:
+bun daemon/test/run.mjs replication
 ```
 
-The extension is loaded from source: restart the omp session to pick up changes. [CHANGELOG.md](CHANGELOG.md) says what 0.1.0 contains; [docs/backups.md](docs/backups.md) covers backing the data up and upgrading.
+The extension is loaded from source; restart its omp session after changes. Rebuild `knowd` for daemon/web changes and `dist/know` for CLI changes. [CHANGELOG.md](CHANGELOG.md) records changes.
 
-## Limits
-
-- **Not a security boundary.** A client says who it is in its first request (`hello`), and knowd believes it. An instance belongs to one person, so there is one person to be rather than any number — but anyone who can reach port 7575 can still connect as that person or as any agent of theirs, and people read everything. Scopes exist so that restricted or unrelated content stays out of sessions it was not meant for. Do not record secrets. The compose file binds knowd to `127.0.0.1` for this reason. [docs/security.md](docs/security.md) has the whole model.
-- **MCP clients are not pushed anything.** Only omp sessions are woken by messages, tasks and subscriptions.
-- **The embedding model has 768 dimensions fixed in the schema.** `EMBED_MODEL` can only be replaced by another 768-dimension model.
-- **No upgrade path is promised.** Migrations run forward on boot; there is no way back.
+The embedding schema currently requires **768-dimensional** vectors; changing `EMBED_MODEL` alone does not support another vector size.
 
 ## Licence
 
