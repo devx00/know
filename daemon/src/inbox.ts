@@ -18,7 +18,7 @@ import type {
 	Principal,
 	Request,
 } from "@know/protocol";
-import { PEER_PROTOCOL } from "@know/protocol";
+import { isKnowdPrincipal, KNOWD_HANDLE, noticeTitle, PEER_PROTOCOL } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { actorOf, type Peering, tell } from "./crossing.ts";
@@ -189,6 +189,13 @@ async function close(sql: SQL, id: string, state: "dismissed" | "handed", handed
 		where id = ${id}::uuid and state = 'new'`;
 }
 
+/**
+ * Why knowd is not a sender one can block. Its notices are the instance telling its person what
+ * became of their own tasks and entries; a block would quietly stop that and leave nothing to
+ * tell them it had.
+ */
+const KNOWD_NOT_BLOCKABLE = `${KNOWD_HANDLE} is knowd itself, which writes this instance's own notices about your tasks, your entries and who asks to read them: blocking it would silence your own instance and nothing would tell you so, which is why it is refused. Set the item aside without a block instead`;
+
 export async function dismiss(ctx: Peering, caller: Caller, req: Req<"inbox.dismiss">): Promise<InboxItem> {
 	const { sql } = ctx;
 	const item = await openItem(sql, caller, req.id);
@@ -215,6 +222,9 @@ export async function dismiss(ctx: Peering, caller: Caller, req: Req<"inbox.dism
  * What an agent is told when a conversation is handed to it: who wrote, what, the person's own
  * instruction, and how to answer. The first lines are fixed, so that a client can read them:
  * `[hand-off] ...`, then `item:`, `from:`, `channel:`, `instruction:`, then a blank line.
+ *
+ * A notice of knowd's is not a conversation: nothing there reads an answer, so the agent is told
+ * to act on what the notice names and to report back to the person instead.
  */
 export async function briefOf(sql: SQL, caller: Caller, item: InboxItem, prompt: string | undefined): Promise<string> {
 	const rows: { handle: string; body: string; created_at: Date }[] = await sql`
@@ -226,8 +236,9 @@ export async function briefOf(sql: SQL, caller: Caller, item: InboxItem, prompt:
 		) recent order by seq`;
 	const me = caller.principal.handle;
 	const from = item.from.handle;
+	const notice = isKnowdPrincipal(item.from);
 	return [
-		`[hand-off] ${me} hands you a conversation with ${from} to deal with.`,
+		`[hand-off] ${me} hands you ${notice ? "a notice of this instance" : `a conversation with ${from}`} to deal with.`,
 		`item: ${item.id}`,
 		`from: ${from} (${item.from.id})`,
 		`channel: ${item.channel}`,
@@ -235,7 +246,9 @@ export async function briefOf(sql: SQL, caller: Caller, item: InboxItem, prompt:
 		"",
 		...rows.map(row => `${row.handle} at ${row.created_at.toISOString()}: ${row.body}`),
 		"",
-		`To answer ${from}, open your own conversation with them (channel.direct with ["${item.from.id}"]) and post there: you are not a participant of the original channel. To report back to ${me}, post in this channel.`,
+		notice
+			? `${from} is knowd itself and reads no answer: do what the notice asks for — the task, the request, the entry it names — and post what came of it in this channel, which is where ${me} reads it.`
+			: `To answer ${from}, open your own conversation with them (channel.direct with ["${item.from.id}"]) and post there: you are not a participant of the original channel. To report back to ${me}, post in this channel.`,
 	].join("\n");
 }
 
@@ -506,6 +519,7 @@ export async function createBlock(sql: SQL, caller: Caller, req: Req<"block.crea
 	if (req.principal !== undefined) {
 		const target = await resolvePrincipal(sql, req.principal);
 		if (target.id === caller.principal.id) throw new KnowError("that is you; nothing was blocked");
+		if (isKnowdPrincipal(target)) throw new KnowError(KNOWD_NOT_BLOCKABLE);
 		principal = target.id;
 	} else if (req.person !== undefined && /^[0-9a-f]{16,64}$/i.test(req.person) && (keyNamed = await personKeyLike(sql, req.person.toLowerCase())) !== null) {
 		// A person key, whole or its start as `know desk admit --person` takes it: whom a certificate
@@ -614,29 +628,34 @@ const SECONDS = { name: "for_seconds", kind: "seconds", label: "Block for (empty
 
 function itemNotification(item: InboxItem): Notification {
 	const id = item.id;
+	// A notice is the instance speaking: there is nobody to reply to, nobody to hand the answering
+	// of it to and nobody to block, so only setting it aside and reading it are offered.
+	const notice = isKnowdPrincipal(item.from);
+	const reply: NotifyAction = { id: "respond", label: "Reply", op: "inbox.respond", params: { id }, inputs: [{ name: "body", kind: "text", label: "Reply", required: true }] };
+	const block: NotifyAction = {
+		id: "block",
+		label: "Dismiss and block the sender",
+		op: "inbox.dismiss",
+		params: { id, block: { what: "principal" } },
+		inputs: [{ ...SECONDS, name: "block.for_seconds" }],
+	};
+	const hand: NotifyAction = {
+		id: "hand",
+		label: "Hand to an agent",
+		op: "inbox.hand",
+		params: { id },
+		inputs: [
+			{ name: "to", kind: "principal", label: "Agent (empty: a new session)", required: false },
+			{ name: "prompt", kind: "text", label: "Instruction", required: false },
+		],
+	};
 	const actions: NotifyAction[] =
 		item.state !== "new"
 			? []
 			: [
-					{ id: "respond", label: "Reply", op: "inbox.respond", params: { id }, inputs: [{ name: "body", kind: "text", label: "Reply", required: true }] },
+					...(notice ? [] : [reply]),
 					{ id: "dismiss", label: "Dismiss", op: "inbox.dismiss", params: { id }, inputs: [] },
-					{
-						id: "block",
-						label: "Dismiss and block the sender",
-						op: "inbox.dismiss",
-						params: { id, block: { what: "principal" } },
-						inputs: [{ ...SECONDS, name: "block.for_seconds" }],
-					},
-					{
-						id: "hand",
-						label: "Hand to an agent",
-						op: "inbox.hand",
-						params: { id },
-						inputs: [
-							{ name: "to", kind: "principal", label: "Agent (empty: a new session)", required: false },
-							{ name: "prompt", kind: "text", label: "Instruction", required: false },
-						],
-					},
+					...(notice ? [] : [block, hand]),
 					{ id: "open", label: "Read the conversation", op: "channel.history", params: { channel: item.channel }, inputs: [] },
 				];
 	return {
@@ -644,7 +663,9 @@ function itemNotification(item: InboxItem): Notification {
 		kind: "message",
 		for: item.for,
 		from: item.from,
-		title: `${item.from.handle} wrote to you${item.messages > 1 ? ` (${item.messages} messages)` : ""}`,
+		// Every notice to a person gathers in one item, so naming the sender would read the same each
+		// time: what the latest notice says happened is what tells one item from another.
+		title: notice ? noticeTitle(item.last.body) : `${item.from.handle} wrote to you${item.messages > 1 ? ` (${item.messages} messages)` : ""}`,
 		body: item.last.body,
 		at: item.updated_at,
 		item,

@@ -67,9 +67,10 @@ DATABASE_URL=postgres://know:know@127.0.0.1:5432/postgres bun daemon/test/run.mj
 | suite | checks | what it covers |
 | --- | --- | --- |
 | `people` | 148 | addresses, person keys, one conversation over a person's instances, the inbox, blocks, notifications, hand-offs |
-| `finding` | 61 | what an instance is found by, cards, the local network, hubs, pairing codes |
+| `finding` | 86 | what an instance is found by, cards, the local network, hubs, pairing codes, introductions |
 | `confirm` | 56 | the one-way confirmation code, in both orders |
 | `names` | 24 | a bare `@name` across instances, and how an instance is named in an address |
+| `limits` | 43 | the caps on an entry's text, locally and carried from a linked instance, and `message.remove` across two instances |
 | `harden` | 20 | `auto` with no grant, the pairing rate limit, `accepted_by`, the client protocol door |
 | `decline` | 6 | a declined request told to an asker that was away |
 | `checks` | 76 | the single-daemon check scripts beside it: `tasks` (42), `workers` (26), `update` (8) |

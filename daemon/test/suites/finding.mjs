@@ -190,6 +190,16 @@ check("the introduction does not link past the digits", owedAtAlpha?.status !== 
 check("and bravo reaches nothing of alpha's", (await refused(pat.req({ op: "peer.directory", peer: A.id }))) !== null);
 const introRequests = (await ann.req({ op: "contact.list" })).filter(r => r.peer.id === B.id && /introduced by charlie/.test(r.note ?? ""));
 check("the request an introduction makes carries digits of its own", introRequests.some(r => r.confirmation !== null), introRequests.map(r => r.confirmation !== null));
+// Bravo owes alpha digits because alpha's own answer said so. Alpha stops asking for them for
+// whoever comes next, and the card the hub lists says as much; an introduction reads that card,
+// and what it reads there must not take away digits that are owed from before.
+check("(setup) bravo owes alpha digits", (await pat.req({ op: "peer.list" })).find(p => p.id === A.id)?.wants_code === true);
+await ann.req({ op: "pairing.configure", confirm: false });
+const quiet = await until(async () => (await pat.req({ op: "discovery.found", via: "hub" })).find(f => f.instance.id === A.id && f.instance.pairing?.confirm !== true));
+check("(setup) the hub lists alpha as asking for none", quiet !== undefined);
+await pat.req({ op: "hub.introduce", hub: "charlie", instance: A.id, note: "bravo asks again" });
+check("an introduction does not take back digits that are owed", (await pat.req({ op: "peer.list" })).find(p => p.id === A.id)?.wants_code === true);
+await ann.req({ op: "pairing.configure", confirm: true });
 
 section("an introduction of an instance that is linked already");
 // A hub lists whoever publishes to it, so any of them can ask to be introduced to this instance.
@@ -202,7 +212,9 @@ const linking = await ann.req({ op: "invite.create", contact: true });
 await pat.req({ op: "peer.connect", url: linking.url });
 const linkedAtAlpha = await until(async () => (await ann.req({ op: "peer.list" })).find(p => p.id === B.id && p.status === "accepted"));
 check("(setup) the invite linked the two while alpha asks for digits", linkedAtAlpha !== undefined, linkedAtAlpha?.status);
-await pat.req({ op: "hub.introduce", hub: "charlie", instance: A.id, note: "bravo again" });
+err = await refused(pat.req({ op: "hub.introduce", hub: "charlie", instance: A.id, note: "bravo again" }));
+check("asking for an introduction to an instance already linked is refused", err !== null && /already linked/.test(err.message), err?.message);
+check("and bravo still holds alpha linked", (await pat.req({ op: "peer.list" })).find(p => p.id === A.id)?.status === "accepted");
 await sleep(400);
 const openAfter = (await ann.req({ op: "contact.list" })).filter(r => r.peer.id === B.id && r.status === "pending");
 check("the introduction makes no request for an instance already linked", openAfter.length === 0, openAfter.map(r => r.note));

@@ -1099,6 +1099,9 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 			// This instance's own rule, not the other side's answer: digits it asked for are owed
 			// until they are entered, whatever the other side did meanwhile.
 			unlinked: owed !== undefined,
+			// It let this instance in rather than asking for digits, so none are owed to it any more:
+			// a flag an earlier refusal of its set would otherwise outlive the pairing it belonged to.
+			wantsCode: owed === undefined ? false : undefined,
 			codeClosed: false,
 			speaks: speaksIn(result.speaks),
 			acceptedBy: url.invite !== null ? "invite" : req.code !== undefined ? "code" : "person",

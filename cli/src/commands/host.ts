@@ -8,7 +8,7 @@ import { closeSync, mkdirSync, openSync, realpathSync, statSync, writeSync } fro
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { globalDir, type NotifyBackend, requireUser } from "@know/config";
-import type { Handoff, Notification, PrincipalInfo } from "@know/protocol";
+import { type Handoff, isKnowdPrincipal, type Notification, type PrincipalInfo } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import { Client, type ServiceClient, Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
@@ -71,7 +71,11 @@ interface Telling {
 
 /** What the person can do about it from a terminal: a notification of the system itself offers no actions. */
 function nextStep(notification: Notification): string {
-	if (notification.kind === "message" && notification.item !== null) return `know inbox respond ${notification.item.id.slice(0, 8)} <text> · know inbox`;
+	if (notification.kind === "message" && notification.item !== null) {
+		// A notice of this instance reads no answer, so the step offered is not one that writes back.
+		const id = notification.item.id.slice(0, 8);
+		return isKnowdPrincipal(notification.item.from) ? `know inbox dismiss ${id} · know inbox` : `know inbox respond ${id} <text> · know inbox`;
+	}
 	if (notification.kind === "code") {
 		// The digits are the other instance's owner's to give; the action says which peer they are for.
 		const confirm = notification.actions.find(action => action.id === "confirm");

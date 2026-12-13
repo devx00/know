@@ -222,7 +222,9 @@ section("a person's own agents and instances");
 const own = await bob.req({ op: "channel.direct", with: ["@pat"] });
 const ownPost = await bob.req({ op: "channel.post", channel: own.name, body: "bob to pat" });
 check("pat on charlie gets their agent's message", (await pushed(patC, ownPost.id))?.channel === own.name);
-check("it is in the inbox on both", (await until(async () => (await patC.req({ op: "inbox.list" })).some(i => i.channel === own.name))) === true && (await patB.req({ op: "inbox.list" })).some(i => i.channel === own.name));
+// The inbox item is written on each instance as the message lands there, so wait for both, not for charlie alone.
+const inboxBoth = await until(async () => (await patC.req({ op: "inbox.list" })).some(i => i.channel === own.name) && (await patB.req({ op: "inbox.list" })).some(i => i.channel === own.name));
+check("it is in the inbox on both", inboxBoth === true);
 // An agent that works for pat taking part means the conversation is the agent's, not the inbox's.
 const forAgent = await alice.req({ op: "channel.direct", with: ["pb@bravo"] });
 const toAgent = await alice.req({ op: "channel.post", channel: forAgent.name, body: "alice to bob" });
