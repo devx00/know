@@ -245,8 +245,18 @@ async function freshDatabase(letter) {
 	return databaseUrl(name);
 }
 
+/**
+ * A database of this run's for a suite that drives the daemon's modules in its own process instead
+ * of booting a knowd: named and made as an instance's is, and dropped with them by `dropMade`, or
+ * when the suite throws or is told to stop.
+ */
+export async function scratchDatabase(name) {
+	cleanUpOnExit();
+	return freshDatabase(name);
+}
+
 /** Drops what this run made and nothing else; safe to call twice. */
-async function dropMade() {
+export async function dropMade() {
 	if (made.size === 0) return;
 	const names = [...made];
 	made.clear();

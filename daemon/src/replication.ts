@@ -7,9 +7,9 @@
  *
  * - **The scope of a copy is passed on every write.** `importEntry` gives a person's import the
  *   scope `["*"]` when none is named, which for a replicated restricted entry would turn one
- *   sensitive on the source into one every agent here can read. A `mine` copy keeps the source's
- *   selectors verbatim; a `peer` copy takes the subscription's `local_scope`, which is required
- *   and may never be `*`.
+ *   sensitive on the source into one every agent here can read. A subscription whose `scope_from`
+ *   is `source` keeps the source's selectors verbatim; one whose `scope_from` is `local` gives its
+ *   copies its `local_scope`, which may never be `*`, whatever the peer's tier is now.
  * - **The source's author is provenance, never `created_by`.** `know_admits` and
  *   `know_can_read_entry` take the author, so writing a remote principal there would hand it the
  *   creator's rights over the copy; it could not work at two hops either, since an instance may
@@ -22,12 +22,13 @@ import type { Entry, EntryResult, PeerRequest, PeerResults, Replica, Request, Re
 import type { Caller } from "./caller.ts";
 import { learn, linkedPeer, type Peering, tell, vouchedIn } from "./crossing.ts";
 import { ENTRY_LOCK } from "./db.ts";
+import { nudgeEmbedding } from "./embed.ts";
 import { LinkFailure, PeerRefusal } from "./link.ts";
 import * as federation from "./federation.ts";
 import * as peers from "./peers.ts";
 import type { PeerRow } from "./peers.ts";
 import { sendDirect } from "./channels.ts";
-import { record } from "./recording.ts";
+import { record, recordWithin } from "./recording.ts";
 import { normalizeScope } from "./scopes.ts";
 import * as store from "./store.ts";
 import { KnowError } from "./store.ts";
@@ -80,6 +81,11 @@ interface ReplicaRow {
 	types: string[] | null;
 	mode: "mirror";
 	local_scope: string[];
+	/**
+	 * Where its copies' scopes come from: `source` keeps the scopes the entries have there, which is
+	 * right only while the peer is one of the owner's own instances; `local` is `local_scope`.
+	 */
+	scope_from: "source" | "local";
 	cursor: string;
 	on_revoke: Replica["on_revoke"];
 	state: Replica["state"];
@@ -96,7 +102,7 @@ interface ReplicaRow {
 }
 
 const SELECT = (sql: SQL) => sql`
-	select r.id, r.peer, pe.name as peer_name, pe.tier, r.scopes, r.types, r.mode, r.local_scope,
+	select r.id, r.peer, pe.name as peer_name, pe.tier, r.scopes, r.types, r.mode, r.local_scope, r.scope_from,
 		r.cursor::text as cursor, r.on_revoke, r.state, r.every_seconds, r.runs, r.stopped_reason, r.stopped_at, r.last_at, r.last_error,
 		know_principal(p) as created_by, r.created_at,
 		(select count(*) from replica_holdings h where h.replica = r.id)::text as entries,
@@ -190,10 +196,10 @@ export async function createReplica(ctx: Peering, caller: Caller, req: Req<"repl
 	// Two statements rather than one with a data-modifying CTE: what such a CTE inserts is not
 	// visible to the select beside it, which is a silent empty answer rather than an error.
 	const made: { id: string }[] = await sql`
-		insert into replicas (peer, scopes, types, local_scope, every_seconds, on_revoke, created_by)
+		insert into replicas (peer, scopes, types, local_scope, scope_from, every_seconds, on_revoke, created_by)
 		values (${peer.id}, ${req.scopes === undefined ? null : sql.array(req.scopes, "TEXT")}::text[],
 			${req.types === undefined ? null : sql.array(req.types, "TEXT")}::text[],
-			${sql.array(local, "TEXT")}::text[], ${req.every_seconds ?? 900}, ${req.on_revoke}, ${caller.principal.id}::uuid)
+			${sql.array(local, "TEXT")}::text[], ${peer.tier === "mine" ? "source" : "local"}, ${req.every_seconds ?? 900}, ${req.on_revoke}, ${caller.principal.id}::uuid)
 		returning id`;
 	const fresh = made[0];
 	if (!fresh) throw new Error("creating a subscription returned no row");
@@ -202,7 +208,7 @@ export async function createReplica(ctx: Peering, caller: Caller, req: Req<"repl
 	if (!row) throw new Error("creating a subscription returned no row");
 	// The first pass runs now rather than at the first interval: a subscription that brings nothing
 	// for fifteen minutes looks broken, and this is the moment its owner is watching.
-	start(ctx, row.id);
+	void start(ctx, row.id);
 	return toReplica(sql, row);
 }
 
@@ -216,11 +222,18 @@ export async function setReplica(ctx: Peering, caller: Caller, req: Req<"replica
 	const { sql } = ctx;
 	requirePerson(caller, "changing a subscription");
 	const before = await oneReplica(sql, req.id);
-	if (req.local_scope !== undefined && before.tier === "mine") {
+	// A subscription already on `local` keeps naming its own scope even after its peer was certified
+	// as one's own: its copies take `local_scope`, not the tier, so the scope stays its to change.
+	if (req.local_scope !== undefined && before.tier === "mine" && before.scope_from === "source") {
 		throw new KnowError(`${before.peer_name} is one of your own instances: its copies keep the scopes the entries have there, so there is no \`local_scope\` to set`);
 	}
 	if (req.local_scope !== undefined && req.local_scope.includes("*")) {
 		throw new KnowError(`\`local_scope\` may not be \`*\`: that would make every copy readable by every agent here, whatever it was scoped as on ${before.peer_name}`);
+	}
+	// Empty would leave the copies with no scope of this instance at all, which is what `source`
+	// means; a `local_scope` is set only for copies that take it, whatever the peer's tier.
+	if (req.local_scope !== undefined && req.local_scope.length === 0) {
+		throw new KnowError(`\`local_scope\` may not be empty for ${before.peer_name}: name the scopes of this instance that should hold its copies`);
 	}
 	if (req.scopes !== undefined && before.tier !== "mine" && req.scopes.length === 0) {
 		throw new KnowError(`a subscription to ${before.peer_name} asks for named scopes: naming none would ask for everything you may read there`);
@@ -231,6 +244,7 @@ export async function setReplica(ctx: Peering, caller: Caller, req: Req<"replica
 			scopes = coalesce(${req.scopes === undefined ? null : sql.array(req.scopes, "TEXT")}::text[], scopes),
 			types = case when ${req.types === undefined} then types else ${req.types === undefined || req.types === null ? null : sql.array(req.types, "TEXT")}::text[] end,
 			local_scope = coalesce(${local === null ? null : sql.array(local, "TEXT")}::text[], local_scope),
+			scope_from = case when ${local === null} then scope_from else 'local' end,
 			every_seconds = coalesce(${req.every_seconds ?? null}::int, every_seconds),
 			on_revoke = coalesce(${req.on_revoke ?? null}::text, on_revoke)
 		where id = ${req.id}::uuid`;
@@ -239,7 +253,7 @@ export async function setReplica(ctx: Peering, caller: Caller, req: Req<"replica
 	if (req.scopes !== undefined) await sql`update replicas set cursor = 0 where id = ${req.id}::uuid`;
 	if (req.stopped === true) await stop(ctx, req.id, `${caller.principal.handle} stopped it`);
 	if (req.stopped === false) await resume(ctx, req.id);
-	if (req.run === true || req.scopes !== undefined) start(ctx, req.id);
+	if (req.run === true || req.scopes !== undefined) void start(ctx, req.id);
 	return toReplica(sql, await oneReplica(sql, req.id));
 }
 
@@ -392,24 +406,30 @@ function deciding(holders: readonly Holder[]): Holder | undefined {
  * Marks every copy a subscription holds as one whose holders have changed, in the transaction
  * that changes them: a daemon that goes down between the change and its effect finds the marks
  * when it starts again, and {@link settleHeld} carries them out.
+ *
+ * Each mark also moves `marked` on, which is what lets {@link settleOne} clear only the marks it
+ * has dealt with; why that cannot lose one is said there.
  */
 async function markHeld(tx: SQL, replica: string): Promise<void> {
 	await tx`
-		update entry_origins set unsettled = true
+		update entry_origins set unsettled = true, marked = marked + 1
 		where entry_id in (select entry_id from replica_holdings where replica = ${replica}::uuid)`;
 }
 
-/** Brings each of these copies into line with the subscriptions holding it. */
-async function settle(ctx: Peering, ids: readonly string[]): Promise<void> {
+/** Brings each of these copies into line with the subscriptions holding it. Answers how many could not be. */
+async function settle(ctx: Peering, ids: readonly string[]): Promise<number> {
+	let failed = 0;
 	for (const id of ids) {
 		try {
 			await settleOne(ctx, id);
 		} catch (err: unknown) {
-			// The mark stays, so this copy is taken up again at the next startup rather than left
+			// The mark stays, so this copy is taken up again by the next reconciling rather than left
 			// half-dealt-with; the rest of them are not held up by it.
+			failed++;
 			console.error(`copy ${id} could not be brought into line with the subscriptions holding it:`, err instanceof Error ? err.message : err);
 		}
 	}
+	return failed;
 }
 
 /**
@@ -423,34 +443,87 @@ async function settle(ctx: Peering, ids: readonly string[]): Promise<void> {
  */
 export async function settleHeld(ctx: Peering): Promise<void> {
 	const rows: { entry_id: string }[] = await ctx.sql`select entry_id from entry_origins where unsettled`;
-	await settle(
+	const failed = await settle(
 		ctx,
 		rows.map(one => one.entry_id),
 	);
+	// Thrown after every copy was tried, so that one copy that cannot be settled holds up no other;
+	// a reconciling that leaves a mark behind has not reconciled.
+	if (failed > 0) throw new Error(`${failed} of ${rows.length} marked copies could not be brought into line; their marks stay`);
 }
 
+/** What a settling leaves for after it commits: a revision to tell readers of, and whether one wants embedding. */
+interface Settled {
+	entry: Entry | null;
+	embed: boolean;
+}
+
+const NOTHING: Settled = { entry: null, embed: false };
+
+/**
+ * Brings one copy into line with its holders, in one transaction that takes ENTRY_LOCK before it
+ * reads anything.
+ *
+ * Every writer of a revision takes that lock, and so does every settling: two settlings of one
+ * copy — a stop's and the resume's after it, or those of two subscriptions holding it that stop at
+ * once — therefore run one after the other, each acting on holders that are still so when it
+ * acts. Read before the lock, a stop's put-away waited for it holding the holders it had read
+ * before a resume, and hid a copy the resume had just brought back. Everything inside runs on
+ * this transaction: a statement on the pool would wait for a connection while this one holds the
+ * lock, and with a pool of one would wait for ever.
+ *
+ * The mark is cleared only if no mark was set since it was read. Its writers — a stop, a resume, a
+ * removal — do not take the lock, so that a stop commits its state without waiting behind every
+ * write here, and a mark can land while this runs. One committed before `marked` is read below is
+ * also committed before the holders are read, and is dealt with here. One committed after it has
+ * moved `marked` on, so the clear matches nothing and the mark stays for that stop's own settling,
+ * or for the next startup. One still being written when the clear runs holds the row: the clear
+ * waits for it and then weighs its condition against the row as that left it, which again does
+ * not match. None of the three loses a mark.
+ */
 async function settleOne(ctx: Peering, id: string): Promise<void> {
-	const { sql } = ctx;
-	const holders = await holdersOf(sql, id);
-	const marks: Mark[] = await sql`select stopped_scope, stopped_under, stopped_revision from entry_origins where entry_id = ${id}::uuid`;
-	const mark = marks[0];
-	// No origin row is no copy: the entry is this instance's own, and nothing here is about it.
-	if (mark !== undefined) {
+	const { sql, hub } = ctx;
+	const settled = await sql.begin(async (tx): Promise<Settled> => {
+		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
+		const marks: (Mark & { marked: string })[] = await tx`
+			select stopped_scope, stopped_under, stopped_revision, marked::text as marked from entry_origins where entry_id = ${id}::uuid`;
+		const mark = marks[0];
+		// No origin row is no copy: the entry is this instance's own, and nothing here is about it.
+		if (mark === undefined) return NOTHING;
+		const holders = await holdersOf(tx, id);
 		// A running holder outranks every stopped one's promise, so it is asked about first.
 		const running = holders.find(one => one.state !== "stopped");
-		if (running !== undefined) await bringBack(ctx, running, id, mark);
-		else {
-			const decides = deciding(holders);
-			if (decides !== undefined) await putAway(ctx, decides, id);
-		}
-	}
-	await sql`update entry_origins set unsettled = false where entry_id = ${id}::uuid`;
+		const decides = running === undefined ? deciding(holders) : undefined;
+		const done = running !== undefined ? await bringBack(tx, running, id, mark) : decides !== undefined ? await putAway(tx, decides, id, mark) : NOTHING;
+		await tx`update entry_origins set unsettled = false where entry_id = ${id}::uuid and marked = ${mark.marked}::bigint`;
+		return done;
+	});
+	if (settled.entry !== null) hub.publish({ kind: "entry", entry: settled.entry });
+	if (settled.embed) nudgeEmbedding();
 }
 
 /** The caller a subscription writes as: its owner, or knowd when that principal is gone. */
-async function holderCaller(sql: SQL, holder: Holder): Promise<Caller> {
-	const [owner] = await peers.principalsById(sql, [holder.owner_id]);
-	return owner === undefined ? knowd(sql) : { session: `replica-${holder.replica}`, principal: owner };
+async function holderCaller(tx: SQL, holder: Holder): Promise<Caller> {
+	const [owner] = await peers.principalsById(tx, [holder.owner_id]);
+	return owner === undefined ? knowd(tx) : replicaCaller(tx, holder.replica, owner);
+}
+
+/**
+ * A subscription's own session, made if it is not there yet.
+ *
+ * Every revision names the session that wrote it (`entry_revisions.session_id`), so a subscription
+ * needs a real one rather than a label, and one per subscription is what makes a copy's history
+ * say which subscription brought it. A pass makes it before it writes; settling has to as well,
+ * because a subscription can hold copies it never wrote: 046 gave every subscription that had not
+ * stopped the copies of its slice, one that had never walked and so had no session included, and
+ * putting such a copy away or bringing it back is a revision in that session's name.
+ */
+async function replicaCaller(sql: SQL, replica: string, owner: Caller["principal"]): Promise<Caller> {
+	const session = `replica-${replica}`;
+	await sql`
+		insert into sessions (id, principal_id) values (${session}, ${owner.id}::uuid)
+		on conflict (id) do update set principal_id = excluded.principal_id, last_seen = now()`;
+	return { session, principal: owner };
 }
 
 /**
@@ -508,46 +581,50 @@ export async function stop(ctx: Peering, id: string, reason: string): Promise<vo
  * the entry since, and what a person did to an entry is not a subscription's to undo.
  *
  * Each step is conditioned on what it finds rather than on what was done, so an interrupted
- * bringing-back finishes when it runs again: the mark on the copy outlives the daemon.
+ * bringing-back finishes when it runs again: the mark on the copy outlives the daemon. Runs in
+ * {@link settleOne}'s transaction, under the lock it took.
  */
-async function bringBack(ctx: Peering, running: Holder, id: string, mark: Mark): Promise<void> {
-	const { sql } = ctx;
+async function bringBack(tx: SQL, running: Holder, id: string, mark: Mark): Promise<Settled> {
 	if (mark.stopped_scope === null && mark.stopped_under === null && mark.stopped_revision === null) {
 		// Nothing was done to it; only the word to its readers that nothing is coming has to go.
-		await sql`update entry_origins set stopped_reason = null where entry_id = ${id}::uuid and stopped_reason is not null`;
-		return;
+		await tx`update entry_origins set stopped_reason = null where entry_id = ${id}::uuid and stopped_reason is not null`;
+		return NOTHING;
 	}
-	const caller = await holderCaller(sql, running);
+	const caller = await holderCaller(tx, running);
 	// The scope first, so that what is written onto the copy below is written onto a copy its
 	// owner can read again.
 	if (mark.stopped_under !== null && mark.stopped_scope !== null) {
-		const scoped: { scope: string[] }[] = await sql`select scope from entries where id = ${id}::uuid`;
+		const scoped: { scope: string[] }[] = await tx`select scope from entries where id = ${id}::uuid`;
 		const now = scoped[0]?.scope;
 		// Only while the copy carries exactly what the put-away wrote over it: a copy the owner
 		// re-scoped since carries the owner's word, and that is not a subscription's to undo.
 		const under = [...mark.stopped_under].sort().join("\u0000");
-		if (now !== undefined && [...now].sort().join("\u0000") === under) await store.setScopeRaw(sql, id, mark.stopped_scope);
+		if (now !== undefined && [...now].sort().join("\u0000") === under) await store.setScopeWithin(tx, id, mark.stopped_scope);
 	}
+	let embed = false;
 	if (mark.stopped_revision !== null) {
-		const current = await store.currentRevision(sql, id, caller.principal).catch(() => null);
-		if (current !== null && current.retired && current.revision === mark.stopped_revision) {
-			await unretire(ctx, caller, running.peer_name, id, current.type);
+		const current = await store.currentRevision(tx, id, caller.principal);
+		if (current.retired && current.revision === mark.stopped_revision) {
+			embed = await unretire(tx, caller, running.peer_name, id, current.type);
 		}
 	}
-	await sql`
+	await tx`
 		update entry_origins set stopped_reason = null, stopped_scope = null, stopped_under = null, stopped_revision = null
 		where entry_id = ${id}::uuid`;
+	return { entry: null, embed };
 }
 
-/** A retirement a put-away wrote, undone by a revision of the copy's own content. */
-async function unretire(ctx: Peering, caller: Caller, peerName: string, id: string, typeName: string): Promise<void> {
-	const { sql } = ctx;
-	const type = await store.getType(sql, typeName).catch(() => null);
-	if (type === null) return;
-	const held = await store.getEntry(sql, caller, id);
-	if (!("data" in held)) return;
+/**
+ * A retirement a put-away wrote, undone by a revision of the copy's own content, in the caller's
+ * transaction. Answers whether that revision wants an embedding once it is committed.
+ */
+async function unretire(tx: SQL, caller: Caller, peerName: string, id: string, typeName: string): Promise<boolean> {
+	const type = await store.getType(tx, typeName).catch(() => null);
+	if (type === null) return false;
+	const held = await store.getEntry(tx, caller, id);
+	if (!("data" in held)) return false;
 	const draft = store.toDraft(type, 0, "", id, { title: held.title, data: held.data, topic: held.topic, tags: held.tags, summary: held.summary });
-	await record(sql, caller, {
+	const recorded = await recordWithin(tx, caller, {
 		type,
 		update: true,
 		createMissing: false,
@@ -560,64 +637,56 @@ async function unretire(ctx: Peering, caller: Caller, peerName: string, id: stri
 		ontoCopies: true,
 		drafts: [draft],
 	});
+	return type.embed && recorded.some(one => one.outcome !== "unchanged");
 }
 
 /**
  * `retire` and `hide` over one copy; `hide` also takes it out of every agent's sight. `keep` only
  * says, on the copy itself, that nothing is coming to refresh it.
  *
- * What it does and the record of what it did are one transaction. Writing the scope first and
- * recording it afterwards is what left one copy of a hundred and sixty wearing the handle it was
- * hidden under with nothing left to say what it wore before: the daemon went down between the two
- * statements, and the recovery read the handle as the scope to put the copy back to.
+ * What it does and the record of what it did are one transaction, {@link settleOne}'s. Writing the
+ * scope first and recording it afterwards is what left one copy of a hundred and sixty wearing the
+ * handle it was hidden under with nothing left to say what it wore before: the daemon went down
+ * between the two statements, and the recovery read the handle as the scope to put the copy back to.
  */
-async function putAway(ctx: Peering, decides: Holder, id: string): Promise<void> {
-	const { sql, hub } = ctx;
+async function putAway(tx: SQL, decides: Holder, id: string, mine: Mark): Promise<Settled> {
 	const why = decides.stopped_reason ?? "it stopped";
 	// `keep` does nothing to the copy: what it leaves is what every mode leaves, the word to a
 	// reader of the entry that nothing is coming to refresh it.
 	if (decides.on_revoke === "keep") {
-		await sql`update entry_origins set stopped_reason = ${why} where entry_id = ${id}::uuid`;
-		return;
+		await tx`update entry_origins set stopped_reason = ${why} where entry_id = ${id}::uuid`;
+		return NOTHING;
 	}
-	const caller = await holderCaller(sql, decides);
-	const written = await sql.begin(async tx => {
-		// Taken as every writer of a revision takes it, and before the copy is read: two settlings
-		// of one copy queue rather than both reading it as theirs to put away.
-		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
-		const marks: Mark[] = await tx`select stopped_scope, stopped_under, stopped_revision from entry_origins where entry_id = ${id}::uuid`;
-		const mine = marks[0];
-		const copies: { scope: string[]; retired: boolean }[] = await tx`
-			select en.scope, r.retired from entries en join entry_revisions r on r.entry_id = en.id and r.current
-			where en.id = ${id}::uuid`;
-		const copy = copies[0];
-		if (mine === undefined || copy === undefined) return null;
-		// Out of sight is a scope naming nobody but the person the subscription belongs to: nothing
-		// in the daemon has a hidden flag, and a retired entry is already out of queries that do not
-		// ask for it. Written raw, because the handle is a selector this instance need not have a
-		// group for.
-		const under = decides.on_revoke === "hide" && mine.stopped_under === null ? [decides.owner] : null;
-		if (under !== null) await store.setScopeWithin(tx, id, under);
-		// A copy that was already retired — at the source, by a withdrawal, or by a subscription
-		// that stopped before this one — is left as it is, and this put-away does not claim the
-		// retirement it did not write.
-		const retire = mine.stopped_revision === null && !copy.retired;
-		const retired = retire
-			? await store.retireWithin(tx, caller, {
-					op: "entry.retire",
-					id,
-					reason: `the subscription that brought it from ${decides.peer_name} stopped: ${why}`,
-				})
-			: null;
-		await tx`
-			update entry_origins set stopped_reason = ${why},
-				stopped_scope = coalesce(${under === null ? null : tx.array(copy.scope, "TEXT")}::text[], stopped_scope),
-				stopped_under = coalesce(${under === null ? null : tx.array(under, "TEXT")}::text[], stopped_under),
-				stopped_revision = coalesce(${retired?.entry.revision ?? null}::int, stopped_revision)
-			where entry_id = ${id}::uuid`;
-		return retired;
-	});
-	if (written !== null && written.notify) hub.publish({ kind: "entry", entry: written.entry });
+	const caller = await holderCaller(tx, decides);
+	const copies: { scope: string[]; retired: boolean }[] = await tx`
+		select en.scope, r.retired from entries en join entry_revisions r on r.entry_id = en.id and r.current
+		where en.id = ${id}::uuid`;
+	const copy = copies[0];
+	if (copy === undefined) return NOTHING;
+	// Out of sight is a scope naming nobody but the person the subscription belongs to: nothing
+	// in the daemon has a hidden flag, and a retired entry is already out of queries that do not
+	// ask for it. Written raw, because the handle is a selector this instance need not have a
+	// group for.
+	const under = decides.on_revoke === "hide" && mine.stopped_under === null ? [decides.owner] : null;
+	if (under !== null) await store.setScopeWithin(tx, id, under);
+	// A copy that was already retired — at the source, by a withdrawal, or by a subscription
+	// that stopped before this one — is left as it is, and this put-away does not claim the
+	// retirement it did not write.
+	const retire = mine.stopped_revision === null && !copy.retired;
+	const retired = retire
+		? await store.retireWithin(tx, caller, {
+				op: "entry.retire",
+				id,
+				reason: `the subscription that brought it from ${decides.peer_name} stopped: ${why}`,
+			})
+		: null;
+	await tx`
+		update entry_origins set stopped_reason = ${why},
+			stopped_scope = coalesce(${under === null ? null : tx.array(copy.scope, "TEXT")}::text[], stopped_scope),
+			stopped_under = coalesce(${under === null ? null : tx.array(under, "TEXT")}::text[], stopped_under),
+			stopped_revision = coalesce(${retired?.entry.revision ?? null}::int, stopped_revision)
+		where entry_id = ${id}::uuid`;
+	return { entry: retired !== null && retired.notify ? retired.entry : null, embed: false };
 }
 
 /** The one message the owner gets about it, whatever it took with it. */
@@ -674,6 +743,14 @@ export async function resume(ctx: Peering, id: string): Promise<void> {
 			`this subscription cannot resume: ${row.peer_name} does not do \`${lacks}\`, so it serves no feed — it runs a build from before replication, or the two have not told each other what they speak since it was updated (know peers refresh does that). Nothing was brought back; resume it once it does`,
 		);
 	}
+	// A subscription that keeps the source's scopes, or asks for everything, is one only an
+	// instance of the owner's own may have: resumed after that lapsed it would copy entries here
+	// under selectors that mean nothing here.
+	if (peer.tier !== "mine" && (row.scope_from === "source" || row.scopes === null)) {
+		throw new KnowError(
+			`this subscription cannot resume: it was made while ${row.peer_name} was one of your own instances, and it no longer is, so its copies would keep scopes that mean nothing here. Give it \`local_scope\` and \`scopes\` (replica.set) and resume it, or certify ${row.peer_name} as yours again. Nothing was brought back`,
+		);
+	}
 	const held = await underLock(id, async () => {
 		// The generation again, so that a pass still holding a page from before the stop cannot
 		// write beside the pass this resume starts. The copies are marked in the same transaction,
@@ -689,7 +766,7 @@ export async function resume(ctx: Peering, id: string): Promise<void> {
 		});
 	});
 	if (held !== null) await settle(ctx, held);
-	start(ctx, id);
+	void start(ctx, id);
 }
 
 /** Every subscription of one peer stops: its link ended, or what it granted was taken back. */
@@ -698,13 +775,34 @@ export async function stopForPeer(ctx: Peering, peer: string, reason: string): P
 	for (const row of rows) await stop(ctx, row.id, reason);
 }
 
-/** Every subscription of one peer starts again: it is linked, or granted, once more. */
-export async function resumeForPeer(ctx: Peering, peer: string): Promise<void> {
-	const rows: { id: string }[] = await ctx.sql`select id from replicas where peer = ${peer} and state = 'stopped'`;
+/**
+ * Stops every subscription that may no longer run and has not been stopped: its peer is no longer
+ * linked, or it keeps the source's scopes or asks for everything the person may read there, and
+ * its peer is no longer one of the owner's own instances — the rule {@link resume} refuses by. One
+ * peer's, or every peer's when none is named; one subscription's when `replica` names it.
+ *
+ * Run at startup and on attach because the change can be committed with nothing stopping after
+ * it: removing a peer commits before its subscriptions are stopped, and a daemon that goes down
+ * between the two comes back to a subscription that no pass will reach before an attach, while
+ * the copies it should have put away stay readable.
+ * Run when a certificate lapses because that lapse is learnt by gossip, or by a certificate simply
+ * running out, and nothing else stops anything then. Run by each pass for its own subscription
+ * because any of those stops can fail after the change it follows has committed.
+ */
+export async function stopLapsed(ctx: Peering, peer: string | null = null, replica: string | null = null): Promise<void> {
+	const rows: { id: string; peer_name: string; linked: boolean }[] = await ctx.sql`
+		select r.id, pe.name as peer_name, pe.status = 'accepted' as linked
+		from replicas r join peers pe on pe.id = r.peer
+		where r.state <> 'stopped' and (${peer}::text is null or r.peer = ${peer}) and (${replica}::uuid is null or r.id = ${replica}::uuid)
+			and (pe.status <> 'accepted' or ((r.scope_from = 'source' or r.scopes is null) and pe.tier <> 'mine'))`;
 	for (const row of rows) {
-		// One that cannot resume — a source that serves no feed — is said so and the rest go on:
-		// this is the link coming back, not a person asking for this subscription.
-		await resume(ctx, row.id).catch((err: unknown) => console.warn(`a subscription of ${peer} could not resume:`, err instanceof Error ? err.message : err));
+		await stop(
+			ctx,
+			row.id,
+			row.linked
+				? `${row.peer_name} is no longer one of your own instances, so it is no longer trusted with everything`
+				: `${row.peer_name} is no longer linked with this instance`,
+		);
 	}
 }
 
@@ -757,21 +855,113 @@ const passes = new Passes();
 /** How long the next failure waits, per subscription. */
 const backoff = new Map<string, number>();
 
-/** Runs a pass now unless one is going, and schedules the next. */
-export function start(ctx: Peering, id: string): void {
+/**
+ * Runs a pass now unless one is going, and schedules the next. Answers once this pass has ended:
+ * at once when one is going, which runs another after it, or when it is held back.
+ */
+export function start(ctx: Peering, id: string): Promise<void> {
 	clearTimeout(timers.get(id));
 	timers.delete(id);
-	void pass(ctx, id);
+	return pass(ctx, id);
 }
 
-/** Asks every subscription whose peer is connected; called when the link endpoint attaches. */
+/**
+ * The gate every pass asks before it reads its subscription: shut while a reconciling is going,
+ * and after one failed until a later one succeeds.
+ *
+ * Asked by the pass rather than ordered by the callers of {@link reconcile}, because a pass has
+ * starters neither entry point holds back: a nudge carried by the endpoint, a run asked for or a
+ * subscription created on a client connection, and the timers. Each can come while the
+ * reconciling is still going — the endpoint is attached and knowd is listening before it ends —
+ * and a pass that copied then would write beside a stop the daemon went down before finishing, or
+ * under a trust that lapsed while nothing stopped what it covered. A reconciling that failed left
+ * exactly that state behind, so it shuts the gate as one that is still going does.
+ *
+ * A pass the gate stops is held back, and run by the reconciling that opens it, rather than left
+ * waiting: after a failure that can be the retry half an hour later, and a held-back subscription
+ * is one id however many times its pass was asked for meanwhile.
+ */
+let unreconciled = 0;
+/** Why the latest reconciling to end failed; null once one succeeded. */
+let failure: string | null = null;
+/** Subscriptions whose pass the gate stopped, run once it opens. */
+const heldBack = new Set<string>();
+/** The latest reconciling begun, which the next one waits for. */
+let reconciling: Promise<unknown> = Promise.resolve();
+/** The `first` steps of a reconciling that failed, run again by the next: a failed step is still owed. */
+let owedSteps: (() => Promise<unknown>)[] = [];
+/** The retry a failed reconciling scheduled, and how long the one after it waits. */
+let retry: Timer | undefined;
+let retryWait = RETRY_MIN_MS;
+
+/**
+ * Stops every subscription that may no longer run, then brings every marked copy into line, after
+ * `first` — and the `first` steps of a reconciling that failed — and after any reconciling already
+ * going. Shuts the gate {@link pass} asks before its first `await`, so a caller that calls this
+ * before it can start a pass has every pass held back until it has succeeded. The passes held
+ * back run once it has, and what it answers waits for them as well.
+ *
+ * At startup (`main.ts`), which needs no endpoint, since putting copies away asks nothing of the
+ * instance they came from; on every attach (`peering.ts`); and after one that failed, by itself,
+ * on the backoff a failed pass is retried on. A failure shuts copying until a reconciling
+ * succeeds, so leaving the retry to a restart or an attach could shut it for as long as the
+ * daemon stays up and the endpoint attached — days — over something as passing as a failed pass.
+ * Never rejects: it answers why it failed, or null; a failure is logged with when it is tried
+ * again, and written as `last_error` on every subscription whose pass it holds back.
+ */
+export function reconcile(ctx: Peering, first?: () => Promise<unknown>): Promise<string | null> {
+	// Before anything is awaited, so that a pass started straight after this call is held back.
+	unreconciled++;
+	// This one is the retry, or one is going that will be.
+	clearTimeout(retry);
+	const ahead = reconciling;
+	let ran: Promise<unknown> = Promise.resolve();
+	const ended = (async (): Promise<string | null> => {
+		await ahead;
+		const steps = first === undefined ? owedSteps : [...owedSteps, first];
+		let why: string | null = null;
+		try {
+			for (const step of steps) await step();
+			await stopLapsed(ctx);
+			await settleHeld(ctx);
+		} catch (err: unknown) {
+			why = err instanceof Error ? err.message : String(err);
+		}
+		unreconciled--;
+		failure = why;
+		if (why === null) {
+			owedSteps = [];
+			retryWait = RETRY_MIN_MS;
+			// One begun after this one holds them until it ends.
+			if (unreconciled === 0) {
+				const owed = [...heldBack];
+				heldBack.clear();
+				ran = Promise.allSettled(owed.map(id => start(ctx, id)));
+			}
+			return null;
+		}
+		owedSteps = steps;
+		if (unreconciled > 0) {
+			console.error("reconciling the subscriptions failed, so no pass copies until one succeeds; the one begun after it tries again:", why);
+			return why;
+		}
+		const wait = retryWait;
+		retryWait = Math.min(retryWait * 2, RETRY_MAX_MS);
+		retry = setTimeout(() => void reconcile(ctx), wait);
+		console.error(`reconciling the subscriptions failed, so no pass copies until one succeeds; trying again in ${wait / 1000} s:`, why);
+		return why;
+	})();
+	reconciling = ended;
+	return ended.then(async why => {
+		await ran;
+		return why;
+	});
+}
+
+/** Asks every subscription whose peer is connected; called when the link endpoint attaches, after {@link reconcile}. */
 export async function startAll(ctx: Peering): Promise<void> {
-	// Copies whose holders changed and whose state has not caught up are dealt with at startup
-	// (`main.ts`), which needs no endpoint; this is the retry for one that failed there, since an
-	// attach is the next thing to happen and there is nothing else to take it up.
-	await settleHeld(ctx);
 	const rows: { id: string }[] = await ctx.sql`select id from replicas`;
-	for (const row of rows) start(ctx, row.id);
+	for (const row of rows) void start(ctx, row.id);
 }
 
 /** A source said there is something after `after` for one of our subscriptions. */
@@ -779,7 +969,7 @@ export async function nudged(ctx: Peering, peer: string, subscription: string): 
 	const rows: { id: string }[] = await ctx.sql`select id from replicas where id = ${subscription}::uuid and peer = ${peer}`;
 	// A nudge for a subscription that is not ours, or not this peer's, is ignored: it carries no
 	// content, so the worst an unknown one can do is nothing.
-	for (const row of rows) start(ctx, row.id);
+	for (const row of rows) void start(ctx, row.id);
 }
 
 function later(ctx: Peering, id: string, ms: number): void {
@@ -804,10 +994,48 @@ function later(ctx: Peering, id: string, ms: number): void {
  */
 async function pass(ctx: Peering, id: string): Promise<void> {
 	const { sql } = ctx;
+	// Before anything is awaited or read, so that a pass started straight after a reconciling
+	// begins is held back by it, and reads its subscription only once that has succeeded: stopped,
+	// if it stopped it.
+	if (unreconciled > 0 || failure !== null) {
+		heldBack.add(id);
+		if (failure === null) return;
+		// Nothing is copied over state that was not brought into line. Said on the subscription,
+		// where its owner looks; the reconciling's own retry is what runs it again.
+		await sql`
+			update replicas set state = 'failed', last_at = now(),
+				last_error = ${`no pass copies until the subscriptions have been reconciled, which failed: ${failure}`.slice(0, 1000)}
+			where id = ${id}::uuid and state <> 'stopped'`.catch((err: unknown) =>
+			console.error(`saying why subscription ${id} is held back failed:`, err instanceof Error ? err.message : err),
+		);
+		return;
+	}
 	if (!passes.begin(id)) return;
 	try {
 		const row = await oneReplica(sql, id).catch(() => null);
 		if (row === null) return;
+		// The rule a lapse stops by, weighed before the link is looked at, since stopping asks
+		// nothing of it: the stop that follows a lapse can fail with the peer's tier already
+		// committed, and this pass is the first thing certain to come to the subscription after
+		// that. Nothing is copied but by a pass, so nothing is copied under a trust that has gone.
+		if (row.state !== "stopped") {
+			try {
+				await stopLapsed(ctx, row.peer, id);
+			} catch (err: unknown) {
+				// This stop is the pass's own and runs before a generation is claimed, outside the
+				// failure path below; the timer that started the pass is spent, so without this the
+				// subscription would get no pass until an attach or a restart. No generation guards
+				// the write: `state <> 'stopped'` keeps it from undoing a stop that did commit.
+				const why = err instanceof Error ? err.message : String(err);
+				await sql`
+					update replicas set state = 'failed', runs = runs + 1, last_at = now(), last_error = ${why.slice(0, 1000)}
+					where id = ${id}::uuid and state <> 'stopped'`;
+				const wait = Math.min(backoff.get(id) ?? RETRY_MIN_MS, RETRY_MAX_MS);
+				backoff.set(id, wait * 2);
+				later(ctx, id, wait);
+				return;
+			}
+		}
 		const peer = await linkedPeer(sql, row.peer).catch(() => null);
 		if (peer === null || !ctx.link.attached) {
 			// Nothing to do while there is no way to reach it; the next attach starts it.
@@ -900,14 +1128,7 @@ async function walk(ctx: Peering, row: ReplicaRow, generation: string): Promise<
 	const { sql } = ctx;
 	const [owner] = await peers.principalsById(sql, [row.created_by.id]);
 	if (!owner) throw new KnowError("the principal that created this subscription is gone");
-	// A session of its own, kept across passes: every revision names the session that wrote it
-	// (`entry_revisions.session_id`), so a subscription needs a real one rather than a label, and
-	// one per subscription is what makes a copy's history say which subscription brought it.
-	const session = `replica-${row.id}`;
-	await sql`
-		insert into sessions (id, principal_id) values (${session}, ${owner.id}::uuid)
-		on conflict (id) do update set principal_id = excluded.principal_id, last_seen = now()`;
-	const caller: Caller = { session, principal: owner };
+	const caller = await replicaCaller(sql, row.id, owner);
 	const types = new Map<string, TypeDef | null>();
 	const budget: Budget = { fetches: 0, later: [] };
 	let since = Number(row.cursor);
@@ -1105,7 +1326,8 @@ async function hold(sql: SQL, row: ReplicaRow, id: string, snapshot: boolean): P
 }
 
 /**
- * The write itself, with the scope rule of the tier and the provenance beside `imported`.
+ * The write itself, with the scope rule of the subscription's `scope_from` and the provenance
+ * beside `imported`.
  *
  * A copy a stop had put away and a pass writes again is brought back here, as it is wherever else
  * its holders change: this pass is a subscription keeping it in step, which by the rule above
@@ -1124,8 +1346,16 @@ async function write(ctx: Peering, caller: Caller, row: ReplicaRow, item: Planne
 async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Planned, budget: Budget, pending: Set<string>): Promise<boolean> {
 	const { sql, hub } = ctx;
 	const { entry, type, snapshot } = item;
-	const copies: { instance: string | null; revision: number | null; source_scope: string[] | null; scope: string[]; put_away: boolean }[] = await sql`
-		select o.instance, o.revision, o.source_scope, en.scope,
+	const copies: {
+		instance: string | null;
+		revision: number | null;
+		source_scope: string[] | null;
+		scope: string[];
+		stopped_scope: string[] | null;
+		stopped_under: string[] | null;
+		put_away: boolean;
+	}[] = await sql`
+		select o.instance, o.revision, o.source_scope, en.scope, o.stopped_scope, o.stopped_under,
 			(o.stopped_reason is not null or o.stopped_under is not null or o.stopped_revision is not null) as put_away
 		from entries en left join entry_origins o on o.entry_id = en.id where en.id = ${entry.id}::uuid`;
 	const [here] = copies;
@@ -1150,7 +1380,7 @@ async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Pl
 	// new content under the old, wider scope for as long as anything in between throws — and the
 	// retirement branch below used to return before it ran at all.
 	if (update) await followScope(ctx, caller, row, entry, here);
-	const scope = update ? [] : row.tier === "mine" ? entry.scope : row.local_scope;
+	const scope = update ? [] : row.scope_from === "source" ? entry.scope : row.local_scope;
 	// A reference to an entry further up this chain cannot be stored yet: that entry is not in the
 	// database until its own write finishes. The field is left out of this revision and the entry
 	// is written again at the end of the chain, when it is there.
@@ -1170,7 +1400,7 @@ async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Pl
 		update,
 		createMissing: false,
 		change: update ? `revision ${entry.revision} on ${row.peer_name}` : null,
-		// A `mine` copy keeps the source's selectors as they are: between one person's own
+		// A `source` copy keeps the source's selectors as they are: between one person's own
 		// instances a selector means the same thing, which is what "scope follows content" is. They
 		// are not normalised here, because a group the receiver does not have would throw; such a
 		// scope admits nobody but people, which is the safe reading.
@@ -1215,41 +1445,49 @@ async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Pl
 }
 
 /**
- * A `mine` copy follows the source's scope: a restriction made there after the copy was taken has
+ * A `source` copy follows the source's scope: a restriction made there after the copy was taken has
  * to reach it, or an entry locked down at the source stays readable here for ever. What makes that
  * safe is `entry_origins.source_scope`, the scope the entry had at the source when it was last
  * pulled: when the copy still carries exactly that, nobody here has re-scoped it and the source's
  * new scope is applied; when it carries something else, a person re-scoped it on this instance and
  * that stands — which is the one local change to a copy the design allows.
  *
- * A `peer` copy keeps `local_scope`: the source's selectors name its own agents and mean nothing
- * here, so there is nothing to follow.
+ * A `local` copy keeps `local_scope`, whatever the peer's tier: the subscription was given a scope
+ * of this instance for its copies, so there is nothing to follow.
+ *
+ * A copy a `hide` stop put away wears its owner's handle, and the scope it goes back to is
+ * `stopped_scope`: that is what follows the source while it is hidden, under the same rule. It
+ * is not brought back first to follow, which would leave it wider than its source for a moment.
  */
 async function followScope(
 	ctx: Peering,
 	caller: Caller,
 	row: ReplicaRow,
 	entry: Entry,
-	before: { source_scope: string[] | null; scope: string[] } | undefined,
+	before: { source_scope: string[] | null; scope: string[]; stopped_scope: string[] | null; stopped_under: string[] | null } | undefined,
 ): Promise<void> {
-	if (row.tier !== "mine") return;
+	if (row.scope_from !== "source") return;
 	const { sql } = ctx;
 	const same = (one: readonly string[], other: readonly string[]): boolean =>
 		one.length === other.length && [...one].sort().join("\u0000") === [...other].sort().join("\u0000");
-	if (before !== undefined) {
-		const last = before.source_scope;
-		// Without a recorded source scope the copy predates this and nothing can be told apart:
-		// its scope is left alone, and the next pull after this one has the record to work from.
-		if (last === null || !same(before.scope, last) || same(before.scope, entry.scope)) {
-			await sql`update entry_origins set source_scope = ${sql.array(entry.scope, "TEXT")}::text[] where entry_id = ${entry.id}::uuid`;
-			return;
-		}
-		// Raw: `entry.scope` normalises, and a selector this instance does not have — a project, and
-		// above all an `@group`, which is never replicated — makes that throw. A copy that cannot
-		// follow its source because it cannot parse the source's words is a copy left readable.
-		await store.setScopeRaw(sql, entry.id, entry.scope);
-	}
-	await sql`update entry_origins set source_scope = ${sql.array(entry.scope, "TEXT")}::text[] where entry_id = ${entry.id}::uuid`;
+	// Without a recorded source scope the copy predates this and nothing can be told apart: its
+	// scope is left alone, and the next pull after this one has the record to work from.
+	const last = before?.source_scope ?? null;
+	// Hidden by a stop is wearing exactly what the put-away wrote over it; `stopped_scope` is then
+	// what it goes back to.
+	const hiddenFrom = before !== undefined && before.stopped_under !== null && same(before.scope, before.stopped_under) ? before.stopped_scope : null;
+	// What it goes back to follows only while that was still the source's scope when it was
+	// hidden: one a person gave it here before the stop is theirs, and is what comes back.
+	const followHidden = hiddenFrom !== null && last !== null && same(hiddenFrom, last) && !same(last, entry.scope);
+	const follow = before !== undefined && hiddenFrom === null && last !== null && same(before.scope, last) && !same(before.scope, entry.scope);
+	// Raw: `entry.scope` normalises, and a selector this instance does not have — a project, and
+	// above all an `@group`, which is never replicated — makes that throw. A copy that cannot
+	// follow its source because it cannot parse the source's words is a copy left readable.
+	if (follow) await store.setScopeRaw(sql, entry.id, entry.scope);
+	await sql`
+		update entry_origins set source_scope = ${sql.array(entry.scope, "TEXT")}::text[],
+			stopped_scope = case when ${followHidden} then ${sql.array(entry.scope, "TEXT")}::text[] else stopped_scope end
+		where entry_id = ${entry.id}::uuid`;
 }
 
 /** One entry the write of a feed item will store, with the type it needs and what it is here as. */

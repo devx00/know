@@ -294,10 +294,24 @@ async function curationAuthor(tx: SQL, caller: Caller, note: string): Promise<st
  * repeats the current revision and changes nothing. Results are in draft order.
  */
 export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<Recorded[]> {
+	const recorded = await sql.begin(tx => recordWithin(tx, caller, rec));
+	if (rec.type.embed && recorded.some(r => r.outcome !== "unchanged")) nudgeEmbedding();
+	return recorded;
+}
+
+/**
+ * The same recording, in a transaction the caller owns rather than in one of its own.
+ *
+ * Replication brings a put-away copy back while holding ENTRY_LOCK over its reading of the copy's
+ * holders: recording on a connection of its own from inside that transaction would wait on the
+ * lock its own caller holds, and with a pool of one would wait for a connection that never comes.
+ * Embeddings are the caller's to nudge, once what this wrote is committed and can be read.
+ */
+export async function recordWithin(tx: SQL, caller: Caller, rec: Recording): Promise<Recorded[]> {
 	const { type, drafts } = rec;
 	const me = caller.principal.id;
 	const curator = rec.curated === undefined ? null : me;
-	await checkReferences(sql, drafts);
+	await checkReferences(tx, drafts);
 	const lookup = drafts.map(d => ({
 		i: d.index,
 		id: d.id,
@@ -310,117 +324,113 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 		keep_tags: d.keep?.tags === true,
 		keep_summary: d.keep?.summary === true,
 	}));
-	const recorded: Recorded[] = await sql.begin(async tx => {
-		// Besides ordering the log, this makes the decisions hold until they are written: nothing
-		// else records in between.
-		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
-		// Whose knowledge this is. The curator writes, the note's writer is the author: read under
-		// the lock, with the revision that names the note, so that both hold of the same note.
-		const author = rec.curated === undefined ? me : await curationAuthor(tx, caller, rec.curated.note);
-		const existing: ExistingRow[] = await tx`
-			with v as materialized (
-				select * from jsonb_to_recordset(${JSON.stringify(lookup)}::text::jsonb)
-					as v (i int, id uuid, key jsonb, title text, data jsonb, topic text, tags text[], summary text,
-						keep_tags boolean, keep_summary boolean)
-			), found as (
-				select v.i, 'id' as found_by, en.id
-				from v join entries en on en.id = v.id
-				union all
-				select v.i, 'key', en.id
-				from v join entries en
-					on en.type_name = ${type.name} and md5(en.key::text) = md5(v.key::text) and en.key = v.key
-			)
-			select f.i, f.found_by, en.id, en.type_name, r.seq, r.revision, r.type_version, r.retired, r.summary, r.tags,
-				know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${me}) as readable,
-				(r.type_version = ${type.version}::int and not r.retired and r.title = v.title and r.data = v.data
-					and r.topic = v.topic and (v.keep_tags or (r.tags @> v.tags and r.tags <@ v.tags))
-					and (v.keep_summary or r.summary is not distinct from v.summary)
-					and (${rec.confidence}::float8 is null or r.stated = ${rec.confidence}::float8)) as same
-			from found f
-			join v on v.i = f.i
-			join entries en on en.id = f.id
-			join entry_revisions r on r.entry_id = en.id and r.current`;
-		const named = new Map<number, ExistingRow>();
-		const keyed = new Map<number, ExistingRow>();
-		for (const row of existing) (row.found_by === "id" ? named : keyed).set(row.i, row);
-		const decided = drafts.map(draft => decide(rec, draft, named.get(draft.index), keyed.get(draft.index)));
+	// Besides ordering the log, this makes the decisions hold until they are written: nothing
+	// else records in between.
+	await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
+	// Whose knowledge this is. The curator writes, the note's writer is the author: read under
+	// the lock, with the revision that names the note, so that both hold of the same note.
+	const author = rec.curated === undefined ? me : await curationAuthor(tx, caller, rec.curated.note);
+	const existing: ExistingRow[] = await tx`
+		with v as materialized (
+			select * from jsonb_to_recordset(${JSON.stringify(lookup)}::text::jsonb)
+				as v (i int, id uuid, key jsonb, title text, data jsonb, topic text, tags text[], summary text,
+					keep_tags boolean, keep_summary boolean)
+		), found as (
+			select v.i, 'id' as found_by, en.id
+			from v join entries en on en.id = v.id
+			union all
+			select v.i, 'key', en.id
+			from v join entries en
+				on en.type_name = ${type.name} and md5(en.key::text) = md5(v.key::text) and en.key = v.key
+		)
+		select f.i, f.found_by, en.id, en.type_name, r.seq, r.revision, r.type_version, r.retired, r.summary, r.tags,
+			know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${me}) as readable,
+			(r.type_version = ${type.version}::int and not r.retired and r.title = v.title and r.data = v.data
+				and r.topic = v.topic and (v.keep_tags or (r.tags @> v.tags and r.tags <@ v.tags))
+				and (v.keep_summary or r.summary is not distinct from v.summary)
+				and (${rec.confidence}::float8 is null or r.stated = ${rec.confidence}::float8)) as same
+		from found f
+		join v on v.i = f.i
+		join entries en on en.id = f.id
+		join entry_revisions r on r.entry_id = en.id and r.current`;
+	const named = new Map<number, ExistingRow>();
+	const keyed = new Map<number, ExistingRow>();
+	for (const row of existing) (row.found_by === "id" ? named : keyed).set(row.i, row);
+	const decided = drafts.map(draft => decide(rec, draft, named.get(draft.index), keyed.get(draft.index)));
 
-		const revised = decided.filter(d => d.outcome === "updated");
-		// Checked on what the drafts resolved to, not on what the request named: a keyed type finds
-		// its entry by key, and a batch names nothing at all, so a check on `req.id` lets both write
-		// to a copy. A copy is the source's and the next pull would overwrite whatever was written.
-		if (rec.ontoCopies !== true) {
-			for (const one of revised) await refuseWriteToCopy(tx, one.id, "revising it");
-		}
-		if (revised.length > 0) {
-			const ids = sql.array(revised.map(d => d.id), "TEXT");
-			// Only current revisions are embedded, so the superseded ones give theirs up.
+	const revised = decided.filter(d => d.outcome === "updated");
+	// Checked on what the drafts resolved to, not on what the request named: a keyed type finds
+	// its entry by key, and a batch names nothing at all, so a check on `req.id` lets both write
+	// to a copy. A copy is the source's and the next pull would overwrite whatever was written.
+	if (rec.ontoCopies !== true) {
+		for (const one of revised) await refuseWriteToCopy(tx, one.id, "revising it");
+	}
+	if (revised.length > 0) {
+		const ids = tx.array(revised.map(d => d.id), "TEXT");
+		// Only current revisions are embedded, so the superseded ones give theirs up.
+		await tx`
+			update entry_revisions set current = false, embedding = null
+			where current and entry_id = any(${ids}::uuid[])`;
+		await tx`update entry_links set current = false where current and entry_id = any(${ids}::uuid[])`;
+		const rekeyed = revised.filter(d => d.rekey).map(d => ({ id: d.id, key: d.draft.key }));
+		if (rekeyed.length > 0) {
 			await tx`
-				update entry_revisions set current = false, embedding = null
-				where current and entry_id = any(${ids}::uuid[])`;
-			await tx`update entry_links set current = false where current and entry_id = any(${ids}::uuid[])`;
-			const rekeyed = revised.filter(d => d.rekey).map(d => ({ id: d.id, key: d.draft.key }));
-			if (rekeyed.length > 0) {
-				await tx`
-					update entries en set key = v.key
-					from jsonb_to_recordset(${JSON.stringify(rekeyed)}::text::jsonb) as v (id uuid, key jsonb)
-					where en.id = v.id`;
-			}
+				update entries en set key = v.key
+				from jsonb_to_recordset(${JSON.stringify(rekeyed)}::text::jsonb) as v (id uuid, key jsonb)
+				where en.id = v.id`;
 		}
-		const created = decided.filter(d => d.outcome === "created").map(d => ({ id: d.id, key: d.draft.key }));
-		if (created.length > 0) {
+	}
+	const created = decided.filter(d => d.outcome === "created").map(d => ({ id: d.id, key: d.draft.key }));
+	if (created.length > 0) {
+		await tx`
+			insert into entries (id, type_name, key, scope, related_scopes, created_by)
+			select v.id, ${type.name}::text, v.key, ${tx.array(rec.scope, "TEXT")}::text[],
+				${tx.array(rec.relatedScopes, "TEXT")}::text[], ${author}::uuid
+			from jsonb_to_recordset(${JSON.stringify(created)}::text::jsonb) as v (id uuid, key jsonb)`;
+	}
+	const written = decided.filter(d => d.outcome !== "unchanged");
+	const seqs = new Map<string, number>();
+	if (written.length > 0) {
+		const origin = rec.origin;
+		const stated = rec.confidence ?? (caller.principal.kind === "user" ? 1 : 0.9);
+		const revisions = written.map(({ draft: d, id, revision }) => ({
+			i: d.index,
+			id,
+			revision,
+			title: d.title,
+			data: d.data,
+			topic: d.topic,
+			tags: d.tags,
+			summary: d.summary,
+		}));
+		const inserted: InsertedRow[] = await tx`
+			insert into entry_revisions (entry_id, revision, type_name, type_version, topic, tags, title, data, summary,
+				change, revised_by, curated_by, note_id, session_id, embed, notify, branch_project, branch_name, branch_commit, stated)
+			select v.id, v.revision, ${type.name}::text, ${type.version}::int, v.topic, v.tags, v.title, v.data, v.summary,
+				case when v.revision > 1 then ${rec.change}::text end, ${author}::uuid, ${curator}::uuid,
+				${rec.curated?.note ?? null}::uuid, ${caller.session}::text,
+				${type.embed}::boolean, ${type.notify}::boolean,
+				${origin?.project ?? null}::text, ${origin?.branch ?? null}::text, ${origin?.commit ?? null}::text,
+				${stated}::float8
+			from jsonb_to_recordset(${JSON.stringify(revisions)}::text::jsonb)
+				as v (i int, id uuid, revision int, title text, data jsonb, topic text, tags text[], summary text)
+			order by v.i
+			returning entry_id, seq`;
+		for (const row of inserted) seqs.set(row.entry_id, Number(row.seq));
+		const links = written.flatMap(({ draft: d, id, revision }) =>
+			d.links.map(link => ({ id, revision, field: link.field, target: link.target })),
+		);
+		if (links.length > 0) {
 			await tx`
-				insert into entries (id, type_name, key, scope, related_scopes, created_by)
-				select v.id, ${type.name}::text, v.key, ${sql.array(rec.scope, "TEXT")}::text[],
-					${sql.array(rec.relatedScopes, "TEXT")}::text[], ${author}::uuid
-				from jsonb_to_recordset(${JSON.stringify(created)}::text::jsonb) as v (id uuid, key jsonb)`;
+				insert into entry_links (entry_id, revision, field, target_id)
+				select v.id, v.revision, v.field, v.target
+				from jsonb_to_recordset(${JSON.stringify(links)}::text::jsonb)
+					as v (id uuid, revision int, field text, target uuid)`;
 		}
-		const written = decided.filter(d => d.outcome !== "unchanged");
-		const seqs = new Map<string, number>();
-		if (written.length > 0) {
-			const origin = rec.origin;
-			const stated = rec.confidence ?? (caller.principal.kind === "user" ? 1 : 0.9);
-			const revisions = written.map(({ draft: d, id, revision }) => ({
-				i: d.index,
-				id,
-				revision,
-				title: d.title,
-				data: d.data,
-				topic: d.topic,
-				tags: d.tags,
-				summary: d.summary,
-			}));
-			const inserted: InsertedRow[] = await tx`
-				insert into entry_revisions (entry_id, revision, type_name, type_version, topic, tags, title, data, summary,
-					change, revised_by, curated_by, note_id, session_id, embed, notify, branch_project, branch_name, branch_commit, stated)
-				select v.id, v.revision, ${type.name}::text, ${type.version}::int, v.topic, v.tags, v.title, v.data, v.summary,
-					case when v.revision > 1 then ${rec.change}::text end, ${author}::uuid, ${curator}::uuid,
-					${rec.curated?.note ?? null}::uuid, ${caller.session}::text,
-					${type.embed}::boolean, ${type.notify}::boolean,
-					${origin?.project ?? null}::text, ${origin?.branch ?? null}::text, ${origin?.commit ?? null}::text,
-					${stated}::float8
-				from jsonb_to_recordset(${JSON.stringify(revisions)}::text::jsonb)
-					as v (i int, id uuid, revision int, title text, data jsonb, topic text, tags text[], summary text)
-				order by v.i
-				returning entry_id, seq`;
-			for (const row of inserted) seqs.set(row.entry_id, Number(row.seq));
-			const links = written.flatMap(({ draft: d, id, revision }) =>
-				d.links.map(link => ({ id, revision, field: link.field, target: link.target })),
-			);
-			if (links.length > 0) {
-				await tx`
-					insert into entry_links (entry_id, revision, field, target_id)
-					select v.id, v.revision, v.field, v.target
-					from jsonb_to_recordset(${JSON.stringify(links)}::text::jsonb)
-						as v (id uuid, revision int, field text, target uuid)`;
-			}
-		}
-		return decided.map(({ id, revision, outcome, seq: unchanged }): Recorded => {
-			const seq = unchanged ?? seqs.get(id);
-			if (seq === undefined) throw new Error(`revision ${revision} of entry ${id} was not inserted`);
-			return { id, seq, revision, outcome };
-		});
+	}
+	return decided.map(({ id, revision, outcome, seq: unchanged }): Recorded => {
+		const seq = unchanged ?? seqs.get(id);
+		if (seq === undefined) throw new Error(`revision ${revision} of entry ${id} was not inserted`);
+		return { id, seq, revision, outcome };
 	});
-	if (type.embed && recorded.some(r => r.outcome !== "unchanged")) nudgeEmbedding();
-	return recorded;
 }

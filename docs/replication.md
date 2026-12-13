@@ -2,8 +2,12 @@
 
 Basic one-way replication subscriptions are implemented: they copy selected entries from linked
 instances and keep those copies updated. See the [CLI reference](cli.md) for available commands.
-This page also describes design requirements for stopped-state recovery and revocation cleanup;
-those sections are not guarantees of the current implementation.
+A subscription stops when you stop it, when its peer is removed or refuses the feed, or when the
+certificate that made the peer one of your own instances is revoked or runs out. Its `on_revoke`
+setting then decides what becomes of the copies: `keep` leaves them marked as no longer refreshed,
+`retire` retires them, and `hide` retires them and leaves them readable by you alone. A stop the
+daemon did not finish, because it went down first, is finished when it starts again, and resuming
+brings back what the stop put away and carries on from where the subscription left off.
 
 ## What it is for
 

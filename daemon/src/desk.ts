@@ -344,8 +344,7 @@ async function ownPerson(sql: SQL, own: string): Promise<{ key: string; name: st
 		select s.key, p.name, pi.certificate
 		from person_instances pi join persons s on s.id = pi.person
 			join principals p on p.person = s.id and p.home is null and p.kind = 'user'
-		where pi.instance = ${own} and (pi.expires_at is null or pi.expires_at > now())
-			and not exists (select 1 from person_revocations r where r.person = pi.person and r.instance = pi.instance and r.at >= pi.issued_at)
+		where pi.instance = ${own} and ${people.holds(sql, new Date())}
 		order by p.name limit 1`;
 	return rows[0] ?? null;
 }

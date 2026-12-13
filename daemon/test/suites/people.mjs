@@ -403,7 +403,7 @@ const noLongerMine = await until(async () => {
 	return one?.state === "stopped" ? one : null;
 }, 15000);
 check("and stops the subscriptions that pulled from it", noLongerMine !== null, (await patB.req({ op: "replica.list" })).find(r => r.id === pulls.id)?.state);
-check("saying that it is no longer certified as one of yours", /no longer certified/.test(noLongerMine?.stopped_reason ?? ""), noLongerMine?.stopped_reason);
+check("saying that it is no longer one of yours", /no longer one of your own instances/.test(noLongerMine?.stopped_reason ?? ""), noLongerMine?.stopped_reason);
 const afterB = await until(async () => { const p = (await patB.req({ op: "peer.list" })).find(p => p.name === "charlie"); return p?.tier === "peer" ? p : null; });
 check("bravo no longer treats charlie as mine", afterB?.tier === "peer" && afterB.proven === false, afterB);
 const afterC = await until(async () => { const s = await patC.req({ op: "person.status" }); return s.person === null ? s : null; });
