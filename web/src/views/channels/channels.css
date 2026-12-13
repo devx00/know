@@ -463,11 +463,18 @@
 	color: var(--on-accent);
 }
 
+/* A message is Markdown, which spaces its own blocks and keeps its own text colour. */
 .channels-bubble-text {
-	margin: 0;
 	line-height: 1.45;
 	overflow-wrap: anywhere;
-	white-space: pre-wrap;
+	--md-text: inherit;
+}
+
+/* On one's own bubble the accent is the background, so links and rules take the colour on it. */
+.channels-run-mine .channels-bubble-text {
+	--md-accent: var(--on-accent);
+	--md-muted: var(--on-accent);
+	--md-line: var(--on-accent);
 }
 
 .channels-subject {

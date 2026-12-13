@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { useHandles, usePrincipals } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { useLiveActivity } from "../../knowd.tsx";
+import { plainText } from "../../markdown.tsx";
 import { go } from "../../route.ts";
 import { isPublic } from "../../scope.tsx";
 import { QueryNote, refersTo } from "../../ui.tsx";
@@ -198,7 +199,7 @@ function ConversationRow({ row, me, selected, to }: { row: Row; me: string | nul
 					{latest !== null ? (
 						<span className="channels-row-preview">
 							<span className="channels-row-sender">{sender(latest.created_by, me)}:</span>{" "}
-							{latest.body === "" && latest.entry !== null ? <SharedTitle id={latest.entry} /> : latest.body.slice(0, PREVIEW_MAX)}
+							{latest.body === "" && latest.entry !== null ? <SharedTitle id={latest.entry} /> : plainText(latest.body, PREVIEW_MAX)}
 						</span>
 					) : (
 						<span className="channels-row-preview channels-row-quiet">

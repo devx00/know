@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { conversation, useChannelChanged, useHistory, useMarkRead } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { useConnectionState, useKnowd, useLiveActivity } from "../../knowd.tsx";
+import { Markdown } from "../../markdown.tsx";
 import { accessHref, placeHref, taskHref } from "../../route.ts";
 import { ScopeChips, ScopeEditor } from "../../scope.tsx";
 import { Problem, QueryNote } from "../../ui.tsx";
@@ -340,7 +341,7 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
 				</div>
 				{messages.map(message => (
 					<div key={message.id} className="channels-bubble" title={fullTime(message.created_at)}>
-						{message.body !== "" && <p className="channels-bubble-text">{message.body}</p>}
+						{message.body !== "" && <Markdown text={message.body} className="channels-bubble-text" />}
 						{message.entry !== null && <EntryCard id={message.entry} />}
 						{message.task !== null && (
 							<a className="channels-subject" href={taskHref(message.task)}>

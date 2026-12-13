@@ -8,6 +8,7 @@ import type { EntryDetail, EntryResult } from "@know/protocol";
 import { type ReactNode, useMemo } from "react";
 import { useType } from "../../data.ts";
 import { fullTime } from "../../format.ts";
+import { Markdown } from "../../markdown.tsx";
 import { Problem } from "../../ui.tsx";
 import { useNav } from "./place.ts";
 import { entryLabel, useOutLinks } from "./queries.ts";
@@ -103,14 +104,7 @@ function Value({ value, schema, path, refs }: { value: unknown; schema: Schema |
 		}
 		if (schema?.format === "date-time" && !Number.isNaN(Date.parse(value))) return <time dateTime={value}>{fullTime(value)}</time>;
 		if (!isBlock(value)) return <>{value === "" ? <span className="knowledge-none">empty</span> : value}</>;
-		return (
-			<div className="knowledge-prose">
-				{value.split(/\n{2,}/).map((paragraph, index) => (
-					// Paragraphs have no identity but their place in the text.
-					<p key={index}>{paragraph}</p>
-				))}
-			</div>
-		);
+		return <Markdown text={value} className="knowledge-prose" />;
 	}
 	if (typeof value === "boolean") return <>{value ? "yes" : "no"}</>;
 	if (Array.isArray(value)) {

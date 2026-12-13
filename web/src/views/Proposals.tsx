@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useEntry } from "../data.ts";
 import { count } from "../format.ts";
 import { useKnowd } from "../knowd.tsx";
+import { Markdown } from "../markdown.tsx";
 import { entryHref, placeHref, usePlace } from "../route.ts";
 import { ScopeChips } from "../scope.tsx";
 import { Problem, QueryNote, Time } from "../ui.tsx";
@@ -121,7 +122,7 @@ function RevisionCard({ proposal, base }: { proposal: Proposal; base: number }) 
 				<Time at={proposal.created_at} />
 				<StatusPill status={proposal.status} />
 			</div>
-			{proposal.put.change !== null && <p className="prose">{proposal.put.change}</p>}
+			{proposal.put.change !== null && <Markdown text={proposal.put.change} />}
 			{revised && (
 				<p className="proposals-stale">
 					The entry was revised since this proposal was written: it was written against revision {base}, and the entry
@@ -164,7 +165,7 @@ function NewEntryCard({ proposal }: { proposal: Proposal }) {
 				<Time at={proposal.created_at} />
 				<StatusPill status={proposal.status} />
 			</div>
-			{put.change !== null && <p className="prose">{put.change}</p>}
+			{put.change !== null && <Markdown text={put.change} />}
 			<div className="byline">
 				<span>type {put.type}</span>
 				{put.scope !== null && <ScopeChips scope={put.scope} />}
@@ -259,7 +260,7 @@ function Resolution({ proposal, at = null }: { proposal: Proposal; at?: string |
 					</>
 				)}
 			</p>
-			{proposal.reason !== null && <p className="prose">{proposal.reason}</p>}
+			{proposal.reason !== null && <Markdown text={proposal.reason} />}
 		</>
 	);
 }
@@ -290,7 +291,7 @@ function SentCard({ proposal }: { proposal: Proposal }) {
 					<span>{put.type}</span>
 				</span>
 			</div>
-			{put.change !== null && <p className="prose">{put.change}</p>}
+			{put.change !== null && <Markdown text={put.change} />}
 			{proposal.status !== "pending" && <Resolution proposal={proposal} at={proposal.peer.name} />}
 			<details className="proposals-content">
 				<summary>What it would record</summary>

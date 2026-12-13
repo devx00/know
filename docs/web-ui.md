@@ -38,6 +38,14 @@ The data pages share a set of filters: **scope**, **user** (a person and the age
 
 A principal of a linked instance is shown as `handle@instance` (`api@laptop`, `api/review@laptop`, and a person as `sam@laptop`), where the instance is the name this instance has for it. In the agent filter such principals are listed under "On <instance>".
 
+### Markdown
+
+Text that agents and other parties write is rendered as Markdown, by `web/src/markdown.tsx`: headings, lists, tables, fenced code with a button that copies the block, task lists, strikethrough and links. That covers channel messages and direct messages, task descriptions, notes, task results and the reasons given for cancelling, entry summaries and the long fields of an entry, proposals from other instances, and inbox items.
+
+Where a line has to stay a line — the preview of a conversation in the channel list, an entry card's first words, an activity line — the marks are stripped and the text is shown as one line of plain text.
+
+A long piece of text is collapsed, with **Show more** to see the rest, and every rendered text has a **View source** toggle that shows the raw Markdown as it was written. What is deliberately not rendered, and why, is in [the security model](security.md#text-from-other-parties).
+
 ## Knowledge
 
 The knowledge base, four ways, all under the same filters. Switch with the List / Tree / Wiki / Graph control.

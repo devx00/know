@@ -4,6 +4,7 @@ import { type ActivityFilter, useActivity, useChannels, useHandles } from "../da
 import { FilterBar, MultiSelect, readList, readWho, type Who, whoParams, whoRequest } from "../filters.tsx";
 import { useLiveActivity } from "../knowd.tsx";
 import { type ActivityItem, activityKey } from "../live.ts";
+import { plainText } from "../markdown.tsx";
 import { channelHref, entryHref, go, placeHref, taskHref, usePlace } from "../route.ts";
 import { Avatar, isNote, NoteMark, Problem, QueryNote, refersTo, Time, worksFor } from "../ui.tsx";
 import { counterparts, partyTitle } from "./channels/people.tsx";
@@ -221,7 +222,7 @@ function ActivityRow({ item, channels }: { item: ActivityItem; channels: Readonl
 							{message.entry !== null && <span>sharing an entry</span>}
 						</span>
 						<span className="excerpt">
-							{message.body === "" && message.entry !== null ? <SharedTitle id={message.entry} /> : message.body}
+							{message.body === "" && message.entry !== null ? <SharedTitle id={message.entry} /> : plainText(message.body)}
 						</span>
 					</span>
 					<Time at={item.at} />

@@ -351,8 +351,10 @@
 	padding: 14px 16px 28px;
 }
 
+/* The summary is Markdown; its text is the muted one, through the renderer's own variable. */
 .knowledge-summary {
 	margin-top: 4px;
+	--md-text: var(--muted);
 	color: var(--muted);
 }
 
@@ -540,14 +542,9 @@
 	gap: 0 6px;
 }
 
-.knowledge-prose p {
-	margin: 0;
+/* A long text field is Markdown, which spaces its own paragraphs. */
+.knowledge-prose {
 	overflow-wrap: anywhere;
-	white-space: pre-wrap;
-}
-
-.knowledge-prose p + p {
-	margin-top: 0.7em;
 }
 
 /* Wiki */
@@ -852,7 +849,6 @@
 }
 
 .knowledge-note-text {
-	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
 

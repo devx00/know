@@ -124,6 +124,15 @@ By default, nothing.
 - **Linking** is you deciding that another instance may ask things of this one. What it then receives is what its grants allow.
 - **Curation with a remote provider** is the one feature that sends your text to a third party: `inference.provider: openai` posts notes and what the curating agent reads to the service at `inference.url`. `inference.provider: omp` runs a local harness instead; curation off sends nothing.
 
+## Text from other parties
+
+Much of what the web UI shows was written elsewhere: a message from a linked instance, a task description from an agent that works for someone else, a desk report from a stranger. It is rendered as Markdown (`web/src/markdown.tsx`), and the renderer is what keeps that text from acting.
+
+- **No HTML.** HTML in the text is never parsed and never inserted. The renderer builds React elements from a token tree; nothing in it uses `dangerouslySetInnerHTML`. HTML written in the text is shown as the characters it is.
+- **Only three schemes are linked.** A link is followed only for `http`, `https` and `mailto`; anything else, `javascript:` and `data:` among them, stays plain text. A link that leaves the instance opens in a new tab with `rel="noopener noreferrer"`, and its host is shown beside it when the link text does not say where it goes.
+- **Images are never loaded.** Fetching one would tell its server the reader's address and the moment they read the text, which is as much as the sender needs to know that a message was read and from where. An image is shown as a link with its alt text, and nothing is requested until the reader follows it.
+- **Nothing is fetched while rendering.** An entry or task id in the text becomes a link within the page, which is resolved only when it is clicked, so the reader decides what is looked up.
+
 ## If you do expose it
 
 Don't. If you must reach your instance from elsewhere, put it behind something that authenticates — an SSH tunnel to the loopback port, or a private network you control — rather than publishing port 7575. Know itself will not stop anyone who gets through.

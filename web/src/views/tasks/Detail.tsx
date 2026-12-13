@@ -6,6 +6,7 @@ import { AddressField, useResolved } from "../../address.tsx";
 import { useTask, useTaskChanged } from "../../data.ts";
 import { fullTime } from "../../format.ts";
 import { useKnowd } from "../../knowd.tsx";
+import { Markdown } from "../../markdown.tsx";
 import { go } from "../../route.ts";
 import { ScopeChips, ScopeEditor } from "../../scope.tsx";
 import { Problem, QueryNote, Time } from "../../ui.tsx";
@@ -71,7 +72,7 @@ function TaskBody({ task, act, links, directory, now }: PanelProps & { task: Tas
 					carried there; assigning, releasing, cancelling and its scope are decided there.
 				</p>
 			)}
-			<p className="tasks-prose">{task.description}</p>
+			<Markdown text={task.description} className="tasks-prose" />
 			<dl className="tasks-facts">
 				<dt>Status</dt>
 				<dd>
@@ -256,7 +257,7 @@ function TaskBody({ task, act, links, directory, now }: PanelProps & { task: Tas
 							<span>{deed(event)}</span>
 							<Time at={event.at} />
 						</div>
-						{event.body !== null && <p className="tasks-prose">{event.body}</p>}
+						{event.body !== null && <Markdown text={event.body} className="tasks-prose" />}
 					</li>
 				))}
 			</ol>

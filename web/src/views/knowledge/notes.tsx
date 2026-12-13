@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 import { useEntry, useEntryChanged, useEntryRescoped, useGroups } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { useKnowd } from "../../knowd.tsx";
+import { Markdown, plainText } from "../../markdown.tsx";
 import { ScopeChips, ScopeEditor, ScopeField, scopeProblem, splitLines } from "../../scope.tsx";
 import { Problem, QueryNote, Time } from "../../ui.tsx";
 import { type Attached, EntryPicker } from "../channels/share.tsx";
@@ -31,7 +32,7 @@ const OUTCOME_WORDS: Record<Outcome, string> = {
 
 /** The first line of a note's text, which is what it is listed by. */
 function firstLine(text: string): string {
-	return text.split("\n", 1)[0]?.trim() || "Empty note";
+	return plainText(text.split("\n", 1)[0] ?? "") || "Empty note";
 }
 
 /**
@@ -300,7 +301,7 @@ export function NoteBody({ entry, heading }: { entry: EntryDetail; heading(title
 					is. Nobody has checked it or turned it into an entry yet.
 				</p>
 			)}
-			<p className="prose knowledge-note-text">{typeof text === "string" ? text : ""}</p>
+			<Markdown text={typeof text === "string" ? text : ""} className="knowledge-note-text" />
 
 			<h3>About</h3>
 			{about.length === 0 ? <p className="note">It names no entry.</p> : <EntryLinks ids={about} titles={titles} />}

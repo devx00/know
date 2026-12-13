@@ -401,9 +401,9 @@
 	margin-bottom: 0;
 }
 
+/* A description, a note, the result or a reason is Markdown, which spaces its own blocks. */
 .tasks-prose {
 	overflow-wrap: anywhere;
-	white-space: pre-wrap;
 }
 
 /* On the copy of a task that lives on a linked instance. */
