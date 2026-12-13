@@ -77,11 +77,30 @@ peer.feed { since: <seq or null>, scopes: [<selector>...], limit: <n> }
   -> { entries: [<EntryHead with current revision>...], cursor: <seq>, more: <bool> }
 ```
 
-The source answers it through the same filter as a federated query: `filterFor`
-(`federation.ts:127`) and `know_can_read_entry` (`019_federation.sql:61`) decide what a given remote
-principal sees, so **a restricted or out-of-scope entry is never in a feed**, exactly as it is never
-in a search result. Nothing new has to be written to keep sensitive material from leaving: the same
-path that already refuses it refuses it here.
+The source answers it through the same read filter as a federated query, with one thing the query
+path does not do for every tier: **the feed sets `readableOnly` and drops stubs, whoever asks.**
+That is not what `filterFor` does today — its `mine` branch returns without `readableOnly`
+(`federation.ts:148`), and `know_reader_keys` returns `null` for a person
+(`019_federation.sql:27-31`), which means "reads everything"; a `mine` feed asked on a person's
+behalf would therefore carry restricted entries, and one asked for an agent would carry their
+stubs. Neither belongs in a copy, so the feed narrows the filter itself rather than inheriting it:
+
+- every tier, `mine` included, is served under `readableOnly: true`, as the `peer` branch already is;
+- an entry the asker may see only as a stub is left out entirely, not sent as a stub.
+
+Scope changes are part of the log too, which they are not today: `entry.scope`
+(`store.ts:1486`) and an access grant (`access.ts:297`) both `update entries set scope = …` with no
+`entry_revisions` row, so an entry re-scoped *into* a subscription after its last revision would sit
+behind the cursor for ever, and one re-scoped *out* would leave a copy nobody withdraws. The build
+adds `entries.scope_seq`, taken from the same sequence under `ENTRY_LOCK` (the lock every writer of
+`entry_revisions` already takes: `recording.ts:255`, `store.ts:1361`, `branches.ts:95`,
+`notes.ts:209`), and the feed is ordered by `greatest(seq, scope_seq)`.
+
+Withdrawal is the other half of that. The feed answers `withdrawn: [<ids>]`: ids it served this
+subscription before and that the asker may no longer read. That needs a per-subscription record at
+the source of what it has served — the same table the nudge needs — and it is what makes "an entry
+made sensitive at the source disappears from the copy" true rather than hoped for. The receiver
+retires a withdrawn copy, keeping its history, and says so in `know replicas`.
 
 The receiver keeps one cursor per subscription. Catching up after a week asleep is `ceil(changes /
 limit)` requests, not one per entry.
@@ -93,7 +112,40 @@ source revision, `home`/`imported` as `entry.import` sets them today (`protocol/
 Replication adds the subscription it came from, so that the owner can see why a copy is here and
 stop it in one place.
 
-A new table, in a new append-only migration:
+**Who the copy is recorded by.** The copy is written by the subscription, under the principal that
+created it (`replicas.created_by`), exactly as `entry.import` records the importer: `record()`
+takes `created_by`/`revised_by` from the caller (`recording.ts:303`, and import passes the caller,
+`federation.ts:703`). The source's author, reviser and change line travel as **provenance beside
+`imported`, never as `created_by`**. Writing the remote principal there would give it the creator's
+rights over the copy (`know_admits` and `know_can_read_entry` take the author), and it could not
+work at two hops anyway: an instance may vouch only for its own principals
+(`peers.ts:404-412`).
+
+**A feed serves only what its instance grew.** An entry with an `entry_origins` row — a copy — is
+not served on. Otherwise two subscriptions pointing each way (which is how the design does
+two-way) would feed an entry back to the instance it came from, where the import path refuses it as
+"exists here already and is not a copy" (`federation.ts:668-672`): a permanent per-item error on
+every pass. It also means a copy is never replicated onward, so the "copied on to a third instance"
+case under "When it stops" does not arise.
+
+**References.** `importEntry` refuses an entry whose referenced ids are not here
+(`federation.ts:686-700`) and `entry_links.target_id` is a foreign key
+(`009_revisions.sql:110`), so a dangling link cannot be stored at all. With paging, a current
+revision can reference an entry whose own row is later in the feed, and a target outside the
+subscription's scopes never arrives. The rule: the receiver asks the source for a missing target
+with `entry.get` under the same read filter (so nothing leaks that a feed would not carry) and
+stores it as a copy; where that is refused, the item is **skipped and listed in `know replicas`,
+and the cursor moves on**. A per-item failure never stalls a subscription.
+
+**Retirement and branches.** The feed asks with `include_retired`, since a retirement at the source
+has to reach the copy, and import as it stands refuses a retired entry (`federation.ts:661`) — the
+build lifts that for the replication path. A branch mark does not travel: import records
+`origin: null` (`federation.ts:710`), so a branch-marked revision arrives as plain content, which is
+how `entry.import` behaves today.
+
+A new table, in a new append-only migration, numbered above whatever is on master when it is
+written (master holds `030_principal_person.sql` today, and the other open pull requests have to be
+checked for a clash):
 
 ```
 replicas(id, peer, scopes[], types[] | null, mode, local_scope[], cursor, on_revoke,
@@ -101,46 +153,42 @@ replicas(id, peer, scopes[], types[] | null, mode, local_scope[], cursor, on_rev
 ```
 
 `know replicas` (and a web page section) lists them: what each pulls, from whom, how far it has
-got, when it last ran and what went wrong if anything did.
+got, when it last ran, what it skipped and what went wrong if anything did.
 
 ### Writing to a copy
 
-- **`mode: "mirror"` (default).** The copy is read-only here. `entry.put` against it is refused with
-  the reason and the source to write to. There is no conflict to resolve because there is no second
-  writer.
-- **`mode: "contribute"`.** A local write to a copy goes upstream as the source's grant says:
-  applied there (`direct`) or held as a proposal (`proposed`), which is built
-  (`federation.ts:488`). The copy does not change until the change comes back down the feed. An
-  accepted proposal therefore arrives as an ordinary feed item; a rejected one leaves the copy
-  untouched and the proposer is told, as today.
+A copy is **read-only here**, in every mode the first build has. `entry.put`, `entry.retire`,
+`entry.scope` and `entry.relate` against a copy are refused with the entry's source named, and an
+agent that wants to change it writes to the source instead — `entry.put { instance }` already does
+that from here, so nothing is lost but a redirect in an error message.
 
-That is the whole conflict story for entries that have one home. The only genuine conflict is
-**divergence**: the copy was changed here (through `contribute`, or because the subscription was
-added over entries that had been imported and edited) and the source has since moved past the
-revision the copy was based on. The rule:
-
-- The source wins for the copy's content: the feed revision is applied.
-- The local revision is never lost — it is already a row in `entry_revisions` here, and it stays in
-  the history.
-- A conflict is recorded and the subscription's owner is told, as a direct message naming the entry,
-  the two revisions and what to do: re-apply the local change upstream, or drop it.
-
-No silent merge, no field-level merge, no vector clocks. Entries are documents written by agents;
-the useful answer to "both sides changed it" is to show a person both.
+That removes conflicts rather than resolving them: with one writer, the feed revision is simply
+applied. `contribute` — a local write carried upstream as the grant says, `direct` or as a proposal
+(`federation.ts:488`) — is designed but not in the first cut; it is the only thing that could make
+a copy diverge, and it is a build task of its own (below).
 
 ### Scope on the receiving side
 
 Scope follows content, but a scope selector is a *local* statement: `accounts/*` means the agents of
-the accounts project **on the instance that holds the entry**. Copying a selector verbatim would
-quietly grant whoever happens to hold that project name here.
+the accounts project **on the instance that holds the entry**. What that is worth differs by tier,
+and the design treats the two differently:
 
-- The source scope is kept as what it is: the origin's statement, stored with the origin and shown
-  on the copy.
-- What governs the copy here is `local_scope` of the subscription, chosen when it is created, and
-  applied to every entry it brings in. The default is the subscriber's own project, which is the
-  narrowest honest answer. It cannot be widened to `*` without a person doing it.
-- An entry that is restricted at the source never arrives, so no stub is replicated and sensitivity
-  does not have to be re-derived here.
+- **`mine`** — the same person on both machines, the same namespaces. The copy keeps the source's
+  selectors **verbatim**; that is what "scope follows content" means between one person's own
+  instances. A restricted entry stays restricted on the copy, readable by the person, until someone
+  re-scopes it with `entry.scope`. A project name the receiver does not have simply admits nobody
+  but people, which is the safe reading.
+- **`peer`** — another party's namespaces mean nothing here. `local_scope` is **required** at
+  `replica.create`, with no default, and in particular never `*`. The source's selectors are kept
+  beside the origin as what they are: the origin's statement about its own instance.
+
+The import path's own default must not be inherited: `importEntry` gives a person's import the
+scope `["*"]` (`federation.ts:680`), which for a replicated restricted entry would turn a sensitive
+entry on the workstation into an entry every agent on the laptop can read. Replication passes the
+scope explicitly on every write, by the rule above.
+
+Because the feed excludes anything the asker may not read in full, no stub is ever replicated and
+sensitivity does not have to be re-derived here.
 
 ### When it stops
 
@@ -160,10 +208,16 @@ behaviour:
 | --- | --- |
 | `keep` (default) | Kept, marked "origin no longer reachable" |
 | `retire` | Each copy is retired (a revision, reversible by reading the history, nothing destroyed) |
-| `purge` | The copies are deleted, people only, with a count shown before it runs |
+| `hide` | Each copy is retired *and* kept out of search and suggestions, for an owner who wants it gone from sight |
 
-Revocation does not reach backwards through other instances: a copy that was itself replicated on
-to a third instance is that instance's to decide, which is why `purge` is honest about being local.
+There is no hard delete. Nothing in `daemon/src` deletes an entry today, and `entries(id)` is
+referenced by `entry_links.target_id`, `messages.entry` (`015_shared_entries.sql:4`),
+`entry_upvotes`, `entry_assessments`, `access_requests`, `entry_origins` and the notes tables: a
+copy that a local entry links to, or that was shared into a channel, could not be removed without
+either failing or cascading through things the owner did not ask about — and the id would still sit
+in the `data` of whatever referenced it. `retire` and `hide` are reversible and destroy nothing.
+
+Since a copy is never served on (above), revocation has nothing to chase through a third instance.
 
 ## The cost on a laptop that sleeps
 
@@ -180,8 +234,14 @@ introduce a timer that wakes a sleeping machine either.
   up from the cursor.
 - One wake costs one request per subscription, plus one per batch of `limit` changes. A day away
   from a busy instance is a handful of requests, not a sync of the whole database.
-- Backoff, refusal handling and the "peer is away" path are the existing outbox machinery
-  (`crossing.ts:208-250`); replication adds no new failure handling.
+- A pull needs its own schedule and its own backoff. The outbox (`crossing.ts:209-250`) carries
+  one-way deliveries a peer is *owed* and retries those; a feed is a synchronous request (`carry` →
+  `ask`, `federation.ts:443-451`) that nothing owes anyone. The loop is the subscription's own: run
+  on attach, run on the interval, skip while the peer is not connected, back off on failure and
+  record the reason in `replicas.last_error`.
+- The nudge needs a record at the source of who asked for what — `(peer, principal, scopes,
+  last_asked, served)` — written by `peer.feed`. That is the same table withdrawal needs, which is
+  why both are the tail of one build task rather than two.
 
 ## Compatibility
 
@@ -199,27 +259,41 @@ it is **a capability, not a protocol bump**:
 
 ## What is open for the owner
 
-1. **Is `contribute` wanted in the first build, or is `mirror` enough?** Mirror alone removes the
-   divergence case entirely and is maybe a third of the work.
-2. **The default `local_scope`.** The proposal is the subscriber's own project. The alternative is
-   "the same selectors as the source, where they name something that exists here", which is more
-   convenient and gives away more.
-3. **The nudge.** It makes replication feel immediate and adds a push the source sends to peers that
-   are subscribed. Without it, 15 minutes of lag while both machines are awake.
-4. **Types.** A replicated entry needs its type definition. Bringing the definition along means the
-   source can introduce types here. The alternative is to refuse entries of a type this instance
-   does not have and tell the owner to define it.
-5. **Whether a subscription may name `*`.** The proposal is no: a subscription names scopes
-   explicitly, so that "replicate everything" is a list someone wrote.
+Each has a proposal, which is what the page above is written to. They are for the owner to confirm
+or overrule, not settled.
+
+1. **`contribute` in the first build, or `mirror` only?** *Proposed: mirror only.* An agent on a
+   `mine` laptop can already revise the original with `entry.put { instance }`, so nothing is lost
+   but a redirect in the refusal. It drops a whole build task and the entire divergence case.
+2. **The default `local_scope`.** *Proposed: `mine` keeps the source's selectors verbatim; `peer`
+   must name one, with no default.* The cost is that a `mine` copy of a project name the receiver
+   does not have admits only people until someone re-scopes it.
+3. **The nudge.** *Proposed: yes, as the tail of build task 2* — `peer.nudge { after: <seq> }`
+   through the outbox, coalesced per peer, sent only when a write matches scopes that subscriber may
+   read, so it says nothing it could not already ask for. Without it, up to one interval of lag
+   while both machines are awake.
+4. **Types.** *Proposed: bring the definition when the receiver does not have the type, as
+   `adoptType` already does for import; never overwrite one that exists with a different schema.*
+   Entries of a type whose schema differs are skipped, listed in `know replicas`, and wait for a
+   person to reconcile.
+5. **Whether a subscription may name `*`.** *Proposed: `peer` no, `mine` yes* — "all my own stuff
+   from the workstation" is the first use case, and under (2) those copies keep the source's
+   scopes. `know replicas` shows how many entries a `*` subscription would bring before it runs.
 
 ## Build, when it is approved
 
-Four tasks, in order, each with its own checks:
+Four tasks, in order, each with its own checks. The first three are the first cut.
 
-1. `peer.feed` at the source: the cursor query over `entry_revisions` under the existing read
-   filter, the `replication` capability, and the refusals. Checked against two scratch daemons:
-   what a grant does not cover is not in the feed, and a restricted entry is not either.
-2. The receiver: `replicas` table and local ops, the cursor loop on attach and on interval, writing
-   copies through the existing import path, `know replicas`.
-3. Stopping: revocation, removal, expiry, `on_revoke`, and what the owner is told.
-4. `contribute` and divergence, if (1) above says yes.
+1. **The source.** `peer.feed` over `entry_revisions` ordered by `greatest(seq, scope_seq)`,
+   `entries.scope_seq` under `ENTRY_LOCK`, the read filter narrowed to `readableOnly` with stubs
+   dropped for every tier, copies (`entry_origins` rows) not served on, the per-subscription served
+   record, `withdrawn`, and the `replication` capability. Checked on two scratch daemons: a
+   restricted entry is not in a `mine` feed asked on a person's behalf; a stub is not in an agent's;
+   an entry re-scoped in afterwards appears; one re-scoped out comes back as `withdrawn`.
+2. **The receiver.** `replicas` and its local ops, the cursor loop with its own schedule and
+   backoff, writing copies through the import path with the scope rule and provenance of this page,
+   missing targets fetched or skipped without stalling the cursor, retirements and withdrawals
+   applied, `know replicas`. Its tail: the nudge.
+3. **Stopping.** Removal, revocation, expiry, `on_revoke` (`keep`, `retire`, `hide`), and what the
+   owner is told.
+4. **`contribute` and divergence** — only if the owner wants it (question 1).
