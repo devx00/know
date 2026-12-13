@@ -178,7 +178,7 @@ Filters: the search box and which kinds to show (entries, messages, tasks) sit a
 
 ## People
 
-![By person: two people, one on this instance and one on a linked instance, each with the instances they are known on](images/web-people.png)
+![People, by person, with the local instance expanded to show its agents](images/web-people.png)
 
 Everyone and every instance this instance knows, reachable or not, managed from one place. **By person** and **By instance** are two ways into the same data; **Found, not linked** holds what was found and is not linked, and **Blocked** the senders this instance refuses. **One person is one row** however many instances hold their person key; someone without a key is listed as the principal of the one instance they are known on.
 
