@@ -1,14 +1,15 @@
 /** One entry: what it says, who may read it, what others made of it, and what the user can do about it. */
 import type { Assessment, EntryDetail, EntryHead, EntryResult, EntryStub, Verdict } from "@know/protocol";
+import { Alert, Anchor, Badge, Button, Card, Divider, Group, NumberInput, Radio, Stack, Tabs, Text, Textarea, Title } from "@mantine/core";
+import { IconAlertTriangle } from "@tabler/icons-react";
 import { useMutation } from "@tanstack/react-query";
-import { Fragment, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Prose } from "../../boundary.tsx";
 import {
 	useEntry,
 	useEntryChanged,
 	useEntryHistory,
 	useEntryRelated,
-	useEntryRescoped,
 	useGroups,
 	useReferrers,
 	useScored,
@@ -16,11 +17,13 @@ import {
 import { count, fullTime } from "../../format.ts";
 import { useConnectionState, useKnowd } from "../../knowd.tsx";
 import { accessHref, branchesHref, typeHref } from "../../route.ts";
-import { ScopeChips, ScopeEditor, ScopeField, selectorsProblem, splitLines } from "../../scope.tsx";
-import { BranchMark, Confidence, isNote, Problem, QueryNote, Score, Time } from "../../ui.tsx";
-import { EntryData, RawData } from "./data.tsx";
+import { selectorsProblem, splitLines } from "../../scope.tsx";
+import { BranchMark, Confidence, isNote, Score, Time } from "../../ui.tsx";
 import { SendToChannel, SharedCount, SharedIn } from "../channels/share.tsx";
 import { instanceLabel, usePeerNames } from "../instances/queries.ts";
+import { Fault, Field, QueryState, ScopeBadges, ScopeInput } from "../tasks/parts.tsx";
+import { EntryData, RawData } from "./data.tsx";
+import { ScopeChange } from "./rescope.tsx";
 import { HomeBanner, ImportedBanner } from "./elsewhere.tsx";
 import { EntryNotes, NoteBody } from "./notes.tsx";
 import { NavContext, navFrom, useNav } from "./place.ts";
@@ -44,36 +47,36 @@ export function EntryPane({ id, revision, at = null }: { id: string; revision: n
 	const within = useMemo(() => (at === null ? nav : navFrom(nav.spot, at)), [nav, at]);
 	return (
 		<NavContext.Provider value={within}>
-			<article className="knowledge-entry">
-				<QueryNote query={detail} />
+			<Stack gap="md" component="article">
+				<QueryState query={detail} />
 				{detail.data &&
 					(detail.data.restricted ? (
 						<StubBody entry={detail.data} />
 					) : isNote(detail.data) && detail.data.home === null ? (
-						<NoteBody entry={detail.data} heading={title => <h2>{title}</h2>} />
+						<NoteBody entry={detail.data} heading={title => <Title order={3}>{title}</Title>} />
 					) : (
 						<EntryBody entry={detail.data} />
 					))}
-			</article>
+			</Stack>
 		</NavContext.Provider>
 	);
 }
 
 function StubBody({ entry }: { entry: EntryStub }) {
 	return (
-		<>
-			<h2>Restricted entry</h2>
+		<Stack gap="md">
+			<Title order={3}>Restricted entry</Title>
 			<BranchBanner entry={entry} />
-			{entry.summary !== null && <Prose text={entry.summary} className="knowledge-summary" />}
+			{entry.summary !== null && <Prose text={entry.summary} />}
 			<EntryFacts entry={entry} />
 			{entry.home === null ? (
 				<AccessRequest id={entry.id} />
 			) : (
-				<p className="note">
+				<Text size="sm" c="dimmed">
 					It is outside your scope on the instance that holds it. Access to it is asked for there, not from here.
-				</p>
+				</Text>
 			)}
-		</>
+		</Stack>
 	);
 }
 
@@ -81,57 +84,88 @@ function EntryBody({ entry }: { entry: EntryDetail }) {
 	const current = entry.revision === entry.latest_revision;
 	const { home } = entry;
 	return (
-		<>
-			<h2>{entry.title}</h2>
+		<Stack gap="md">
+			<Title order={3} lh={1.25}>
+				{entry.title}
+			</Title>
 			{home !== null && <HomeBanner entry={entry} home={home} />}
 			<ImportedBanner entry={entry} />
 			<RevisionBanner entry={entry} />
 			<BranchBanner entry={entry} />
-			{entry.summary !== null && <Prose text={entry.summary} className="knowledge-summary" />}
-			<EntryFacts entry={entry} />
-			<div className="knowledge-standing">
+			{entry.summary !== null && <Prose text={entry.summary} />}
+			<Group gap="md" wrap="wrap" align="center">
 				<Score score={entry} />
 				<Vote id={entry.id} home={home} />
 				{/* A message shares an entry by id, which names an entry of this instance. */}
 				{home === null && <SendToChannel key={entry.id} entry={entry.id} />}
-			</div>
+			</Group>
 
-			<h3>Data</h3>
-			<EntryData entry={entry} layout="facts" />
-			<RawData entry={entry} />
+			<Tabs defaultValue="fields" keepMounted={false}>
+				<Tabs.List>
+					<Tabs.Tab value="fields">Fields</Tabs.Tab>
+					<Tabs.Tab value="references">References</Tabs.Tab>
+					{home === null && <Tabs.Tab value="notes">Notes</Tabs.Tab>}
+					<Tabs.Tab value="assessments">Assessments</Tabs.Tab>
+					{home === null && <Tabs.Tab value="history">History</Tabs.Tab>}
+				</Tabs.List>
 
-			<h3>Refers to</h3>
-			<Outgoing entry={entry} />
-			<h3>Referred to by</h3>
-			<Referrers id={entry.id} home={home} />
-			{home === null && (
-				<>
-					<h3>Notes</h3>
-					<EntryNotes entry={entry} />
-					<h3>
-						Shared in channels <SharedCount id={entry.id} />
-					</h3>
-					<SharedIn id={entry.id} />
-				</>
-			)}
+				<Tabs.Panel value="fields" pt="md">
+					<Stack gap="md">
+						<EntryData entry={entry} layout="facts" />
+						<RawData entry={entry} />
+						<Divider />
+						<EntryFacts entry={entry} />
+					</Stack>
+				</Tabs.Panel>
 
-			<h3>{current ? "Assessments" : `Assessments of revision ${entry.revision}`}</h3>
-			<Assessments entry={entry} />
+				<Tabs.Panel value="references" pt="md">
+					<Stack gap="md">
+						<Text fw={600}>Refers to</Text>
+						<Outgoing entry={entry} />
+						<Text fw={600}>Referred to by</Text>
+						<Referrers id={entry.id} home={home} />
+					</Stack>
+				</Tabs.Panel>
 
-			{home === null ? (
-				<>
-					<h3>History</h3>
-					<RevisionHistory entry={entry} />
-					{current && !entry.retired && <Retire id={entry.id} />}
-				</>
-			) : (
-				<p className="hint">
-					Its history, the notes about it and where it was shared are that instance's and are not shown here. This is
-					revision {entry.revision}
+				{home === null && (
+					<Tabs.Panel value="notes" pt="md">
+						<Stack gap="md">
+							<EntryNotes entry={entry} />
+							<Divider />
+							<Group gap={6} align="baseline">
+								<Text fw={600}>Shared in channels</Text>
+								<SharedCount id={entry.id} />
+							</Group>
+							<SharedIn id={entry.id} />
+						</Stack>
+					</Tabs.Panel>
+				)}
+
+				<Tabs.Panel value="assessments" pt="md">
+					<Stack gap="md">
+						{!current && <Text fw={600}>Assessments of revision {entry.revision}</Text>}
+						<Assessments entry={entry} />
+					</Stack>
+				</Tabs.Panel>
+
+				{home === null && (
+					<Tabs.Panel value="history" pt="md">
+						<Stack gap="md">
+							<RevisionHistory entry={entry} />
+							{current && !entry.retired && <Retire id={entry.id} />}
+						</Stack>
+					</Tabs.Panel>
+				)}
+			</Tabs>
+
+			{home !== null && (
+				<Text size="xs" c="dimmed">
+					Its history, the notes about it and where it was shared are that instance's and are not shown here. This is revision{" "}
+					{entry.revision}
 					{!current && ` of ${entry.latest_revision}`}.
-				</p>
+				</Text>
 			)}
-		</>
+		</Stack>
 	);
 }
 
@@ -140,29 +174,43 @@ export function RevisionBanner({ entry }: { entry: EntryDetail }) {
 	const nav = useNav();
 	if (entry.revision !== entry.latest_revision) {
 		return (
-			<p className="knowledge-banner" role="status">
-				This is revision {entry.revision}, as it was before it was replaced. The current one is revision {entry.latest_revision}.{" "}
-				<a href={nav.entry(entry.id)}>Show the current revision</a>
-			</p>
+			<Alert variant="light" color="yellow" role="status" py="xs">
+				<Text size="sm">
+					This is revision {entry.revision}, as it was before it was replaced. The current one is revision {entry.latest_revision}.{" "}
+					<Anchor size="sm" href={nav.entry(entry.id)}>
+						Show the current revision
+					</Anchor>
+				</Text>
+			</Alert>
 		);
 	}
 	if (!entry.retired) return null;
 	return (
-		<p className="knowledge-banner" role="status">
-			This entry is retired: what it describes no longer exists or holds. It is left out of queries unless they include retired
-			entries; an agent updating it brings it back.
-		</p>
+		<Alert variant="light" color="orange" role="status" py="xs">
+			<Text size="sm">
+				This entry is retired: what it describes no longer exists or holds. It is left out of queries unless they include retired
+				entries; an agent updating it brings it back.
+			</Text>
+		</Alert>
 	);
 }
 
 export function BranchBanner({ entry }: { entry: EntryHead }) {
 	if (entry.branch === null) return null;
 	return (
-		<p className="knowledge-banner" role="status">
-			Written on branch <span className="mono">{entry.branch.branch}</span> of {entry.branch.project}, which has not been merged:
-			it may describe code the main line does not have yet. The mark goes when the branch is merged; if the branch is abandoned,
-			the entry is retired. <a href={branchesHref(entry.branch.project)}>Branches of {entry.branch.project}</a>
-		</p>
+		<Alert variant="light" color="grape" role="status" py="xs">
+			<Text size="sm">
+				Written on branch{" "}
+				<Text span ff="monospace" inherit>
+					{entry.branch.branch}
+				</Text>{" "}
+				of {entry.branch.project}, which has not been merged: it may describe code the main line does not have yet. The mark goes
+				when the branch is merged; if the branch is abandoned, the entry is retired.{" "}
+				<Anchor size="sm" href={branchesHref(entry.branch.project)}>
+					Branches of {entry.branch.project}
+				</Anchor>
+			</Text>
+		</Alert>
 	);
 }
 
@@ -170,125 +218,129 @@ export function BranchBanner({ entry }: { entry: EntryHead }) {
 export function EntryFacts({ entry }: { entry: EntryHead }) {
 	const nav = useNav();
 	const { connection } = useKnowd();
-	const rescoped = useEntryRescoped();
 	const related = useEntryRelated();
 	const names = usePeerNames();
 	// On another instance its topic, type and tags are that instance's: the links here would narrow this one.
 	const remote = entry.home !== null;
 	return (
-		<>
-			<dl className="knowledge-facts">
+		<Stack gap="md">
+			<Group gap="xl" wrap="wrap" align="flex-start">
 				{entry.home !== null && (
-					<>
-						<dt>Instance</dt>
-						<dd>
-							<span className="pill remote">{instanceLabel(entry.home, names)}</span>
-						</dd>
-					</>
+					<Field label="Instance">
+						<Badge size="sm" variant="light" color="grape">
+							{instanceLabel(entry.home, names)}
+						</Badge>
+					</Field>
 				)}
-				<dt>Topic</dt>
-				<dd>
+				<Field label="Topic">
 					{remote ? (
-						<span className="mono">{entry.topic}</span>
-					) : (
-						<a className="mono" href={nav.narrowed({ topic: entry.topic })}>
+						<Text size="sm" ff="monospace">
 							{entry.topic}
-						</a>
+						</Text>
+					) : (
+						<Anchor size="sm" ff="monospace" href={nav.narrowed({ topic: entry.topic })}>
+							{entry.topic}
+						</Anchor>
 					)}
-				</dd>
-				<dt>Type</dt>
-				<dd>
-					{remote ? entry.type : <a href={typeHref(entry.type, entry.version)}>{entry.type}</a>} v{entry.version}
-				</dd>
-				<dt>Tags</dt>
-				<dd className="tags">
-					{entry.tags.length === 0
-						? "none"
-						: entry.tags.map(tag => (
-								<a key={tag} className="tag" href={nav.narrowed({ tags: [tag] })}>
-									{tag}
-								</a>
+				</Field>
+				<Field label="Type">
+					{remote ? (
+						<Text size="sm">
+							{entry.type} v{entry.version}
+						</Text>
+					) : (
+						<Text size="sm">
+							<Anchor size="sm" href={typeHref(entry.type, entry.version)}>
+								{entry.type}
+							</Anchor>{" "}
+							v{entry.version}
+						</Text>
+					)}
+				</Field>
+				<Field label="Tags">
+					{entry.tags.length === 0 ? (
+						<Text size="sm" c="dimmed">
+							none
+						</Text>
+					) : (
+						<Group gap={4} wrap="wrap">
+							{entry.tags.map(tag => (
+								<Anchor key={tag} size="xs" href={nav.narrowed({ tags: [tag] })}>
+									<Badge size="xs" variant="light" color="gray" tt="none">
+										{tag}
+									</Badge>
+								</Anchor>
 							))}
-				</dd>
-				<dt>First recorded by</dt>
-				<dd>{entry.created_by.handle}</dd>
-				<dt>First recorded</dt>
-				<dd>{fullTime(entry.created_at)}</dd>
-				<dt>Revision</dt>
-				<dd>
-					{entry.revision}
-					{entry.retired && (
-						<>
-							{" "}
-							<span className="knowledge-retired">retired</span>
-						</>
+						</Group>
 					)}
-				</dd>
-				<dt>Revision by</dt>
-				<dd>{entry.revised_by.handle}</dd>
-				<dt>Revision made</dt>
-				<dd>{fullTime(entry.revised_at)}</dd>
-				<dt>{remote ? "Scope there" : "Scope"}</dt>
-				<dd>
-					<ScopeChips scope={entry.scope} />
-				</dd>
+				</Field>
+				<Field label="First recorded by">{entry.created_by.handle}</Field>
+				<Field label="First recorded">{fullTime(entry.created_at)}</Field>
+				<Field label="Revision">
+					<Group gap={6} align="baseline">
+						<Text size="sm">{entry.revision}</Text>
+						{entry.retired && (
+							<Badge size="xs" variant="light" color="orange">
+								retired
+							</Badge>
+						)}
+					</Group>
+				</Field>
+				<Field label="Revision by">{entry.revised_by.handle}</Field>
+				<Field label="Revision made">{fullTime(entry.revised_at)}</Field>
+				<Field label={remote ? "Scope there" : "Scope"}>
+					<ScopeBadges scope={entry.scope} />
+				</Field>
 				{entry.branch !== null && (
-					<>
-						<dt>Branch</dt>
-						<dd>
-							<BranchMark branch={entry.branch} />
-						</dd>
-					</>
+					<Field label="Branch">
+						<BranchMark branch={entry.branch} />
+					</Field>
 				)}
 				{!remote && (
-					<>
-						<dt>Related scopes</dt>
-						<dd>
-							<RelatedScopes scopes={entry.related_scopes} />
-						</dd>
-					</>
+					<Field label="Related scopes">
+						<RelatedScopes scopes={entry.related_scopes} />
+					</Field>
 				)}
-				<dt>Id</dt>
-				<dd className="mono">{entry.id}</dd>
-			</dl>
+				<Field label="Id">
+					<Text size="sm" ff="monospace">
+						{entry.id}
+					</Text>
+				</Field>
+			</Group>
 			{!remote && (
 				<>
-					<ScopeEditor
-						scope={entry.scope}
-						save={async scope => rescoped(await connection.request({ op: "entry.scope", id: entry.id, scope }))}
+					<ScopeChange id={entry.id} scope={entry.scope} />
+					{/* Keyed by the stored list, so the form starts from it again once a change is saved. */}
+					<RelatedForm
+						key={entry.related_scopes.join("\n")}
+						scopes={entry.related_scopes}
+						save={async scopes => related(await connection.request({ op: "entry.relate", id: entry.id, scopes }))}
 					/>
-					<details className="scope-edit">
-						<summary>Change related scopes</summary>
-						{/* Keyed by the stored list, so the form starts from it again once a change is saved. */}
-						<RelatedForm
-							key={entry.related_scopes.join("\n")}
-							scopes={entry.related_scopes}
-							save={async scopes => related(await connection.request({ op: "entry.relate", id: entry.id, scopes }))}
-						/>
-					</details>
 				</>
 			)}
-		</>
+		</Stack>
 	);
 }
 
 /** The scopes an entry points to, each a link that narrows the view to it. */
 export function RelatedScopes({ scopes }: { scopes: readonly string[] }) {
 	const nav = useNav();
-	if (scopes.length === 0) return <>none</>;
+	if (scopes.length === 0) return <Text size="sm">none</Text>;
 	return (
-		<span className="tags">
+		<Group gap={4} wrap="wrap">
 			{scopes.map(selector => (
-				<a
+				<Anchor
 					key={selector}
-					className="tag mono"
+					size="xs"
 					title={`Look only in ${selector}`}
 					href={nav.narrowed({ who: { ...nav.spot.find.who, scope: [selector] } })}
 				>
-					{selector}
-				</a>
+					<Badge size="xs" variant="light" color="gray" style={{ fontFamily: "var(--mantine-font-family-monospace)", textTransform: "none" }}>
+						{selector}
+					</Badge>
+				</Anchor>
 			))}
-		</span>
+		</Group>
 	);
 }
 
@@ -302,33 +354,33 @@ function RelatedForm({ scopes, save }: { scopes: readonly string[]; save(scopes:
 	const change = useMutation({ mutationFn: () => save(selectors) });
 	return (
 		<form
-			className="scope-form"
+			noValidate
 			onSubmit={event => {
 				event.preventDefault();
 				if (problem === null && changed) change.mutate();
 			}}
 		>
-			<ScopeField
-				text={text}
-				onChange={setText}
-				groups={groups.data}
-				label="Related scopes, one selector per line"
-				hint={
-					<>
-						Other scopes that hold knowledge related to this entry, so a reader who finds it knows where else to look: e.g.
-						the restricted scope with the details behind a public overview. Naming a scope here gives nobody access to it.
-						Leave empty for none.
-					</>
-				}
-			/>
-			<div className="actions">
-				<button type="submit" disabled={problem !== null || !changed || change.isPending}>
-					Save related scopes
-				</button>
-				{problem !== null && <span className="problem">{problem}</span>}
-			</div>
-			<Problem error={groups.error} />
-			<Problem error={change.error} />
+			<Stack gap={6}>
+				<ScopeInput
+					text={text}
+					onChange={setText}
+					groups={groups.data}
+					label="Related scopes, one selector per line"
+					hint="Other scopes that hold knowledge related to this entry, so a reader who finds it knows where else to look: e.g. the restricted scope with the details behind a public overview. Naming a scope here gives nobody access to it. Leave empty for none."
+				/>
+				<Group gap="sm">
+					<Button type="submit" size="xs" variant="default" disabled={problem !== null || !changed || change.isPending}>
+						Save related scopes
+					</Button>
+					{problem !== null && (
+						<Text size="xs" c="red">
+							{problem}
+						</Text>
+					)}
+				</Group>
+				<Fault error={groups.error} />
+				<Fault error={change.error} />
+			</Stack>
 		</form>
 	);
 }
@@ -341,43 +393,54 @@ export function AccessRequest({ id }: { id: string }) {
 	const missing = ACCESS_REASON_MIN - reason.trim().length;
 	if (ask.data) {
 		return (
-			<p className="knowledge-banner" role="status">
-				Access is requested ({ask.data.status}). The entry's creator or a person answers, and the answer arrives as a direct
-				message. <a href={accessHref(ask.data.id)}>Show the request</a>
-			</p>
+			<Alert variant="light" color="blue" role="status" py="xs">
+				<Text size="sm">
+					Access is requested ({ask.data.status}). The entry's creator or a person answers, and the answer arrives as a direct
+					message.{" "}
+					<Anchor size="sm" href={accessHref(ask.data.id)}>
+						Show the request
+					</Anchor>
+				</Text>
+			</Alert>
 		);
 	}
 	return (
 		<form
-			className="knowledge-form"
 			noValidate
 			onSubmit={event => {
 				event.preventDefault();
 				if (missing <= 0) ask.mutate();
 			}}
 		>
-			<h3>Request access</h3>
-			<p className="hint">
-				The title and data of this entry are outside your scope. Its creator is told of the request by direct message; they or a
-				person can grant it, which adds you to the entry's scope. <a href={accessHref()}>Access requests</a>
-			</p>
-			<label>
-				Reason
-				<textarea
+			<Stack gap="sm">
+				<Text fw={600}>Request access</Text>
+				<Text size="xs" c="dimmed">
+					The title and data of this entry are outside your scope. Its creator is told of the request by direct message; they or a
+					person can grant it, which adds you to the entry's scope.{" "}
+					<Anchor size="xs" href={accessHref()}>
+						Access requests
+					</Anchor>
+				</Text>
+				<Textarea
+					label="Reason"
 					rows={2}
 					maxLength={REASON_MAX}
 					value={reason}
-					onChange={event => setReason(event.target.value)}
+					onChange={event => setReason(event.currentTarget.value)}
 					placeholder="What you need it for."
 				/>
-			</label>
-			<div className="actions">
-				<button type="submit" disabled={missing > 0 || ask.isPending}>
-					Request access
-				</button>
-				{missing > 0 && <span className="hint">The reason needs {count(missing, "more character")}.</span>}
-			</div>
-			<Problem error={ask.error} />
+				<Group gap="sm">
+					<Button type="submit" disabled={missing > 0 || ask.isPending}>
+						Request access
+					</Button>
+					{missing > 0 && (
+						<Text size="xs" c="dimmed">
+							The reason needs {count(missing, "more character")}.
+						</Text>
+					)}
+				</Group>
+				<Fault error={ask.error} />
+			</Stack>
 		</form>
 	);
 }
@@ -397,33 +460,47 @@ function byField<T extends { via: string }>(items: readonly T[]): [string, T[]][
 function Outgoing({ entry }: { entry: EntryDetail }) {
 	const nav = useNav();
 	const linked = useOutLinks(entry.id, entry.home);
-	if (entry.links.length === 0) return <p className="note">This revision refers to no other entry.</p>;
+	if (entry.links.length === 0) {
+		return (
+			<Text size="sm" c="dimmed">
+				This revision refers to no other entry.
+			</Text>
+		);
+	}
 	const known = new Map<string, EntryResult>(linked.data?.map(({ entry: target }) => [target.id, target]));
 	return (
-		<dl className="knowledge-facts">
+		<Stack gap="sm">
 			{byField(entry.links).map(([field, links]) => (
-				<Fragment key={field}>
-					<dt className="mono">{field}</dt>
-					<dd className="knowledge-refs">
+				<Field key={field} label={field}>
+					<Stack gap={4}>
 						{links.map(link => {
 							const target = known.get(link.id);
 							return (
-								<span key={link.id}>
-									<a href={nav.entry(link.id)}>{target ? entryLabel(target) : <span className="mono">{link.id}</span>}</a>{" "}
-									<span className="hint">{link.type}</span>
+								<Group key={link.id} gap={6} align="baseline" wrap="wrap">
+									<Anchor size="sm" href={nav.entry(link.id)}>
+										{target ? (
+											entryLabel(target)
+										) : (
+											<Text span ff="monospace" inherit>
+												{link.id}
+											</Text>
+										)}
+									</Anchor>
+									<Text size="xs" c="dimmed">
+										{link.type}
+									</Text>
 									{target?.retired && (
-										<>
-											{" "}
-											<span className="knowledge-retired">retired</span>
-										</>
+										<Badge size="xs" variant="light" color="orange">
+											retired
+										</Badge>
 									)}
-								</span>
+								</Group>
 							);
 						})}
-					</dd>
-				</Fragment>
+					</Stack>
+				</Field>
 			))}
-		</dl>
+		</Stack>
 	);
 }
 
@@ -433,34 +510,35 @@ export function Referrers({ id, home = null }: { id: string; home?: string | nul
 	const referrers = useReferrers(id, home);
 	const incoming = referrers.data ?? [];
 	return (
-		<>
-			<QueryNote query={referrers} empty={incoming.length === 0 && "No entry refers to this one."} />
-			{incoming.length > 0 && (
-				<dl className="knowledge-facts">
-					{byField(incoming).map(([field, links]) => (
-						<Fragment key={field}>
-							<dt>
-								through <span className="mono">{field}</span>
-							</dt>
-							<dd className="knowledge-refs">
-								{links.map(({ entry: source }) => (
-									<span key={source.id}>
-										<a href={nav.entry(source.id)}>{entryLabel(source)}</a> <span className="hint">{source.type}</span>
-										{source.retired && (
-											<>
-												{" "}
-												<span className="knowledge-retired">retired</span>
-											</>
-										)}
-									</span>
-								))}
-							</dd>
-						</Fragment>
-					))}
-				</dl>
+		<Stack gap="sm">
+			<QueryState query={referrers} empty={incoming.length === 0 && "No entry refers to this one."} />
+			{byField(incoming).map(([field, links]) => (
+				<Field key={field} label={`through ${field}`}>
+					<Stack gap={4}>
+						{links.map(({ entry: source }) => (
+							<Group key={source.id} gap={6} align="baseline" wrap="wrap">
+								<Anchor size="sm" href={nav.entry(source.id)}>
+									{entryLabel(source)}
+								</Anchor>
+								<Text size="xs" c="dimmed">
+									{source.type}
+								</Text>
+								{source.retired && (
+									<Badge size="xs" variant="light" color="orange">
+										retired
+									</Badge>
+								)}
+							</Group>
+						))}
+					</Stack>
+				</Field>
+			))}
+			{incoming.length >= LINKS_MAX && (
+				<Text size="xs" c="dimmed">
+					Showing the first {LINKS_MAX} references.
+				</Text>
 			)}
-			{incoming.length >= LINKS_MAX && <p className="hint">Showing the first {LINKS_MAX} references.</p>}
-		</>
+		</Stack>
 	);
 }
 
@@ -470,38 +548,46 @@ export function Assessments({ entry }: { entry: EntryDetail }) {
 	const mine = entry.assessments.find(assessment => assessment.by.id === me);
 	const current = entry.revision === entry.latest_revision;
 	return (
-		<>
+		<Stack gap="sm">
 			{entry.assessments.length === 0 ? (
-				<p className="note">{current ? "Nobody has checked this revision yet." : "Nobody checked this revision."}</p>
+				<Text size="sm" c="dimmed">
+					{current ? "Nobody has checked this revision yet." : "Nobody checked this revision."}
+				</Text>
 			) : (
-				<ul className="knowledge-cards">
-					{entry.assessments.map(assessment => (
-						<li key={assessment.by.id}>
-							<div className="knowledge-byline">
-								<span className={assessment.verdict}>{assessment.verdict}</span>
-								<span>confidence {assessment.confidence.toFixed(2)}</span>
-								<span className="who">
+				entry.assessments.map(assessment => (
+					<Card key={assessment.by.id} withBorder padding="sm">
+						<Stack gap={6}>
+							<Group gap="xs" wrap="wrap" align="baseline">
+								<Badge size="sm" variant="light" color={assessment.verdict === "verified" ? "teal" : "red"}>
+									{assessment.verdict}
+								</Badge>
+								<Text size="xs" c="dimmed">
+									confidence {assessment.confidence.toFixed(2)}
+								</Text>
+								<Text size="xs" c="dimmed">
 									{assessment.by.handle}
 									{assessment === mine && " (you)"}
-								</span>
+								</Text>
 								<Time at={assessment.at} />
-							</div>
-							<Prose text={assessment.evidence} className="knowledge-prose" />
-						</li>
-					))}
-				</ul>
+							</Group>
+							<Prose text={assessment.evidence} />
+						</Stack>
+					</Card>
+				))
 			)}
-			{current ? (
-				<p className="hint">
-					Confidence starts from the {entry.stated.toFixed(2)} the writer stated and is moved by each independent assessment
-					of this revision{entry.verified + entry.refuted === 0 && "; until there is one it is only the writer's word"}.
-				</p>
-			) : (
-				<p className="hint">Assessments of an earlier revision do not count towards the entry's confidence.</p>
-			)}
+			<Text size="xs" c="dimmed">
+				{current ? (
+					<>
+						Confidence starts from the {entry.stated.toFixed(2)} the writer stated and is moved by each independent assessment of
+						this revision{entry.verified + entry.refuted === 0 && "; until there is one it is only the writer's word"}.
+					</>
+				) : (
+					"Assessments of an earlier revision do not count towards the entry's confidence."
+				)}
+			</Text>
 			{/* Only the current revision can be assessed. Keyed by the user's assessment of it, so the form starts from that once it is recorded. */}
 			{current && <AssessForm key={`${entry.revision} ${mine?.at ?? ""}`} id={entry.id} home={entry.home} mine={mine} />}
-		</>
+		</Stack>
 	);
 }
 
@@ -510,40 +596,53 @@ export function RevisionHistory({ entry }: { entry: EntryDetail }) {
 	const nav = useNav();
 	const history = useEntryHistory(entry.id);
 	return (
-		<>
-			<QueryNote query={history} />
-			<ol className="knowledge-cards">
-				{history.data?.map(revision => (
-					<li key={revision.revision}>
-						<div className="knowledge-byline">
+		<Stack gap="sm">
+			<QueryState query={history} />
+			{history.data?.map(revision => (
+				<Card key={revision.revision} withBorder padding="sm">
+					<Stack gap={6}>
+						<Group gap="xs" wrap="wrap" align="baseline">
 							{revision.revision === entry.revision ? (
-								<strong>Revision {revision.revision} (shown)</strong>
+								<Text size="sm" fw={700}>
+									Revision {revision.revision} (shown)
+								</Text>
 							) : (
-								<a
+								<Anchor
+									size="sm"
 									href={nav.to({
 										entry: entry.id,
 										revision: revision.revision === entry.latest_revision ? null : revision.revision,
 									})}
 								>
 									Revision {revision.revision}
-								</a>
+								</Anchor>
 							)}
-							{revision.revision === entry.latest_revision && <span>current</span>}
-							{revision.retired && <span className="knowledge-retired">retired</span>}
-							<span className="who">{revision.revised_by.handle}</span>
+							{revision.revision === entry.latest_revision && (
+								<Badge size="xs" variant="light">
+									current
+								</Badge>
+							)}
+							{revision.retired && (
+								<Badge size="xs" variant="light" color="orange">
+									retired
+								</Badge>
+							)}
+							<Text size="xs" c="dimmed">
+								{revision.revised_by.handle}
+							</Text>
 							<Time at={revision.revised_at} />
 							<Confidence score={revision} />
-						</div>
-						{revision.change === null ? (
-							<p className="prose">First recorded.</p>
-						) : (
-							<Prose text={revision.change} className="knowledge-prose" />
+						</Group>
+						{revision.change === null ? <Text size="sm">First recorded.</Text> : <Prose text={revision.change} />}
+						{revision.title !== null && revision.title !== entry.title && (
+							<Text size="xs" c="dimmed">
+								Titled: {revision.title}
+							</Text>
 						)}
-						{revision.title !== null && revision.title !== entry.title && <p className="hint">Titled: {revision.title}</p>}
-					</li>
-				))}
-			</ol>
-		</>
+					</Stack>
+				</Card>
+			))}
+		</Stack>
 	);
 }
 
@@ -558,35 +657,35 @@ export function Retire({ id }: { id: string }) {
 	const missing = REASON_MIN - reason.trim().length;
 	return (
 		<form
-			className="knowledge-form knowledge-danger"
 			noValidate
 			onSubmit={event => {
 				event.preventDefault();
 				if (missing <= 0) retire.mutate();
 			}}
 		>
-			<h3>Retire this entry</h3>
-			<p className="hint">
-				For an entry whose subject no longer exists or holds. Retiring adds a revision: the entry leaves default query results,
-				its history stays, and updating it later brings it back.
-			</p>
-			<label>
-				Reason
-				<textarea
-					rows={2}
-					maxLength={REASON_MAX}
-					value={reason}
-					onChange={event => setReason(event.target.value)}
-					placeholder="Why it no longer holds. Kept in the entry's history."
-				/>
-			</label>
-			<div className="actions">
-				<button type="submit" className="knowledge-destructive" disabled={missing > 0 || retire.isPending}>
-					Retire entry
-				</button>
-				{missing > 0 && <span className="hint">A reason is required.</span>}
-			</div>
-			<Problem error={retire.error} />
+			<Alert variant="light" color="red" icon={<IconAlertTriangle size={18} />} title="Retire this entry">
+				<Stack gap="sm">
+					<Text size="xs">
+						For an entry whose subject no longer exists or holds. Retiring adds a revision: the entry leaves default query
+						results, its history stays, and updating it later brings it back.
+					</Text>
+					<Textarea
+						label="Reason"
+						rows={2}
+						maxLength={REASON_MAX}
+						value={reason}
+						onChange={event => setReason(event.currentTarget.value)}
+						placeholder="Why it no longer holds. Kept in the entry's history."
+					/>
+					<Group gap="sm">
+						<Button type="submit" color="red" disabled={missing > 0 || retire.isPending}>
+							Retire entry
+						</Button>
+						{missing > 0 && <Text size="xs">A reason is required.</Text>}
+					</Group>
+					<Fault error={retire.error} />
+				</Stack>
+			</Alert>
 		</form>
 	);
 }
@@ -600,18 +699,20 @@ export function Vote({ id, home = null }: { id: string; home?: string | null }) 
 		onSuccess: score => scored(id, score, home),
 	});
 	return (
-		<div className="knowledge-vote">
-			<div className="actions">
-				<button type="button" disabled={vote.isPending} onClick={() => vote.mutate(false)}>
-					Upvote
-				</button>
-				<button type="button" disabled={vote.isPending} onClick={() => vote.mutate(true)}>
-					Retract upvote
-				</button>
-				{vote.isSuccess && <span className="hint">{vote.variables ? "Your upvote is retracted." : "Your upvote is recorded."}</span>}
-			</div>
-			<Problem error={vote.error} />
-		</div>
+		<Group gap="xs" wrap="wrap" align="center">
+			<Button size="compact-sm" variant="light" disabled={vote.isPending} onClick={() => vote.mutate(false)}>
+				Upvote
+			</Button>
+			<Button size="compact-sm" variant="subtle" disabled={vote.isPending} onClick={() => vote.mutate(true)}>
+				Retract upvote
+			</Button>
+			{vote.isSuccess && (
+				<Text size="xs" c="dimmed">
+					{vote.variables ? "Your upvote is retracted." : "Your upvote is recorded."}
+				</Text>
+			)}
+			<Fault error={vote.error} />
+		</Group>
 	);
 }
 
@@ -639,58 +740,61 @@ function AssessForm({ id, home, mine }: { id: string; home: string | null; mine:
 	return (
 		// The button states what is missing, which says more than the browser's own validation bubbles.
 		<form
-			className="knowledge-form"
 			noValidate
 			onSubmit={event => {
 				event.preventDefault();
 				if (ready) assess.mutate();
 			}}
 		>
-			<h3>{mine ? "Replace your assessment" : "Assess this revision"}</h3>
-			<p className="hint">
-				Record that you checked the claim yourself. Each principal has one assessment per revision; a later one replaces it, and
-				a new revision of the entry starts unassessed.
-			</p>
-			<div className="knowledge-assess-fields">
-				<fieldset>
-					<legend>Verdict</legend>
-					{VERDICTS.map(option => (
-						<label key={option} className="choice">
-							<input type="radio" name="verdict" checked={verdict === option} onChange={() => setVerdict(option)} />
-							{option}
-						</label>
-					))}
-				</fieldset>
-				<label>
-					Confidence in the verdict
-					<input
-						type="number"
+			<Stack gap="sm">
+				<Text fw={600}>{mine ? "Replace your assessment" : "Assess this revision"}</Text>
+				<Text size="xs" c="dimmed">
+					Record that you checked the claim yourself. Each principal has one assessment per revision; a later one replaces it, and
+					a new revision of the entry starts unassessed.
+				</Text>
+				<Group gap="xl" align="flex-start" wrap="wrap">
+					<Radio.Group value={verdict} onChange={value => setVerdict(value as Verdict)} label="Verdict">
+						<Group gap="md" mt={8}>
+							{VERDICTS.map(option => (
+								<Radio key={option} value={option} label={option} size="sm" />
+							))}
+						</Group>
+					</Radio.Group>
+					<NumberInput
+						label="Confidence in the verdict"
 						min={0.05}
 						max={1}
 						step={0.05}
+						w={200}
 						value={confidence}
-						onChange={event => setConfidence(event.target.value)}
+						onChange={value => setConfidence(String(value))}
 					/>
-				</label>
-			</div>
-			<label>
-				Evidence
-				<textarea
+				</Group>
+				<Textarea
+					label="Evidence"
 					rows={4}
 					maxLength={EVIDENCE_MAX}
 					value={evidence}
-					onChange={event => setEvidence(event.target.value)}
+					onChange={event => setEvidence(event.currentTarget.value)}
 					placeholder="What you checked and what you observed."
 				/>
-			</label>
-			<div className="actions">
-				<button type="submit" disabled={!ready || assess.isPending}>
-					{mine ? "Replace assessment" : "Record assessment"}
-				</button>
-				{!(sure > 0 && sure <= 1) && <span className="hint">Confidence must be above 0 and at most 1.</span>}
-				{missing > 0 && <span className="hint">Evidence needs {count(missing, "more character")}.</span>}
-			</div>
-			<Problem error={assess.error} />
+				<Group gap="sm">
+					<Button type="submit" disabled={!ready || assess.isPending}>
+						{mine ? "Replace assessment" : "Record assessment"}
+					</Button>
+					{!(sure > 0 && sure <= 1) && (
+						<Text size="xs" c="dimmed">
+							Confidence must be above 0 and at most 1.
+						</Text>
+					)}
+					{missing > 0 && (
+						<Text size="xs" c="dimmed">
+							Evidence needs {count(missing, "more character")}.
+						</Text>
+					)}
+				</Group>
+				<Fault error={assess.error} />
+			</Stack>
 		</form>
 	);
 }

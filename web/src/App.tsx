@@ -148,12 +148,13 @@ function CurrentView({ view }: { view: View }) {
 	// rendered in it alone; one still hand-written also wears `.legacy`, which is what the old
 	// stylesheet's bare-element rules hang on. The two are separate classes because only the frame
 	// is a frame: `.legacy` is worn by anything that wants those rules.
-	if (view === "tasks" || view === "channels" || view === "inbox") {
+	if (view === "tasks" || view === "channels" || view === "inbox" || view === "knowledge") {
 		return (
 			<div className="page-frame">
 				{view === "tasks" && <Tasks />}
+				{view === "knowledge" && <Knowledge />}
 				{/* The conversations and the inbox are one page; `#/inbox` opens it with the inbox shown. */}
-				{view !== "tasks" && <Messaging />}
+				{(view === "channels" || view === "inbox") && <Messaging />}
 			</div>
 		);
 	}
@@ -167,7 +168,6 @@ function CurrentView({ view }: { view: View }) {
 	}
 	return (
 		<div className="legacy page-frame">
-			{view === "knowledge" && <Knowledge />}
 			{view === "activity" && <Activity />}
 			{view === "agents" && <Agents />}
 			{view === "config" && <Config />}

@@ -101,8 +101,8 @@ export function TaskFilters({
 	);
 }
 
-/** One filter: every choice as a checkbox, with a box to narrow a long list and, where it is allowed, to add a value by hand. */
-function FilterGroup({
+/** One filter: every choice as a checkbox, with a box to narrow a long list and, where it is allowed, to add a value by hand. Knowledge files its own filters the same way. */
+export function FilterGroup({
 	label,
 	title,
 	choices,

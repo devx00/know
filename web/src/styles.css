@@ -912,9 +912,7 @@ body {
 
 /* Lists */
 
-.rows,
-.assessments,
-.history {
+.rows {
 	margin: 0;
 	padding: 0;
 	list-style: none;
@@ -1159,37 +1157,6 @@ body {
 	overflow-wrap: anywhere;
 }
 
-.vote {
-	display: grid;
-	gap: 4px;
-}
-
-.assessments,
-.history {
-	display: grid;
-	gap: 8px;
-}
-
-:where(.legacy) .assessments li,
-:where(.legacy) .history li {
-	padding: 7px 10px;
-	border: 1px solid var(--line);
-	border-radius: 4px;
-	background: var(--panel);
-}
-
-.assess {
-	display: grid;
-	gap: 8px;
-	margin-top: 18px;
-	border-top: 1px solid var(--line);
-}
-
-.refs {
-	display: grid;
-	gap: 2px;
-}
-
 .danger {
 	display: grid;
 	gap: 8px;
@@ -1204,11 +1171,6 @@ body {
 	display: inline-flex;
 	flex-wrap: wrap;
 	gap: 2px 6px;
-}
-
-.summary {
-	margin-top: 4px;
-	color: var(--muted);
 }
 
 :where(.legacy) .scope-edit summary {
