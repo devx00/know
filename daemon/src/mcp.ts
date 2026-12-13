@@ -241,6 +241,8 @@ const DESCRIPTIONS: Record<ToolOp, string> = {
 	"task.complete":
 		"Finish a task you hold: `result` says what was done and where to find it. Only the assignee may, or a person; the creator is told.",
 	"task.cancel": "Abandon an open or claimed task, with a `reason`. Only the task's creator may, or a person; the assignee is told by direct message.",
+	"task.edit":
+		"Rewrite what an open or claimed task asks for: a new `title`, a new `description`, or both; what is left out stays. Only its creator may, or a person. Use it when the work changes rather than cancelling the task and creating another: the task keeps its id and its history, and the text as it stood is kept in the history (an `edited` event), so the assignee can see what changed. The assignee is told by direct message that the task says something else now. A finished task is refused.",
 	"task.scope": `Replace who can see and act on a task; the current assignee must stay in scope. Only the task's creator may, or a person. ${SCOPE_HELP}`,
 	"task.depend":
 		"Change what a task waits for: `add` the tasks it has to wait for, `remove` those it no longer does. Only its creator may, or a person. Use `add` when you find mid-task that another task has to be done first: add it and release this one rather than doing that task's work. A task cannot wait for itself, for a task you cannot read, or for one that already waits for it. A cancelled blocker is never done, so it keeps this task blocked until you take it off here.",

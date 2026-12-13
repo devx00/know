@@ -15,7 +15,7 @@ type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 export interface TaskRelay {
 	/** The instance to tell, by id. */
 	peer: string;
-	event: { id: string; kind: "assigned" | "note" | "completed" | "cancelled"; body: string | null; at: string };
+	event: { id: string; kind: "assigned" | "note" | "completed" | "cancelled" | "edited"; body: string | null; at: string };
 	/** The message that tells the principal over there, when the change owed it one. */
 	notice: Message | null;
 	/** The task was just given to a principal of that instance: it is asked before the change, not told after. */
@@ -231,7 +231,7 @@ function requireCreator(caller: Caller, task: Task, doing: string): void {
  * admit the caller (`know_admits`): an open selector lets others read what is there, and a task
  * is for those who can act on it.
  */
-async function visibleTask(sql: SQL, caller: Caller, id: string): Promise<Task> {
+export async function visibleTask(sql: SQL, caller: Caller, id: string): Promise<Task> {
 	const rows: TaskRow[] = await sql`
 		select * from task_details
 		where id = ${id}::uuid and know_admits(scope, creator_id, ${caller.principal.id})`;
@@ -431,6 +431,9 @@ interface Plan {
 	status?: TaskStatus;
 	assignee?: string | null;
 	scope?: string[];
+	/** What the task asks for, when the change rewrites it ({@link editTask}). */
+	title?: string;
+	description?: string;
 	/** The complete new list of areas, already normalized. */
 	areas?: string[];
 	/** Dependencies to record and to drop in the same transaction as the change. */
@@ -468,7 +471,7 @@ function relaysOf(before: Task, after: Task, event: { id: string; kind: TaskEven
 	const relays: TaskRelay[] = [];
 	const now = after.assignee;
 	const was = before.assignee;
-	if (now !== null && now.home !== null && (kind === "note" || kind === "completed" || kind === "cancelled" || kind === "assigned")) {
+	if (now !== null && now.home !== null && (kind === "note" || kind === "completed" || kind === "cancelled" || kind === "assigned" || kind === "edited")) {
 		relays.push(relay(now.home, kind, now.id, kind === "assigned"));
 	}
 	if (was !== null && was.home !== null && was.id !== now?.id && (kind === "assigned" || kind === "released")) {
@@ -494,6 +497,8 @@ async function change(
 		const status = next.status ?? seen.status;
 		const assignee = next.assignee === undefined ? (seen.assignee?.id ?? null) : next.assignee;
 		const scope = next.scope ?? seen.scope;
+		const title = next.title ?? seen.title;
+		const description = next.description ?? seen.description;
 		const event = { id: crypto.randomUUID(), ...next.event, at: new Date().toISOString() };
 		const areas = next.areas === undefined ? null : sql.array(next.areas, "TEXT");
 		let rows: TaskRow[];
@@ -510,10 +515,12 @@ async function change(
 				const updated: IdRow[] = await tx`
 					update tasks
 					set status = ${status}, assignee = ${assignee}::uuid, scope = ${sql.array(scope, "TEXT")},
+						title = ${title}, description = ${description},
 						areas = coalesce(${areas}::text[], areas), updated_at = now()
 					where id = ${id}::uuid and status = ${seen.status}
 						and assignee is not distinct from ${seen.assignee?.id ?? null}::uuid
 						and scope = ${sql.array(seen.scope, "TEXT")}
+						and title = ${seen.title} and description = ${seen.description}
 						and areas = ${sql.array(seen.areas, "TEXT")}
 					returning id`;
 				if (updated.length === 0) return [];
@@ -633,6 +640,8 @@ function did(kind: TaskEvent["kind"], what: string): string {
 			return `completed ${what}`;
 		case "cancelled":
 			return `cancelled ${what}`;
+		case "edited":
+			return `rewrote ${what}`;
 		case "scope":
 			return `changed who sees ${what}`;
 		case "depends":
@@ -1150,6 +1159,51 @@ export async function cancelTask(sql: SQL, caller: Caller, req: Req<"task.cancel
 			event: { kind: "cancelled", body: req.reason },
 			notices: [
 				{ to: [task.assignee?.id], text: `${me.handle} cancelled ${label(task)}: stop. Reason: ${req.reason}` },
+			],
+		};
+	});
+}
+
+/**
+ * How long the text an `edited` event keeps may be: `peer.task` takes an event body of no more
+ * than this, and a body a copy's instance would refuse would leave it with the old text.
+ */
+const EVENT_BODY = 8000;
+
+/** What the history keeps of a rewrite: the text as it stood, to read the new one against. */
+function textBefore(task: Task): string {
+	const head = `Title was: ${task.title}\n\nDescription was:\n`;
+	return `${head}${clip(task.description, EVENT_BODY - head.length)}`;
+}
+
+export async function editTask(sql: SQL, caller: Caller, req: Req<"task.edit">): Promise<TaskChange> {
+	const me = caller.principal;
+	if (req.title === undefined && req.description === undefined) {
+		throw new KnowError(`say what task ${req.id} should say now: a new \`title\`, a new \`description\`, or both`);
+	}
+	return change(sql, caller, req.id, task => {
+		requireHome(task, "rewriting it");
+		requireCreator(caller, task, "rewrite what it asks for");
+		if (isFinished(task)) {
+			throw new KnowError(
+				`${standing(task)}; what it asked for is what was ${task.status === "done" ? "done" : "abandoned"}, so its text stands. Create a new task if more work is needed`,
+			);
+		}
+		const title = req.title ?? task.title;
+		const description = req.description ?? task.description;
+		if (title === task.title && description === task.description) {
+			throw new KnowError(`task ${task.id} says that already; nothing to rewrite`);
+		}
+		return {
+			title,
+			description,
+			event: { kind: "edited", body: textBefore(task) },
+			notices: [
+				{
+					to: [task.assignee?.id],
+					// Not the new text: the assignee reads the task, where the history says what it said before.
+					text: `${me.handle} rewrote task ${task.id} "${title}": what it asks for has changed since you took it on. Read it again (know_task_get, or know tasks show) before going on.`,
+				},
 			],
 		};
 	});

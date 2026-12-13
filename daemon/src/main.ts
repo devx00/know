@@ -697,6 +697,9 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return settleTask(caller, await tasklink.relay(crossing, caller, await tasks.completeTask(sql, caller, req)));
 		case "task.cancel":
 			return settleTask(caller, await tasklink.relay(crossing, caller, await tasks.cancelTask(sql, caller, req)));
+		// The copy a linked instance holds for a remote assignee takes the new text with the event.
+		case "task.edit":
+			return settleTask(caller, await tasklink.editTask(crossing, caller, req));
 		case "task.scope":
 			return settleTask(caller, await tasks.setTaskScope(sql, caller, req));
 		case "task.depend":

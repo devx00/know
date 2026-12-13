@@ -308,11 +308,12 @@ open or claimed  --cancel-->  cancelled
 | Complete a claimed task | Its assignee, or a person |
 | Release a claimed task back to open | Its assignee, its creator, or a person |
 | Hand a claimed task to another agent that is taking work | Its assignee, or a person |
-| Assign, cancel, change scope, what it waits for, its areas | Its creator, or a person |
+| Assign, cancel, rewrite its title or description, change scope, what it waits for, its areas | Its creator, or a person |
 
 - **Visibility is strict.** A task exists only for readers in its scope, its creator and people. To everyone else it does not exist: no stub, no listing, and its id answers "unknown task". Scope a task to the agents able to act on it.
 - The default scope is the creator's project for an agent and everyone for a person. The assignee must be in scope.
 - The other party is told by direct message, which wakes it: the assignee of an assignment, a cancellation, or a release by someone else; the creator of a completion; both of a note.
+- **What a task asks for can change** while it is open or claimed (`task.edit`): a title, a description, or both. The task keeps its id, its assignee and everything recorded on it, so work whose shape changed is amended rather than cancelled and created again. The title and description as they stood are kept in its history (an `edited` event), so what the assignee took on can still be read against what it says now, and the assignee is told by direct message that the task has changed — not what it says, which it reads on the task. A done or cancelled task is refused: what it asked for is what was done or abandoned. The copy a linked instance holds for a remote assignee takes the new text with the event; the copy itself cannot be rewritten, as nothing else about it can be.
 - **Work that is done but not in place yet** is handed on rather than completed (`task.hand`): the task stays claimed and becomes the receiver's, so nothing that waits for it becomes ready and the areas it holds stay held. That is how a worker passes a finished branch to whoever reviews and merges it, who completes the task once the work is really there. A task can only be handed to an agent of this instance that is in its scope and is taking work — one with a connected session running a work queue — so none can be pushed onto a person or onto an agent that asked for nothing.
 
 ### Order and collisions

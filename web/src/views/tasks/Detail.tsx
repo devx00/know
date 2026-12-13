@@ -37,7 +37,8 @@ import type { Act, Links } from "./place.ts";
 
 const TEXT_MAX = 8000;
 const REASON_MAX = 2000;
-const ACT_LABELS: Record<Act, string> = { assign: "Assign", note: "Note", complete: "Complete", cancel: "Cancel" };
+const TITLE_MAX = 300;
+const ACT_LABELS: Record<Act, string> = { assign: "Assign", note: "Note", edit: "Rewrite", complete: "Complete", cancel: "Cancel" };
 const STATUS_COLOUR: Record<Task["status"], string> = { open: "teal", claimed: "indigo", done: "gray", cancelled: "red" };
 
 interface PanelProps {
@@ -61,12 +62,12 @@ export function TaskPanel({ id, ...rest }: PanelProps & { id: string }) {
 /**
  * The forms a task in this state takes; none once it is finished. The copy of a task that lives
  * on a linked instance takes a note and the result, from its assignee or a person here (which the
- * page always is); assigning and cancelling are its home's.
+ * page always is); assigning, rewriting and cancelling are its home's.
  */
 function actsFor(task: Task): Act[] {
 	if (task.home !== null) return task.status === "claimed" ? ["note", "complete"] : [];
-	if (task.status === "open") return ["assign", "note", "cancel"];
-	if (task.status === "claimed") return ["assign", "note", "complete", "cancel"];
+	if (task.status === "open") return ["assign", "note", "edit", "cancel"];
+	if (task.status === "claimed") return ["assign", "note", "edit", "complete", "cancel"];
 	return [];
 }
 
@@ -167,6 +168,7 @@ function TaskBody({ task, act, links, directory, now }: PanelProps & { task: Tas
 						onDone={closeForm}
 					/>
 				)}
+				{open === "edit" && <EditForm key="edit" task={task} onDone={closeForm} />}
 				{open === "complete" && (
 					<TextAction
 						key="complete"
@@ -388,6 +390,8 @@ function deed(event: TaskEvent): string {
 			return "completed it";
 		case "cancelled":
 			return "cancelled it";
+		case "edited":
+			return "rewrote what it asks for";
 		case "scope":
 			return "changed the scope";
 		case "depends":
@@ -395,6 +399,73 @@ function deed(event: TaskEvent): string {
 		case "area":
 			return "changed what it touches";
 	}
+}
+
+/** Rewriting what a task asks for: both fields start as they stand, and at least one has to change. */
+function EditForm({ task, onDone }: { task: Task; onDone(): void }) {
+	const { connection } = useKnowd();
+	const changed = useTaskChanged();
+	const [title, setTitle] = useState(task.title);
+	const [description, setDescription] = useState(task.description);
+	const sameTitle = title.trim() === task.title;
+	const sameDescription = description.trim() === task.description;
+	const ready = title.trim() !== "" && description.trim() !== "" && !(sameTitle && sameDescription);
+	const edit = useMutation({
+		mutationFn: () =>
+			connection.request({
+				op: "task.edit",
+				id: task.id,
+				title: sameTitle ? undefined : title.trim(),
+				description: sameDescription ? undefined : description.trim(),
+			}),
+		onSuccess: task => {
+			changed(task);
+			onDone();
+		},
+	});
+	return (
+		<Paper
+			withBorder
+			p="md"
+			component="form"
+			onSubmit={(event: React.FormEvent) => {
+				event.preventDefault();
+				if (ready) edit.mutate();
+			}}
+		>
+			<Stack gap="sm">
+				<TextInput
+					label="Title"
+					maxLength={TITLE_MAX}
+					value={title}
+					onChange={event => setTitle(event.currentTarget.value)}
+					autoFocus
+				/>
+				<Textarea
+					label="Description"
+					rows={8}
+					maxLength={TEXT_MAX}
+					value={description}
+					onChange={event => setDescription(event.currentTarget.value)}
+				/>
+				<Group gap="sm" align="center">
+					<Button type="submit" disabled={!ready || edit.isPending}>
+						Rewrite
+					</Button>
+					{sameTitle && sameDescription && (
+						<Text size="xs" c="dimmed">
+							Nothing is changed yet.
+						</Text>
+					)}
+				</Group>
+				<Text size="xs" c="dimmed">
+					The task keeps its id, its assignee and everything recorded on it; its history keeps the title and description as
+					they stand now, and its assignee is told that it says something else. Only its creator and people may.
+				</Text>
+				<Fault error={edit.error} />
+			</Stack>
+		</Paper>
+	);
 }
 
 function AssignForm({ task, directory, onDone }: { task: Task; directory: ReadonlyMap<string, PrincipalInfo>; onDone(): void }) {

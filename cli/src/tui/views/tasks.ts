@@ -118,6 +118,32 @@ function taskActions(view: TasksView, task: Task | undefined): Action[] {
 				}),
 		},
 		{
+			key: "i",
+			label: "rewrite",
+			help: "Rewrite what the task asks for: its title and description. It keeps its id and its history, which holds what it said before.",
+			quiet: true,
+			run: () =>
+				app.form({
+					title: "Rewrite the task",
+					intro: "What it asks for, as it should read now. Its history keeps the title and description as they stand, and its assignee is told that it says something else.",
+					fields: [
+						{ kind: "text", id: "title", label: "Title", value: task.title },
+						{ kind: "area", id: "description", label: "Description", value: task.description, hint: "What has to be done and how to tell it is done." },
+					],
+					submit: "Rewrite",
+					check: values =>
+						values.text("title") === ""
+							? "Give the task a title."
+							: values.text("description") === ""
+								? "Describe what has to be done."
+								: values.text("title") === task.title && values.text("description") === task.description
+									? "Nothing is changed: edit the title or the description."
+									: null,
+					run: values =>
+						app.request({ op: "task.edit", id: task.id, title: values.text("title"), description: values.text("description") }).then(done("says something else now")),
+				}),
+		},
+		{
 			key: "w",
 			label: "wait for",
 			help: "Make the task wait for another one: it is not ready until that task is done.",

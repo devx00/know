@@ -156,6 +156,41 @@ const [firstAt, secondAt, hubAt] = [ordered.indexOf(first.id), ordered.indexOf(s
 check("ready tasks that unblock the most others come first", hubAt < firstAt && hubAt < secondAt, ordered.slice(0, 4));
 check("among the rest the oldest comes first", firstAt < secondAt, { firstAt, secondAt });
 
+// ─── Rewriting what a task asks for ─────────────────────────────────────────────────────────
+const told: string[] = [];
+bob.onPush(push => {
+	if (push.push === "message" && push.message.task !== null) told.push(`${push.message.task}\n${push.message.body}`);
+});
+const amended = await make("amended");
+await bob.request({ op: "task.claim", id: amended.id });
+await refusal(
+	"an agent that is neither the creator nor a person cannot rewrite a task",
+	() => bob.request({ op: "task.edit", id: amended.id, title: `bob's wording #${run}` }),
+	/only .* can rewrite what it asks for/,
+);
+const rewritten = await alice.request({ op: "task.edit", id: amended.id, title: `amended again #${run}`, description: "what to do instead" });
+check(
+	"its creator can rewrite a claimed task, which keeps its id and its assignee",
+	rewritten.id === amended.id && rewritten.title === `amended again #${run}` && rewritten.description === "what to do instead" && rewritten.status === "claimed",
+	rewritten,
+);
+const rewrote = (await get(alice, amended.id)).events.find(event => event.kind === "edited");
+check(
+	"the history keeps the title and the description as they stood",
+	rewrote?.body?.includes(amended.title) === true && rewrote.body.includes(amended.description),
+	rewrote,
+);
+await settle(400);
+const toldOfEdit = told.find(text => text.startsWith(amended.id) && text.includes("rewrote"));
+check("the assignee is told that the task it holds says something else", toldOfEdit !== undefined, told);
+check("the notice names the task without carrying the new text", toldOfEdit?.includes("what to do instead") !== true, toldOfEdit);
+await bob.request({ op: "task.complete", id: amended.id, result: "done as rewritten" });
+await refusal(
+	"a finished task cannot be rewritten",
+	() => alice.request({ op: "task.edit", id: amended.id, description: "too late" }),
+	/is done; what it asked for is what was done/,
+);
+
 // ─── A client that knows nothing of any of this ─────────────────────────────────────────────
 const plain = await make("plain");
 const claimed = await bob.request({ op: "task.claim", id: plain.id });

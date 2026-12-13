@@ -234,7 +234,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 
 	const updateParams = z.object({
 		id: taskId,
-		op: z.enum(["claim", "release", "note", "complete", "cancel", "assign", "hand", "scope", "depend", "area"]),
+		op: z.enum(["claim", "release", "note", "complete", "cancel", "edit", "assign", "hand", "scope", "depend", "area"]),
 		body: z
 			.string()
 			.describe(
@@ -262,12 +262,17 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 			.array(z.string())
 			.describe("For `area`: the complete new list of labels for what the work touches, e.g. [`daemon/peers`]; an empty list drops them.")
 			.optional(),
+		title: z.string().describe("For `edit`: the new title; the old one stays when it is left out.").optional(),
+		description: z
+			.string()
+			.describe("For `edit`: the new description, which has to stand on its own as the old one did; the old one stays when it is left out.")
+			.optional(),
 	});
 	register({
 		name: "know_task_update",
 		label: "Know: Task Update",
 		description:
-			`Change a task. \`claim\`: take an open task that is ready; you become its assignee. ${READY_RULE} \`release\`: return a claimed task to open (its assignee or creator). \`note\` (needs \`body\`): add a progress report or question to an unfinished task (anyone who can see it). \`complete\` (needs \`body\`: the result): finish a task you hold. \`cancel\` (needs \`body\`: the reason): abandon an open or claimed task (its creator). \`assign\` (needs \`assignee\`): give an open or claimed task to an agent in its scope (its creator); an open one has to be ready. \`hand\` (needs \`assignee\` and \`body\`): pass a task you hold to another agent that is taking work, e.g. whoever reviews and merges your branch; it stays claimed and becomes theirs, so nothing waiting for it becomes ready and its areas stay held. \`scope\`, \`depend\` (needs \`add\`, \`remove\` or both) and \`area\` replace who can see the task, which tasks it waits for and what the work touches (its creator). The other party is told by direct message: the assignee of an assignment, a hand-over, a cancellation or a release by someone else; the creator of a completion; both of a note.`,
+			`Change a task. \`claim\`: take an open task that is ready; you become its assignee. ${READY_RULE} \`release\`: return a claimed task to open (its assignee or creator). \`note\` (needs \`body\`): add a progress report or question to an unfinished task (anyone who can see it). \`complete\` (needs \`body\`: the result): finish a task you hold. \`cancel\` (needs \`body\`: the reason): abandon an open or claimed task (its creator). \`edit\` (needs \`title\`, \`description\` or both): rewrite what an open or claimed task asks for when the work itself changed (its creator), rather than cancelling it and creating another: it keeps its id, its assignee and its history, which holds the text as it stood. \`assign\` (needs \`assignee\`): give an open or claimed task to an agent in its scope (its creator); an open one has to be ready. \`hand\` (needs \`assignee\` and \`body\`): pass a task you hold to another agent that is taking work, e.g. whoever reviews and merges your branch; it stays claimed and becomes theirs, so nothing waiting for it becomes ready and its areas stay held. \`scope\`, \`depend\` (needs \`add\`, \`remove\` or both) and \`area\` replace who can see the task, which tasks it waits for and what the work touches (its creator). The other party is told by direct message: the assignee of an assignment, a hand-over, a cancellation, a rewrite or a release by someone else; the creator of a completion; both of a note.`,
 		loadMode: "essential",
 		approval: "write",
 		parameters: updateParams,
@@ -308,6 +313,13 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 					if (params.body === undefined) throw new Error("cancel needs `body`: the reason the task is abandoned");
 					task = await client.request({ op: "task.cancel", id, reason: params.body });
 					outcome = `Task ${id} is cancelled.${others(task.assignee)}`;
+					break;
+				case "edit":
+					if (params.title === undefined && params.description === undefined) {
+						throw new Error("edit needs `title`, `description` or both: what the task should say now");
+					}
+					task = await client.request({ op: "task.edit", id, title: params.title, description: params.description });
+					outcome = `Task ${id} now reads “${task.title}”; its history keeps what it said before.${others(task.assignee)}`;
 					break;
 				case "assign":
 					if (params.assignee === undefined) {

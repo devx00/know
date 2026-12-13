@@ -122,6 +122,17 @@ async function complete(ctx: Context, input: Input): Promise<void> {
 async function cancel(ctx: Context, input: Input): Promise<void> {
 	await change(ctx, "Cancelled.", async knowd => knowd.request({ op: "task.cancel", id: await taskId(knowd, input.arg("id")), reason: input.arg("reason") }));
 }
+async function edit(ctx: Context, input: Input): Promise<void> {
+	const title = input.text("title");
+	const description = input.text("description");
+	if (title === undefined && description === undefined) {
+		throw new UsageError("Say what the task should say now: --title <text>, --description <text>, or both.");
+	}
+	await change(ctx, "Rewritten; its assignee was told, and the history keeps what it said before.", async knowd =>
+		knowd.request({ op: "task.edit", id: await taskId(knowd, input.arg("id")), title, description }),
+	);
+}
+
 
 async function rescope(ctx: Context, input: Input): Promise<void> {
 	await change(ctx, "Scope replaced.", async knowd => knowd.request({ op: "task.scope", id: await taskId(knowd, input.arg("id")), scope: [...input.rest] }));
@@ -238,6 +249,18 @@ export const TASKS: readonly Command[] = [
 		summary: "Abandon an open or claimed task.",
 		args: [ID, { name: "reason", description: "Why it is not to be done.", text: true }],
 		run: cancel,
+	},
+	{
+		path: ["tasks", "edit"],
+		summary: "Rewrite what a task asks for, keeping its id and its history.",
+		details:
+			"For work that changed rather than work that is off: the task keeps its id, its assignee and everything recorded on it, and the title and description as they stood go into its history. Its creator may, or a person, while it is open or claimed. Its assignee is told that it says something else now.",
+		args: [ID],
+		flags: [
+			{ name: "title", kind: "text", value: "text", description: "The new title; the old one stays when this is left out." },
+			{ name: "description", kind: "text", value: "text", description: "The new description; the old one stays when this is left out." },
+		],
+		run: edit,
 	},
 	{
 		path: ["tasks", "rescope"],
