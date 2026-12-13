@@ -177,6 +177,20 @@
 	font-size: 0.9em;
 }
 
+/* The source is shown with the overrides still in it, so the drawing order is fixed here instead:
+   an isolated override reorders nothing outside itself and nothing inside it either. */
+.md-verbatim {
+	unicode-bidi: isolate-override;
+	direction: ltr;
+}
+
+/* Why the text below it is not rendered. */
+.md-note {
+	margin: var(--md-gap) 0 0.25rem;
+	font-size: 0.85em;
+	color: var(--md-muted);
+}
+
 .md-clipped {
 	max-height: var(--md-clip);
 	overflow: hidden;

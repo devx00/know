@@ -15,9 +15,11 @@
  *   reader sees is that same host, so a link cannot pretend to go somewhere else.
  * - An image is NOT loaded: fetching it would tell its server the reader's address and when they
  *   read the message. It is shown as a link to the image with its alt text.
- * - Bidirectional overrides are taken out of every piece of text before it is shown, and the pieces
- *   are isolated from each other in the stylesheet, so that the words cannot reorder their
- *   surroundings or the host label.
+ * - Bidirectional overrides are taken out of every piece of rendered text, and the pieces are
+ *   isolated from each other in the stylesheet, so that the words cannot reorder their surroundings
+ *   or the host label. View source and the code block's Copy are the exception: those are the text
+ *   as it arrived, byte for byte, with the reordering held off by the stylesheet instead.
+ * - A link that sends mail shows the address it sends to unless the words are that address.
  * - Nothing is fetched while rendering. An entry or task id becomes an in-app link, which resolves
  *   when it is clicked.
  *
@@ -31,6 +33,7 @@
  */
 import { marked, type Token, type Tokens } from "marked";
 import { type JSX, type ReactNode, useId, useMemo, useState } from "react";
+import { destination, saysDestination, strip } from "./link-label.ts";
 import { entryHref, taskHref } from "./route.ts";
 import "./markdown.css";
 
@@ -53,7 +56,7 @@ const LEX_LIMIT = 8_000;
  */
 const MAX_DEPTH = 24;
 /**
- * Emphasis and link delimiters allowed on one line, each of which can open a token the lexer
+ * Emphasis and link delimiters allowed in one paragraph, each of which can open a token the lexer
  * recurses into: `*a ` × 1,990 nests that deep and overflows. A table row of sixteen bold cells
  * uses thirty-two, so this leaves written text alone while keeping the recursion in the hundreds.
  */
@@ -74,15 +77,6 @@ const WRAP = 80;
  * being walked again for every row of a list on every render.
  */
 const PREVIEW_SCAN = 20_000;
-
-/**
- * Bidirectional controls: an override or an isolate in someone else's text reverses what is drawn
- * around it, which is how `[safe \u202Egnp.exe](…)` reads as `safe exe.png`.
- */
-const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
-/** The text as it may be shown: the characters that reorder their surroundings taken out. */
-const strip = (text: string): string => text.replace(BIDI, "");
 
 /**
  * How many blocks a line opens: `>` for a quote, `-`, `*`, `+` or `1.` for a list item. `charAt`
@@ -120,9 +114,15 @@ function blockDepth(line: string): number {
 
 /** Whether the text is within the bounds above, counted in one pass that does not itself recurse. */
 function lexable(text: string): boolean {
+	let marks = 0;
 	for (const line of text.split("\n")) {
 		if (blockDepth(line) > MAX_DEPTH) return false;
-		let marks = 0;
+		// Emphasis nests across the lines of a paragraph, so the count runs until a blank line ends
+		// one: counted per line, `"*a\n"` × 1,990 lexes to a depth of 1,991.
+		if (line.trim() === "") {
+			marks = 0;
+			continue;
+		}
 		for (let i = 0; i < line.length; i++) {
 			const c = line[i];
 			if (c === "[") {
@@ -191,17 +191,6 @@ function displayText(tokens: readonly Token[] | undefined): string {
 	return out;
 }
 
-/** The host the text names, when the text is a URL or a bare host and nothing else; else null. */
-function namedHost(text: string): string | null {
-	const said = strip(text).trim();
-	if (said === "" || /\s/.test(said)) return null;
-	try {
-		return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(said) ? said : `https://${said}`).host.toLowerCase();
-	} catch {
-		return null;
-	}
-}
-
 /** An id of an entry or a task as agents write it: the UUID, or the first eight characters of one. */
 const ID_IN_TEXT = /\b(entry|task)\s+([0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)\b/gi;
 
@@ -244,21 +233,17 @@ function Link({ token, k, d, linked }: { token: Tokens.Link; k: string; d: numbe
 	// text: the reader sees the words and the URL, and nothing of this page can be made to run or to
 	// act by writing a link.
 	if (url === null || linked) return <LinkAsText text={text} href={token.href} />;
-	const host = url.protocol === "mailto:" ? "" : url.host;
-	// Only the words the reader sees count, and only when they name that same host: a `title` is
-	// never shown, and a substring test would let `example.co` hide inside `example.com`.
-	const says = host !== "" && namedHost(displayText(token.tokens)) === host.toLowerCase();
+	const mail = url.protocol === "mailto:";
+	const dest = destination(url);
+	// Only the words the reader sees count, and only when they name that same place.
+	const says = saysDestination(displayText(token.tokens), url);
 	return (
 		<>
-			<a
-				href={url.toString()}
-				title={url.toString()}
-				{...(host === "" ? {} : { target: "_blank", rel: "noopener noreferrer" })}
-			>
+			<a href={url.toString()} title={url.toString()} {...(mail ? {} : { target: "_blank", rel: "noopener noreferrer" })}>
 				<span className="md-link-text">{text}</span>
 			</a>
-			{/* Where the link text does not say where it goes, the host is shown beside it. */}
-			{host !== "" && !says && <span className="md-host"> ({host})</span>}
+			{/* Where the link text does not say where it goes, the destination is shown beside it. */}
+			{dest !== "" && !says && <span className="md-host"> ({strip(dest)})</span>}
 		</>
 	);
 }
@@ -348,8 +333,9 @@ const CAN_COPY = typeof navigator !== "undefined" && "clipboard" in navigator;
 
 function Code({ token }: { token: Tokens.Code }) {
 	const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-	// What is copied is what is shown, overrides and all taken out.
-	const text = strip(token.text);
+	// What is shown has the overrides taken out; what is copied is the code as it was written, since
+	// code that has been altered in the copying is worse than code that reads oddly on the page.
+	const shown = strip(token.text);
 	return (
 		<div className="md-pre">
 			{CAN_COPY && (
@@ -357,7 +343,7 @@ function Code({ token }: { token: Tokens.Code }) {
 					type="button"
 					className="md-copy"
 					onClick={() => {
-						void navigator.clipboard.writeText(text).then(
+						void navigator.clipboard.writeText(token.text).then(
 							() => {
 								setState("copied");
 								setTimeout(() => setState("idle"), 1500);
@@ -373,7 +359,7 @@ function Code({ token }: { token: Tokens.Code }) {
 				</button>
 			)}
 			<pre>
-				<code>{text}</code>
+				<code>{shown}</code>
 			</pre>
 		</div>
 	);
@@ -492,8 +478,23 @@ function Blocks({ tokens, k, d }: { tokens: readonly Token[]; k: string; d: numb
 /** What a block of Markdown renders to, and whatever was past `LEX_LIMIT`, which waits to be asked for. */
 type Rendered = { body: JSX.Element; rest: string; lines: number };
 
+/**
+ * How much of the text is rendered: all of it when it is short enough, else up to the last blank
+ * line before the limit, so that what is rendered is whole blocks and the cut does not fall inside
+ * a fence or a table. A text with no blank line in its first `LEX_LIMIT` characters is cut at the
+ * last line break instead, and one with no line break at all at the limit itself.
+ */
+function headLength(text: string): number {
+	if (text.length <= LEX_LIMIT) return text.length;
+	const within = text.slice(0, LEX_LIMIT);
+	const blank = within.lastIndexOf("\n\n");
+	if (blank > 0) return blank + 1;
+	const line = within.lastIndexOf("\n");
+	return line > 0 ? line + 1 : LEX_LIMIT;
+}
+
 function render(text: string, id: string): Rendered {
-	const head = text.length > LEX_LIMIT ? text.slice(0, LEX_LIMIT) : text;
+	const head = text.slice(0, headLength(text));
 	const rest = text.slice(head.length);
 	const lines = renderedLines(head);
 	if (lexable(head)) {
@@ -528,10 +529,18 @@ export function Markdown({ text, className }: { text: string; className?: string
 	return (
 		<div className={className === undefined ? "md" : `md ${className}`}>
 			<div className={long && !open ? "md-body md-clipped" : "md-body"}>
-				{source ? <pre className="md-source">{strip(text)}</pre> : view.body}
+				{/* The source is the text as it arrived, byte for byte: agents quote it back and compare
+				    it, so nothing is taken out of it. `md-verbatim` keeps any overrides in it from
+				    reordering what is drawn around them. */}
+				{source ? <pre className="md-source md-verbatim">{text}</pre> : view.body}
 				{/* What is past the limit is not in the page at all until it is asked for: clipping it
 				    with the stylesheet would still build every node of it. */}
-				{!source && open && view.rest !== "" && <pre className="md-source">{strip(view.rest)}</pre>}
+				{!source && open && view.rest !== "" && (
+					<>
+						<p className="md-note">Too long to render past here; the rest is shown as written.</p>
+						<pre className="md-source">{strip(view.rest)}</pre>
+					</>
+				)}
 			</div>
 			<div className="md-tools">
 				{long && (

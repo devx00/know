@@ -8,8 +8,12 @@
 	height: 100%;
 }
 
-.channels ul,
-.channels ol {
+/* The chrome's own lists, named one by one: a blanket `.channels ul` would also strip the markers
+   off the lists inside a message, which are the sender's words. */
+.channels-messages,
+.channels-list-rows > ul,
+.channels-directory > ul,
+.channels-results > ul {
 	margin: 0;
 	padding: 0;
 	list-style: none;
@@ -468,9 +472,11 @@
 	line-height: 1.45;
 	overflow-wrap: anywhere;
 	--md-text: inherit;
-	/* A bubble sets its own text colour, so code cannot keep the page's code background: a wash of
-	   the text colour itself contrasts against it on either bubble and in either scheme. */
-	--md-code-bg: color-mix(in srgb, currentColor 14%, transparent);
+	/* A bubble sets its own text colour, so code cannot keep the page's code background. The wash is
+	   the page's text colour, which runs opposite to the colour on one's own bubble in either
+	   scheme: washing with the bubble's own text colour instead left white-on-accent code at
+	   4.5:1 or below in light. */
+	--md-code-bg: color-mix(in srgb, var(--text) 18%, transparent);
 }
 
 /* On one's own bubble the accent is the background, so links and rules take the colour on it. */
