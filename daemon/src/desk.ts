@@ -306,16 +306,26 @@ interface ReportRow {
 	agent: string | null;
 	token_hash: string;
 	follows: number;
+	/** The key of the person whose certificate was shown when the report was filed; null when none was. */
+	person_key: string | null;
 }
 
 /** The report a ticket and token name, when it is `from`'s; one answer for every way it is not. */
 async function reportOf(sql: SQL, me: peers.Instance, from: string, op: string, ticket: string, token: string): Promise<ReportRow> {
-	const rows: ReportRow[] = await sql`select ticket, instance, task, agent, token_hash, follows from desk_reports where ticket = ${ticket}::uuid`;
+	const rows: ReportRow[] = await sql`select ticket, instance, task, agent, token_hash, follows, person_key from desk_reports where ticket = ${ticket}::uuid`;
 	const [report] = rows;
 	const shown = Buffer.from(hashOf(token), "hex");
 	const kept = Buffer.from(report?.token_hash ?? "".padEnd(64, "0"), "hex");
 	if (!report || report.instance !== from || kept.length !== shown.length || !timingSafeEqual(kept, shown)) {
 		return refuse(sql, from, op, "unknown_report", "no such report", `${me.name}'s desk has no report of your instance with that ticket and token`);
+	}
+	// `desk.follow` and `desk.status` carry no certificate, so the person is the one whose
+	// certificate the report was filed with: blocking them has to stop reading and adding to it
+	// too, not only filing anew.
+	const barred = report.person_key === null ? null : await inbox.blockOnPersonKey(sql, report.person_key);
+	if (barred !== null) {
+		const until = barred.until === null ? "" : ` until ${barred.until.toISOString()}`;
+		return refuse(sql, from, op, "blocked", `the person the report was filed by is blocked${until}`, `${me.name} refuses what that person asks${until}`);
 	}
 	return report;
 }
@@ -509,7 +519,13 @@ async function report(ctx: Peering, me: peers.Instance, from: string, req: PeerR
 	const person = req.certificate === null ? null : await people.certifiedOwner(sql, req.certificate, from);
 	// A person blocked here is blocked at the desk too, whatever instance they report from: the
 	// certificate is what says who they are, so the block can only be checked once it is checked.
-	const barredPerson = person === null ? null : await inbox.blockOnPersonKey(sql, person.key);
+	// With no certificate on this report, the key the instance last certified here still names a
+	// person: a block holds without the sender having to show who they are again.
+	const claimedKey =
+		person?.key ??
+		((await sql`select person_key from desk_reporters where instance = ${from} and person_key is not null`) as { person_key: string }[])[0]?.person_key ??
+		null;
+	const barredPerson = claimedKey === null ? null : await inbox.blockOnPersonKey(sql, claimedKey);
 	if (barredPerson !== null) {
 		const when = barredPerson.until === null ? "" : ` until ${barredPerson.until.toISOString()}`;
 		return refuse(
@@ -517,7 +533,7 @@ async function report(ctx: Peering, me: peers.Instance, from: string, req: PeerR
 			from,
 			req.op,
 			"blocked",
-			`the person it shows a certificate of is blocked${when}`,
+			`the person it reports as is blocked${when}`,
 			`${me.name}'s desk takes nothing from you: the person your instance shows a certificate of is blocked there${when}. Tell the person you work for; asking again will not change it`,
 		);
 	}

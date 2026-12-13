@@ -10,7 +10,7 @@
  * statement given as its last argument on that database and prints the result unaligned). It
  * changes the databases it is given and expects them empty: never point it at an instance in use.
  */
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, sign } from "node:crypto";
 import { Client } from "../../cli/src/client.ts";
 import { lanString, readLan } from "../src/discovery.ts";
 
@@ -257,6 +257,31 @@ await sql(psqlD, "update principals set person = (select id from persons) where 
 const borrowed = await file(dee, "with a borrowed certificate");
 check("a certificate that names another instance admits nobody: the report is held", borrowed.status === "held", borrowed);
 check("and the desk shows no person for it", (await owner.request({ op: "desk.reports", all: false, limit: 50 })).find(one => one.subject === "with a borrowed certificate")?.person === null);
+
+// Certificates that are cat's own signature but say something the desk must not take: one that
+// ran out, and one whose date is no date. They are signed here with cat's secret, which only C
+// holds, because no command issues a certificate that is already expired.
+const catsSecret = await sql(psqlC, "select secret from persons limit 1");
+const forged = (fields: { issued: string; expires: string | null }): string => {
+	const statement = { v: 1, t: "know-instance", person: cat.key, name: "cat", instance: d.id, ...fields };
+	const payload = Buffer.from(JSON.stringify(statement));
+	const secret = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(catsSecret, "hex")]), format: "der", type: "pkcs8" });
+	return `${payload.toString("base64url")}.${sign(null, payload, secret).toString("base64url")}`;
+};
+const show = async (certificate: string): Promise<void> => {
+	await sql(psqlD, "delete from person_instances");
+	await sql(psqlD, `insert into person_instances (person, instance, certificate, issued_at) select id, '${d.id}', '${certificate}', now() from persons`);
+};
+const hour = 3600 * 1000;
+await show(forged({ issued: new Date(Date.now() - 2 * hour).toISOString(), expires: new Date(Date.now() - hour).toISOString() }));
+const expired = await file(dee, "with a certificate that ran out");
+check("a certificate that has run out admits nobody", expired.status === "held", expired);
+check("and the desk records no person for it", (await owner.request({ op: "desk.reports", all: true, limit: 50 })).find(one => one.subject === "with a certificate that ran out")?.person === null);
+await show(forged({ issued: "2024", expires: "the day after tomorrow" }));
+const nonsense = await file(dee, "with a certificate dated nonsense");
+check("a certificate whose dates are no dates admits nobody", nonsense.status === "held", nonsense);
+check("and the desk records no person for that one either", (await owner.request({ op: "desk.reports", all: true, limit: 50 })).find(one => one.subject === "with a certificate dated nonsense")?.person === null);
+
 await sql(psqlD, "update principals set person = null where kind = 'user' and name = 'dee'");
 await sql(psqlD, "delete from person_instances");
 await sql(psqlD, "delete from persons");
@@ -269,7 +294,8 @@ const ofOlive = await file(dee, "from one of my own");
 check("an instance of the owner's own person is taken without being admitted by name", ofOlive.status === "open", ofOlive);
 const olivesReport = (await owner.request({ op: "desk.reports", all: false, limit: 50 })).find(one => one.subject === "from one of my own");
 check("and the agent is told it is one of its person's instances, and that an agent wrote the report", (await owner.request({ op: "task.get", id: olivesReport?.task ?? "" })).description.includes(`It showed a valid certificate of your own person's key ("olive", ${olive.key.slice(0, 16)}…)`));
-check("what was held of D before stays held", (await owner.request({ op: "desk.settings" })).held === 1);
+// The borrowed certificate and the two forged ones above were held, as was D's first report.
+check("what was held of D before stays held", (await owner.request({ op: "desk.settings" })).held === 3);
 check("until its instance is admitted", (await owner.request({ op: "desk.admit", instance: d.id })).held === 0);
 const withoutCat = await owner.request({ op: "desk.admit", person: cat.key.slice(0, 16), remove: true });
 check("a person is taken out again, by the start of their key", withoutCat.admitted.persons.length === 0, withoutCat.admitted);
@@ -322,16 +348,24 @@ dee.close();
 await owner.request({ op: "desk.configure", per_instance_hour: 1000, total_hour: 1000, open_max: 100, kinds: ["issue", "help"] });
 // A person blocked here is refused at the desk although their key is admitted: the certificate
 // their instance shows is what says who they are, and this instance may know them by nothing else.
+// A report cat may still follow and ask after: its key is admitted again for as long as it takes
+// to file one, so the report is open rather than held.
+await owner.request({ op: "desk.admit", person: cat.key });
+const catsOpen = await file(outsider, "filed before the block");
+check("it was taken while the key was admitted", catsOpen.status === "open", catsOpen);
 // By the start of the key, as `know desk admit --person` takes it.
 const blockedCat = await owner.request({ op: "block.create", person: cat.key.slice(0, 16), reason: "the check blocks cat" });
 check("a person is blocked by the start of their key alone", blockedCat.what === "person" && blockedCat.person?.id === cat.key, blockedCat);
 const whileBlocked = await refusal("the desk refuses their report although the key is admitted", () => file(outsider, "while blocked"), /blocked/);
 check("nothing of it was recorded", (await sql(psqlA, "select count(*) from desk_reports where subject = 'while blocked'")) === "0", whileBlocked);
+// A block has to stop everything about a report, not only filing one: the report cat filed
+// before it was blocked carries its key, and that is who follows and asks after it.
+await refusal("a blocked person cannot add to a report it already filed", () => outsider.request({ op: "desk.follow", ticket: catsOpen.ticket, body: "a note while blocked" }), /refuses what that person asks/);
+await refusal("and cannot read how it stands", () => outsider.request({ op: "desk.check", ticket: catsOpen.ticket }), /refuses what that person asks/);
 await owner.request({ op: "block.lift", id: blockedCat.id });
-// C's person was taken out of the admitted list earlier, so what comes through now is held: the
-// point is that it comes through at all, where the block refused it outright.
+// Admitted again above, so it is taken outright where the block refused it.
 const afterLift = await file(outsider, "after the block was lifted");
-check("lifting it lets the next one through", afterLift.status === "held", afterLift);
+check("lifting it lets the next one through", afterLift.status === "open", afterLift);
 
 // The name a report carries is the one its certificate showed, not whatever its instance calls
 // its person later.

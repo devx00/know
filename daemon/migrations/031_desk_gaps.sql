@@ -7,7 +7,7 @@ alter table desk_reports add column person_name text;
 -- value the list showed before this column existed, and the only one there is for a report that
 -- has already arrived.
 update desk_reports r set person_name = o.person_name
-from desk_reporters o where o.instance = r.instance and r.person_key is not null;
+from desk_reporters o where o.instance = r.instance and o.person_key = r.person_key and r.person_key is not null;
 
 -- A block on a person this instance knows only by their key: a report at the desk proves who its
 -- sender's person is with a certificate, and that person may be nobody's principal here, so there

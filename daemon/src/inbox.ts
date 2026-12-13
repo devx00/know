@@ -406,9 +406,13 @@ export async function answerRead(ctx: Peering, peer: PeerRow, req: PeerReq<"peer
 const BLOCK = `
 	select b.id, case when p.id is not null then know_principal(p) end as principal,
 		case
-			when s.id is not null then jsonb_build_object('id', s.id, 'name', s.name)
+			when s.id is not null then jsonb_build_object('id', s.id, 'name', s.name, 'known', true)
 			when b.person_key is not null then jsonb_build_object('id', b.person_key,
-				'name', coalesce((select r.person_name from desk_reporters r where r.person_key = b.person_key and r.person_name is not null limit 1), left(b.person_key, 16)))
+				-- A name a stranger chose for itself: kept to one line, since it is shown in terminals.
+				'known', exists (select 1 from persons k where k.key = b.person_key)
+					or exists (select 1 from desk_reporters k where k.person_key = b.person_key),
+				'name', coalesce((select regexp_replace(left(r.person_name, 200), '[[:cntrl:]]+', ' ', 'g') from desk_reporters r
+					where r.person_key = b.person_key and r.person_name is not null order by r.last_seen desc, r.instance limit 1), left(b.person_key, 16)))
 		end as person,
 		case when pe.id is not null then jsonb_build_object('id', pe.id, 'name', pe.name) end as instance,
 		b.reason, know_principal(c) as created_by, b.created_at, b.expires_at, b.lifted_at,
@@ -423,7 +427,7 @@ const BLOCK = `
 interface BlockRow {
 	id: string;
 	principal: Principal | null;
-	person: { id: string; name: string } | null;
+	person: { id: string; name: string; known: boolean } | null;
 	instance: { id: string; name: string } | null;
 	reason: string | null;
 	created_by: Principal;
@@ -464,7 +468,13 @@ async function personKeyLike(sql: SQL, ref: string): Promise<string | null> {
 			union select person_key as key from desk_reports where person_key is not null
 		) keys where key like ${`${ref}%`} order by key limit 3`;
 	if (rows.length > 1) {
-		throw new KnowError(`${ref} is the start of ${rows.length} person keys this instance has seen; give more of it, or the whole key (\`know desk reports\` shows them)`);
+		const counted: { count: number }[] = await sql`
+			select count(*)::int as count from (
+				select key from persons
+				union select person_key as key from desk_reporters where person_key is not null
+				union select person_key as key from desk_reports where person_key is not null
+			) keys where key like ${`${ref}%`}`;
+		throw new KnowError(`${ref} is the start of ${counted[0]?.count ?? rows.length} person keys this instance has seen; give more of it, or the whole key (\`know desk reports\` shows them)`);
 	}
 	return rows[0]?.key ?? null;
 }
@@ -477,17 +487,18 @@ export async function createBlock(sql: SQL, caller: Caller, req: Req<"block.crea
 	let principal: string | null = null;
 	let person: string | null = null;
 	let personKey: string | null = null;
+	let keyNamed: string | null = null;
 	let instance: string | null = null;
 	let withAgents = false;
 	if (req.principal !== undefined) {
 		const target = await resolvePrincipal(sql, req.principal);
 		if (target.id === caller.principal.id) throw new KnowError("that is you; nothing was blocked");
 		principal = target.id;
-	} else if (req.person !== undefined && /^[0-9a-f]{16,64}$/.test(req.person) && (await personKeyLike(sql, req.person)) !== null) {
+	} else if (req.person !== undefined && /^[0-9a-f]{16,64}$/i.test(req.person) && (keyNamed = await personKeyLike(sql, req.person.toLowerCase())) !== null) {
 		// A person key, whole or its start as `know desk admit --person` takes it: whom a certificate
 		// proves, which is how a stranger's person is known at the desk. Nothing here has to be a
 		// principal of theirs.
-		personKey = await personKeyLike(sql, req.person);
+		personKey = keyNamed;
 		const own: unknown[] = await sql`
 			select 1 from persons s join principals p on p.person = s.id
 			where s.key = ${personKey} and p.id = ${caller.principal.id}::uuid`;
@@ -576,7 +587,9 @@ export async function blockOn(sql: SQL, from: string | null, acting: string | nu
 			and (b.instance = ${from}::text
 				or b.principal_id = ${acting}::uuid
 				or (b.with_agents and (b.principal_id = ${owner}::uuid or b.principal_id in (select id from them)))
-				or b.person in (select person from them where person is not null))
+				or b.person in (select person from them where person is not null)
+				-- A block made by person key, on a person this instance also knows as a principal.
+				or exists (select 1 from persons s where s.key = b.person_key and s.id in (select person from them where person is not null)))
 		order by b.expires_at desc nulls first
 		limit 1`;
 	return rows[0] ?? null;
