@@ -127,6 +127,14 @@ export function fromNoteRefusal(from: string | undefined, notes: readonly string
 	return null;
 }
 
-/** What a pass says when knowd took no attribution: the pass itself worked, so it is a notice and not a problem. */
+/**
+ * What a pass says when knowd took no attribution: the pass itself worked, so it is a notice and
+ * not a problem.
+ *
+ * It says only what is true of the **instance**, because it is said once for a whole pass and may
+ * land on one whose writes were all no-ops. The earlier wording claimed what had been recorded
+ * and whose it was — per-write facts, smuggled into a sentence about a capability. Each write says
+ * what it did; this says what the instance can do.
+ */
 export const OLDER_KNOWD =
-	"This instance's knowd is older and does not take `from_note`: what was recorded is attributed to the curator, as before, and not to the writers of the notes. Update knowd for attribution.";
+	"This instance's knowd does not support `from_note`. New curation writes use the curator's identity rather than the note writer's. Upgrade knowd for attribution.";

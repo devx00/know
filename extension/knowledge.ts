@@ -84,6 +84,15 @@ function formatTopicTree(topics: readonly TopicCount[]): string[] {
  * What knowd noticed about the topics and tags a write introduced, appended to the answer of that
  * write; empty when it noticed nothing. `correct` completes "If you meant one of the existing values, ...".
  */
+function formatHints(hints: readonly VocabularyHint[], correct: string): string {
+	if (hints.length === 0) return "";
+	const lines = hints.map(
+		hint =>
+			`- ${hint.kind} \`${hint.value}\` is new: no other entry uses it. Existing ${hint.kind}s it resembles, closest first: ${hint.similar.map(value => `\`${value}\``).join(", ")}.`,
+	);
+	return `\n\nVocabulary:\n${lines.join("\n")}\nIf you meant one of the existing values, ${correct}. If the new value is what you meant, leave it: nothing was refused.`;
+}
+
 /**
  * Passes this session has already been told about an older knowd, by the notes they are bound to.
  *
@@ -105,15 +114,6 @@ function olderKnowdOnce(): string {
 	if (toldOlderKnowd.has(pass)) return "";
 	toldOlderKnowd.add(pass);
 	return ` ${OLDER_KNOWD}`;
-}
-
-function formatHints(hints: readonly VocabularyHint[], correct: string): string {
-	if (hints.length === 0) return "";
-	const lines = hints.map(
-		hint =>
-			`- ${hint.kind} \`${hint.value}\` is new: no other entry uses it. Existing ${hint.kind}s it resembles, closest first: ${hint.similar.map(value => `\`${value}\``).join(", ")}.`,
-	);
-	return `\n\nVocabulary:\n${lines.join("\n")}\nIf you meant one of the existing values, ${correct}. If the new value is what you meant, leave it: nothing was refused.`;
 }
 
 function formatFilter(filter: Filter): string {

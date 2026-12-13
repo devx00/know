@@ -398,12 +398,20 @@ async function ompPuts(answer: unknown, times = 1, pass: string | undefined = NO
 }
 
 /** The legacy capability explanation itself — what the contract is about, not the marker added beside it. */
-const LEGACY = "knowd is older";
+const LEGACY = "does not support `from_note`";
 
 /** How many of these answers carry the legacy explanation. */
 function explained(said: readonly string[]): number {
-	return said.filter(one => one.includes(LEGACY) || one.includes("Update knowd for attribution")).length;
+	return said.filter(one => one.includes(LEGACY) || one.includes("Upgrade knowd for attribution")).length;
 }
+
+test("the older-knowd notice says only what the instance can do", () => {
+	// It is said once for a whole pass, so it may land on one whose writes were all no-ops: a
+	// sentence in that position may not claim anything was recorded or whose it is.
+	expect(OLDER_KNOWD).toContain("does not support `from_note`");
+	expect(OLDER_KNOWD).not.toContain("what was recorded");
+	expect(OLDER_KNOWD).not.toMatch(/\bwas attributed\b|\bwas recorded\b/);
+});
 
 test("omp: an older knowd that changed nothing is not answered as an owner", async () => {
 	// The two cases met: no revision was made, and the server said nothing about whose the one
