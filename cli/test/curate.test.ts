@@ -383,6 +383,8 @@ const WRITTEN_OLD = { id: ENTRY_ID, seq: 7, revision: 1, outcome: "created", hin
 
 /** Drives the extension's `know_put` as a pass's session does, against a knowd that answers `answer`. */
 async function ompPuts(answer: unknown, times = 1, pass: string | undefined = NOTE_ID): Promise<string[]> {
+	// Each case binds a pass of its own: the once-per-pass record is the session's, so two cases
+	// sharing a pass id would have the first spend what the second is measuring.
 	if (pass === undefined) delete process.env[CURATION_NOTES_ENV];
 	else process.env[CURATION_NOTES_ENV] = pass;
 	try {
@@ -395,14 +397,22 @@ async function ompPuts(answer: unknown, times = 1, pass: string | undefined = NO
 	}
 }
 
+/** The legacy capability explanation itself — what the contract is about, not the marker added beside it. */
+const LEGACY = "knowd is older";
+
+/** How many of these answers carry the legacy explanation. */
+function explained(said: readonly string[]): number {
+	return said.filter(one => one.includes(LEGACY) || one.includes("Update knowd for attribution")).length;
+}
+
 test("omp: an older knowd that changed nothing is not answered as an owner", async () => {
 	// The two cases met: no revision was made, and the server said nothing about whose the one
 	// there is. An answer that reads the missing field first said "no new revision" and then "it is
 	// recorded as yours" — an owner invented from a field nobody sent.
-	const [said] = await ompPuts(UNCHANGED_OLD);
+	const [said] = await ompPuts(UNCHANGED_OLD, 1, "11111111-1111-4111-8111-111111111aaa");
 	expect(said).toContain("Nothing was recorded and nothing was attributed");
 	expect(said).not.toContain("recorded as yours");
-	expect(said).toContain("does not say whose it is");
+	expect(said).toContain("whose it is was not said");
 });
 
 test("omp: a knowd that changed nothing and does say whose it is, says so", async () => {
@@ -411,11 +421,45 @@ test("omp: a knowd that changed nothing and does say whose it is, says so", asyn
 	expect(said).not.toContain("recorded as yours");
 });
 
-test("omp: an older knowd is said once in a pass, and every time outside one", async () => {
-	const inPass = await ompPuts(WRITTEN_OLD, 3);
-	expect(inPass.filter(said => said.includes("Update knowd for attribution"))).toHaveLength(1);
-	// Each answer still says the write was recorded as the caller's: that is true of every one.
+test("omp: the legacy explanation is said once in a pass, whatever each write did", async () => {
+	// Counted on the explanation itself, not on the marker beside it: a test that counts what was
+	// added rather than what the contract is about passes while the contract is unmet.
+	const inPass = await ompPuts(WRITTEN_OLD, 3, "11111111-1111-4111-8111-111111111bbb");
+	expect(explained(inPass)).toBe(1);
+	// Each answer still says what that write did: that is news every time.
 	expect(inPass.filter(said => said.includes("It is recorded as yours"))).toHaveLength(3);
+});
+
+test("omp: the first old no-op carries the explanation, and the writes after it do not", async () => {
+	// Mixed order, because the no-op branch had an explanation of its own: old no-op, then writes.
+	process.env[CURATION_NOTES_ENV] = "11111111-1111-4111-8111-111111111ccc";
+	try {
+		const MIXED = "11111111-1111-4111-8111-111111111ccc";
+		const first = answerOf(await (await extensionPut(async () => UNCHANGED_OLD)).execute("call", putArgs(MIXED), undefined, undefined, {} as ExtensionContext));
+		const put = await extensionPut(async () => WRITTEN_OLD);
+		const after = [
+			answerOf(await put.execute("call", putArgs(MIXED), undefined, undefined, {} as ExtensionContext)),
+			answerOf(await put.execute("call", putArgs(MIXED), undefined, undefined, {} as ExtensionContext)),
+		];
+		expect(explained([first])).toBe(1);
+		expect(explained(after)).toBe(0);
+		// And each of them still says what it did.
+		expect(after.every(said => said.includes("It is recorded as yours"))).toBe(true);
+	} finally {
+		delete process.env[CURATION_NOTES_ENV];
+	}
+});
+
+test("outside a pass, the explanation is said every time", async () => {
+	// Really outside one: the environment is cleared and no pass id is bound, which the earlier
+	// version of this case did not manage — it passed `undefined` and still ran inside the pass.
+	delete process.env[CURATION_NOTES_ENV];
+	const put = await extensionPut(async () => WRITTEN_OLD);
+	const said = [
+		answerOf(await put.execute("call", putArgs(NOTE_ID), undefined, undefined, {} as ExtensionContext)),
+		answerOf(await put.execute("call", putArgs(NOTE_ID), undefined, undefined, {} as ExtensionContext)),
+	];
+	expect(explained(said)).toBe(2);
 });
 
 test("openai: a knowd that does not take the field is said once, and the pass goes on", async () => {

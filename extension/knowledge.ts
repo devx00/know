@@ -94,7 +94,11 @@ function formatTopicTree(topics: readonly TopicCount[]): string[] {
  */
 const toldOlderKnowd = new Set<string>();
 
-/** The sentence about an older knowd: once per pass, every time outside one. */
+/**
+ * The explanation that this instance's knowd is older, and the advice to update it: said once per
+ * pass and every time outside one. It is one fact about the instance, so a pass of twenty writes
+ * says it once; outside a pass there is no report collecting it, so it is said each time.
+ */
 function olderKnowdOnce(): string {
 	const pass = curationNotes(process.env).join(",");
 	if (pass === "") return ` ${OLDER_KNOWD}`;
@@ -948,22 +952,27 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			);
 			// What the entry now stands as, for a curator.
 			//
-			// The unchanged case is read **before** the older-knowd case, and that order is the point:
+			// Two things are said, and they are said on different schedules. The **outcome** — what
+			// this write recorded and whom it is attributed to — is news every time, because every
+			// write really did record or not record something. The **explanation** that this knowd
+			// is older, and the advice to update it, is one fact about the instance: it belongs to
+			// the pass, not to each of its twenty writes.
+			//
+			// The unchanged case is read before the older-knowd case, and that order is the point:
 			// an unchanged put made no revision, so there is nothing attributed either way, and a
 			// knowd that sends no `attributed_to` has told us nothing about who holds the revision
 			// that is there. Reading the missing field first made the reply say "no new revision"
 			// and then "it is recorded as yours" of an entry the owner wrote — an owner inferred
-			// from a field the server never sent. The acknowledgement says what is there, and where
-			// the server says nothing, it says nothing.
+			// from a field the server never sent. Where the server says nothing, so does the answer.
 			const attribution =
 				params.from_note === undefined
 					? ""
 					: result.outcome === "unchanged"
 						? result.attributed_to === undefined
-							? `\n\nNothing was recorded and nothing was attributed: revision ${result.revision} was already there and this instance's knowd is older, so it does not say whose it is. What note ${params.from_note} says is in the knowledge base already; resolve it as merged into this entry.`
+							? `\n\nNothing was recorded and nothing was attributed: revision ${result.revision} was already there, and whose it is was not said.${olderKnowdOnce()} What note ${params.from_note} says is in the knowledge base already; resolve it as merged into this entry.`
 							: `\n\nNothing was recorded and nothing was attributed: revision ${result.revision} stays ${result.attributed_to.handle}'s. What note ${params.from_note} says is in the knowledge base already; resolve it as merged into this entry.`
 						: result.attributed_to === undefined
-							? `\n\nIt is recorded as yours: this instance's knowd is older and does not take \`from_note\`, so nothing was attributed to the note's writer.${olderKnowdOnce()}`
+							? `\n\nIt is recorded as yours, not the note's writer's.${olderKnowdOnce()}`
 							: `\n\nRecorded as ${result.attributed_to.handle}'s knowledge, from note ${params.from_note}, with you as its curator.`;
 			return { ...text(`${outcome}${hints}${attribution}`), details: result };
 		},
