@@ -722,7 +722,9 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			}
 			const channel = await peering.directChannel(crossing, caller, { op: "channel.direct", with: [to.id] });
 			const body = await inbox.briefOf(sql, caller, item, req.prompt);
-			const { undelivered: _, ...posted } = await peering.postMessage(crossing, caller, { op: "channel.post", channel: channel.name, body });
+			// The brief is the instance writing for the person, not the person answering that agent:
+			// without this it closed whatever waited in the conversation with the agent as well.
+			const { undelivered: _, ...posted } = await peering.postMessage(crossing, caller, { op: "channel.post", channel: channel.name, body }, { machinery: true });
 			hub.publish({ kind: "message", ...posted });
 			return inbox.handedTo(crossing, caller, item, to, req.prompt);
 		}
