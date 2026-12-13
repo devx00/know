@@ -578,10 +578,14 @@ async function write(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry
 		drafts: [draft],
 	});
 	if (!written) throw new Error("recording one draft returned no result");
+	// A new copy records what the scope was at the source, in the same statement that makes it a
+	// copy, so that the next pull can tell a restriction there from a re-scoping here; without it
+	// the first restriction is read as "someone here changed it" and never followed. An entry that
+	// arrives already retired needs it as much as a live one. Afterwards `followScope` keeps it.
 	await sql`
-		insert into entry_origins (entry_id, instance, revision, imported_by, replica, source_author, source_reviser, snapshot)
+		insert into entry_origins (entry_id, instance, revision, imported_by, replica, source_author, source_reviser, snapshot, source_scope)
 		values (${entry.id}::uuid, ${row.peer}, ${entry.revision}, ${caller.principal.id}::uuid, ${row.id}::uuid,
-			${entry.created_by.handle}, ${entry.revised_by.handle}, ${snapshot})
+			${entry.created_by.handle}, ${entry.revised_by.handle}, ${snapshot}, ${sql.array(entry.scope, "TEXT")}::text[])
 		on conflict (entry_id) do update
 			set revision = excluded.revision, imported_by = excluded.imported_by, imported_at = now(),
 				replica = excluded.replica, source_author = excluded.source_author,
@@ -594,10 +598,6 @@ async function write(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry
 		if (retired.notify) hub.publish({ kind: "entry", entry: retired.entry });
 		return;
 	}
-	// A copy that has just been created records what the scope was at the source, so that the next
-	// pull can tell a restriction there from a re-scoping here. Without it the first restriction
-	// after a copy was taken is read as "someone here changed it" and never followed.
-	if (!update) await sql`update entry_origins set source_scope = ${sql.array(entry.scope, "TEXT")}::text[] where entry_id = ${entry.id}::uuid`;
 	if (type.notify && written.outcome !== "unchanged") {
 		const [fresh] = await store.readableRevisions(sql, caller.principal, [written.seq]);
 		if (fresh) hub.publish({ kind: "entry", entry: fresh });

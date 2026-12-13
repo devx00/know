@@ -203,15 +203,17 @@ check("a copy re-scoped here keeps what a person gave it", JSON.stringify((await
 // The group exists on alpha and not on bravo, which is the ordinary case: groups are not
 // replicated, so a copy has to be able to follow a scope naming one it has never heard of.
 await dana.req({ op: "group.put", name: "team", description: "whoever is on it this week", members: ["api"] });
-for (const [what, scope, retireFirst] of [
-	["a plain scope", ["api/*"], false],
-	["a group this instance does not have", ["@team"], false],
-	["a scope narrowed after it was retired", ["api/*"], true],
+for (const [what, scope, retire] of [
+	["a plain scope", ["api/*"], null],
+	["a group this instance does not have", ["@team"], null],
+	["a scope narrowed after it was retired", ["api/*"], "copied"],
+	["a scope narrowed on an entry that arrived already retired", ["api/*"], "new"],
 ]) {
 	const one = await put(api, { type: "finding", topic: "api.rule", title: `Readable until it was not: ${what}`, data: { observation: "Public when it was copied." } });
+	if (retire === "new") await api.req({ op: "entry.retire", id: one.id, reason: "it no longer holds" });
 	await sam.req({ op: "replica.set", id: mine.id, run: true });
 	await copy(one.id);
-	if (retireFirst) await api.req({ op: "entry.retire", id: one.id, reason: "it no longer holds" });
+	if (retire === "copied") await api.req({ op: "entry.retire", id: one.id, reason: "it no longer holds" });
 	await dana.req({ op: "entry.scope", id: one.id, scope });
 	await sam.req({ op: "replica.set", id: mine.id, run: true });
 	const narrowedHere = await until(async () => {
