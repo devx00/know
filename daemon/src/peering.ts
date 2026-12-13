@@ -1017,7 +1017,11 @@ export async function setPeer(ctx: Peering, caller: Caller, req: Req<"peer.set">
 }
 
 export async function removePeer(ctx: Peering, caller: Caller, req: Req<"peer.remove">): Promise<Results["peer.remove"]> {
+	const gone = await peers.findPeer(ctx.sql, req.peer);
 	await peers.removePeer(ctx.sql, caller, req.peer);
+	// Nothing can be pulled from an instance this one is no longer linked with: the subscriptions
+	// stop, keeping their place, and `on_revoke` decides what becomes of what they copied.
+	await replication.stopForPeer(ctx, gone.id, `${gone.name} is no longer linked with this instance`);
 	await syncGate(ctx);
 	return { removed: true };
 }

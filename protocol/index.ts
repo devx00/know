@@ -1327,8 +1327,16 @@ export const Request = z.discriminatedUnion("op", [
 		on_revoke: z.enum(["keep", "retire", "hide"]).optional(),
 		/** Runs a pass now, instead of waiting for the interval. */
 		run: z.boolean().optional(),
+		/**
+		 * `true` stops it: nothing more is pulled, the cursor is kept, and `on_revoke` decides what
+		 * becomes of what was copied. `false` starts a stopped one again, from its cursor.
+		 */
+		stopped: z.boolean().optional(),
 	}),
-	/** Stops a subscription. What it copied stays as it is; build task 3 is what `on_revoke` does. */
+	/**
+	 * Forgets a subscription. What it copied stays here as it is, and keeps saying where it came
+	 * from; stopping one (`replica.set { stopped: true }`) is what acts on the copies.
+	 */
 	z.object({ op: z.literal("replica.remove"), id: z.uuid() }),
 
 	/**
@@ -2375,8 +2383,13 @@ export interface EntryHead extends EntryScore {
 	 * `scope` names scopes of that instance, and its principals are that instance's.
 	 */
 	home: InstanceId | null;
-	/** Set on a copy made by `entry.import`: where the original is and which of its revisions was copied. */
-	imported: { instance: InstanceId; revision: number; at: string } | null;
+	/**
+	 * Set on a copy made by `entry.import` or by a subscription: where the original is and which of
+	 * its revisions was copied. `stopped` says, in the owner's words, that the subscription that
+	 * kept it in step has stopped — nothing is coming to refresh this copy — and is null while it
+	 * still is kept in step.
+	 */
+	imported: { instance: InstanceId; revision: number; at: string; stopped: string | null } | null;
 	/** Cosine similarity to the query's `semantic` text, in [-1, 1]; only on such queries. */
 	similarity?: number;
 }
@@ -2950,7 +2963,11 @@ export interface Replica {
 	/** How far it has got, as a feed position of the source. */
 	cursor: number;
 	on_revoke: "keep" | "retire" | "hide";
-	state: "idle" | "running" | "failed";
+	/** `stopped`: nothing more is pulled; `stopped_reason` says why and the cursor is kept. */
+	state: "idle" | "running" | "failed" | "stopped";
+	/** Why it stopped, in the words the owner is shown; null while it runs. */
+	stopped_reason: string | null;
+	stopped_at: string | null;
 	/** Seconds between passes while the peer is connected. */
 	every_seconds: number;
 	/** How many passes have finished. */

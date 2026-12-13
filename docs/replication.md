@@ -277,11 +277,70 @@ not need them, since a person reads entries in full.
 
 ### When it stops
 
-A subscription is stopped by: the peer being removed (`peers.ts:932`), its grant being revoked
-(`peers.ts:664`), the person certificate that made the peer `mine` being revoked
-(`people.ts:331`), the peer refusing the op, or a person stopping it. In every case the next feed
-request fails or returns nothing and the subscription goes to `state: "stopped"` with the reason.
-The cursor is kept, so that re-granting resumes rather than re-copying.
+Build task 3 is built; two things it settled are worth having here rather than in a branch:
+
+- **A refusal from the source stops the subscription, a failure does not.** The codes are the ones
+  the daemon's own refusals carry, read off `PeerError` rather than guessed: `refused`,
+  `unauthorized`, `unsupported`, `forbidden`, and — these are the ones a revoked or expired grant
+  actually answers — `not_granted`, `expired`, `not_accepted`, `blocked`, `contact_pending`.
+  Asking again every quarter of an hour changes nothing until a person over there does something.
+  A `LinkFailure` is never final whatever it says: an instance that goes away closes the socket,
+  and a closed socket is not an answer about the subscription, so the backoff keeps it. The
+  `replication` capability is checked **before every feed request**, not only when the
+  subscription was made.
+- **A source that keeps closing the link is read as an answer, after three passes.** One close is
+  not: an instance that has just started has not read its peer list yet, and one that restarts
+  mid-pass closes what it was holding. Three in a row (`replicas.refused_link`, reset by any pass
+  that reaches the source) is the source having dropped this instance, and the subscription stops
+  and says so rather than asking a question nobody is listening to every quarter of an hour.
+- **Stopping fences a pass that is already going, writes and all.** Reading the state and then
+  writing is not a fence: between the two the pass fetches what the entry points at, over the
+  network, and no condition on the subscription's row reaches an entry write. So everything one
+  feed item needs is fetched first, and the writes are then taken under a per-subscription lock
+  which the stop takes before it changes the state and lists the copies. A stop therefore either
+  runs before the copy is written and finds it in its list, or after the pass has noticed that it
+  no longer belongs to the subscription's current generation and written nothing.
+- **A generation, raised by every stop and every resume.** A pass claims it with `running` and
+  writes only while the row still says it. A state of `running` cannot tell a pass from before a
+  stop from the one the resume started, and both could be walking at once; the generation can, and
+  the old one ends itself. Beside it, and independently of it, a page is refused outright when the
+  revision it carries is older than the copy's — which is what stops a page one subscription was
+  answered long ago from putting back what another subscription has since brought.
+- **Which subscriptions hold a copy is a membership, `replica_holdings`.** A copy has one
+  `entry_origins` row, because it has one source entry, so the subscription named there was
+  whichever wrote it last and could never say that two hold it. A copy another subscription still
+  keeps in step is not this one's to put away: it is here on that one's account too, and it is
+  dealt with when the last subscription holding it stops.
+- **Resuming asks for a link, and undoes what the stop did — keeping the place.** Without a link
+  there is no source to ask, so resuming is refused and says to link again. What the stop did is
+  recorded per copy as it does it (the scope the copy had before `hide` wrote the owner's handle
+  over it, and the revision its own retirement wrote), and the resume undoes exactly that: the
+  retirement while the copy is still at that revision, the scope while it still carries the handle
+  it was hidden under. A copy the owner re-scoped before the stop comes back under the owner's
+  scope, not under the subscription's. Nothing is asked of the source and the cursor is untouched,
+  which is the whole point of stopping rather than removing; what the source changed meanwhile
+  arrives by position, and what left the slice arrives as `withdrawn`.
+- **A stop that is interrupted is finished when the daemon starts again.** The state change and
+  the mark on every copy it will put away are one transaction; the putting away then follows, and
+  each copy's mark is cleared as it is dealt with. A daemon that goes down halfway through finds
+  the marks on attach and finishes them, rather than leaving copies live under a stopped `hide`
+  subscription.
+- **A copy says, in itself, that nothing is coming.** `entry_origins.stopped_reason` is carried in
+  `EntryHead.imported.stopped`, so a reader of the entry — not only a reader of `know replicas` —
+  can see that its origin has gone. It is written only for a copy no running subscription holds,
+  and the next write of the copy, or a resume, clears it.
+
+A subscription is stopped by: the peer being removed, the grant behind it being revoked or
+expiring at the source, the person certificate that made the peer `mine` being revoked, the peer
+refusing the feed or no longer serving one, or a person stopping it. In every case it goes to
+`state: "stopped"` with the reason in the owner's words, and the owner is told once — the telling
+is claimed with `told_at` in the same statement that writes it, so two causes landing together
+write one message, not two.
+
+`Replica.state` gains `"stopped"`, which is **not** additive for a reader that switches on the
+state: an older client shows an unknown state rather than a wrong one, and `know replicas` of an
+older build prints the state it does not know without the reason, since `stopped_reason` is
+absent there too (docs/architecture.md, "Compatibility").
 
 What has already been copied is the question that matters. The default is **keep and mark**: the
 copies stay, each shows that its origin is no longer reachable or no longer permitted, and new

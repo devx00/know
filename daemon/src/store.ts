@@ -536,7 +536,7 @@ export async function refuseWriteToCopy(sql: SQL, id: string | undefined, doing:
 	// to overwrite it, and refusing would leave it impossible to retire here for ever.
 	const rows: { name: string }[] = await sql`
 		select pe.name from entry_origins o join peers pe on pe.id = o.instance
-		where o.entry_id = ${id}::uuid and o.replica is not null`;
+		where o.entry_id = ${id}::uuid and exists (select 1 from replica_holdings h where h.entry_id = o.entry_id)`;
 	const copy = rows[0];
 	if (copy === undefined) return;
 	throw new KnowError(
@@ -797,6 +797,7 @@ export interface EntryHeadRow extends PrincipalColumns {
 	imported_instance: string | null;
 	imported_revision: number | null;
 	imported_at: Date | null;
+	imported_stopped: string | null;
 }
 
 export function toEntryHead(r: EntryHeadRow): EntryHead {
@@ -852,7 +853,7 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 		home: null,
 		imported:
 			r.imported_instance !== null && r.imported_revision !== null && r.imported_at !== null
-				? { instance: r.imported_instance, revision: r.imported_revision, at: r.imported_at.toISOString() }
+				? { instance: r.imported_instance, revision: r.imported_revision, at: r.imported_at.toISOString(), stopped: r.imported_stopped }
 				: null,
 	};
 }
@@ -1221,7 +1222,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			m.curator_id, m.curator_handle, m.curator_kind, m.curator_project, m.curator_name, m.curator_owner,
 			m.curator_home, m.note_id,
 			m.upvotes, m.verified, m.refuted, m.stated, m.confidence,
-			m.imported_instance, m.imported_revision, m.imported_at,
+			m.imported_instance, m.imported_revision, m.imported_at, m.imported_stopped,
 			m.readable,
 			case when m.readable then m.title end as title,
 			case when m.readable then m.data end as data,
@@ -1237,7 +1238,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 				cp.id as curator_id, cp.handle as curator_handle, cp.kind as curator_kind, cp.home as curator_home,
 				cp.project as curator_project, cp.name as curator_name, cp.owner as curator_owner,
 				s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
-				o.instance as imported_instance, o.revision as imported_revision, o.imported_at,
+				o.instance as imported_instance, o.revision as imported_revision, o.imported_at, o.stopped_reason as imported_stopped,
 				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
 				-- weight, as for text rank, would let one upvote outrank a far better match. Weight
 				-- only separates near ties here.

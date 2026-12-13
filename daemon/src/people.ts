@@ -37,6 +37,7 @@ import type { Caller } from "./caller.ts";
 import { rekeyDirect } from "./channels.ts";
 import { type Peering, speaksIn, tell } from "./crossing.ts";
 import * as peers from "./peers.ts";
+import * as replication from "./replication.ts";
 import { PeerError, type PeerRow } from "./peers.ts";
 import { resolvePrincipal } from "./scopes.ts";
 import { KnowError } from "./store.ts";
@@ -654,6 +655,9 @@ export async function revoke(ctx: Peering, caller: Caller, req: Req<"person.revo
 		await settle(tx);
 	});
 	ctx.link.peers(await peers.gateList(sql));
+	// A subscription that asks for everything the person may read is a `mine` subscription: it is
+	// only meaningful while the peer is certified as one of theirs, so a revocation stops it.
+	await replication.stopForPeer(ctx, instance, "it is no longer certified as an instance of yours, so it is no longer trusted with everything");
 	await announce(ctx);
 	return personInfo(sql, person.id);
 }

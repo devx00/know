@@ -17,6 +17,7 @@ export class FakeLink {
 		this.connectedTo = new Set();
 		this.closed = null;
 		this.discovery = null; // what knowd asked for last
+		this.held = []; // requests a check is holding at the gate
 	}
 
 	async attach(secret = this.secret) {
@@ -45,6 +46,16 @@ export class FakeLink {
 	}
 
 	push(push) { this.ws.send(JSON.stringify(push)); }
+
+	/**
+	 * Holds the next inbound request this instance is asked that `match` answers true for, so that
+	 * a check can act while the other side waits on it. Answers the {@link Held}.
+	 */
+	hold(match, when = "ask") {
+		const held = new Held(match, when);
+		this.held.push(held);
+		return held;
+	}
 
 	async #frame(frame) {
 		if (frame.push === "link.peers") { this.setGate(frame.peers); return; }
@@ -78,10 +89,45 @@ export class FakeLink {
 
 	/** A request frame arrived from another instance: hand it to knowd, return the response frame without id. */
 	async inbound(from, alpn, req) {
+		const held = this.held.find(one => !one.taken && one.match(req));
+		if (held) held.taken = true;
+		if (held?.when === "ask") await held.reach(req);
+		let answer;
 		try {
-			return { ok: true, result: await this.request({ op: "link.request", from, alpn, req }) };
+			answer = { ok: true, result: await this.request({ op: "link.request", from, alpn, req }) };
 		} catch (err) {
-			return { ok: false, error: err.message, code: err.code };
+			answer = { ok: false, error: err.message, code: err.code };
 		}
+		// Held on the way back: knowd answered from what it had when it was asked, and the answer
+		// waits here while the check makes that answer stale.
+		if (held?.when === "answer") await held.reach(req);
+		return answer;
+	}
+}
+
+/**
+ * One inbound request held at an instance's gate, so that a check can place what happens next
+ * exactly — stop it *here*, write the next revision *now* — instead of guessing at the moment
+ * with a delay. `reached` resolves when the request arrives; `open()` lets it on.
+ *
+ * `when` is "ask" to hold before knowd sees the request at all, and "answer" to let knowd answer
+ * and hold the answer on its way back: an answer held that way was computed from what the source
+ * held at the moment it was asked, which is what makes a page stale while it waits.
+ */
+class Held {
+	constructor(match, when) {
+		Object.assign(this, { match, when, taken: false, req: null });
+		this.reached = new Promise(resolve => {
+			this.arrive = resolve;
+		});
+		this.passed = new Promise(resolve => {
+			this.open = resolve;
+		});
+	}
+
+	reach(req) {
+		this.req = req;
+		this.arrive(req);
+		return this.passed;
 	}
 }

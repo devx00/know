@@ -172,6 +172,12 @@ export function entryBlock(entry: EntryResult, instances: Instances = NO_INSTANC
 	if (entry.imported !== null) {
 		const from = instances.get(entry.imported.instance) ?? entry.imported.instance;
 		lines.push(`  a copy of ${entry.id}@${from} as of its revision ${entry.imported.revision}, imported ${when(entry.imported.at)}; it does not follow the original (\`know import ${entry.id} --from ${from}\` brings it up to date)`);
+		// A copy a subscription kept in step until that subscription stopped: nothing is coming to
+		// refresh it, and a reader of the entry has no other way of knowing.
+		// `?? null` rather than `!== null`: against a knowd older than this field it is undefined.
+		if ((entry.imported.stopped ?? null) !== null) {
+			lines.push(`  the subscription that kept it in step has stopped: ${entry.imported.stopped}; nothing is coming to refresh this copy (\`know replicas\` shows the subscription)`);
+		}
 	}
 	if (entry.related_scopes.length > 0) lines.push(`  related knowledge in: ${entry.related_scopes.join(", ")} (search there with --add-scope)`);
 	if (entry.restricted) lines.push(home === null ? `  to read it: know access request --entry ${entry.id} --reason "..."` : `  ${home} does not let you read it: its owner decides what this instance may read there`);

@@ -392,8 +392,18 @@ check("importing another key over the adopted person is refused", err !== null, 
 const imported = await patC.req({ op: "person.import", secret: exported.secret });
 check("person.import of the same key makes charlie a holder", imported.id === made.id && imported.holds_key === true, imported);
 
+// A subscription that asks for everything the person may read on another of their own instances
+// is only meaningful while that instance is certified as one of theirs: a revocation stops it.
+// A day between passes, so that nothing but the revocation acts on it here.
+const pulls = await patB.req({ op: "replica.create", peer: C.id, every_seconds: 86400 });
 const revoked = await patB.req({ op: "person.revoke", instance: "charlie" });
 check("person.revoke marks the instance", revoked.instances.find(i => i.instance === C.id)?.revoked !== null, revoked.instances);
+const noLongerMine = await until(async () => {
+	const one = (await patB.req({ op: "replica.list" })).find(r => r.id === pulls.id);
+	return one?.state === "stopped" ? one : null;
+}, 15000);
+check("and stops the subscriptions that pulled from it", noLongerMine !== null, (await patB.req({ op: "replica.list" })).find(r => r.id === pulls.id)?.state);
+check("saying that it is no longer certified as one of yours", /no longer certified/.test(noLongerMine?.stopped_reason ?? ""), noLongerMine?.stopped_reason);
 const afterB = await until(async () => { const p = (await patB.req({ op: "peer.list" })).find(p => p.name === "charlie"); return p?.tier === "peer" ? p : null; });
 check("bravo no longer treats charlie as mine", afterB?.tier === "peer" && afterB.proven === false, afterB);
 const afterC = await until(async () => { const s = await patC.req({ op: "person.status" }); return s.person === null ? s : null; });

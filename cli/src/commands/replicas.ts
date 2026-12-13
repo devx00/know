@@ -81,6 +81,14 @@ export function replicaBlock(replica: Replica): string {
 		`  at position ${replica.cursor}, ${replica.last_at === null ? "not run yet" : `last ran ${when(replica.last_at)}`}, every ${span(replica.every_seconds)}`,
 	];
 	if (replica.on_revoke !== "keep") lines.push(`  on revocation: ${replica.on_revoke === "retire" ? "the copies are retired" : "the copies are hidden"}`);
+	// Why it stopped matters more than that it stopped, and so does the fact that it kept its
+	// place: a person reading this is deciding whether to grant it again or to let it go.
+	// `?? null`, not `!== null`: an older knowd knows nothing of stopping and sends no field at
+	// all, and `undefined` would otherwise be printed as the reason.
+	if ((replica.stopped_reason ?? null) !== null) {
+		lines.push(`  stopped ${replica.stopped_at === null ? "" : `${when(replica.stopped_at)} `}: ${replica.stopped_reason}`);
+		lines.push(`  it kept its place, so \`know replicas resume ${shortId(replica.id)}\` carries on from position ${replica.cursor}`);
+	}
 	if (replica.last_error !== null) lines.push(`  last error: ${replica.last_error}`);
 	if (replica.skipped.length > 0) {
 		lines.push(`  skipped (${replica.skipped.length}, newest first):`);
@@ -135,6 +143,7 @@ async function set(ctx: Context, input: Input): Promise<void> {
 		every_seconds: input.number("every"),
 		on_revoke: choice(ON_REVOKE, input.text("on-revoke")),
 		run: input.on("run") ? true : undefined,
+		stopped: input.on("stop") ? true : input.on("resume") ? false : undefined,
 	});
 	ctx.show(replica, () => replicaBlock(replica));
 }
@@ -172,8 +181,31 @@ export const REPLICAS: readonly Command[] = [
 			...SETTINGS,
 			{ name: "all-types", kind: "boolean", description: "Pull every type again, undoing an earlier `--type`." },
 			{ name: "run", kind: "boolean", description: "Run a pass now instead of waiting for the interval." },
+			{ name: "stop", kind: "boolean", description: "Stop it: nothing more is pulled, what was copied is dealt with as `--on-revoke` says, and its place is kept." },
+			{ name: "resume", kind: "boolean", description: "Start a stopped subscription again, from the place it kept." },
 		],
 		run: set,
+	},
+	{
+		path: ["replicas", "stop"],
+		summary: "Stop a subscription: nothing more is pulled, and what it copied is dealt with as its `--on-revoke` says.",
+		details: "Its place is kept, so `know replicas resume` carries on rather than copying the slice again. `know replicas remove` forgets it altogether.",
+		args: [ID],
+		run: async (ctx, input) => {
+			const knowd = await ctx.knowd();
+			const replica = await knowd.request({ op: "replica.set", id: await replicaId(ctx, input.arg("id")), stopped: true });
+			ctx.show(replica, () => replicaBlock(replica));
+		},
+	},
+	{
+		path: ["replicas", "resume"],
+		summary: "Start a stopped subscription again, from the place it kept.",
+		args: [ID],
+		run: async (ctx, input) => {
+			const knowd = await ctx.knowd();
+			const replica = await knowd.request({ op: "replica.set", id: await replicaId(ctx, input.arg("id")), stopped: false });
+			ctx.show(replica, () => replicaBlock(replica));
+		},
 	},
 	{
 		path: ["replicas", "remove"],
