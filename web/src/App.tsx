@@ -63,7 +63,9 @@ interface Item {
 	/** Which view, and for the settings sections which first path segment, it stands for. */
 	view: View;
 	section?: string;
-	badge?: "unread" | "inbox" | "settings" | "instances";
+	badge?: "messaging" | "unread" | "inbox" | "settings" | "instances";
+	/** Pages shown under this one; the parent is current while any of them is. */
+	under?: Item[];
 }
 
 const GROUPS: { title: string; items: Item[] }[] = [
@@ -72,8 +74,19 @@ const GROUPS: { title: string; items: Item[] }[] = [
 		items: [
 			{ label: "Knowledge", icon: IconBook2, href: placeHref("knowledge"), view: "knowledge" },
 			{ label: "Tasks", icon: IconChecklist, href: placeHref("tasks"), view: "tasks" },
-			{ label: "Channels", icon: IconMessages, href: placeHref("channels"), view: "channels", badge: "unread" },
-			{ label: "Inbox", icon: IconInbox, href: placeHref("inbox"), view: "inbox", badge: "inbox" },
+			// Channels and the inbox become one page in step 2; until then Messaging opens the
+			// conversations and the inbox is the page under it, both at the addresses they had.
+			{
+				label: "Messaging",
+				icon: IconMessages,
+				href: placeHref("channels"),
+				view: "channels",
+				badge: "messaging",
+				under: [
+					{ label: "Conversations", icon: IconMessages, href: placeHref("channels"), view: "channels", badge: "unread" },
+					{ label: "Inbox", icon: IconInbox, href: placeHref("inbox"), view: "inbox", badge: "inbox" },
+				],
+			},
 			{ label: "Activity", icon: IconActivity, href: placeHref("activity"), view: "activity" },
 		],
 	},
@@ -158,6 +171,10 @@ function useBadges(): Record<NonNullable<Item["badge"]>, { count: number; title:
 	const proposals = usePendingProposals();
 	const waiting = useInboxWaiting();
 	return {
+		messaging: {
+			count: unread + waiting,
+			title: `${count(unread, "conversation")} with unread messages, ${count(waiting, "conversation")} in which someone wrote to you and you have not answered`,
+		},
 		unread: { count: unread, title: `${unread} with unread messages` },
 		inbox: { count: waiting, title: `${count(waiting, "conversation")} in which someone wrote to you and you have not answered` },
 		instances: { count: contacts, title: `${count(contacts, "request", "requests")} from other instances` },
@@ -166,6 +183,44 @@ function useBadges(): Record<NonNullable<Item["badge"]>, { count: number; title:
 			title: `Waiting for an answer: ${count(requests, "access request")}, ${count(proposals, "proposal")}, ${count(contacts, "request", "requests")} from other instances`,
 		},
 	};
+}
+
+type Badges = Record<NonNullable<Item["badge"]>, { count: number; title: string }>;
+
+/** Whether `item` stands for where the page is now. */
+function current(item: Item, place: Place): boolean {
+	if (place.view !== item.view) return false;
+	// Instances is a settings section of its own in the navigation: it is current only for that
+	// section, and Settings for every other.
+	if (item.view !== "config") return true;
+	return item.section === undefined ? place.path[0] !== "instances" : place.path[0] === item.section;
+}
+
+function NavItem({ item, place, badges, onGo }: { item: Item; place: Place; badges: Badges; onGo(): void }) {
+	const under = item.under ?? [];
+	const here = current(item, place) || under.some(child => current(child, place));
+	const badge = item.badge === undefined ? undefined : badges[item.badge];
+	return (
+		<NavLink
+			component="a"
+			href={item.href}
+			active={here}
+			// An item with pages under it is open exactly while it is where the page is.
+			opened={under.length > 0 ? here : undefined}
+			label={item.label}
+			leftSection={<item.icon size={18} stroke={1.6} />}
+			rightSection={
+				badge && badge.count > 0 ? (
+					<Badge size="sm" circle variant={here ? "filled" : "light"} title={badge.title}>
+						{badge.count}
+					</Badge>
+				) : null
+			}
+			onClick={onGo}
+		>
+			{under.length === 0 ? null : under.map(child => <NavItem key={child.label} item={child} place={place} badges={badges} onGo={onGo} />)}
+		</NavLink>
+	);
 }
 
 function Navbar({ place, onGo }: { place: Place; onGo(): void }) {
@@ -181,33 +236,9 @@ function Navbar({ place, onGo }: { place: Place; onGo(): void }) {
 						<Text size="xs" c="dimmed" fw={700} tt="uppercase" lts={0.6} px="xs" mb={6}>
 							{group.title}
 						</Text>
-						{group.items.map(item => {
-							const badge = item.badge === undefined ? undefined : badges[item.badge];
-							// Instances is a settings section of its own in the navigation: it is current
-							// only for that section, and Settings for every other.
-							const here =
-								place.view === item.view &&
-								(item.view !== "config" ||
-									(item.section === undefined ? place.path[0] !== "instances" : place.path[0] === item.section));
-							return (
-								<NavLink
-									key={item.label}
-									component="a"
-									href={item.href}
-									active={here}
-									label={item.label}
-									leftSection={<item.icon size={18} stroke={1.6} />}
-									rightSection={
-										badge && badge.count > 0 ? (
-											<Badge size="sm" circle variant={here ? "filled" : "light"} title={badge.title}>
-												{badge.count}
-											</Badge>
-										) : null
-									}
-									onClick={onGo}
-								/>
-							);
-						})}
+						{group.items.map(item => (
+							<NavItem key={item.label} item={item} place={place} badges={badges} onGo={onGo} />
+						))}
 					</Box>
 				))}
 			</AppShell.Section>
@@ -333,8 +364,16 @@ function Palette() {
 	const pages = useMemo(
 		() => ({
 			group: "Pages",
+			// The pages under an item (the inbox under Messaging) are findable by their own names.
 			actions: GROUPS.flatMap(group =>
-				group.items.map(item => ({ id: `page-${item.label}`, label: item.label, description: group.title, onClick: () => go(item.href) })),
+				group.items.flatMap(item =>
+					[item, ...(item.under ?? [])].map(page => ({
+						id: `page-${page.label}`,
+						label: page.label,
+						description: group.title,
+						onClick: () => go(page.href),
+					})),
+				),
 			),
 		}),
 		[],
