@@ -234,11 +234,16 @@ function linkState(peer: PeerInfo): string {
 	return `linked since ${peer.accepted_at === null ? "?" : when(peer.accepted_at)}${now}`;
 }
 
-/** How the link came about, as a phrase for the first line of a peer's block. */
-function cameAbout(peer: PeerInfo): string {
+/**
+ * How the link came about, as a phrase for the first line of a peer's block. Every way one can,
+ * with no fallback: a way that is not worded here is a type error rather than a silent "not recorded".
+ */
+export function cameAbout(peer: PeerInfo): string {
 	switch (peer.accepted_by) {
 		case "person":
 			return "a person accepted it";
+		case "person_digits":
+			return "a person accepted it, confirmed with digits";
 		case "invite":
 			return "it redeemed an invite";
 		case "code":
@@ -247,7 +252,7 @@ function cameAbout(peer: PeerInfo): string {
 			return `${bold("accepted automatically")}: this instance takes requests without asking (\`know pairing\`)`;
 		case "auto_accept":
 			return `${bold("accepted automatically")} for an agent that takes contact unasked (\`know discovery\`)`;
-		default:
+		case null:
 			return "not recorded (linked before this was kept)";
 	}
 }

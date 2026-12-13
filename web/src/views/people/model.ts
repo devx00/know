@@ -137,6 +137,19 @@ function byHandle(a: AgentRow, b: AgentRow): number {
 export const ASKS_TO_LINK = "asks to be linked";
 export const WANTS_DIGITS = "wants the digits its owner gave you";
 
+/**
+ * How a link came about, in the words the page shows. `know peers` and the TUI word the same
+ * values apart from their own emphasis, which is what the overview checks hold them to.
+ */
+export const CAME_ABOUT: Record<NonNullable<PeerInfo["accepted_by"]>, string> = {
+	person: "a person accepted it",
+	person_digits: "a person accepted it, confirmed with digits",
+	invite: "it redeemed an invite",
+	code: "it redeemed a pairing code",
+	auto: "this instance accepts requests automatically",
+	auto_accept: "accepted automatically for an agent that takes contact unasked",
+};
+
 /** What waits for a person on a peer, in the words the page shows. */
 function waitingOf(peer: PeerInfo, requests: readonly ContactRequest[], offered: boolean): string[] {
 	const waiting: string[] = [];

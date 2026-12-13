@@ -1,7 +1,9 @@
-// The harness itself: what a pinned `KNOW_TEST_DB_PREFIX` may name, and what the sweep may drop.
-// Both end in databases being dropped on a Postgres other agents run against, so each is exercised
-// as a run exercises it — the harness imported in a process of its own, with the variables pinned —
-// against databases planted here and dropped again.
+// The harness itself: what a pinned `KNOW_TEST_DB_PREFIX` and `KNOW_TEST_RUN` may name, and what
+// the sweep may drop. Both end in databases being dropped on a Postgres other agents run against,
+// so each is exercised as a run exercises it — the harness imported in a process of its own, with
+// the variables pinned — against databases planted here and dropped again. A refusal is read off
+// the prefix the harness settles on, never by letting a drop run with the prefix in question: a
+// check that proves a refusal by doing the damage when the refusal regresses is worse than none.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { SQL } from "bun";
@@ -39,17 +41,33 @@ function harness(env, code) {
 }
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
-section("a pinned prefix that would reach databases that are not this harness's");
+section("a pinned prefix that would reach databases that are not this run's");
 // A run ends by dropping everything matching `<prefix>_%`, so `know` pinned as the prefix would
-// take every `know_*` database on a shared Postgres with it, live instances and all.
-const bystander = await plant(`know_zz_${randomBytes(4).toString("hex")}`);
-const asKnow = harness({ KNOW_TEST_DB_PREFIX: "know" }, "await lib.dropPrefix(lib.DB_PREFIX);");
+// take every `know_*` database on a shared Postgres with it, live instances and all, and `know_t`
+// every other session's harness databases. Each of these imports the harness and prints what it
+// settled on; none of them drops anything.
+const asKnow = harness({ KNOW_TEST_DB_PREFIX: "know" }, "console.log(lib.DB_PREFIX);");
 check("pinning the prefix to `know` is refused", asKnow.status !== 0 && /KNOW_TEST_DB_PREFIX/.test(asKnow.out), asKnow.out.slice(0, 200));
-check("and a `know_` database that is nobody's test is still there", (await exists(bystander)) === true, bystander);
+const asBase = harness({ KNOW_TEST_DB_PREFIX: "know_t" }, "console.log(lib.DB_PREFIX);");
+check("so is `know_t`, the base every run's databases are named under", asBase.status !== 0 && /KNOW_TEST_DB_PREFIX/.test(asBase.out), asBase.out.slice(0, 200));
 const asLive = harness({ KNOW_TEST_DB_PREFIX: LIVE_DB.slice(0, 4) }, "console.log(lib.DB_PREFIX);");
 check("so is a prefix the live database's name begins with", asLive.status !== 0 && new RegExp(LIVE_DB).test(asLive.out), asLive.out.slice(0, 200));
 const asTest = harness({ KNOW_TEST_DB_PREFIX: "know_t_pinned_here" }, "console.log(lib.DB_PREFIX);");
 check("a prefix of this harness's own is taken", asTest.status === 0 && asTest.out === "know_t_pinned_here", asTest.out.slice(0, 200));
+
+section("how far a drop reaches");
+// Shown under a decoy prefix of this check's own, with both databases planted here: the drop
+// pattern is `<prefix>_%`, so a name that merely begins with the same letters is left standing.
+const decoy = `know_t_decoy_${randomBytes(4).toString("hex")}`;
+const under = await plant(`${decoy}_a`);
+const beside = await plant(`${decoy}x_a`);
+const droppedDecoy = harness({ KNOW_TEST_DB_PREFIX: decoy }, "console.log((await lib.dropPrefix(lib.DB_PREFIX)).join(','));");
+check(
+	"a drop takes the databases under the prefix it was given",
+	droppedDecoy.status === 0 && droppedDecoy.out.includes(under) && (await exists(under)) === false,
+	droppedDecoy.out.slice(0, 200),
+);
+check("and not one whose name merely begins with it", (await exists(beside)) === true, beside);
 
 section("a mixed-case pinned prefix");
 // Postgres folds the unquoted identifier a database is created under, so a mixed-case prefix would
@@ -63,6 +81,25 @@ const droppedMixed = harness({ KNOW_TEST_DB_PREFIX: mixed }, "console.log((await
 check("so the databases of such a run are found and dropped", droppedMixed.status === 0 && droppedMixed.out.includes(asFolded), droppedMixed.out.slice(0, 200));
 check("and nothing of it is left on the Postgres", (await exists(asFolded)) === false, asFolded);
 
+section("a mixed-case run tag");
+// The same fold, on the other variable: `KNOW_TEST_RUN=CI7` created `know_t_pin_ci7_…` while the
+// end of the run dropped `know_t_pin_CI7_%`, so a suite killed under an upper-case tag left its
+// databases on the Postgres — and the sweep never comes for a pinned run.
+const mixedRun = `Ci${randomBytes(3).toString("hex")}`;
+const foldedRun = harness({ KNOW_TEST_RUN: mixedRun }, "console.log(lib.DB_PREFIX);");
+check(
+	"an upper-case run tag is folded to the name a database is created under",
+	foldedRun.status === 0 && foldedRun.out === `know_t_pin_${mixedRun.toLowerCase()}`,
+	foldedRun.out.slice(0, 200),
+);
+const leftByRun = await plant(`know_t_pin_${mixedRun.toLowerCase()}_zzexit_a`);
+const droppedRun = harness({ KNOW_TEST_RUN: mixedRun }, "console.log((await lib.dropPrefix(lib.DB_PREFIX)).join(','));");
+check(
+	"so what a killed suite of such a run left is found and dropped",
+	droppedRun.status === 0 && (await exists(leftByRun)) === false,
+	droppedRun.out.slice(0, 200),
+);
+
 section("a pinned run is left alone by the sweep");
 // The sweep drops harness databases of runs that began over a day ago. A pinned tag may be
 // anything, including the shape a generated one has, and the documentation promises that a pinned
@@ -72,9 +109,22 @@ const oldLooking = `${threeDaysAgo.toString(36)}${randomBytes(2).toString("hex")
 const pinned = harness({ KNOW_TEST_RUN: oldLooking }, "console.log(lib.DB_PREFIX);");
 check("a pinned run's databases are marked", pinned.status === 0 && pinned.out === `know_t_pin_${oldLooking}`, pinned.out.slice(0, 200));
 const pinnedDb = await plant(`${pinned.out}_sweep_a`);
-const staleDb = await plant(`know_t_${oldLooking}_sweep_a`);
-const swept = harness({ KNOW_TEST_RUN: oldLooking }, "console.log((await lib.sweepStale()).join(','));");
-check("a dated database of a run three days old is swept", swept.status === 0 && swept.out.includes(staleDb), swept.out.slice(0, 200));
+// Every run's sweep matches every dated name, so the planted database is not this run's alone: an
+// agent sweeping in this moment takes it first, and then this sweep naming nothing proves nothing.
+// A sweep that leaves it standing is the regression and is read as one; a database gone without
+// this sweep naming it is another run's doing, so plant a fresh one and sweep again. Three such
+// losses in a row are reported rather than read either way.
+let swept = null;
+for (let attempt = 1; attempt <= 3 && swept === null; attempt++) {
+	const staleDb = await plant(`know_t_${oldLooking}_sweep${attempt}_a`);
+	const sweep = harness({ KNOW_TEST_RUN: oldLooking }, "console.log((await lib.sweepStale()).join(','));");
+	const named = sweep.status === 0 && sweep.out.includes(staleDb);
+	const gone = (await exists(staleDb)) === false;
+	if (named) swept = { ok: gone, detail: gone ? staleDb : `${staleDb} was named as swept and is still there` };
+	else if (!gone) swept = { ok: false, detail: sweep.out.slice(0, 200) };
+}
+if (swept === null) console.log("  another run's sweep took the planted database all three times; this run's own sweep was not seen at work");
+check("a dated database of a run three days old is swept", swept === null || swept.ok, swept?.detail);
 check("the pinned run's database of the same age is not", (await exists(pinnedDb)) === true, pinnedDb);
 
 for (const name of planted) await admin.unsafe(`drop database if exists ${name} with (force)`);

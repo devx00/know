@@ -556,7 +556,7 @@ export class PeopleView extends View {
 		}
 		doc.field("Speaks", peer.speaks === null ? "it has not said: it is taken to speak the oldest protocol" : `protocol ${peer.speaks.protocol}, answers ${peer.speaks.min} and up · ${peer.speaks.capabilities.length === 0 ? "no capabilities reported" : peer.speaks.capabilities.join(", ")}`);
 		if (peer.missing.length > 0) doc.field("Does not do", peer.missing.join(", "), st.dim);
-		if (peer.status === "accepted") doc.field("How it came about", CAME_ABOUT[peer.accepted_by ?? "unknown"] ?? "", peer.accepted_by === "auto" || peer.accepted_by === "auto_accept" ? st.warn : st.plain);
+		if (peer.status === "accepted") doc.field("How it came about", CAME_ABOUT[peer.accepted_by ?? "unknown"], peer.accepted_by === "auto" || peer.accepted_by === "auto_accept" ? st.warn : st.plain);
 		doc.field("Link", `${peer.status}${peer.accepted_at === null ? "" : ` since ${when(peer.accepted_at)}`} · ${peer.connected === true ? "connected now" : peer.connected === false ? "not connected now" : "connection not known"}`);
 		if (peer.wants_code) doc.field("Digits", "it waits for the digits its owner gave you: K enters them. Nothing is granted there until they arrive.", st.warn);
 		if (peer.code_closed) doc.field("Digits", `${peer.name} asked for digits and closed the request. Connect to it again (c) for a new one.`, st.bad);

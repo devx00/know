@@ -181,6 +181,9 @@ const atAlpha = await until(async () => (await ann.req({ op: "contact.list" })).
 check("the other instance gets a request to be linked", atAlpha !== undefined && /introduced by charlie/.test(atAlpha.note ?? ""), atAlpha);
 const answered = await ann.req({ op: "contact.resolve", id: atAlpha.id, accept: true });
 check("accepting it links the two", answered.status === "accepted" && (await until(async () => (await pat.req({ op: "peer.list" })).find(p => p.id === A.id)?.status === "accepted")) === true);
+// The request was bravo asking to be linked, so the person who answered it is how this link came about.
+const madeByHand = (await ann.req({ op: "peer.list" })).find(p => p.id === B.id);
+check("and the link records that a person accepted it", madeByHand?.accepted_by === "person", madeByHand?.accepted_by);
 err = await refused(ann.req({ op: "hub.introduce", hub: "bravo", instance: C.id }));
 check("an instance that is no hub of this one is said so", err !== null && /hub/.test(err.message), err?.message);
 
