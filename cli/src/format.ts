@@ -198,14 +198,25 @@ export function removedLine(message: Message): string {
 	return `(removed by ${message.removed?.by.handle ?? "a person"})`;
 }
 
+/**
+ * Said beside a message whose copy on the other instance was removed. This instance keeps its
+ * own: a removal never crosses, and what the reader is told is that the other side no longer
+ * holds the text.
+ */
+export function elsewhereLine(message: Message): string | null {
+	return message.removed_elsewhere == null ? null : `(removed on their instance by ${message.removed_elsewhere.by.handle})`;
+}
+
 /** `shared` holds the line of each entry the messages share, by id (see `sharedEntries`). */
 export function messageLine(message: Message, shared: ReadonlyMap<string, string>): string {
 	const about = message.task !== null ? ` (task ${message.task})` : message.request !== null ? ` (access request ${message.request})` : "";
 	// knowd reserves the `direct-` prefix for the names of direct channels.
 	const where = message.channel.startsWith("direct-") ? `directly, in ${message.channel}` : `in ${message.channel}`;
 	const lines = [`${dim(`${when(message.created_at)} #${message.seq}`)} ${bold(message.created_by.handle)} ${where}${about}`];
-	if (message.removed !== null) lines.push(indent(dim(removedLine(message)), "  "));
+	if (message.removed != null) lines.push(indent(dim(removedLine(message)), "  "));
 	else if (message.body !== "") lines.push(indent(message.body, "  "));
+	const elsewhere = elsewhereLine(message);
+	if (elsewhere !== null) lines.push(indent(dim(elsewhere), "  "));
 	if (message.entry !== null) lines.push(`  ${shared.get(message.entry) ?? `${dim("entry")} ${message.entry}`}`);
 	return lines.join("\n");
 }
@@ -219,7 +230,7 @@ export function sharedBlock(shared: { total: number; messages: readonly Message[
 	for (const message of shared.messages) {
 		const where = message.channel.startsWith("direct-") ? `directly, in ${message.channel}` : `in ${message.channel}`;
 		lines.push(`  ${dim(`${when(message.created_at)} #${message.seq}`)} ${bold(message.created_by.handle)} ${where}`);
-		if (message.removed !== null) lines.push(indent(dim(removedLine(message))));
+		if (message.removed != null) lines.push(indent(dim(removedLine(message))));
 		else if (message.body !== "") lines.push(indent(message.body));
 	}
 	const rest = shared.total - shared.messages.length;
@@ -249,7 +260,7 @@ export function channelBlock(channel: ChannelSummary): string {
 	];
 	const last = channel.last_message;
 	if (last !== null) {
-		const preview = last.removed !== null ? removedLine(last) : last.body === "" && last.entry !== null ? "(shared an entry)" : oneLine(last.body, 100);
+		const preview = last.removed != null ? removedLine(last) : last.body === "" && last.entry !== null ? "(shared an entry)" : oneLine(last.body, 100);
 		lines.push(`  ${dim(`${when(last.created_at)} ${last.created_by.handle}:`)} ${preview}`);
 	}
 	return lines.join("\n");

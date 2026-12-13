@@ -95,7 +95,14 @@ function holdWindow(name: string, version: number, min: number): number {
 	return min;
 }
 
-export const CLIENT_PROTOCOL = 1;
+export const CLIENT_PROTOCOL = 2;
+/**
+ * The client protocol that takes the `removal` push ({@link RemovalPush}). A client below it is
+ * never sent one: it would read an unknown push as a message, so this is not a push "a client may
+ * ignore" and the version had to rise with it. Such a client sees the tombstone when it next reads
+ * the channel.
+ */
+export const REMOVAL_PROTOCOL = 2;
 /** The oldest client protocol knowd answers. A `hello` below it is refused, saying how to update. */
 export const MIN_CLIENT_PROTOCOL = holdWindow("MIN_CLIENT_PROTOCOL", CLIENT_PROTOCOL, 1);
 /** What this instance speaks to other instances ({@link PeerRequest}). The major is in the ALPN (`know/link/1`). */
@@ -176,7 +183,7 @@ const JsonObject = z.record(z.string(), z.unknown());
  * How much text one entry may carry. A string anywhere in `data` is capped at {@link FIELD_MAX}
  * characters and the whole of `data` at {@link ENTRY_MAX}, counted as the JSON it is stored as.
  * Both are far above anything written by hand — the largest field of a real knowledge base of
- * 3,235 revisions was 2,766 characters and its largest `data` 5,098 — and exist so that no sender,
+ * 3,237 revisions was 2,766 characters and its largest `data` 5,098, measured with daemon/test/entry-sizes.sql — and exist so that no sender,
  * local or linked, can hand a reader text no client can render. They are checked when an entry is
  * written; an entry recorded before they existed stays readable, and revising it only has to bring
  * it under them.
@@ -1417,12 +1424,20 @@ export const Request = z.discriminatedUnion("op", [
 		kind: z.enum(["topic", "direct"]).optional(),
 	}),
 	/**
-	 * Removes a message from a channel the caller can read: its text is deleted and the message
-	 * stays as a tombstone naming who removed it and when, which is what clients show in its place.
-	 * It is left out of search and of what previews show. People only, whoever wrote it: an agent
-	 * cannot remove what it or anyone else wrote, since this is how a person answers a message that
-	 * should not stay. A linked instance that holds a copy of the message is told and removes its
-	 * own; one that is too old to know `message.remove` keeps its copy.
+	 * Removes a message from a channel the caller can read, **on this instance**: its text is
+	 * deleted and the message stays as a tombstone naming who removed it and when, which is what
+	 * clients show in its place. It is left out of search and of what previews show, and a delivery
+	 * of it that has not gone out yet goes out without the text. People only, whoever wrote it: an
+	 * agent cannot remove what it or anyone else wrote, since this is how a person answers a
+	 * message that should not stay. Any person of this instance may, including from a direct
+	 * channel they do not take part in, as people read everything here anyway.
+	 *
+	 * It does **not** erase the copy another instance holds: a linked instance that is a party to
+	 * the channel is told that it was removed here and by whom (`removed_elsewhere` there), and a
+	 * person there may remove their own copy. Neither side can destroy what the other received,
+	 * and neither is left believing the other still has the text. Nothing can be recalled from a
+	 * client that already has it — an agent session that was pushed the message, or a hand-off
+	 * brief it was copied into.
 	 */
 	z.object({ op: z.literal("message.remove"), id: z.uuid() }),
 	/** Topic channels only: starts pushing its future messages to the caller's session; joining again changes `deliver`. */
@@ -2439,8 +2454,18 @@ export interface Message {
 	 * nothing may be concluded from its absence.
 	 */
 	system: boolean;
-	/** Who removed it and when, if a person did: `body` is then empty and the message is a tombstone. */
-	removed: { by: Principal; at: string } | null;
+	/**
+	 * Who removed it here and when, if a person of this instance did: `body` is then empty and the
+	 * message is a tombstone. Left out by a knowd that does not know removal at all.
+	 */
+	removed?: { by: Principal; at: string } | null;
+	/**
+	 * That the instance the message came from or went to removed its copy, and who removed it
+	 * there: this instance keeps its own text — a removal never reaches across instances — and
+	 * shows this beside it, so that neither party can erase what the other holds and neither is
+	 * left thinking the other still has it.
+	 */
+	removed_elsewhere?: { by: Principal; at: string } | null;
 }
 
 /** A connected session of a principal. */
@@ -3437,7 +3462,7 @@ export interface MessagePush {
 export interface RemovalPush {
 	push: "removal";
 	channel: string;
-	/** The message, as it stands now: `body` empty and `removed` set. */
+	/** The message, as it stands now: a tombstone, or one whose copy elsewhere was removed. */
 	message: Message;
 }
 
@@ -3856,11 +3881,13 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		...acting,
 	}),
 	/**
-	 * A message of a direct channel both instances hold was removed by a person on the sender's
-	 * side: the receiver removes its own copy, keeping the tombstone. Nothing happens when it holds
-	 * no such message. Needs the `message.remove` capability.
+	 * A message of a direct channel both instances hold was removed on the sender's side by the
+	 * person `as`. The receiver keeps its own copy and its text, and notes beside it that it was
+	 * removed there and by whom, for its own people to act on. Taken only from an instance that is
+	 * a party to that channel, and only for a message of it; nothing happens when the receiver
+	 * holds no such message. Needs the `message.remove` capability.
 	 */
-	z.object({ op: z.literal("peer.message.remove"), channel: ChannelName, id: z.uuid(), ...acting }),
+	z.object({ op: z.literal("peer.message.remove"), channel: ChannelName, id: z.uuid(), at: z.iso.datetime({ offset: true }), ...acting }),
 	/**
 	 * Reading, rating and recording entries on the receiver, as the remote principal `as`.
 	 * `request` is one request of the client protocol, exactly as a client of the receiver would

@@ -132,7 +132,7 @@ class ItemPane extends Pane {
 						shownDay = on;
 					}
 					doc.line([seg(`${clock(message.created_at)} `, st.dim), seg(message.created_by.handle, st.who)], undefined, `m:${message.id}`);
-					if (message.removed !== null) doc.text(removedLine(message), st.dim, 2);
+					if (message.removed != null) doc.text(removedLine(message), st.dim, 2);
 					else if (message.body !== "") doc.text(message.body, st.plain, 2);
 					if (message.entry !== null) {
 						const entry = message.entry;

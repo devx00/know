@@ -14,6 +14,7 @@ import type {
 	SessionRole,
 	SessionState,
 } from "@know/protocol";
+import { REMOVAL_PROTOCOL } from "@know/protocol";
 import type { Caller } from "./caller.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
@@ -252,6 +253,9 @@ export class Hub {
 	removed(push: RemovalPush, participants: readonly string[]): void {
 		const key = `channel:${push.channel}`;
 		for (const session of this.#sessions) {
+			// A client that speaks an older protocol has no case for this push and would read it as
+			// a message; it sees the tombstone when it next reads the channel.
+			if ((session.client?.protocol ?? 1) < REMOVAL_PROTOCOL) continue;
 			const inChannel = session.feeds.has(key) || participants.includes(session.caller.principal.id);
 			if (session.watching || inChannel) session.send(push);
 		}

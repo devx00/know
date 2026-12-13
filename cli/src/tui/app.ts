@@ -3,7 +3,7 @@
  * keys go to whom. A view is one page of the web UI; it is made of panes, of which as many are
  * shown side by side as the terminal has room for.
  */
-import type { ActivityPush, ChannelSummary, NoteStatus, PeerInfo, Principal, PrincipalInfo, RequestInput, Results, ServerPush, TypeSummary } from "@know/protocol";
+import type { ActivityPush, ChannelSummary, Message, NoteStatus, PeerInfo, Principal, PrincipalInfo, RequestInput, Results, ServerPush, TypeSummary } from "@know/protocol";
 import type { ConnectOptions } from "../client.ts";
 import { Connection } from "./conn.ts";
 import { type Choice, Form, type FormSpec, type Host, type Modal, Picker, type PickerSpec, Reader } from "./forms.ts";
@@ -45,6 +45,8 @@ export abstract class View {
 	}
 	/** Something was committed while the view exists. */
 	live(_push: Committed): void {}
+	/** A message changed in place: it was removed here, or the other instance removed its copy. */
+	removed(_message: Message): void {}
 	/** A connection was made: whatever was pushed before it was missed. */
 	fresh(): void {}
 	/** Escape: closes the innermost thing that is open. False when nothing was. */
@@ -320,6 +322,14 @@ export class App implements Host {
 	}
 
 	#push(push: ServerPush): void {
+		// A message of an open conversation was removed, here or on the other instance: what is
+		// shown of it has to change, and nothing about it is a new item in any list.
+		if (push.push === "removal") {
+			for (const view of this.#views.values()) view.removed(push.message);
+			this.store.invalidate("ch|");
+			this.redraw();
+			return;
+		}
 		if (push.push !== "activity") return;
 		if (push.kind === "presence") {
 			const known = this.people().find(principal => principal.id === push.principal.id);

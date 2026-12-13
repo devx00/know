@@ -464,17 +464,32 @@ export async function removeMessage(sql: SQL, caller: Caller, id: string): Promi
 	if (caller.principal.kind !== "user") {
 		throw new KnowError("only a person may remove a message: what an agent wrote is removed by the person it works for, so that nothing an agent said can be erased by an agent");
 	}
-	await sql`
-		update messages set body = '', removed_at = now(), removed_by = ${caller.principal.id}::uuid
-		where id = ${id}::uuid and removed_at is null`;
+	await sql.begin(async tx => {
+		// The links go with the text: a removed share must not keep showing the entry card, nor
+		// count among the places an entry was shared.
+		await tx`
+			update messages set body = '', entry = null, task = null, request = null,
+				removed_at = now(), removed_by = ${caller.principal.id}::uuid
+			where id = ${id}::uuid and removed_at is null`;
+		// A delivery that has not gone out yet goes out without the text: the other instance is
+		// told what was posted and that it was removed here, never the words.
+		await tx`
+			update peer_outbox
+			set req = jsonb_set(req, '{message,body}', '""'::jsonb)
+			where refused_at is null and req->>'op' = 'peer.message' and req->'message'->>'id' = ${id}`;
+	});
 	return await messageById(sql, id);
 }
 
-/** Marks a copy of a removed message removed here too, in the name of the person who removed it there. */
-export async function receiveRemoval(sql: SQL, channel: string, id: string, by: Principal): Promise<Message | null> {
+/**
+ * Notes that the instance `by` is of removed its copy of this message. Nothing of this instance's
+ * copy is touched: a removal never crosses, so what is recorded is only that the other side no
+ * longer holds the text, for the people here to act on as they see fit.
+ */
+export async function noteRemovedElsewhere(sql: SQL, channel: string, id: string, by: Principal, at: Date): Promise<Message | null> {
 	const rows: { id: string }[] = await sql`
-		update messages set body = '', removed_at = now(), removed_by = ${by.id}::uuid
-		where id = ${id}::uuid and channel = ${channel} and removed_at is null
+		update messages set elsewhere_at = ${at}, elsewhere_by = ${by.id}::uuid
+		where id = ${id}::uuid and channel = ${channel} and elsewhere_at is null
 		returning id`;
 	if (rows.length === 0) return null;
 	return await messageById(sql, id);
@@ -485,12 +500,14 @@ export async function messageById(sql: SQL, id: string): Promise<Message> {
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by
 			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 		where m.id = ${id}::uuid`;
 	const [row] = rows;
 	if (!row) throw new KnowError(`unknown message ${id}`);
@@ -652,6 +669,7 @@ async function insertMessage(
 		// written it stays.
 		system,
 		removed: null,
+		removed_elsewhere: null,
 	};
 }
 
@@ -690,6 +708,7 @@ export async function receiveMessage(
 		// notices reach us as messages of its knowd, which is a principal of another home here.
 		system: false,
 		removed: null,
+		removed_elsewhere: null,
 	};
 }
 
@@ -771,6 +790,8 @@ interface MessageRow extends PrincipalColumns {
 	id: string;
 	removed_at: Date | null;
 	removed_by: Principal | null;
+	elsewhere_at: Date | null;
+	elsewhere_by: Principal | null;
 	seq: string;
 	channel: string;
 	body: string;
@@ -797,6 +818,7 @@ function toMessage(r: MessageRow): Message {
 		entry: r.entry,
 		system: r.system,
 		removed: r.removed_at === null || r.removed_by === null ? null : { by: r.removed_by, at: r.removed_at.toISOString() },
+		removed_elsewhere: r.elsewhere_at === null || r.elsewhere_by === null ? null : { by: r.elsewhere_by, at: r.elsewhere_at.toISOString() },
 	};
 }
 
@@ -826,12 +848,14 @@ export async function messagesAfter(sql: SQL, q: MessageReplay): Promise<Message
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by
 			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 			join channels c on c.name = m.channel
 		where m.seq > ${q.afterSeq}
 			and (c.kind = 'topic' or ${person}::boolean)
@@ -873,6 +897,7 @@ export async function inboxAfter(sql: SQL, q: InboxReplay): Promise<Message[]> {
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
@@ -880,6 +905,7 @@ export async function inboxAfter(sql: SQL, q: InboxReplay): Promise<Message[]> {
 			join messages m on m.channel = cp.channel
 			join principals p on p.id = m.created_by
 			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 		where cp.principal_id = ${q.principal}::uuid and m.created_by <> ${q.principal}::uuid
 			and m.seq > greatest(${q.afterSeq}::bigint, coalesce((
 				select cr.read_seq from channel_reads cr
@@ -904,12 +930,14 @@ export async function recentMessages(sql: SQL, reader: Principal, q: Recent): Pr
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by
 			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 			join channels c on c.name = m.channel
 		where know_can_read_channel(c, ${reader.id})
 			and (${before}::text is null or m.created_at < ${before}::text::timestamptz)
@@ -939,12 +967,14 @@ export async function channelHistory(sql: SQL, caller: Caller, req: Req<"channel
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by
 			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 		where m.channel = ${req.channel} and (${before}::bigint is null or m.seq < ${before})
 		order by m.seq desc
 		limit ${req.limit}`;
@@ -984,6 +1014,7 @@ export async function searchMessages(sql: SQL, caller: Caller, req: Req<"channel
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
@@ -991,6 +1022,7 @@ export async function searchMessages(sql: SQL, caller: Caller, req: Req<"channel
 			join messages m on m.id = b.id
 			join principals p on p.id = m.created_by
 			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 			join channels c on c.name = m.channel
 		where know_can_read_channel(c, ${me})
 			and (${channel}::text is null or m.channel = ${channel})
@@ -1020,12 +1052,14 @@ export async function sharedMessages(
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
 			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by
 			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 			join channels c on c.name = m.channel
 		where m.entry = ${req.id} and know_can_read_channel(c, ${caller.principal.id})
 		order by m.seq desc

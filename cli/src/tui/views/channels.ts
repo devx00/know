@@ -1,6 +1,6 @@
 /** Channels, laid out like a messaging app: conversations on the left, the open one on the right. */
 import type { ChannelSummary, EntryDetail, EntryStub, Message } from "@know/protocol";
-import { count, partyNames, removedLine, when, yaml } from "../../format.ts";
+import { count, elsewhereLine, partyNames, removedLine, when, yaml } from "../../format.ts";
 import { type App, type Committed, docFor, type Place, SCOPE_HINT, scopeOf, scopeProblem, View } from "../app.ts";
 import { Feed } from "../feed.ts";
 import { clock, day, entryLabel, NOTE_TYPE } from "../show.ts";
@@ -55,7 +55,7 @@ class ListPane extends Pane {
 				const last = channel.last_message;
 				const right = `${channel.unread > 0 ? `●${channel.unread} ` : ""}${last === null ? "" : clock(last.created_at)}`;
 				const name = `${channel.name === view.open ? "▸ " : ""}${channelName(channel, me)}`;
-				const preview = channel.restricted ? "restricted: not readable by you" : last === null ? "no messages yet" : `${last.created_by.handle}: ${last.removed !== null ? removedLine(last) : last.body === "" && last.entry !== null ? "(shared an entry)" : oneLine(last.body)}`;
+				const preview = channel.restricted ? "restricted: not readable by you" : last === null ? "no messages yet" : `${last.created_by.handle}: ${last.removed != null ? removedLine(last) : last.body === "" && last.entry !== null ? "(shared an entry)" : oneLine(last.body)}`;
 				return [
 					[seg(padEnd(truncate(name, room - width(right) - 1), room - width(right)), channel.unread > 0 ? st.bold : st.plain), seg(right, channel.unread > 0 ? st.warn : st.dim)],
 					[seg(`  ${preview}`, st.dim)],
@@ -160,6 +160,11 @@ class ConversationPane extends Pane {
 		if (message.channel === this.#channel) this.#feed?.add(message);
 	}
 
+	/** The same message as it stands now: a tombstone, or one whose copy elsewhere was removed. */
+	replace(message: Message): void {
+		if (message.channel === this.#channel) this.#feed?.refresh();
+	}
+
 	summary(): ChannelSummary | undefined {
 		return this.view.app.channels().data?.find(channel => channel.name === this.#channel);
 	}
@@ -232,8 +237,10 @@ class ConversationPane extends Pane {
 						marked = true;
 					}
 					doc.line([seg(`${clock(message.created_at)} `, st.dim), seg(message.created_by.handle, st.who | st.bold)], undefined, `m:${message.id}`);
-					if (message.removed !== null) doc.text(removedLine(message), st.dim, 2);
+					if (message.removed != null) doc.text(removedLine(message), st.dim, 2);
 					else if (message.body !== "") doc.text(message.body, st.plain, 2);
+					const elsewhere = elsewhereLine(message);
+					if (elsewhere !== null) doc.text(elsewhere, st.dim, 2);
 					if (message.entry !== null) {
 						const card = this.#card(message.entry);
 						doc.link(card.line, card.action, `e:${message.id}`);
@@ -316,11 +323,33 @@ class ConversationPane extends Pane {
 			else this.#input.key(event);
 			return true;
 		}
+		// `x` removes the message the cursor is on: the text goes here, and the other instance is
+		// told it was removed rather than made to forget it. People only, which knowd enforces.
+		if (event.name === "x") {
+			this.#remove();
+			return true;
+		}
 		const before = this.#doc.atStart;
 		if (!this.#doc.key(event)) return false;
 		// Going up from the top asks for the page before.
 		if (before && this.#doc.atStart && event.name !== "enter") this.#feed?.older();
 		return true;
+	}
+
+	/** Removes the message under the cursor, if the cursor is on one. */
+	#remove(): void {
+		const id = this.#doc.lines[this.#doc.cursor]?.id;
+		const named = typeof id === "string" && /^[a-z]:/.test(id) ? id.slice(2) : null;
+		if (named === null) return;
+		const app = this.view.app;
+		app.request({ op: "message.remove", id: named }).then(
+			() => {
+				this.#feed?.refresh();
+				app.store.invalidate("ch|");
+				app.redraw();
+			},
+			(err: unknown) => app.fail(err),
+		);
 	}
 
 	override click(_x: number, y: number): void {
@@ -406,7 +435,7 @@ class SearchPane extends Pane {
 			focused,
 			message => [
 				[seg(`${when(message.created_at)} `, st.dim), seg(message.created_by.handle, st.who), seg(` in ${message.channel}`, st.dim)],
-				[seg(`  ${message.removed !== null ? removedLine(message) : oneLine(message.body)}`)],
+				[seg(`  ${message.removed != null ? removedLine(message) : oneLine(message.body)}`)],
 			],
 			result.error ?? (result.loading ? "Searching…" : "No message matches."),
 		);
@@ -523,6 +552,10 @@ export class ChannelsView extends View {
 			return true;
 		}
 		return false;
+	}
+
+	override removed(message: Message): void {
+		this.#conversation.replace(message);
 	}
 
 	override live(push: Committed): void {
