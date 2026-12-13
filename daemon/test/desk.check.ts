@@ -322,8 +322,9 @@ dee.close();
 await owner.request({ op: "desk.configure", per_instance_hour: 1000, total_hour: 1000, open_max: 100, kinds: ["issue", "help"] });
 // A person blocked here is refused at the desk although their key is admitted: the certificate
 // their instance shows is what says who they are, and this instance may know them by nothing else.
-const blockedCat = await owner.request({ op: "block.create", person: cat.key, reason: "the check blocks cat" });
-check("a person is blocked by their key alone", blockedCat.what === "person" && blockedCat.person?.id === cat.key, blockedCat);
+// By the start of the key, as `know desk admit --person` takes it.
+const blockedCat = await owner.request({ op: "block.create", person: cat.key.slice(0, 16), reason: "the check blocks cat" });
+check("a person is blocked by the start of their key alone", blockedCat.what === "person" && blockedCat.person?.id === cat.key, blockedCat);
 const whileBlocked = await refusal("the desk refuses their report although the key is admitted", () => file(outsider, "while blocked"), /blocked/);
 check("nothing of it was recorded", (await sql(psqlA, "select count(*) from desk_reports where subject = 'while blocked'")) === "0", whileBlocked);
 await owner.request({ op: "block.lift", id: blockedCat.id });

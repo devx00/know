@@ -450,6 +450,25 @@ function toBlock(r: BlockRow): Block {
 	};
 }
 
+/**
+ * The whole person key `ref` names: itself when it is all 64 characters, otherwise the one key
+ * this instance has seen that starts with it — from a person it knows or from a certificate shown
+ * at the desk. Null when it is no key, and a refusal when its start fits several.
+ */
+async function personKeyLike(sql: SQL, ref: string): Promise<string | null> {
+	if (/^[0-9a-f]{64}$/.test(ref)) return ref;
+	const rows: { key: string }[] = await sql`
+		select key from (
+			select key from persons
+			union select person_key as key from desk_reporters where person_key is not null
+			union select person_key as key from desk_reports where person_key is not null
+		) keys where key like ${`${ref}%`} order by key limit 3`;
+	if (rows.length > 1) {
+		throw new KnowError(`${ref} is the start of ${rows.length} person keys this instance has seen; give more of it, or the whole key (\`know desk reports\` shows them)`);
+	}
+	return rows[0]?.key ?? null;
+}
+
 export async function createBlock(sql: SQL, caller: Caller, req: Req<"block.create">): Promise<Block> {
 	peers.requirePerson(caller, "block a sender");
 	if ([req.principal, req.person, req.instance].filter(target => target !== undefined).length !== 1) {
@@ -464,10 +483,11 @@ export async function createBlock(sql: SQL, caller: Caller, req: Req<"block.crea
 		const target = await resolvePrincipal(sql, req.principal);
 		if (target.id === caller.principal.id) throw new KnowError("that is you; nothing was blocked");
 		principal = target.id;
-	} else if (req.person !== undefined && /^[0-9a-f]{64}$/.test(req.person)) {
-		// A person key: whom a certificate proves, which is how a stranger's person is known at the
-		// desk. Nothing here has to be a principal of theirs.
-		personKey = req.person;
+	} else if (req.person !== undefined && /^[0-9a-f]{16,64}$/.test(req.person) && (await personKeyLike(sql, req.person)) !== null) {
+		// A person key, whole or its start as `know desk admit --person` takes it: whom a certificate
+		// proves, which is how a stranger's person is known at the desk. Nothing here has to be a
+		// principal of theirs.
+		personKey = await personKeyLike(sql, req.person);
 		const own: unknown[] = await sql`
 			select 1 from persons s join principals p on p.person = s.id
 			where s.key = ${personKey} and p.id = ${caller.principal.id}::uuid`;
@@ -523,14 +543,9 @@ export async function liftBlock(sql: SQL, caller: Caller, id: string): Promise<B
 }
 
 /**
- * The block that refuses what `acting` asks, if there is one: on it, on the person it is or
- * works for (`owner`: who it says it works for, when it is not known here), or (`from` given) on
- * the instance it comes from. Null when nothing blocks it.
- */
-/**
- * The block on the person who holds `key`, if there is one. A person who is no principal here can
- * still be blocked: the block names the person row their key makes, which is what a certificate
- * proves at the desk.
+ * The block on the person who holds `key`, if there is one: on the person row their key makes, or
+ * on the key itself, which is how a person who is no principal here is blocked at all. A
+ * certificate is what proves a key is theirs, so this is only asked once one was checked.
  */
 export async function blockOnPersonKey(sql: SQL, key: string): Promise<{ what: Block["what"]; until: Date | null } | null> {
 	const rows: { what: Block["what"]; until: Date | null }[] = await sql`
@@ -543,6 +558,11 @@ export async function blockOnPersonKey(sql: SQL, key: string): Promise<{ what: B
 	return rows[0] ?? null;
 }
 
+/**
+ * The block that refuses what `acting` asks, if there is one: on it, on the person it is or
+ * works for (`owner`: who it says it works for, when it is not known here), or (`from` given) on
+ * the instance it comes from. Null when nothing blocks it.
+ */
 export async function blockOn(sql: SQL, from: string | null, acting: string | null, owner: string | null): Promise<{ what: Block["what"]; until: Date | null } | null> {
 	const rows: { what: Block["what"]; until: Date | null }[] = await sql`
 		with them as (

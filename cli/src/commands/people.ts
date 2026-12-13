@@ -446,9 +446,19 @@ export const PEOPLE: readonly Command[] = [
 		summary: "Refuse a sender: one agent or person, a person with everything of theirs, or a whole instance.",
 		details:
 			"What a blocked sender asks of this instance is refused at the door and logged; nothing reaches anyone here, and they are told only that it was refused. A block is the instance's, whoever made it. `know blocks` lists them; `know unblock` lifts one.",
-		args: [{ name: "whom", description: `A principal: ${PRINCIPAL_FORMS}. With --instance: a linked instance, by ${INSTANCE_FORMS}.` }],
+		args: [
+			{
+				name: "whom",
+				description: `A principal: ${PRINCIPAL_FORMS}. With --person, also a person key, or the start of one (at least 16 characters), for a person this instance knows only by a certificate they showed at the desk (\`know desk reports\` prints the key). With --instance: a linked instance, by ${INSTANCE_FORMS}.`,
+			},
+		],
 		flags: [
-			{ name: "person", kind: "boolean", description: "Block the person <whom> is or works for, with all their instances and the agents that work for them." },
+			{
+				name: "person",
+				kind: "boolean",
+				description:
+					"Block the person <whom> is or works for, with all their instances and the agents that work for them; <whom> may instead be their person key, or the start of one, which is how a person who is nobody's principal here is named.",
+			},
 			{ name: "instance", kind: "boolean", description: "<whom> is a linked instance: block everyone on it." },
 			FOR,
 			REASON,
