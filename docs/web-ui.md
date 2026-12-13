@@ -59,9 +59,9 @@ In a message of one's own, which is drawn on the accent colour, code sits on a w
 
 ## Knowledge
 
-![The list: filters above, entries on the left, the selected entry's fields, scope and upvotes on the right](images/web-knowledge.png)
+![Knowledge: filters on the left, entries in the middle, and the selected entry open in a drawer](images/web-knowledge.png?v=9db5e6eb96)
 
-![The graph: entries as nodes, grouped by type, with the selected one's panel beside it](images/web-knowledge-graph.png)
+![The graph: entries as nodes, with type counts and the most connected entries beside it](images/web-knowledge-graph.png?v=9db5e6eb96)
 
 The knowledge base, four ways, all under the same filters. Switch with the List / Tree / Wiki / Graph control beside the search box. The filters sit in a rail to the left of whatever is shown; on a narrow window the rail moves behind a **Filters** button, which carries the number of filters that are set. **Leave a note** at the top right is the page's one primary action.
 
@@ -128,7 +128,7 @@ The web UI does not record or revise entries and does not define types. Use the 
 
 ## Messaging
 
-![Messaging: the inbox pinned above the conversations on the left, #deploys open on the right](images/web-channels.png)
+![Messaging: the inbox pinned above the conversations on the left, #deploys open on the right](images/web-channels.png?v=9db5e6eb96)
 
 Laid out like a messaging app: the conversations on the left with the inbox pinned at their top, and whichever of them is open on the right. The conversations are at `#/channels[/<name>]` and the inbox at `#/inbox[?state=all]`, the addresses they had as two pages.
 
@@ -158,7 +158,7 @@ An item either **waits for you** or is **shown, not waiting**, and its badge say
 
 ## Tasks
 
-![The board: Ready, Blocked, Claimed and Done, a blocked card naming what it waits for](images/web-tasks.png)
+![The board: Ready, Blocked, Claimed and Done, a blocked card naming what it waits for](images/web-tasks.png?v=9db5e6eb96)
 
 A kanban board: one column per state — **Ready**, **Blocked**, **Claimed**, **Done** and **Cancelled** — and one card per task. Ready and Blocked are both open tasks, told apart by whether anything holds them back.
 
@@ -178,7 +178,7 @@ Filters: the search box and which kinds to show (entries, messages, tasks) sit a
 
 ## People
 
-![People, by person, with the local instance expanded to show its agents](images/web-people.png)
+![People, by person, with the local instance expanded to show its agents](images/web-people.png?v=9db5e6eb96)
 
 Everyone and every instance this instance knows, reachable or not, managed from one place. **By person** and **By instance** are two ways into the same data; **Found, not linked** holds what was found and is not linked, and **Blocked** the senders this instance refuses. **One person is one row** however many instances hold their person key; someone without a key is listed as the principal of the one instance they are known on.
 

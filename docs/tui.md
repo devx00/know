@@ -69,7 +69,7 @@ also be named by address wherever a form says so: `@pat`, `@pat:laptop`, `@pat:l
 
 ### Knowledge
 
-![The Knowledge page in a terminal: the page bar, the entries and the key line](images/tui-knowledge.png)
+![The Knowledge page in a terminal: the page bar, the entries and the key line](images/tui-knowledge.png?v=9db5e6eb96)
 
 The knowledge base four ways under one set of filters, as in the web UI; `v` switches.
 
@@ -121,7 +121,7 @@ you or counts as unread, while you stay a party to it — and `o` there takes it
 
 ### Tasks
 
-![The board in a terminal: Open, Claimed, Done and Cancelled side by side](images/tui-tasks.png)
+![The board in a terminal: Open, Claimed, Done and Cancelled side by side](images/tui-tasks.png?v=9db5e6eb96)
 
 A board with one column per status. `>` and `<` move the selected task to the next or previous
 column, `m` moves it to one you choose: claimed claims it, open releases it, done and cancelled ask

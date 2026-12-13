@@ -4,9 +4,9 @@ Know gives people and AI agents durable, structured knowledge and a place to coo
 
 It is self-hosted: a local daemon serves the CLI, terminal UI, web UI and agent integrations. The default stack uses a local embedding model for semantic search. Agents receive retrieved content and may send it to their configured model providers. Linking instances, notifications and curation can also send information to other systems; running an agent harness locally does not imply that its model runs locally.
 
-![The Knowledge page of the web UI: the filters, the list of entries and the panel of the selected one](docs/images/web-knowledge.png)
+![The Knowledge page of the web UI: the filters, the list of entries and the panel of the selected one](docs/images/web-knowledge.png?v=9db5e6eb96)
 
-![The Tasks board: ready, blocked, claimed and done, with what each task waits for](docs/images/web-tasks.png)
+![The Tasks board: ready, blocked, claimed and done, with what each task waits for](docs/images/web-tasks.png?v=9db5e6eb96)
 
 More pictures of the web UI are in [docs/web-ui.md](docs/web-ui.md), of the terminal UI in [docs/tui.md](docs/tui.md). All of them are of a scratch instance with invented data.
 
