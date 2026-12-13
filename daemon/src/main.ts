@@ -32,6 +32,7 @@ import { handleMcp } from "./mcp.ts";
 import { refusedOrigin } from "./origin.ts";
 import * as inbox from "./inbox.ts";
 import * as notes from "./notes.ts";
+import * as owner from "./owner.ts";
 import * as discovery from "./discovery.ts";
 import * as peering from "./peering.ts";
 import * as people from "./people.ts";
@@ -630,6 +631,16 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			await announcePresence(renamed.id);
 			return renamed;
 		}
+		case "owner.set": {
+			// A rename reaches the sessions and the local network the same way `principal.rename` does:
+			// what the instance announces carries its person's name.
+			const set = await announcing(owner.setOwner(sql, caller, req));
+			if (set.renamed) {
+				hub.rename(set.owner);
+				await announcePresence(set.owner.id);
+			}
+			return set;
+		}
 
 		case "group.list":
 			return scopes.listGroups(sql);
@@ -852,6 +863,16 @@ const server = Bun.serve<Conn>({
 	fetch(req, server) {
 		const { pathname } = new URL(req.url);
 		if (pathname === "/healthz") return new Response("ok");
+		// Whose instance this is, for a client that has to know before it can say hello: the web UI
+		// sends the owner's name as its identity rather than asking the person to type a name. Null
+		// means nobody has connected yet, or a database from before 038 where the owner has still to
+		// be chosen; the name is on the instance's discovery card too, so nothing is given away here.
+		if (pathname === "/owner") {
+			return store.instanceOwner(sql).then(
+				found => Response.json({ owner: found?.name ?? null }, { headers: { "cache-control": "no-store" } }),
+				() => new Response("the owner could not be read\n", { status: 500 }),
+			);
+		}
 		// `/link` is know-link's and proves itself with the shared secret; everything a page could reach is checked.
 		const refused = pathname === "/mcp" || pathname === "/ws" ? refusedOrigin(req) : null;
 		if (refused !== null) return refused;

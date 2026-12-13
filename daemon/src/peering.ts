@@ -693,7 +693,7 @@ async function removal(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.message.r
 	const actors = await peers.principalsById(sql, [req.as]);
 	const [by] = actors;
 	if (!by) throw new PeerError("bad_request", "the principal that removed the message is unknown here");
-	if (by.kind !== "user") throw new PeerError("refused", "only a person removes a message");
+	if (by.kind !== "user") throw new PeerError("refused", "only the person this instance belongs to removes a message");
 	const refuse = async (reason: string, message: string): Promise<never> => {
 		await peers.logUse(sql, { peer: peer.id, principal: req.as, op: req.op, detail: `#${req.channel}`, allowed: false, reason });
 		throw new PeerError("refused", message);

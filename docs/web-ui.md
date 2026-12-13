@@ -2,13 +2,18 @@
 
 knowd serves the web UI from its own address: `http://127.0.0.1:7575/` with the default compose stack. `know open` opens it; `know open --print` prints the address.
 
-On macOS it can also answer at `http://know`, with no port, through nginx as a reverse proxy: `daemon/macos/know-http.conf` is the configuration and `daemon/macos/dev.know.http.plist` the launch daemon that runs it, and the plist's first lines give the commands that install and remove it. nginx comes from Homebrew (`brew install nginx`). Installing needs root, for the line in `/etc/hosts` and because macOS lets only root listen on a port below 1024: nginx's master process runs as root and the workers that handle requests as `nobody`. It listens on the loopback only and answers only to the names `know` and `know.localhost`, so nothing more is reachable from the network than before. A browser keeps what it stores per address: the page at `http://know` asks for your name once, though you gave it at `127.0.0.1:7575`. When it does not answer: `sudo launchctl print system/dev.know.http` and `/var/log/know-http.log`.
+On macOS it can also answer at `http://know`, with no port, through nginx as a reverse proxy: `daemon/macos/know-http.conf` is the configuration and `daemon/macos/dev.know.http.plist` the launch daemon that runs it, and the plist's first lines give the commands that install and remove it. nginx comes from Homebrew (`brew install nginx`). Installing needs root, for the line in `/etc/hosts` and because macOS lets only root listen on a port below 1024: nginx's master process runs as root and the workers that handle requests as `nobody`. It listens on the loopback only and answers only to the names `know` and `know.localhost`, so nothing more is reachable from the network than before. A browser keeps what it stores per address, so the page at `http://know` is a second session of the same person, beside the one at `127.0.0.1:7575`; neither asks you anything. When it does not answer: `sudo launchctl print system/dev.know.http` and `/var/log/know-http.log`.
 
-The page is for people. It connects to knowd over the same WebSocket as every other client, as the person `user/<name>`, and asks knowd to `watch`: everything that is recorded, posted or changed, and everyone who connects, shows up live without reloading.
+The page is for people. It connects to knowd over the same WebSocket as every other client, as this instance's owner, and asks knowd to `watch`: everything that is recorded, posted or changed, and everyone who connects, shows up live without reloading.
 
 ## Who you are
 
-The first time, the page asks for the name you appear under. Enter the same name as your `user.name` (`know config get user.name`), so that the browser and the CLI are the same person. The name and a generated session id are kept in the browser's local storage, and the header shows who you are. To give yourself another name, rename yourself under **Agents**; the page has no control for acting as somebody else, so becoming a different person means clearing the browser's storage for this page.
+The page does not ask. A Know instance belongs to one person, its owner, and that is who you are: before connecting, the page asks knowd `GET /owner` — the one request it makes outside the WebSocket, because it has to know whom to connect as — and the header shows that name, with nothing to switch. Opening the page in a fresh browser profile goes straight into the app; all the browser keeps is a generated session id, so two profiles are two sessions of the same person. To give yourself another name, rename yourself under **Agents**: the page follows the new name on the spot, and so does `know config set --global user.name`. There is no control for acting as somebody else, because there is nobody else here; the people of linked instances (`user/dana@acme`) are theirs, not this instance's.
+
+Two answers are not a name, and the page says so instead of showing the app:
+
+- **knowd cannot be reached**: what went wrong, and that the page keeps asking. It goes on by itself when knowd answers; nothing has to be reloaded.
+- **This instance has no owner yet**: before `know setup` has settled one, or after a database that held several people was migrated and `know owner <name>` has still to choose between them. The page offers one field, the name that becomes the owner — the first person to connect settles whose instance it is — and says that `know setup` and `know owner <name>` on the machine running knowd are the usual way, the second keeping the people already there and listing their agents to reassign.
 
 People and agents are shown by their handle everywhere: `user/sam` for a person, `api` for the main agent of the project `api`, `api/review` for any other agent of it. A handle can be renamed; what stays is the principal's id, a UUID, which the Agents page shows on each card.
 
@@ -24,7 +29,7 @@ Wherever the page asks whom something is for (a new conversation, a task's assig
 
 A handle or a bare id works too. Under the field the page says what knowd made of it before anything is sent: who it is, their address, and for a person with a person key how many instances they have and which of them what you send is delivered to. A name nobody has is refused with knowd's reason. A name that fits several people of linked instances is not guessed: the candidates are listed as `@name:instance` buttons, and you pick one.
 
-The page does not check the name against anything. Whoever opens the page and types a name acts as that person, and a person can read everything. This is the plainest view of why scoping is not a security boundary.
+The page does not check who is reading it. Whoever opens it is the owner, and a person can read everything. This is the plainest view of why scoping is not a security boundary.
 
 ## Navigation
 

@@ -245,8 +245,8 @@ export async function requestAccess(sql: SQL, caller: Caller, req: Req<"access.r
 }
 
 /**
- * A person sees every request; an agent those it made and those for entries it recorded. Requests
- * for a scope are answered by people only, so an agent sees just its own.
+ * The owner sees every request; an agent those it made and those for entries it recorded.
+ * Requests for a scope are answered by the owner only, so an agent sees just its own.
  */
 export async function listAccess(sql: SQL, caller: Caller, req: Req<"access.list">): Promise<AccessRequest[]> {
 	return selectRequests(sql, {
@@ -257,8 +257,8 @@ export async function listAccess(sql: SQL, caller: Caller, req: Req<"access.list
 
 /**
  * Answers a pending request and tells the requester by direct message. For an entry, granting adds
- * the requester to the entry's scope, and the entry's creator or a person may answer. For a scope,
- * granting records a grant of it, and only a person may answer.
+ * the requester to the entry's scope, and the entry's creator or the owner may answer. For a
+ * scope, granting records a grant of it, and only the owner may answer.
  */
 export async function resolveAccess(sql: SQL, caller: Caller, req: Req<"access.resolve">): Promise<Announced> {
 	const me = caller.principal;
@@ -268,13 +268,13 @@ export async function resolveAccess(sql: SQL, caller: Caller, req: Req<"access.r
 	if (me.kind !== "user") {
 		if (entry === null) {
 			throw new KnowError(
-				`access request ${req.id} is for scope ${scope}; only a person can admit someone to a scope, so leave it to them`,
+				`access request ${req.id} is for scope ${scope}; only the person this instance belongs to can admit someone to a scope, so leave it to them`,
 			);
 		}
 		const author = entry.created_by;
 		if (author.id !== me.id) {
 			throw new KnowError(
-				`access request ${req.id} is for an entry recorded by ${author.handle}; only ${author.handle} or a person can answer it`,
+				`access request ${req.id} is for an entry recorded by ${author.handle}; only ${author.handle} or the person this instance belongs to can answer it`,
 			);
 		}
 	}

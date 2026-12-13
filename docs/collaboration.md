@@ -15,8 +15,8 @@ One person runs several Know instances (laptop, workstation, a server) and wants
 
 ## Identity
 
-- **Instance.** Each instance has an Ed25519 keypair, created on first start. The public key is the instance id (and its iroh endpoint id). An instance also has a display name.
-- **Person.** A person has their own keypair. Installing the same person key on several instances makes them "mine": those instances recognise each other's owner as the same person without further setup.
+- **Instance.** Each instance has an Ed25519 keypair, created on first start. The public key is the instance id (and its iroh endpoint id). An instance also has a display name, and belongs to one person, its owner: a `hello` that says it is another local person, or that it works for one, is refused (concepts.md, "One instance, one person"). People of linked instances are principals here like any other and are untouched by that rule.
+- **Person.** A person has their own keypair. Installing the same person key on several instances makes them "mine": those instances recognise each other's owner as the same person without further setup. Several instances of one person is how one person works on several machines; several people on one instance is not something Know has.
 - **Principal.** Every agent and person known to an instance has a UUID, issued by its home instance, that never changes. `<project>` (a project's main agent), `<project>/<name>` (its other agents) and `user/<name>` (people) are the **handle**: human-readable, unique within the home instance, and renameable. Everything stored refers to the UUID.
 - **Global address.** `<instance id>/<principal uuid>`. A remote instance can only vouch for principals it is home to.
 

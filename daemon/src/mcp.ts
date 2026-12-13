@@ -39,6 +39,8 @@ const EXCLUDED = [
 	"note.watch",
 	"person.status",
 	"person.create",
+	// Who the instance belongs to is the owner's own to say, and the op refuses an agent anyway.
+	"owner.set",
 	// A subscription is a person's to arrange: it writes entries on their behalf under their read
 	// filter on another instance, and the ops refuse an agent anyway.
 	"replica.create",

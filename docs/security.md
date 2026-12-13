@@ -11,7 +11,7 @@ An instance is one `knowd` process, one Postgres database and (for search by mea
 Everything an instance holds — entries, revisions, channel messages, tasks, notes, the directory of principals, the peer log — is rows in that database. The instance trusts:
 
 - **the machine it runs on**, completely: whatever can read the Postgres volume can read everything, and whatever can connect to the daemon's port can act as anyone on it;
-- **its own people**, completely: a principal of kind `user` reads every entry, whatever its scope, and only people may open or restrict scopes, define groups, answer access requests, hold a person key or read the inbox;
+- **its own person**, the owner, completely: that principal reads every entry, whatever its scope, and only the owner opens or restricts scopes, defines groups, answers access requests, says who is a curator, removes a message, holds a person key or reads the inbox;
 - **other instances**, only as far as a tier or a grant says (see [Linked instances](#linked-instances)).
 
 ## The daemon's port
@@ -26,12 +26,12 @@ The web UI, the CLI, the omp extension and MCP all come in on that one port: `GE
 
 ## Identities are self-declared
 
-A client's first request is `hello`, carrying the identity it claims: `{kind: "agent", project, name}` with `owner`, the person it says it works for, or `{kind: "user", name}`. knowd takes that at its word. If no principal with that handle exists it creates one; if one exists, the connection is it. There is no password, no token and no key anywhere in this path. An MCP client does the same with the headers `x-know-project`, `x-know-agent` and `x-know-user` (or the query parameters `project`, `agent`, `user`).
+A client's first request is `hello`, carrying the identity it claims: `{kind: "agent", project, name}` with `owner`, the person it says it works for, or `{kind: "user", name}`. knowd takes that at its word, with one check: an instance belongs to one person, so a `hello` that says it is another local person, or that it works for one, is refused with whose instance this is and how to rename them. If no principal with that handle exists it creates one; if one exists, the connection is it. There is no password, no token and no key anywhere in this path. An MCP client does the same with the headers `x-know-project`, `x-know-agent` and `x-know-user` (or the query parameters `project`, `agent`, `user`), and is refused on the same grounds.
 
 So:
 
-- any client that can reach the port can be any agent, or any person, including you;
-- an agent can claim to work for a person who has never connected — that word alone makes the person a principal;
+- any client that can reach the port can be any agent of the owner's, or the owner themselves. knowd on the loopback still believes whoever connects; what the one-person rule changes is that there is now only one person to be, not that the claim is worth anything;
+- an agent's word still makes a principal: a project nobody has used before becomes one at its first `hello`, under the owner it has to name;
 - `know-link`'s socket is the exception: it proves itself to knowd with the shared secret in `~/.know/link/knowd.secret`;
 - a capability a person grants to an agent follows the handle, not the client that held it. `know/curator` is the case that exists today: a person makes that agent a curator (`know note curator`), which lets it read every note whatever its scope, and any client on the machine that connects under that handle from then on is that curator.
 

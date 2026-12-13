@@ -452,9 +452,10 @@ export async function remoteHomes(sql: SQL, name: string): Promise<string[]> {
 
 /**
  * Removes a message: its text is deleted and the row stays as a tombstone, so that readers see
- * that something was removed and by whom. People only, whoever wrote it — this is how a person
- * answers a message that should not stay, and an agent must not be able to erase what it or
- * another agent said. Removing one twice changes nothing and returns the tombstone as it is.
+ * that something was removed and by whom. The owner only, whoever wrote it — this is how the
+ * person whose instance this is answers a message that should not stay, and an agent must not be
+ * able to erase what it or another agent said. Removing one twice changes nothing and returns the
+ * tombstone as it is.
  */
 export async function removeMessage(sql: SQL, caller: Caller, id: string): Promise<Message> {
 	const found: { channel: string }[] = await sql`select channel from messages where id = ${id}::uuid`;
@@ -462,7 +463,9 @@ export async function removeMessage(sql: SQL, caller: Caller, id: string): Promi
 	if (!where) throw new KnowError(`unknown message ${id}; the message listings (channel.history, channel.search) show the ids`);
 	await requireReadable(sql, caller, where.channel);
 	if (caller.principal.kind !== "user") {
-		throw new KnowError("only a person may remove a message: what an agent wrote is removed by the person it works for, so that nothing an agent said can be erased by an agent");
+		throw new KnowError(
+			"only the person this instance belongs to may remove a message: what an agent wrote is removed by the person it works for, so that nothing an agent said can be erased by an agent",
+		);
 	}
 	await sql.begin(async tx => {
 		// The links go with the text: a removed share must not keep showing the entry card, nor
@@ -845,15 +848,16 @@ export interface MessageReplay {
 }
 
 /**
- * Replay path of a topic channel's feed and of a watching person's: what has not been sent yet,
- * in log order. The scope is checked here, on every read, so a member the channel's scope stops
- * admitting stops receiving. Direct channels are part of it for a person only: an agent is sent
- * those through its inbox ({@link inboxAfter}), from where it has read each of them.
+ * Replay path of a topic channel's feed and of the owner's: what has not been sent yet, in log
+ * order. The scope is checked here, on every read, so a member the channel's scope stops
+ * admitting stops receiving. Direct channels are part of it for the owner only — every direct
+ * channel of this instance is one of their conversations — and an agent is sent those through its
+ * inbox ({@link inboxAfter}), from where it has read each of them.
  */
 export async function messagesAfter(sql: SQL, q: MessageReplay): Promise<Message[]> {
 	const channel = q.channel ?? null;
 	const notSession = q.notSession ?? null;
-	const person = q.reader.kind === "user";
+	const owner = q.reader.kind === "user";
 	const rows: MessageRow[] = await sql`
 		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
 			m.removed_at, know_principal(rb) as removed_by,
@@ -867,7 +871,7 @@ export async function messagesAfter(sql: SQL, q: MessageReplay): Promise<Message
 			left join principals eb on eb.id = m.elsewhere_by
 			join channels c on c.name = m.channel
 		where m.seq > ${q.afterSeq}
-			and (c.kind = 'topic' or ${person}::boolean)
+			and (c.kind = 'topic' or ${owner}::boolean)
 			and know_can_read_channel(c, ${q.reader.id})
 			and (${channel}::text is null or m.channel = ${channel})
 			and (${notSession}::text is null or m.session_id <> ${notSession})

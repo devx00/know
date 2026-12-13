@@ -120,7 +120,7 @@ await alice.req({ op: "channel.create", name: "deploys", description: "deploy an
 await alice.req({ op: "channel.join", channel: "deploys" });
 const byAgent = await alice.req({ op: "channel.post", channel: "deploys", body: "the agent said something" });
 err = await refused(alice.req({ op: "message.remove", id: byAgent.id }));
-check("an agent may not remove a message, not even its own", err !== null && /only a person/.test(err.message), err?.message);
+check("an agent may not remove a message, not even its own", err !== null && /only the person this instance belongs to/.test(err.message), err?.message);
 const byPerson = await ann.req({ op: "message.remove", id: byAgent.id });
 check("the person it works for may", byPerson.removed?.by.handle === "user/ann" && byPerson.body === "", byPerson);
 err = await refused(alice.req({ op: "message.remove", id: posted.id }));
@@ -199,7 +199,7 @@ if (!REAL) {
 		as: bob.me.id,
 		principals: [{ id: bob.me.id, handle: "pb", kind: "agent", project: "pb", name: "main", owner: pat.me.id, home: B.id }],
 	});
-	check("a principal that takes part in the conversation but is no person is refused too", asParty.ok === false && /only a person/.test(asParty.error ?? ""), asParty);
+	check("a principal that takes part in the conversation but is no person is refused too", asParty.ok === false && /only the person this instance belongs to/.test(asParty.error ?? ""), asParty);
 	// When the other instance says it removed its copy is its word, but a clock ahead of this one
 	// — or a peer that simply says 2099 — must not date the notice into the future for readers here.
 	const dated = await ann.req({ op: "channel.post", channel: direct.name, body: "something of its own time" });

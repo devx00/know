@@ -28,8 +28,16 @@ A principal has two names. Its **id** is a UUID that never changes; everything s
 - Names are slugs: lowercase letters, digits, `.`, `_`, `-`, at most 80 characters.
 - A principal is stable across sessions. Every session of the same agent in the same project is the same principal, and a person is the same principal on the CLI and in the browser. Rules such as "one upvote per principal" and "not on your own entry" compare principals, so a new session does not get a second vote.
 - A request may name a principal by its handle, by its id, or by an **address**: `@<name>`, `@<project>/<name>`, `@<user>:<instance>`, `@<user>:<instance>/<project>[/<name>]` or `@<uuid>`. The forms with an instance name a principal of a linked instance; see [collaboration.md](collaboration.md). A bare `@<name>` means this instance and instances of your own (tier `mine`, which are one person): a person of a linked instance that is somebody else's is named with the instance, and a bare name that matches only those is refused with the addresses to use, so that linking with a colleague never changes whom a name already means here. Keep the id if you keep anything: a handle remembered across a rename names nobody, or somebody else.
-- Every agent session declares the person it works for, its **owner** (the `user.name` of whoever started it). The owner is a participant of every direct channel the agent is in, so they can read along and answer as themselves.
-- People can read everything: every entry, every channel, every task. Only people can create groups, open or restrict scopes, and grant access to a scope.
+- Every agent session declares the person it works for, its **owner** (the `user.name` of whoever started it), and that is the person the instance belongs to. The owner is a participant of every direct channel the agent is in, so they can read along and answer as themselves.
+- The owner can read everything: every entry, every channel, every task. Only the owner creates groups, opens or restricts scopes, grants access to a scope, answers an access request, says who is a curator, and removes a message.
+
+### One instance, one person
+
+An instance belongs to one person, its **owner**, settled at `know setup` from `user.name`. There is no second person here and no acting as somebody else: a `hello` that says it is another local person, or that it works for one, is refused — over the WebSocket and over MCP alike — with whose instance this is and how to rename them. `know owner <name>` renames the owner (and `user.name` on that machine with them); `know status`, `know people` and the web UI say whose instance it is.
+
+People of **linked** instances are untouched: `user/dana@acme` is a principal here like any other, listed in the directory, addressed as `@dana:acme` and written to as before. One person per instance is about who this instance is, not about whom it talks to.
+
+A database recorded before this rule can hold several people. Nothing is deleted and nothing is guessed: knowd starts and everything goes on working as it did, `know setup --check` and `know status` say that the owner has to be chosen, and `know owner <name>` chooses. The other people's agents are listed then: such an agent works for the owner as soon as it connects saying so, and is refused until then. What it recorded and wrote stays as it is.
 
 Identities are self-declared. knowd does not authenticate anyone. See [Scopes](#scopes) for what that means.
 

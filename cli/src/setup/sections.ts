@@ -94,14 +94,42 @@ function serviceFindings(service: Service, what: string, state: State): Finding[
 	return [ok(`${what}: login service ${service.label}, running (pid ${service.pid}).${runs}`)];
 }
 
+/** The one person an instance belongs to, as far as knowd could be asked about it. */
+function ownerFindings(state: State): Finding[] {
+	const instance = state.knowd?.instance;
+	// knowd refuses a `hello` under a name that is not the owner's, so a probe that failed is
+	// itself worth showing here: its message says whose instance this is.
+	if (instance === undefined) return state.config.user.name === null || state.daemon.down !== null ? [] : [info(`Whose instance this is could not be read: ${state.knowdWhy}.`)];
+	if (instance.owner === null) {
+		const people = instance.people.map(person => person.handle).join(", ");
+		return [
+			problem(
+				`This instance has no person of its own: its database holds ${people || "nobody"}, from before an instance had one. Until one is chosen any of them can connect as themselves.`,
+				"`know owner <name>`, with the name of whoever this instance is for; the others' agents are listed afterwards.",
+			),
+		];
+	}
+	if (state.config.user.name !== instance.owner.name) {
+		return [
+			problem(
+				`This instance belongs to ${instance.owner.handle}, and \`user.name\` says ${state.config.user.name}: nothing here connects under another name.`,
+				`\`know config set --global user.name ${instance.owner.name}\`, or \`know owner ${state.config.user.name}\` to rename the instance's person instead.`,
+			),
+		];
+	}
+	return [ok(`This instance belongs to ${instance.owner.handle}, which is you.`)];
+}
+
 const IDENTITY: Section = {
 	id: "identity",
 	title: "Who you are",
-	about: "Know needs one name for you. The `know` command and the web UI act as that person, and every agent you start says it works for them, so others can tell what you wrote from what an agent wrote.",
+	about:
+		"An instance belongs to one person. The `know` command and the web UI act as that person, every agent you start says it works for them, and a session that says it is anybody else is refused.",
 	check: state => [
 		state.config.user.name === null
 			? problem(`\`user.name\` is not set in ${state.configFile}: nothing connects to knowd without it.`, "`know setup identity`, or `know config set --global user.name <name>`.")
 			: ok(`You are user/${state.config.user.name}.`),
+		...ownerFindings(state),
 		...state.problems.map(found => warn(`${found.source}: ${found.key === null ? "" : `\`${found.key}\`: `}${found.message} (ignored)`)),
 	],
 	ask: async (state, ui, answers) => {

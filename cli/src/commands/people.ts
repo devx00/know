@@ -4,6 +4,7 @@
  */
 import { chmod } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
+import { setValue } from "@know/config";
 import {
 	asksPerson,
 	type Block,
@@ -405,13 +406,18 @@ export interface PeoplePerson {
 	requests: ContactRequest[];
 }
 
-/** One instance with its people and its agents; this instance is the first. */
+/** One instance with its person and its agents; this instance is the first. */
 export interface PeopleInstanceRow {
 	/** Null for this instance before a link endpoint has ever attached: it has no id yet. */
 	id: InstanceId | null;
 	name: string;
 	here: boolean;
 	peer: PeerInfo | null;
+	/**
+	 * The person this instance belongs to; null for a linked instance, whose people are `people`,
+	 * and for a database of this one from before an instance had one person.
+	 */
+	owner: Principal | null;
 	people: PrincipalInfo[];
 	agents: PrincipalInfo[];
 	/** Blocks in force on the whole instance. */
@@ -553,6 +559,7 @@ export function peopleOverview(parts: {
 		name: instanceName(instance),
 		here: true,
 		peer: null,
+		owner: instance.owner,
 		people: principals.filter(principal => principal.home === null && principal.kind === "user"),
 		agents: principals.filter(principal => principal.home === null && principal.kind === "agent" && !isKnowdAgent(principal)),
 		blocks: [],
@@ -566,6 +573,7 @@ export function peopleOverview(parts: {
 				name: peer.name,
 				here: false,
 				peer,
+				owner: null,
 				people: theirs.filter(principal => principal.kind === "user"),
 				agents: theirs.filter(principal => principal.kind === "agent" && !isKnowdAgent(principal)),
 				blocks: blocks.filter(block => block.instance?.id === peer.id),
@@ -700,11 +708,52 @@ async function people(ctx: Context, input: Input): Promise<void> {
 	ctx.show(shown, () => peopleText(shown, only || narrowing.others || narrowing.text !== null));
 }
 
+/**
+ * `know owner <name>`: renames the person this instance belongs to, or chooses them on a database
+ * from before an instance had one. The global `user.name` follows a rename, because every client
+ * of this machine says that name at `hello` and would be refused with the old one.
+ */
+async function ownerSet(ctx: Context, input: Input): Promise<void> {
+	const name = input.arg("name");
+	const knowd = await ctx.knowd();
+	const set = await knowd.request({ op: "owner.set", name });
+	const was = ctx.config.user.name;
+	const written = set.renamed && was !== null && was !== name ? setValue(ctx.loaded.paths, "global", "user.name", [name]) : null;
+	ctx.show({ ...set, user_name: written === null ? null : written.path }, () => {
+		const lines = [set.renamed ? `This instance's person is now ${bold(set.owner.handle)}.` : `This instance belongs to ${bold(set.owner.handle)}.`];
+		if (written !== null) lines.push(`\`user.name\` in ${written.path} now says ${name} too, so this machine's clients connect as them.`);
+		if (set.others.length > 0) {
+			lines.push(
+				"",
+				`This database also holds ${set.others.length === 1 ? "one other person" : `${set.others.length} other people`}, from before an instance had one person. Nothing of theirs was deleted:`,
+				...set.others.flatMap(other => [
+					`  ${bold(other.person.handle)}`,
+					...(other.agents.length === 0 ? [`    ${dim("no agent works for them")}`] : other.agents.map(agent => `    ${agent.handle}`)),
+				]),
+				"",
+				`An agent listed here works for you as soon as it connects saying so: set \`user.name\` to ${set.owner.name} where it runs (\`know config set --global user.name ${set.owner.name}\`). Until then its \`hello\` is refused, and everything it recorded and wrote stays as it is.`,
+			);
+		}
+		return lines.join("\n");
+	});
+}
+
 const ITEM = { name: "id", description: "The item's id, or the start of it (`know inbox`)." } as const;
 const FOR = { name: "for", kind: "string", value: "duration", description: "How long the block lasts: 30m, 8h, 7d, 2w; at least a minute. Until you lift it when not given." } as const;
 const REASON = { name: "reason", kind: "text", value: "text", description: "Why; shown in `know blocks`." } as const;
 
 export const PEOPLE: readonly Command[] = [
+	{
+		path: ["owner"],
+		summary: "Rename the person this instance belongs to; on an older database, choose which of its people that is.",
+		details: [
+			"An instance has one person, settled at `know setup`: a session that says it is anybody else, or that it works for anybody else, is refused. Renaming them is this command, and `user.name` on this machine follows the rename.",
+			"",
+			"A database from before that rule can hold several people. Nothing of theirs was deleted and nothing is guessed: `know status` says the owner has to be chosen, this command chooses one of them, and the others' agents are then listed. Such an agent works for you once it connects saying so (`know config set --global user.name <name>` where it runs); until then it is refused.",
+		].join("\n"),
+		args: [{ name: "name", description: "The person's name: lowercase letters, digits, `.`, `_` or `-`." }],
+		run: ownerSet,
+	},
 	{
 		path: ["people"],
 		summary: "Everyone and every instance this instance knows, reachable or not: people with their instances and agents, and instances with their people.",
