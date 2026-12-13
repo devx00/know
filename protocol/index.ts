@@ -2601,6 +2601,19 @@ export function deliveryOf(summary: ChannelSummary): Delivery {
 	return summary.observing === "off" ? "stopped" : "reading";
 }
 
+/**
+ * Whether someone who stopped a conversation is still a party to it.
+ *
+ * `stopped` covers two people: one who takes part and turned delivery off, and one who only ever
+ * read along and turned it off. What is true of them differs — the first is still addressed by
+ * what is said there — and the one sentence that used to serve both told the second something
+ * false. Participation and delivery are separate facts on the wire; this is the one place a
+ * reader sees both at once, so the clients ask here rather than each deciding.
+ */
+export function stoppedAsParty(summary: ChannelSummary): boolean {
+	return deliveryOf(summary) === "stopped" && summary.joined;
+}
+
 /** The caller's membership of one channel. */
 export interface Membership {
 	channel: string;
