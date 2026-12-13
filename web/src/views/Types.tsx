@@ -1,8 +1,12 @@
+/** The entry types and their schemas: `#/config/types[/<name>][?v=<version>]`. */
+import { Anchor, Card, Code, Group, NavLink, SimpleGrid, Stack, Text, Title } from "@mantine/core";
 import { Fragment } from "react";
 import { useType, useTypes } from "../data.ts";
 import { fullTime } from "../format.ts";
 import { placeHref, typeHref, usePlace } from "../route.ts";
-import { QueryNote } from "../ui.tsx";
+import { Part } from "./config/parts.tsx";
+import { Fact } from "./people/parts.tsx";
+import { QueryState } from "./tasks/parts.tsx";
 
 export function Types() {
 	const { path, params } = usePlace();
@@ -13,35 +17,44 @@ export function Types() {
 	const types = useTypes();
 	const list = types.data ?? [];
 	return (
-		<div className={type === null ? "split" : "split selected"}>
-			<section className="master">
-				<QueryNote query={types} empty={list.length === 0 && "No entry types are defined yet."} />
-				<ul className="rows">
-					{list.map(summary => (
-						<li key={summary.name}>
-							<a
-								className={summary.name === type ? "row current" : "row"}
+		<Part title="Types" intro="What an entry of each type records, and the JSON Schema it is checked against.">
+			<SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+				<Stack gap={2}>
+					<Stack gap={2}>
+						<QueryState query={types} empty={list.length === 0 && "No entry types are defined yet."} />
+						{list.map(summary => (
+							<NavLink
+								key={summary.name}
+								component="a"
 								href={typeHref(summary.name)}
+								active={summary.name === type}
 								aria-current={summary.name === type || undefined}
-							>
-								<span className="row-head">
-									<span className="row-title mono">{summary.name}</span>
-									<span className="time">v{summary.version}</span>
-								</span>
-								<span className="excerpt">{summary.description}</span>
-							</a>
-						</li>
-					))}
-				</ul>
-			</section>
-			<section className="detail">
-				{type === null ? (
-					<p className="empty">Select a type to see its JSON Schema.</p>
-				) : (
-					<TypePane name={type} version={version} latest={list.find(summary => summary.name === type)?.version ?? 0} />
-				)}
-			</section>
-		</div>
+								label={
+									<Group gap="xs" justify="space-between" wrap="nowrap">
+										<Text size="sm" fw={600} ff="monospace">
+											{summary.name}
+										</Text>
+										<Text size="xs" c="dimmed">
+											v{summary.version}
+										</Text>
+									</Group>
+								}
+								description={summary.description}
+							/>
+						))}
+					</Stack>
+				</Stack>
+				<Stack gap="sm">
+					{type === null ? (
+						<Text size="sm" c="dimmed">
+							Select a type to see its JSON Schema.
+						</Text>
+					) : (
+						<TypePane name={type} version={version} latest={list.find(summary => summary.name === type)?.version ?? 0} />
+					)}
+				</Stack>
+			</SimpleGrid>
+		</Part>
 	);
 }
 
@@ -50,85 +63,93 @@ function TypePane({ name, version, latest }: { name: string; version: number | n
 	const definition = useType(name, version);
 	const type = definition.data;
 	return (
-		<article className="entry">
-			<a className="back" href={placeHref("config", ["types"])}>
-				All types
-			</a>
-			<QueryNote query={definition} />
-			{type && (
-				<>
-					<h2 className="mono">{type.name}</h2>
-					<p className="prose">{type.description}</p>
-					<dl className="facts">
-						<dt>Version</dt>
-						<dd className="tags">
-							{Array.from({ length: Math.max(latest, type.version) }, (_, index) => index + 1).map(v =>
-								v === type.version ? (
-									<strong key={v}>v{v}</strong>
-								) : (
-									<a key={v} href={typeHref(name, v)}>
-										v{v}
-									</a>
-								),
-							)}
-						</dd>
-						<dt>Defined</dt>
-						<dd>{fullTime(type.created_at)}</dd>
-						<dt>Key</dt>
-						<dd>
+		<Card withBorder padding="md">
+			<Stack gap="sm">
+				<Anchor href={placeHref("config", ["types"])} size="sm">
+					All types
+				</Anchor>
+				<QueryState query={definition} />
+				{type && (
+					<>
+						<Title order={3} size="h4" ff="monospace">
+							{type.name}
+						</Title>
+						<Text size="sm">{type.description}</Text>
+						<Fact label="Version">
+							<Group gap="xs">
+								{Array.from({ length: Math.max(latest, type.version) }, (_, index) => index + 1).map(v =>
+									v === type.version ? (
+										<Text key={v} size="sm" fw={700} component="span">
+											v{v}
+										</Text>
+									) : (
+										<Anchor key={v} href={typeHref(name, v)} size="sm">
+											v{v}
+										</Anchor>
+									),
+								)}
+							</Group>
+						</Fact>
+						<Fact label="Defined">{fullTime(type.created_at)}</Fact>
+						<Fact label="Key">
 							{type.key === null ? (
 								"none: every recording is a separate entry"
 							) : (
 								<>
-									<span className="mono">{type.key.join(", ")}</span> (at most one live entry per value)
+									<Text component="span" ff="monospace" inherit>
+										{type.key.join(", ")}
+									</Text>{" "}
+									(at most one live entry per value)
 								</>
 							)}
-						</dd>
-						<dt>Semantic search</dt>
-						<dd>{type.embed ? "entries are embedded" : "off: entries are not embedded"}</dd>
-						<dt>Notifications</dt>
-						<dd>
-							{type.notify
-								? "new entries and revisions are pushed to subscribers"
-								: "off: new entries and revisions are not pushed"}
-						</dd>
-						<dt>Entries</dt>
-						<dd>
-							<a href={placeHref("knowledge", [], { type: name })}>Entries of this type</a>
-						</dd>
-					</dl>
-					<h3>Reference fields</h3>
-					{type.refs.length === 0 ? (
-						<p className="note">No field of this type refers to another entry.</p>
-					) : (
-						<dl className="facts">
-							{type.refs.map(ref => (
-								<Fragment key={ref.field}>
-									<dt className="mono">{ref.field}</dt>
-									<dd>
-										{ref.type === "*" ? (
-											ref.many ? (
-												"entries of any type"
+						</Fact>
+						<Fact label="Semantic search">{type.embed ? "entries are embedded" : "off: entries are not embedded"}</Fact>
+						<Fact label="Notifications">
+							{type.notify ? "new entries and revisions are pushed to subscribers" : "off: new entries and revisions are not pushed"}
+						</Fact>
+						<Fact label="Entries">
+							<Anchor href={placeHref("knowledge", [], { type: name })} size="sm">
+								Entries of this type
+							</Anchor>
+						</Fact>
+						<Title order={4} size="h6">
+							Reference fields
+						</Title>
+						{type.refs.length === 0 ? (
+							<Text size="sm" c="dimmed">
+								No field of this type refers to another entry.
+							</Text>
+						) : (
+							<Stack gap="xs">
+								{type.refs.map(ref => (
+									<Fragment key={ref.field}>
+										<Fact label={ref.field}>
+											{ref.type === "*" ? (
+												ref.many ? (
+													"entries of any type"
+												) : (
+													"any entry"
+												)
 											) : (
-												"any entry"
-											)
-										) : (
-											<>
-												{ref.many ? "entries of " : "an entry of "}
-												<a className="mono" href={typeHref(ref.type)}>
-													{ref.type}
-												</a>
-											</>
-										)}
-									</dd>
-								</Fragment>
-							))}
-						</dl>
-					)}
-					<h3>JSON Schema</h3>
-					<pre className="json">{JSON.stringify(type.schema, null, 2)}</pre>
-				</>
-			)}
-		</article>
+												<>
+													{ref.many ? "entries of " : "an entry of "}
+													<Anchor href={typeHref(ref.type)} size="sm" ff="monospace">
+														{ref.type}
+													</Anchor>
+												</>
+											)}
+										</Fact>
+									</Fragment>
+								))}
+							</Stack>
+						)}
+						<Title order={4} size="h6">
+							JSON Schema
+						</Title>
+						<Code block>{JSON.stringify(type.schema, null, 2)}</Code>
+					</>
+				)}
+			</Stack>
+		</Card>
 	);
 }

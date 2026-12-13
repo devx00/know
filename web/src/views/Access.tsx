@@ -1,3 +1,5 @@
+/** Requests to read an entry or a scope, to grant or deny: `#/config/access[/<request>]`. */
+import { Anchor, Badge, Button, Card, Group, SegmentedControl, Stack, Text } from "@mantine/core";
 import type { AccessRequest, EntryStub } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
@@ -5,9 +7,10 @@ import { Prose } from "../boundary.tsx";
 import { useAccessRequests, useAccessResolved, useScopes } from "../data.ts";
 import { count } from "../format.ts";
 import { useKnowd } from "../knowd.tsx";
-import { accessHref, entryHref, placeHref, scopesHref, usePlace } from "../route.ts";
-import { ScopeChips } from "../scope.tsx";
-import { Problem, QueryNote, Time } from "../ui.tsx";
+import { accessHref, entryHref, go, placeHref, scopesHref, usePlace } from "../route.ts";
+import { Link, Part } from "./config/parts.tsx";
+import { Failure, When } from "./people/parts.tsx";
+import { QueryState, ScopeBadges } from "./tasks/parts.tsx";
 
 export function Access() {
 	const { path, params } = usePlace();
@@ -18,35 +21,40 @@ export function Access() {
 	const requests = useAccessRequests(all ? "all" : "pending");
 	const list = requests.data ?? [];
 	return (
-		<section className="stream">
-			<div className="toolbar">
-				<nav className="segmented" aria-label="Which requests">
-					<a href={accessHref()} aria-current={!all ? "true" : undefined}>
-						Pending
-					</a>
-					<a href={placeHref("config", pointed === null ? ["access"] : ["access", pointed], { show: "all" })} aria-current={all ? "true" : undefined}>
-						All requests
-					</a>
-				</nav>
-			</div>
-			<p className="hint">
-				An agent that finds an entry it cannot read can ask to read it: granting adds the requester to the entry's scope.
-				An agent can also ask for a whole restricted scope: granting admits it to that scope, as a grant under{" "}
-				<a href={scopesHref()}>Scopes</a> does, so it may search there and read what it finds. The requester is told
-				by direct message either way.
-			</p>
-			<QueryNote
+		<Part
+			title="Access requests"
+			intro={
+				<>
+					An agent that finds an entry it cannot read can ask to read it: granting adds the requester to the entry's scope.
+					An agent can also ask for a whole restricted scope: granting admits it to that scope, as a grant under{" "}
+					<Link href={scopesHref()}>Scopes</Link> does, so it may search there and read what it finds. The requester is told
+					by direct message either way.
+				</>
+			}
+		>
+			<SegmentedControl
+				size="xs"
+				w="fit-content"
+				aria-label="Which requests"
+				value={all ? "all" : "pending"}
+				data={[
+					{ value: "pending", label: "Pending" },
+					{ value: "all", label: "All requests" },
+				]}
+				onChange={value =>
+					go(value === "all" ? placeHref("config", pointed === null ? ["access"] : ["access", pointed], { show: "all" }) : accessHref())
+				}
+			/>
+			<QueryState
 				query={requests}
 				empty={list.length === 0 && (all ? "Nobody has asked for access yet." : "No requests are waiting for an answer.")}
 			/>
-			<ul className={requests.isPlaceholderData ? "cards stale" : "cards"}>
+			<Stack gap="sm" opacity={requests.isPlaceholderData ? 0.55 : 1}>
 				{list.map(request => (
-					<li key={request.id}>
-						<RequestCard request={request} current={request.id === pointed} />
-					</li>
+					<RequestCard key={request.id} request={request} current={request.id === pointed} />
 				))}
-			</ul>
-		</section>
+			</Stack>
+		</Part>
 	);
 }
 
@@ -57,73 +65,77 @@ function RequestCard({ request, current }: { request: AccessRequest; current: bo
 		mutationFn: (grant: boolean) => connection.request({ op: "access.resolve", id: request.id, grant }),
 		onSuccess: resolved,
 	});
-	const card = useRef<HTMLElement>(null);
+	const card = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		if (current) card.current?.scrollIntoView({ block: "nearest" });
 	}, [current]);
 	const { entry, scope } = request;
 	return (
-		<article className={current ? "card current" : "card"} ref={card}>
-			<div className="byline">
-				<span className="who">{request.requester.handle}</span>
-				<span>{entry !== null ? "asked to read" : "asked for access to a scope"}</span>
-				<Time at={request.created_at} />
-				<span className={`status ${request.status}`}>{request.status}</span>
-			</div>
-			<Prose text={request.reason} />
-			{entry !== null && <RequestedEntry entry={entry} />}
-			{scope !== null && <RequestedScope selector={scope} />}
-			{request.status === "pending" ? (
-				<div className="actions">
-					<button type="button" className="primary" disabled={resolve.isPending} onClick={() => resolve.mutate(true)}>
-						Grant
-					</button>
-					<button type="button" disabled={resolve.isPending} onClick={() => resolve.mutate(false)}>
-						Deny
-					</button>
-				</div>
-			) : (
-				<p className="hint">
-					{request.status === "granted" ? "Granted" : "Denied"}
-					{request.resolved_by && (
-						<>
-							{" "}
-							by <span className="who">{request.resolved_by.handle}</span>
-						</>
-					)}
-					{request.resolved_at !== null && (
-						<>
-							{" "}
-							<Time at={request.resolved_at} />
-						</>
-					)}
-				</p>
-			)}
-			<Problem error={resolve.error} />
-		</article>
+		<Card ref={card} withBorder padding="sm" bd={current ? "1px solid var(--mantine-primary-color-filled)" : undefined}>
+			<Stack gap="xs">
+				<Group gap="xs">
+					<Text size="sm" fw={700}>
+						{request.requester.handle}
+					</Text>
+					<Text size="sm" c="dimmed">
+						{entry !== null ? "asked to read" : "asked for access to a scope"}
+					</Text>
+					<When at={request.created_at} />
+					<Badge size="sm" color={request.status === "granted" ? "green" : request.status === "denied" ? "red" : "yellow"}>
+						{request.status}
+					</Badge>
+				</Group>
+				<Prose text={request.reason} />
+				{entry !== null && <RequestedEntry entry={entry} />}
+				{scope !== null && <RequestedScope selector={scope} />}
+				{request.status === "pending" ? (
+					<Group gap="xs">
+						<Button size="xs" loading={resolve.isPending} onClick={() => resolve.mutate(true)}>
+							Grant
+						</Button>
+						<Button size="xs" variant="default" disabled={resolve.isPending} onClick={() => resolve.mutate(false)}>
+							Deny
+						</Button>
+					</Group>
+				) : (
+					<Text size="sm" c="dimmed">
+						{request.status === "granted" ? "Granted" : "Denied"}
+						{request.resolved_by && <> by {request.resolved_by.handle}</>}
+						{request.resolved_at !== null && <> {request.resolved_at.slice(0, 10)}</>}
+					</Text>
+				)}
+				<Failure error={resolve.error} />
+			</Stack>
+		</Card>
 	);
 }
 
 function RequestedEntry({ entry }: { entry: EntryStub }) {
 	return (
-		<div className="card-entry">
-			<a href={entryHref(entry.id)}>
-				{entry.summary ?? "Entry without a summary"}
-			</a>
-			<span className="row-meta">
-				<span className="topic">{entry.topic}</span>
-				<span>{entry.type}</span>
-				{entry.tags.map(tag => (
-					<span key={tag} className="tag">
-						{tag}
-					</span>
-				))}
-				<span>
-					by <span className="who">{entry.created_by.handle}</span>
-				</span>
-				<ScopeChips scope={entry.scope} />
-			</span>
-		</div>
+		<Card withBorder padding="xs" radius="sm">
+			<Stack gap={4}>
+				<Anchor href={entryHref(entry.id)} size="sm" fw={600}>
+					{entry.summary ?? "Entry without a summary"}
+				</Anchor>
+				<Group gap="xs">
+					<Badge size="sm" variant="light">
+						{entry.topic}
+					</Badge>
+					<Text size="xs" c="dimmed">
+						{entry.type}
+					</Text>
+					{entry.tags.map(tag => (
+						<Badge key={tag} size="xs" variant="outline">
+							{tag}
+						</Badge>
+					))}
+					<Text size="xs" c="dimmed">
+						by {entry.created_by.handle}
+					</Text>
+					<ScopeBadges scope={entry.scope} size="xs" />
+				</Group>
+			</Stack>
+		</Card>
 	);
 }
 
@@ -133,23 +145,33 @@ function RequestedScope({ selector }: { selector: string }) {
 	// `scope.list` leaves out selectors that are restricted and have no grants.
 	const known = scopes.data?.find(info => info.selector === selector);
 	return (
-		<div className="card-entry">
-			<a className="mono" href={placeHref("knowledge", [], { scope: selector })}>
-				{selector}
-			</a>
-			{scopes.data && (
-				<span className="row-meta">
-					<span className={known?.open ? "status open" : "status"}>{known?.open ? "open" : "restricted"}</span>
-					<span>
-						{known?.open
-							? "anyone who names it may already read what is there"
-							: `${count(known?.grants.length ?? 0, "principal")} granted access so far`}
-					</span>
-					<a href={scopesHref()}>Scopes</a>
-				</span>
-			)}
-			{known?.description && <span className="excerpt">{known.description}</span>}
-			<QueryNote query={scopes} />
-		</div>
+		<Card withBorder padding="xs" radius="sm">
+			<Stack gap={4}>
+				<Anchor href={placeHref("knowledge", [], { scope: selector })} size="sm" ff="monospace">
+					{selector}
+				</Anchor>
+				{scopes.data && (
+					<Group gap="xs">
+						<Badge size="sm" color={known?.open ? "green" : "gray"}>
+							{known?.open ? "open" : "restricted"}
+						</Badge>
+						<Text size="xs" c="dimmed">
+							{known?.open
+								? "anyone who names it may already read what is there"
+								: `${count(known?.grants.length ?? 0, "principal")} granted access so far`}
+						</Text>
+						<Anchor href={scopesHref()} size="xs">
+							Scopes
+						</Anchor>
+					</Group>
+				)}
+				{known?.description && (
+					<Text size="sm" c="dimmed">
+						{known.description}
+					</Text>
+				)}
+				<QueryState query={scopes} />
+			</Stack>
+		</Card>
 	);
 }

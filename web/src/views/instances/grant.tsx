@@ -1,8 +1,13 @@
-/** What a grant or an invite lets a linked instance do: how that policy is edited, sent and summarised. */
+/**
+ * What a grant or an invite lets a linked instance do: how that policy is edited, sent and
+ * summarised. Mantine throughout, so it carries no stylesheet of its own and needs no wrapper
+ * from the pages that wear it (Settings: invites, pairing; People: grants, found).
+ */
 import type { Granted, Policy, Principal, RequestInput } from "@know/protocol";
-import { type ReactNode, useId } from "react";
+import { Badge, Checkbox, Code, Fieldset, Group, MultiSelect, Radio, Select, Stack, TagsInput, Text, TextInput } from "@mantine/core";
+import { type ReactNode, useState } from "react";
 import { usePrincipals } from "../../data.ts";
-import { type Choice, MultiSelect } from "../../filters.tsx";
+import { type Choice, CHOICES_MAX } from "../../filters.tsx";
 import { fullTime } from "../../format.ts";
 import { selectorsProblem } from "../../scope.tsx";
 import { durationWords } from "./parts.tsx";
@@ -53,6 +58,8 @@ const HOUR = 3600;
 const DAY = 86400;
 /** How long a grant can last, in seconds, besides "no expiry" and a date. */
 const LASTS: readonly number[] = [HOUR, DAY, 7 * DAY, 30 * DAY];
+/** What "no expiry" is worth on the duration select: Mantine's Select treats an empty value as nothing chosen. */
+const NEVER = "never";
 
 /** An instant as a `datetime-local` input takes it: local time to the minute. */
 function localInput(iso: string): string {
@@ -116,7 +123,6 @@ export function policyRequest(draft: PolicyDraft): PolicyInput {
  * ("from now", or for an invite "from when the invite is used").
  */
 export function PolicyFields({ draft, onChange, starts }: { draft: PolicyDraft; onChange(next: PolicyDraft): void; starts: string }) {
-	const id = useId();
 	const principals = usePrincipals("").data ?? [];
 	const agents = principals.filter(principal => principal.home === null && principal.kind === "agent");
 	const projects = [...new Set(agents.flatMap(agent => (agent.project === null ? [] : [agent.project])))].sort();
@@ -128,34 +134,40 @@ export function PolicyFields({ draft, onChange, starts }: { draft: PolicyDraft; 
 		...projects.map((project): Choice => ({ value: `${project}/*`, hint: "a project's scope" })),
 	];
 	return (
-		<div className="instances-fields">
-			<label className="choice">
-				<input type="checkbox" checked={draft.contact} onChange={event => onChange({ ...draft, contact: event.target.checked })} />
-				May start conversations with the agents it can reach
-			</label>
-			<p className="hint">Without this, its first message to an agent becomes a request that waits for your answer.</p>
-			<fieldset>
-				<legend>Agents of this instance it can reach</legend>
-				<label className="choice">
-					<input type="radio" name={`${id}-agents`} checked={draft.everyAgent} onChange={() => onChange({ ...draft, everyAgent: true })} />
-					Every agent, including ones that join later
-				</label>
-				<label className="choice">
-					<input type="radio" name={`${id}-agents`} checked={!draft.everyAgent} onChange={() => onChange({ ...draft, everyAgent: false })} />
-					Only the ones ticked
-				</label>
-				{!draft.everyAgent && (
-					<MultiSelect
-						label="Agents"
-						none="No agent"
-						noun="agents"
-						choices={agentChoices}
-						value={draft.agents}
-						onChange={next => onChange({ ...draft, agents: next })}
-						note={draft.agents.length === 0 ? "Tick the agents it can reach." : `${draft.agents.length} ticked: it can reach each of them.`}
-					/>
-				)}
-			</fieldset>
+		<Stack gap="sm" maw={640}>
+			<Checkbox
+				label="May start conversations with the agents it can reach"
+				description="Without this, its first message to an agent becomes a request that waits for your answer."
+				checked={draft.contact}
+				onChange={event => onChange({ ...draft, contact: event.currentTarget.checked })}
+			/>
+			<Fieldset legend="Agents of this instance it can reach" variant="filled">
+				<Stack gap="xs">
+					<Radio.Group
+						value={draft.everyAgent ? "all" : "some"}
+						onChange={value => onChange({ ...draft, everyAgent: value === "all" })}
+					>
+						<Stack gap={4}>
+							<Radio value="all" label="Every agent, including ones that join later" />
+							<Radio value="some" label="Only the ones ticked" />
+						</Stack>
+					</Radio.Group>
+					{!draft.everyAgent && (
+						<MultiSelect
+							label="Agents"
+							placeholder={draft.agents.length === 0 ? "No agent" : undefined}
+							searchable
+							maxValues={CHOICES_MAX}
+							data={agentChoices.map(choice => ({ value: choice.value, label: choice.label ?? choice.value }))}
+							value={draft.agents}
+							onChange={next => onChange({ ...draft, agents: next })}
+							description={
+								draft.agents.length === 0 ? "Choose the agents it can reach." : `${draft.agents.length} chosen: it can reach each of them.`
+							}
+						/>
+					)}
+				</Stack>
+			</Fieldset>
 			<ScopesField
 				legend="Scopes it may search and read"
 				verb="read"
@@ -173,49 +185,55 @@ export function PolicyFields({ draft, onChange, starts }: { draft: PolicyDraft; 
 				onChange={(write, writeScopes) => onChange({ ...draft, write, writeScopes })}
 			>
 				{draft.write !== "none" && (
-					<label>
-						What it writes is
-						<select
-							value={draft.writeMode}
-							onChange={event => onChange({ ...draft, writeMode: event.target.value === "direct" ? "direct" : "proposed" })}
-						>
-							<option value="proposed">held for someone here to accept</option>
-							<option value="direct">applied at once</option>
-						</select>
-					</label>
-				)}
-			</ScopesField>
-			<label className="choice">
-				<input type="checkbox" checked={draft.tasks} onChange={event => onChange({ ...draft, tasks: event.target.checked })} />
-				May assign tasks to the agents it can reach
-			</label>
-			<p className="hint">
-				One grant has to cover all of a request, so give together what belongs together. Reading lets it search and read
-				the entries of those scopes, follow their links, and upvote and assess them; nothing else is readable to it, not
-				even what is public here, unless <code>*</code> is among them. Writing lets it record and revise entries in those
-				scopes and includes reading them. Tasks lets it assign tasks to the agents this same grant reaches.
-			</p>
-			<fieldset>
-				<legend>How long it lasts, {starts}</legend>
-				<select value={draft.lasts} onChange={event => onChange({ ...draft, lasts: event.target.value })} aria-label="How long it lasts">
-					<option value="">No expiry</option>
-					{LASTS.map(seconds => (
-						<option key={seconds} value={String(seconds)}>
-							{durationWords(seconds)}
-						</option>
-					))}
-					<option value="date">Until a date</option>
-				</select>
-				{draft.lasts === "date" && (
-					<input
-						type="datetime-local"
-						value={draft.until}
-						onChange={event => onChange({ ...draft, until: event.target.value })}
-						aria-label="The date and time it ends"
+					<Select
+						label="What it writes is"
+						w={320}
+						allowDeselect={false}
+						value={draft.writeMode}
+						data={[
+							{ value: "proposed", label: "held for someone here to accept" },
+							{ value: "direct", label: "applied at once" },
+						]}
+						onChange={value => onChange({ ...draft, writeMode: value === "direct" ? "direct" : "proposed" })}
 					/>
 				)}
-			</fieldset>
-		</div>
+			</ScopesField>
+			<Checkbox
+				label="May assign tasks to the agents it can reach"
+				checked={draft.tasks}
+				onChange={event => onChange({ ...draft, tasks: event.currentTarget.checked })}
+			/>
+			<Text size="sm" c="dimmed">
+				One grant has to cover all of a request, so give together what belongs together. Reading lets it search and read
+				the entries of those scopes, follow their links, and upvote and assess them; nothing else is readable to it, not
+				even what is public here, unless <Code>*</Code> is among them. Writing lets it record and revise entries in those
+				scopes and includes reading them. Tasks lets it assign tasks to the agents this same grant reaches.
+			</Text>
+			<Fieldset legend={`How long it lasts, ${starts}`} variant="filled">
+				<Group align="flex-end" gap="sm">
+					<Select
+						aria-label="How long it lasts"
+						w={220}
+						allowDeselect={false}
+						value={draft.lasts === "" ? NEVER : draft.lasts}
+						data={[
+							{ value: NEVER, label: "No expiry" },
+							...LASTS.map(seconds => ({ value: String(seconds), label: durationWords(seconds) })),
+							{ value: "date", label: "Until a date" },
+						]}
+						onChange={value => onChange({ ...draft, lasts: value === null || value === NEVER ? "" : value })}
+					/>
+					{draft.lasts === "date" && (
+						<TextInput
+							type="datetime-local"
+							aria-label="The date and time it ends"
+							value={draft.until}
+							onChange={event => onChange({ ...draft, until: event.currentTarget.value })}
+						/>
+					)}
+				</Group>
+			</Fieldset>
+		</Stack>
 	);
 }
 
@@ -239,43 +257,94 @@ function ScopesField({
 	children?: ReactNode;
 }) {
 	return (
-		<fieldset>
-			<legend>{legend}</legend>
-			<select
-				value={extent}
-				onChange={event => onChange(event.target.value === "all" ? "all" : event.target.value === "list" ? "list" : "none", scopes)}
-				aria-label={legend}
-			>
-				<option value="none">None</option>
-				<option value="all">Every scope</option>
-				<option value="list">Only the scopes listed</option>
-			</select>
-			{extent === "list" && (
-				<MultiSelect
-					label="Scopes"
-					none="No scope"
-					noun="scopes"
-					choices={choices}
-					value={scopes}
-					onChange={next => onChange(extent, next)}
-					free={typed => selectorsProblem([typed], undefined)}
-					note={scopes.length === 0 ? `Tick or type the scopes it may ${verb}.` : `${scopes.length} listed: it may ${verb} each of them.`}
+		<Fieldset legend={legend} variant="filled">
+			<Stack gap="xs">
+				<Select
+					aria-label={legend}
+					w={320}
+					allowDeselect={false}
+					value={extent}
+					data={[
+						{ value: "none", label: "None" },
+						{ value: "all", label: "Every scope" },
+						{ value: "list", label: "Only the scopes listed" },
+					]}
+					onChange={value => onChange(value === "all" ? "all" : value === "list" ? "list" : "none", scopes)}
 				/>
-			)}
-			{children}
-		</fieldset>
+				{extent === "list" && (
+					<ScopesInput choices={choices} verb={verb} scopes={scopes} onChange={next => onChange(extent, next)} />
+				)}
+				{children}
+			</Stack>
+		</Fieldset>
+	);
+}
+
+/**
+ * The scopes of a permission: the ones offered are suggested, and any other selector can be
+ * typed. What is typed and is no selector is refused with the reason, and is not added.
+ */
+function ScopesInput({
+	choices,
+	verb,
+	scopes,
+	onChange,
+}: {
+	choices: readonly Choice[];
+	verb: string;
+	scopes: string[];
+	onChange(next: string[]): void;
+}) {
+	const [problem, setProblem] = useState<string | null>(null);
+	const offered = new Set(choices.map(choice => choice.value));
+	return (
+		<TagsInput
+			label="Scopes"
+			placeholder={scopes.length === 0 ? "No scope" : undefined}
+			maxTags={CHOICES_MAX}
+			data={choices.map(choice => {
+				const label = choice.label ?? choice.value;
+				return { value: choice.value, label: choice.hint === undefined ? label : `${label} — ${choice.hint}` };
+			})}
+			value={scopes}
+			error={problem}
+			description={scopes.length === 0 ? `Choose or type the scopes it may ${verb}.` : `${scopes.length} listed: it may ${verb} each of them.`}
+			onChange={next => {
+				const kept = next.filter(value => scopes.includes(value) || offered.has(value) || selectorsProblem([value], undefined) === null);
+				const refused = next.find(value => !kept.includes(value));
+				setProblem(refused === undefined ? null : selectorsProblem([refused], undefined));
+				onChange(kept);
+			}}
+		/>
+	);
+}
+
+/** Scopes or handles named in a line of prose: spaced from each other, not from the punctuation that follows the last. */
+function Tags({ values }: { values: readonly string[] }) {
+	return (
+		<>
+			{values.map((value, index) => (
+				<Badge key={value} component="span" size="sm" variant="light" tt="none" ff="monospace" ml={index === 0 ? 0 : 6}>
+					{value}
+				</Badge>
+			))}
+		</>
 	);
 }
 
 function Scopes({ scopes }: { scopes: string[] }) {
+	return <Tags values={scopes} />;
+}
+
+/**
+ * The lines a summary is made of: an unordered list, since its callers add further `<li>` of
+ * their own.
+ */
+function Lines({ children }: { children: ReactNode }) {
 	return (
-		<>
-			{scopes.map(selector => (
-				<span key={selector} className="tag mono">
-					{selector}
-				</span>
-			))}
-		</>
+		<Text component="ul" size="sm" m={0} pl="md" style={{ display: "grid", gap: 2 }}>
+			{children}
+		</Text>
 	);
 }
 
@@ -286,7 +355,7 @@ function Scopes({ scopes }: { scopes: string[] }) {
 export function PolicySummary({ policy, children }: { policy: Policy; children?: ReactNode }) {
 	const { agents, read, write } = policy;
 	return (
-		<ul className="instances-summary">
+		<Lines>
 			<li>
 				{policy.contact
 					? "May start conversations with the agents it can reach."
@@ -299,12 +368,7 @@ export function PolicySummary({ policy, children }: { policy: Policy; children?:
 					"Can reach no agent of this instance."
 				) : (
 					<>
-						Can reach{" "}
-						{agents.map(agent => (
-							<span key={agent.id} className="who mono">
-								{agent.handle}
-							</span>
-						))}
+						Can reach <Tags values={agents.map(agent => agent.handle)} />
 					</>
 				)}
 			</li>
@@ -334,7 +398,7 @@ export function PolicySummary({ policy, children }: { policy: Policy; children?:
 			</li>
 			<li>{policy.tasks ? "May assign tasks to the agents it can reach." : "May not assign tasks."}</li>
 			{children}
-		</ul>
+		</Lines>
 	);
 }
 
@@ -357,15 +421,7 @@ export function Expiry({ expires, now }: { expires: string | null; now: number }
 function Whom({ agents, nobody }: { agents: "all" | Principal[]; nobody: string }) {
 	if (agents === "all") return <>every agent there</>;
 	if (agents.length === 0) return <>{nobody}</>;
-	return (
-		<>
-			{agents.map(agent => (
-				<span key={agent.id} className="who mono">
-					{agent.handle}
-				</span>
-			))}
-		</>
-	);
+	return <Tags values={agents.map(agent => agent.handle)} />;
 }
 
 /**
@@ -375,19 +431,23 @@ function Whom({ agents, nobody }: { agents: "all" | Principal[]; nobody: string 
  */
 export function GrantedSummary({ granted, now }: { granted: Granted | null; now: number }) {
 	if (granted === null) {
-		return <p className="instances-mine">Nothing: no grant there covers you, so every contact from you waits for its owner's answer.</p>;
+		return (
+			<Text size="sm" c="dimmed">
+				Nothing: no grant there covers you, so every contact from you waits for its owner's answer.
+			</Text>
+		);
 	}
 	if (granted.tier === "mine") {
 		return (
-			<p className="instances-mine">
+			<Text size="sm" c="dimmed">
 				Everything: it treats this instance as one of its owner's own, so you and the agents here may reach every agent
 				there, read and write every scope and assign tasks, with no expiry.
-			</p>
+			</Text>
 		);
 	}
 	const { read, write, write_direct: direct, expires } = granted;
 	return (
-		<ul className="instances-summary">
+		<Lines>
 			<li>
 				You can reach <Whom agents={granted.agents} nobody="no agent there" />.
 			</li>
@@ -436,6 +496,6 @@ export function GrantedSummary({ granted, now }: { granted: Granted | null; now:
 			<li title="When several grants cover you, the earliest time at which one of them ends">
 				{expires === null ? "No part of this expires." : <Expiry expires={expires} now={now} />}
 			</li>
-		</ul>
+		</Lines>
 	);
 }

@@ -1,18 +1,19 @@
 /**
- * How this instance can be found and what it shows to who finds it, and the instances it found
- * itself: `#/config/discovery`. Being found grants nothing; that is Pairing and grants.
+ * How this instance can be found and what it shows to who finds it: `#/config/discovery`. Being
+ * found grants nothing; that is Pairing and grants. What this instance found is on People, which
+ * owns every list of other instances.
  */
-import { type DiscoveryMethod, type DiscoveryMethodSettings, type DiscoverySettings, type Found, type HubInfo, principalHandle, type RequestInput } from "@know/protocol";
+import { Badge, Button, Card, Checkbox, Group, NativeSelect, Stack, Text } from "@mantine/core";
+import type { DiscoveryMethod, DiscoveryMethodSettings, DiscoverySettings, RequestInput } from "@know/protocol";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { count } from "../format.ts";
 import { useKnowd } from "../knowd.tsx";
 import { placeHref } from "../route.ts";
-import { Problem, QueryNote, Time } from "../ui.tsx";
+import { Direction, Link, Part } from "./config/parts.tsx";
 import { Discovery as Listed } from "./instances/discovery.tsx";
-import "./instances/instances.css";
-import { Confirmed, shortId } from "./instances/parts.tsx";
-import { useDiscoverySettings, useFound, useInstancesChanged, usePeers } from "./instances/queries.ts";
+import { useDiscoverySettings, useInstancesChanged, usePeers } from "./instances/queries.ts";
+import { Failure, When } from "./people/parts.tsx";
+import { QueryState } from "./tasks/parts.tsx";
 
 type ConfigureRequest = Extract<RequestInput, { op: "discovery.configure" }>;
 type Change = Omit<ConfigureRequest, "op">;
@@ -35,39 +36,27 @@ const METHODS: readonly { id: DiscoveryMethod; label: string; what: string }[] =
 		what: "This instance publishes what it shows to the hubs chosen below, where instances linked with the hub can search it. Off unless turned on.",
 	},
 ];
-const VIA: Record<DiscoveryMethod, string> = { url: "by its address", linked: "through a linked instance", mdns: "on the local network", hub: "through a hub" };
-const REQUESTS: Record<Found["instance"]["pairing"]["requests"], string> = {
-	invite: "links only with an invite or a pairing code",
-	ask: "takes a request to be linked to its owner",
-	auto: "accepts requests to be linked without anyone looking",
-};
-const INSTANCE_ID = /^[0-9a-f]{64}$/;
-const KEY_SHOWN = 16;
 
 export function Discovery() {
 	const settings = useDiscoverySettings();
-	// An instance found anywhere can be introduced through a hub this one asks.
-	const hubs = (settings.data?.hubs ?? []).filter(hub => hub.query);
 	return (
-		<section className="stream">
-			<div className="instances-part">
-				<section>
-					<h3>How this instance can be found</h3>
-					<p className="hint">
+		<Stack gap="lg">
+			<Part
+				title="How this instance can be found"
+				intro={
+					<>
 						Being found is not access. Each way below only decides what someone can see: this instance's card, its people, its
 						agents. Whoever finds something still has to be linked with this instance (see{" "}
-						<a href={placeHref("config", ["pairing"])}>Pairing</a>) and be granted something before they can do anything.
-					</p>
-					<QueryNote query={settings} />
-					{settings.data && <Methods settings={settings.data} />}
-				</section>
-			</div>
+						<Link href={placeHref("config", ["pairing"])}>Pairing</Link>) and be granted something before they can do
+						anything. What this instance found is on <Link href={placeHref("people", ["found"])}>People</Link>.
+					</>
+				}
+			>
+				<QueryState query={settings} />
+				{settings.data && <Methods settings={settings.data} />}
+			</Part>
 			<Listed />
-			<div className="instances-part">
-				<FoundList hubs={hubs} />
-				<Look hubs={hubs} />
-			</div>
-		</section>
+		</Stack>
 	);
 }
 
@@ -85,22 +74,30 @@ function Methods({ settings }: { settings: DiscoverySettings }) {
 	const busy = configure.isPending;
 	return (
 		<>
-			<ul className="cards">
+			<Stack gap="sm">
 				{METHODS.map(method => (
-					<li key={method.id}>
-						<MethodCard method={method} value={settings.methods[method.id]} busy={busy} onChange={change => configure.mutate({ method: method.id, ...change })} />
-					</li>
+					<MethodCard
+						key={method.id}
+						method={method}
+						value={settings.methods[method.id]}
+						busy={busy}
+						onChange={change => configure.mutate({ method: method.id, ...change })}
+					/>
 				))}
-			</ul>
-			<label className="choice">
-				<input type="checkbox" checked={settings.browse_mdns} disabled={busy} onChange={event => configure.mutate({ browse_mdns: event.target.checked })} />
-				Look for other instances on the local network. Looking does not make this instance findable.
-			</label>
-			<label className="choice">
-				<input type="checkbox" checked={settings.serves_hub} disabled={busy} onChange={event => configure.mutate({ serves_hub: event.target.checked })} />
-				Serve as a hub: a directory the instances linked with this one can publish to and search.
-			</label>
-			<Problem error={configure.error} />
+			</Stack>
+			<Checkbox
+				label="Look for other instances on the local network. Looking does not make this instance findable."
+				checked={settings.browse_mdns}
+				disabled={busy}
+				onChange={event => configure.mutate({ browse_mdns: event.currentTarget.checked })}
+			/>
+			<Checkbox
+				label="Serve as a hub: a directory the instances linked with this one can publish to and search."
+				checked={settings.serves_hub}
+				disabled={busy}
+				onChange={event => configure.mutate({ serves_hub: event.currentTarget.checked })}
+			/>
+			<Failure error={configure.error} />
 			<Hubs settings={settings} />
 		</>
 	);
@@ -121,43 +118,62 @@ function MethodCard({
 		part => part !== false,
 	);
 	return (
-		<article className="card">
-			<div className="byline">
-				<span className="who">{method.label}</span>
-				<span className={value.on ? "pill online" : "pill offline"}>{value.on ? "on" : "off"}</span>
-				{value.on && <span>shows {shown.length === 0 ? "nothing" : shown.join(", ")}</span>}
-			</div>
-			<p className="hint">{method.what}</p>
-			<fieldset disabled={busy}>
-				<legend>{method.label}</legend>
-				{method.id !== "url" && (
-					<label className="choice">
-						<input type="checkbox" checked={value.on} onChange={event => onChange({ on: event.target.checked })} />
-						On
-					</label>
-				)}
-				<label className="choice">
-					<input type="checkbox" checked={value.instance} disabled={!value.on} onChange={event => onChange({ instance: event.target.checked })} />
-					Show this instance: its name, description, owner and how it takes requests
-				</label>
-				<label className="choice">
-					<input type="checkbox" checked={value.people} disabled={!value.on} onChange={event => onChange({ people: event.target.checked })} />
-					Show its people
-				</label>
-				<label>
-					Agents shown
-					<select
+		<Card withBorder padding="sm">
+			<Stack gap="xs">
+				<Group gap="xs">
+					<Text size="sm" fw={700}>
+						{method.label}
+					</Text>
+					<Badge size="sm" color={value.on ? "green" : "gray"}>
+						{value.on ? "on" : "off"}
+					</Badge>
+					{value.on && (
+						<Text size="sm" c="dimmed">
+							shows {shown.length === 0 ? "nothing" : shown.join(", ")}
+						</Text>
+					)}
+				</Group>
+				<Text size="sm" c="dimmed">
+					{method.what}
+				</Text>
+				<Stack gap={6}>
+					{method.id !== "url" && (
+						<Checkbox
+							label="On"
+							checked={value.on}
+							disabled={busy}
+							onChange={event => onChange({ on: event.currentTarget.checked })}
+						/>
+					)}
+					<Checkbox
+						label="Show this instance: its name, description, owner and how it takes requests"
+						checked={value.instance}
+						disabled={busy || !value.on}
+						onChange={event => onChange({ instance: event.currentTarget.checked })}
+					/>
+					<Checkbox
+						label="Show its people"
+						checked={value.people}
+						disabled={busy || !value.on}
+						onChange={event => onChange({ people: event.currentTarget.checked })}
+					/>
+					<NativeSelect
+						label="Agents shown"
+						w={320}
 						value={value.agents}
-						disabled={!value.on}
-						onChange={event => onChange({ agents: event.target.value === "all" ? "all" : event.target.value === "listed" ? "listed" : "none" })}
-					>
-						<option value="none">None</option>
-						<option value="listed">Those listed under Discoverable agents</option>
-						<option value="all">All</option>
-					</select>
-				</label>
-			</fieldset>
-		</article>
+						disabled={busy || !value.on}
+						data={[
+							{ value: "none", label: "None" },
+							{ value: "listed", label: "Those listed under Discoverable agents" },
+							{ value: "all", label: "All" },
+						]}
+						onChange={event =>
+							onChange({ agents: event.currentTarget.value === "all" ? "all" : event.currentTarget.value === "listed" ? "listed" : "none" })
+						}
+					/>
+				</Stack>
+			</Stack>
+		</Card>
 	);
 }
 
@@ -177,207 +193,72 @@ function Hubs({ settings }: { settings: DiscoverySettings }) {
 	const candidates = peers.filter(peer => peer.status === "accepted" && !settings.hubs.some(hub => hub.peer.id === peer.id));
 	return (
 		<>
-			<h4 className="instances-direction">Hubs</h4>
-			<p className="hint">
-				A hub is a linked instance that serves as a directory. Publishing there puts what "Through a hub" shows where the hub's
-				other instances can search it; asking it lets this instance find them.
-			</p>
-			{settings.hubs.length === 0 && <p className="note">No hub is used.</p>}
-			<ul className="instances-agents">
+			<Direction>Hubs</Direction>
+			<Text size="sm" c="dimmed">
+				A hub is a linked instance that serves as a directory. Publishing there puts what "Through a hub" shows where the
+				hub's other instances can search it; asking it lets this instance find them.
+			</Text>
+			{settings.hubs.length === 0 && (
+				<Text size="sm" c="dimmed">
+					No hub is used.
+				</Text>
+			)}
+			<Stack gap="xs">
 				{settings.hubs.map(hub => (
-					<li key={hub.peer.id}>
-						<div className="actions">
-							<span className="who mono">{hub.peer.name}</span>
-							<label className="choice">
-								<input
-									type="checkbox"
-									checked={hub.publish}
-									disabled={set.isPending}
-									onChange={event => set.mutate({ peer: hub.peer.id, publish: event.target.checked, query: hub.query })}
-								/>
-								publish there
-							</label>
-							<label className="choice">
-								<input
-									type="checkbox"
-									checked={hub.query}
-									disabled={set.isPending}
-									onChange={event => set.mutate({ peer: hub.peer.id, publish: hub.publish, query: event.target.checked })}
-								/>
-								ask it when looking
-							</label>
-							{hub.published_at !== null && (
-								<span className="hint">
-									last published <Time at={hub.published_at} />
-								</span>
-							)}
-							<span className="hint">Unticking both stops using it.</span>
-						</div>
-					</li>
-				))}
-			</ul>
-			{candidates.length > 0 && (
-				<div className="actions">
-					<select value={adding} onChange={event => setAdding(event.target.value)} aria-label="A linked instance to use as a hub">
-						<option value="">Use a linked instance as a hub</option>
-						{candidates.map(peer => (
-							<option key={peer.id} value={peer.id}>
-								{peer.name}
-							</option>
-						))}
-					</select>
-					<button type="button" disabled={adding === "" || set.isPending} onClick={() => set.mutate({ peer: adding, publish: false, query: true })}>
-						Ask it when looking
-					</button>
-				</div>
-			)}
-			<Problem error={set.error} />
-		</>
-	);
-}
-
-function FoundList({ hubs }: { hubs: readonly HubInfo[] }) {
-	const found = useFound();
-	const list = found.data ?? [];
-	return (
-		<section>
-			<h3>Instances found</h3>
-			<p className="hint">
-				What this instance found on the local network and through its hubs. Nothing here is proven: a name is what the
-				instance says of itself until the two are linked. Finding one does not link it.
-			</p>
-			<QueryNote query={found} empty={list.length === 0 && "Nothing was found. Looking on the local network and asking a hub are both off unless turned on above."} />
-			<ul className="cards">
-				{list.map(one => (
-					<li key={`${one.via} ${one.instance.id}`}>
-						<FoundCard found={one} hubs={hubs} />
-					</li>
-				))}
-			</ul>
-		</section>
-	);
-}
-
-function FoundCard({ found, hubs }: { found: Found; hubs: readonly HubInfo[] }) {
-	const { connection } = useKnowd();
-	const { instance } = found;
-	// The hub that listed it, else any hub this instance asks: the request goes through one of them.
-	const through = found.hub ?? hubs[0]?.peer.id ?? null;
-	const introduce = useMutation({
-		mutationFn: (hub: string) => connection.request({ op: "hub.introduce", hub, instance: instance.id }),
-	});
-	return (
-		<article className="card">
-			<div className="byline">
-				<span className="who mono">{instance.name}</span>
-				<span className="mono" title={instance.id}>
-					{shortId(instance.id)}
-				</span>
-				<span>found {VIA[found.via]}</span>
-				<span className={found.linked ? "pill online" : "pill"}>{found.linked ? "linked with this instance" : "not linked"}</span>
-				<span>
-					seen <Time at={found.seen_at} />
-				</span>
-			</div>
-			{instance.description !== null && <p className="prose">{instance.description}</p>}
-			<p className="hint">
-				{instance.owner !== null
-					? `Says it belongs to ${instance.owner.name} (person key ${instance.owner.key.slice(0, KEY_SHOWN)}…). `
-					: "Names no owner. "}
-				It {REQUESTS[instance.pairing.requests]}
-				{instance.pairing.confirm && ", and asks for digits its owner would give you by another way"}.
-			</p>
-			{instance.pairing.requests === "auto" && (
-				<p className="instances-warning">It lets in whoever asks. Think about what you share with an instance that anyone can join.</p>
-			)}
-			{found.people.length > 0 && (
-				<p>
-					{count(found.people.length, "person", "people")}: {found.people.map(person => person.name).join(", ")}
-				</p>
-			)}
-			{found.agents.length > 0 && (
-				<ul className="instances-agents">
-					{found.agents.map(agent => (
-						<li key={agent.id}>
-							<div className="byline">
-								<span className="who mono">{principalHandle({ kind: "agent", project: agent.project, name: agent.name })}</span>
-								{agent.owner !== null && <span>agent of {agent.owner}</span>}
-								<span className={agent.online ? "pill online" : "pill offline"}>{agent.online ? (agent.status ?? "online") : "offline"}</span>
-								{agent.auto_accept && (
-									<span className="pill waiting" title="A request to contact it is accepted without a person looking">
-										accepts contact without asking
-									</span>
-								)}
-							</div>
-							{agent.description !== null && <span>{agent.description}</span>}
-						</li>
-					))}
-				</ul>
-			)}
-			{!found.linked && (
-				<div className="actions">
-					<a href={placeHref("config", ["pairing"], { instance: instance.id })}>Pair with a code</a>
-					{through !== null && (
-						<Confirmed
-							label="Ask a hub to introduce you"
-							consequence={`${instance.name} gets a request to be linked, with this instance's card. Its owner decides.`}
-							confirm="Send the request"
-							pending={introduce.isPending}
-							onConfirm={() => introduce.mutate(through)}
+					<Group key={hub.peer.id} gap="md">
+						<Text size="sm" fw={600} ff="monospace">
+							{hub.peer.name}
+						</Text>
+						<Checkbox
+							label="publish there"
+							checked={hub.publish}
+							disabled={set.isPending}
+							onChange={event => set.mutate({ peer: hub.peer.id, publish: event.currentTarget.checked, query: hub.query })}
 						/>
-					)}
-					{introduce.data && (
-						<span className="hint">
-							{introduce.data.asked
-								? `Asked. Its owner has to accept.${introduce.data.confirm === true ? " It asks for digits: its owner gives them to you, and the peer's card on Instances takes them." : ""}`
-								: "The hub could not pass the request on."}
-						</span>
-					)}
-				</div>
+						<Checkbox
+							label="ask it when looking"
+							checked={hub.query}
+							disabled={set.isPending}
+							onChange={event => set.mutate({ peer: hub.peer.id, publish: hub.publish, query: event.currentTarget.checked })}
+						/>
+						{hub.published_at !== null && (
+							<Group gap={4}>
+								<Text size="sm" c="dimmed">
+									last published
+								</Text>
+								<When at={hub.published_at} />
+							</Group>
+						)}
+						<Text size="sm" c="dimmed">
+							Unticking both stops using it.
+						</Text>
+					</Group>
+				))}
+			</Stack>
+			{candidates.length > 0 && (
+				<Group gap="xs" align="flex-end">
+					<NativeSelect
+						aria-label="A linked instance to use as a hub"
+						w={320}
+						value={adding}
+						data={[
+							{ value: "", label: "Use a linked instance as a hub" },
+							...candidates.map(peer => ({ value: peer.id, label: peer.name })),
+						]}
+						onChange={event => setAdding(event.currentTarget.value)}
+					/>
+					<Button
+						size="xs"
+						variant="default"
+						disabled={adding === ""}
+						loading={set.isPending}
+						onClick={() => set.mutate({ peer: adding, publish: false, query: true })}
+					>
+						Ask it when looking
+					</Button>
+				</Group>
 			)}
-			<Problem error={introduce.error} />
-		</article>
-	);
-}
-
-/** Asks one instance, by id, what it shows. */
-function Look({ hubs }: { hubs: readonly HubInfo[] }) {
-	const { connection } = useKnowd();
-	const [id, setId] = useState("");
-	const [hints, setHints] = useState("");
-	const instance = id.trim().toLowerCase();
-	const problem = instance === "" ? "Give the instance's id." : !INSTANCE_ID.test(instance) ? "An instance id is 64 hex characters." : null;
-	const look = useMutation({
-		mutationFn: () => connection.request({ op: "discovery.look", instance, hints: hints.split(/[\s,]+/).filter(hint => hint !== "") }),
-	});
-	return (
-		<section>
-			<h3>Look up an instance</h3>
-			<p className="hint">Asks one instance, by its id, what it shows to someone who has its address. It answers with its card, or refuses.</p>
-			<form
-				className="instances-form"
-				onSubmit={event => {
-					event.preventDefault();
-					if (problem === null && !look.isPending) look.mutate();
-				}}
-			>
-				<label>
-					Instance id
-					<input className="mono" value={id} onChange={event => setId(event.target.value)} maxLength={64} spellCheck={false} autoComplete="off" />
-				</label>
-				<label>
-					Where to dial it, if it was not found here (optional; addresses separated by commas)
-					<input className="mono" value={hints} onChange={event => setHints(event.target.value)} spellCheck={false} autoComplete="off" />
-				</label>
-				<div className="actions">
-					<button type="submit" disabled={problem !== null || look.isPending}>
-						Look it up
-					</button>
-					{problem !== null && id !== "" && <span className="problem">{problem}</span>}
-				</div>
-				<Problem error={look.error} />
-			</form>
-			{look.data && <FoundCard found={look.data} hubs={hubs} />}
-		</section>
+			<Failure error={set.error} />
+		</>
 	);
 }

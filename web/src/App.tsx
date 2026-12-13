@@ -147,33 +147,18 @@ export function App() {
 }
 
 function CurrentView({ view }: { view: View }) {
-	// `.page-frame` is the bounded cell every view is laid out in. A view converted to Mantine is
-	// rendered in it alone; one still hand-written also wears `.legacy`, which is what the old
-	// stylesheet's bare-element rules hang on. The two are separate classes because only the frame
-	// is a frame: `.legacy` is worn by anything that wants those rules.
-	if (
-		view === "tasks" ||
-		view === "channels" ||
-		view === "inbox" ||
-		view === "knowledge" ||
-		view === "activity" ||
-		view === "people" ||
-		view === "agents"
-	) {
-		return (
-			<div className="page-frame">
-				{view === "tasks" && <Tasks />}
-				{view === "knowledge" && <Knowledge />}
-				{view === "activity" && <Activity />}
-				{/* The conversations and the inbox are one page; `#/inbox` opens it with the inbox shown. */}
-				{(view === "channels" || view === "inbox") && <Messaging />}
-				{view === "people" && <People />}
-				{view === "agents" && <Agents />}
-			</div>
-		);
-	}
+	// `.page-frame` is the bounded cell every view is laid out in. Every view is on Mantine now, so
+	// none of them wears `.legacy` any more: the old stylesheet's bare-element rules hang on that
+	// class and have nothing left to reach.
 	return (
-		<div className="legacy page-frame">
+		<div className="page-frame">
+			{view === "tasks" && <Tasks />}
+			{view === "knowledge" && <Knowledge />}
+			{view === "activity" && <Activity />}
+			{/* The conversations and the inbox are one page; `#/inbox` opens it with the inbox shown. */}
+			{(view === "channels" || view === "inbox") && <Messaging />}
+			{view === "people" && <People />}
+			{view === "agents" && <Agents />}
 			{view === "config" && <Config />}
 		</div>
 	);
