@@ -17,7 +17,19 @@
  */
 import { closeSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { CLIENT_PROTOCOL, type Block, type ContactRequest, type InboxItem, type Message, type Notification, type NotifyAction, type RequestInput, type ResponseFrame, type Results } from "@know/protocol";
+import {
+	asksPerson,
+	CLIENT_PROTOCOL,
+	type Block,
+	type ContactRequest,
+	type InboxItem,
+	type Message,
+	type Notification,
+	type NotifyAction,
+	type RequestInput,
+	type ResponseFrame,
+	type Results,
+} from "@know/protocol";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ExtensionUIContext } from "@oh-my-pi/pi-coding-agent";
 import { durationMs, globalDir } from "../config/index.ts";
 import { formatMessage, indent, oneLine } from "./channels.ts";
@@ -531,21 +543,27 @@ export function registerInbox(pi: ExtensionAPI, client: Client): void {
 	};
 
 	/**
-	 * Whether `notification` is this session's to show: it offers something to do, and this session
-	 * claimed it against the others on this machine. knowd sends a notification again when what it
-	 * is about changes (an item that was answered elsewhere), and such a replacement offers no
-	 * action: there is nothing left to tell the person.
+	 * Whether `notification` is this session's to show, and how: `ask` offers the person a choice,
+	 * `line` says it in one passive line and asks nothing. Which of the two it is is knowd's to say
+	 * ({@link asksPerson}), so that every client agrees on what interrupts a person. Either way a
+	 * session shows it only once it claimed it against the others on this machine. knowd sends a
+	 * notification again when what it is about changes (an item answered elsewhere), and such a
+	 * replacement offers no action: there is nothing left to tell the person.
 	 */
-	const toShow = (notification: Notification): boolean => {
+	const toShow = (notification: Notification): "ask" | "line" | null => {
 		latest.set(notification.id, notification);
-		if (notification.actions.filter(action => action.op !== "").length === 0) return false;
-		return claim(notification, client.sessionId ?? "", warn);
+		if (!asksPerson(notification)) {
+			if (notification.item !== null && notification.item.state !== "new") return null;
+			return claim(notification, client.sessionId ?? "", warn) ? "line" : null;
+		}
+		if (notification.actions.filter(action => action.op !== "").length === 0) return null;
+		return claim(notification, client.sessionId ?? "", warn) ? "ask" : null;
 	};
 
 	const watcher = {
 		/** What waited before this session looked: told in one line, since nobody wants a queue of dialogs on start. */
 		waiting(list: Notification[]): void {
-			const mine = list.filter(toShow);
+			const mine = list.filter(notification => asksPerson(notification) && toShow(notification) === "ask");
 			if (mine.length === 0 || ui === null) return;
 			const titles = mine.slice(0, 3).map(notification => notification.title);
 			ui.notify(
@@ -554,10 +572,14 @@ export function registerInbox(pi: ExtensionAPI, client: Client): void {
 			);
 		},
 		arrived(notification: Notification): void {
-			if (!toShow(notification)) return;
+			const how = toShow(notification);
+			if (how === null) return;
 			const dialogs = ui;
 			if (dialogs === null) return;
 			dialogs.notify(headline(notification), "info");
+			// Shown and not asked: that one line is the whole of it. It is in /inbox like anything
+			// else, and the person can act on it there; nothing here waits for them to.
+			if (how === "line") return;
 			prompts = prompts
 				.then(async () => {
 					// Replaced while it waited its turn: the later one is in the queue, or another session shows it.

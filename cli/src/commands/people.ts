@@ -5,6 +5,7 @@
 import { chmod } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 import {
+	asksPerson,
 	type Block,
 	type ContactRequest,
 	type Found,
@@ -200,12 +201,14 @@ async function personList(ctx: Context, input: Input): Promise<void> {
 }
 
 function itemBlock(item: InboxItem): string {
+	// What knowd only shows the person is open, but nothing waits for it, and the counts the web UI
+	// and the TUI show leave it out: the word here says the same.
+	const open = item.state === "new" ? (asksPerson(item) ? bold("new") : "shown") : null;
 	const state =
-		item.state === "new"
-			? bold("new")
-			: item.state === "handed"
-				? `handed to ${item.handed_to === null ? (item.handoff === null ? "an agent" : "a new session that has not started yet (`know handoff`)") : item.handed_to.handle}`
-				: item.state;
+		open ??
+		(item.state === "handed"
+			? `handed to ${item.handed_to === null ? (item.handoff === null ? "an agent" : "a new session that has not started yet (`know handoff`)") : item.handed_to.handle}`
+			: item.state);
 	const last = item.last;
 	const body = last.removed != null ? removedLine(last) : last.body === "" && last.entry !== null ? `(shared entry ${last.entry})` : oneLine(last.body, 200);
 	const lines = [

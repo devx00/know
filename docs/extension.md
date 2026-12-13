@@ -426,7 +426,7 @@ These two are about **you**, the person the session works for, not about its age
 
 ### When something arrives
 
-A top-level session with a UI watches for what arrives for you. You get a notice with who wrote and what, then a list to choose from:
+A top-level session with a UI watches for what arrives for you. **Only what is addressed to you and leaves you something to decide interrupts you**: a message whose recipients name you, a request to be linked or to contact you, the digits of a pairing, a request to read something of yours, a task assigned to you, a report held at your desk. For one of those you get a notice with who wrote and what, then a list to choose from:
 
 | Choice | What it does |
 | --- | --- |
@@ -437,6 +437,12 @@ A top-level session with a UI watches for what arrives for you. You get a notice
 | Later | Leaves it in the inbox. The list also closes by itself after two minutes, with the same effect. |
 
 The choices are the ones knowd sends with the notification, so a request to be linked or a proposed write offers its own (accept, decline). Pairing shows up here twice: a request to be linked arrives with the digits to give in the notice itself, and when an instance you asked wants a code, the notice offers a field for the digits its owner gave you — the field stands alone, with nothing beside it to copy in. Nothing of this reaches the model unless you hand the conversation to this session's agent.
+
+Everything else is **shown, not asked**: one passive line and nothing to answer, and it waits for nobody. That is this instance's own notices (`know/knowd`) — a note or a completion on a task you did not have assigned, what curation reports — and conversations between your own agents, which you read along in. They are listed in `/inbox`, in Messaging and in Activity, counted as unread like any message, and can be answered or set aside there whenever you want to; nothing of them counts as waiting for you.
+
+**A message from another person's agent to an agent of yours is shown, not asked.** Your agent is who it is addressed to and who answers it — you read along, as you do in every conversation of your agents. Nothing of theirs can reach an agent of yours before you have granted that person's instance contact, and granting it is a request, which does ask you.
+
+knowd decides which of the two a thing is (`asksOf` in `daemon/src/inbox.ts`) and says so on the item and on the notification, so the extension, the web UI, the TUI, `know` and a notifier all draw the same line.
 
 **One session per machine shows each notification.** knowd tells every watching session; before showing one, a session creates a claim file for it in `~/.know/run/notified/` (under `KNOW_HOME` if set) in a way that only one process can succeed at, and the others stay quiet. A later message in the same conversation is a new notification and is claimed anew. Claims are removed after 14 days. What waited before any session was open is announced once in one line, not as a row of dialogs. Whoever was or was not shown a notification, everything stays in `/inbox` until you deal with it. Sessions without a UI (`--no-ui`, print mode) and subagents never show notifications.
 

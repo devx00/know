@@ -2950,6 +2950,27 @@ export interface InboxItem {
 	/** `handed` to a new session: the hand-off. */
 	handoff: string | null;
 	prompt: string | null;
+	/**
+	 * Whether it waits for the person: it is addressed to them and leaves them something to decide
+	 * — someone wrote to them, an agent of theirs asks, a task of theirs was assigned, a report at
+	 * the desk is held for them. False for what is only shown: a notice of this instance, a note on
+	 * a task that is not theirs, a conversation an agent of theirs is dealing with. A shown item is
+	 * listed and read like any other, and nothing is counted as waiting for it. knowd decides it
+	 * (`asksOf` in `daemon/src/inbox.ts`), so that every client says the same.
+	 *
+	 * An older knowd sends no such field, and everything it sent waited for the person: read it
+	 * through {@link asksPerson} rather than directly, which is what keeps that behaviour.
+	 */
+	asks?: boolean;
+}
+
+/**
+ * Whether an inbox item or a notification asks the person to decide something, rather than only
+ * being shown to them. The one place where a missing field is read as "it asks": that is what an
+ * older knowd's items were.
+ */
+export function asksPerson(what: { asks?: boolean }): boolean {
+	return what.asks !== false;
 }
 
 /** A sender this instance refuses; see `block.create`. */
@@ -3123,6 +3144,12 @@ export interface Notification {
 	/** `request`: the contact request. */
 	request: ContactRequest | null;
 	actions: NotifyAction[];
+	/**
+	 * Whether the person has to decide something about it ({@link asksPerson}). False is shown and
+	 * not asked: a notifier may say it in one passive line and offers nothing to answer, and such a
+	 * notification carries no actions. Left out by an older knowd, whose notifications all asked.
+	 */
+	asks?: boolean;
 }
 
 /** Pushed to a connection that sent `notify.watch`. Not part of {@link ServerPush}: only such a connection gets it. */
