@@ -55,7 +55,7 @@ async function offer(ctx: Peering, caller: Caller, assignee: Principal, peer: Pe
 		{ ...task, status: "claimed", assignee: assignee.id },
 		true,
 		{ id: crypto.randomUUID(), kind: "assigned", body: null, at },
-		{ id: crypto.randomUUID(), body: tasks.assignedNotice(caller.principal, task, created), created_at: at },
+		{ id: crypto.randomUUID(), body: tasks.assignedNotice(caller.principal, task, created, true), created_at: at },
 	);
 	try {
 		await ctx.link.send(peer.id, "link", asked, peer);

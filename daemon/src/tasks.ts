@@ -296,7 +296,7 @@ const KNOWD_SESSION = "know-events";
  * as the agent that caused it, it lands in that agent's own direct channel, where a reader cannot
  * tell it from a message that agent wrote. It names who acted in its text instead.
  */
-async function knowd(sql: SQL): Promise<Caller> {
+export async function knowd(sql: SQL): Promise<Caller> {
 	// Owned by the first person here, as the desk is; null while nobody has connected as one yet.
 	const rows: PrincipalColumns[] = await sql`
 		insert into principals (kind, project, name, owner)
@@ -315,15 +315,90 @@ async function knowd(sql: SQL): Promise<Caller> {
 }
 
 /**
- * What a pushed notice carries of a long body: a note, a result or a hand-over's instructions in
- * full belong to the task, not to every session the event reaches. Three lines or 300 characters,
- * whichever ends first; the task holds the rest.
+ * How much of a body a pushed notice carries. The task holds all of it either way: a bound is
+ * what a session is given without asking for it.
  */
-function excerpt(body: string, task: string): string {
+interface Bound {
+	/** Lines taken from the start of the body. */
+	lines: number;
+	/** Characters taken, counted so that none is cut in half. */
+	chars: number;
+}
+
+/** A result: what came of the work is in its first lines, and whoever wants the rest has the task. */
+export const BRIEF: Bound = { lines: 3, chars: 300 };
+
+/**
+ * A hand-over or a note: what is left to fix, or why the work was handed back, is the point of
+ * the message and is written after what was done, so a short bound takes away exactly the part
+ * the reader is owed.
+ */
+export const KEPT: Bound = { lines: 40, chars: 4000 };
+
+/** The fence marker a line opens or closes a code block with, or null when it is an ordinary line. */
+function fenceOf(line: string): string | null {
+	return /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1] ?? null;
+}
+
+/**
+ * `text` cut to at most `chars` characters, never through one: slicing by UTF-16 units splits a
+ * surrogate pair or a combining sequence, and what is left of the character is stored and read
+ * back as a replacement character.
+ */
+export function clip(text: string, chars: number): string {
+	if (text.length <= chars) return text;
+	let end = 0;
+	for (const { index, segment } of new Intl.Segmenter().segment(text)) {
+		if (index + segment.length > chars) break;
+		end = index + segment.length;
+	}
+	return text.slice(0, end).trimEnd();
+}
+
+/** The start of `body` within `bound`, ending on a line boundary and outside any code fence. */
+function shorten(body: string, bound: Bound): string {
 	const lines = body.split("\n");
-	const head = lines.slice(0, 3).join("\n");
-	const short = head.length > 300 ? `${head.slice(0, 300).trimEnd()}…` : head;
-	return short === body ? body : `${short}\nknow_task_get ${task} shows the rest.`;
+	const taken: string[] = [];
+	let length = 0;
+	let open: string | null = null;
+	let opened = 0;
+	for (const line of lines) {
+		if (taken.length === bound.lines) break;
+		const next = length + line.length + (taken.length === 0 ? 0 : 1);
+		if (next > bound.chars) break;
+		const mark = fenceOf(line);
+		if (mark !== null) {
+			if (open === null) {
+				open = mark;
+				opened = taken.length;
+			} else if (mark[0] === open[0] && mark.length >= open.length) {
+				open = null;
+			}
+		}
+		taken.push(line);
+		length = next;
+	}
+	if (taken.length === lines.length) return body;
+	// A cut inside a code fence puts the line that says where the rest is inside the fence, where
+	// it reads as code: leave the block out, or close it when leaving it out would leave nothing.
+	if (open !== null) {
+		if (opened > 0) taken.length = opened;
+		else taken.push(open);
+	}
+	if (taken.length > 0) return taken.join("\n").trimEnd();
+	// One line longer than the whole bound: there is no line boundary to cut on.
+	return `${clip(lines[0] ?? "", bound.chars)}…`;
+}
+
+/**
+ * What a pushed notice carries of a long body: a note, a result or a hand-over's instructions in
+ * full belong to the task, not to every session the event reaches. The pointer is read by agents
+ * and by people in the CLI and the web UI, so it names the task before any way of opening it.
+ */
+export function excerpt(body: string, task: string, bound: Bound = BRIEF): string {
+	const short = shorten(body, bound);
+	if (short === body) return body;
+	return `${short}\nThe rest is on task ${task}: know_task_get, or know tasks show.`;
 }
 
 async function announce(sql: SQL, caller: Caller, task: string, notices: Notice[]): Promise<Told[]> {
@@ -566,10 +641,22 @@ function did(kind: TaskEvent["kind"], what: string): string {
 	}
 }
 
-/** What an assignee is told when a task becomes its own, here or (by its instance) elsewhere. */
-export function assignedNotice(by: Principal, task: { id: string; title: string; description: string }, created: boolean): string {
+/**
+ * What an assignee is told when a task becomes its own, here or (by its instance) elsewhere.
+ * `elsewhere` is for the copy an assignee's instance holds: there only notes and a result go
+ * back to the task's home, and releasing or reassigning it is refused.
+ */
+export function assignedNotice(
+	by: Principal,
+	task: { id: string; title: string; description: string },
+	created: boolean,
+	elsewhere = false,
+): string {
 	const what = `${created ? "created and assigned" : "assigned"} you task ${task.id} "${task.title}"`;
-	return `${by.handle} ${what}. know_task_get to read it, know_task_update to note/complete/release.\n${task.description}`;
+	const how = elsewhere
+		? "know_task_get to read it, know_task_update to note/complete; it lives on the instance it was assigned from, which is where it can be released or reassigned."
+		: "know_task_get to read it, know_task_update to note/complete/release.";
+	return `${by.handle} ${what}. ${how}\n${task.description}`;
 }
 
 /** `id`: the id the task is to have, when the instance of a remote assignee was told of it first. */
@@ -989,7 +1076,7 @@ export async function handTask(sql: SQL, caller: Caller, req: Req<"task.hand">, 
 			notices: [
 				{
 					to: [to.id],
-					text: `${me.handle} handed you ${label(task)}; it stays claimed and its areas stay held.\n${excerpt(req.body, task.id)}`,
+					text: `${me.handle} handed you ${label(task)}; it stays claimed and its areas stay held.\n${excerpt(req.body, task.id, KEPT)}`,
 				},
 			],
 		};
@@ -1009,7 +1096,7 @@ export async function noteTask(sql: SQL, caller: Caller, req: Req<"task.note">):
 			notices: [
 				{
 					to: [task.created_by.id, task.assignee?.id],
-					text: `${me.handle} noted on ${label(task)}:\n${excerpt(req.body, task.id)}`,
+					text: `${me.handle} noted on ${label(task)}:\n${excerpt(req.body, task.id, KEPT)}`,
 				},
 			],
 		};

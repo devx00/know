@@ -398,11 +398,21 @@ interface Held {
 	body: string;
 }
 
+/**
+ * What the task a report becomes is called. The title is read back in the system's voice, in the
+ * line that says the task was assigned: the ticket names the report, and the reporter's own words
+ * are quoted and said to be theirs, so that no stranger's prose is spoken as this instance's.
+ */
+export function deskTitle(report: Held): string {
+	const subject = tasks.clip(report.subject.replaceAll("\n", " ").trim(), 120);
+	return `Desk, ${report.kind === "issue" ? "issue" : "help"} ${report.ticket.slice(0, 8)}, their subject: ${JSON.stringify(subject)}`;
+}
+
 /** Gives a report to the desk's agent: the task, created by the desk's own agent and seen by that agent and people alone. */
 async function take(ctx: Peering, report: Held, admitted: Admission, agent: Principal): Promise<tasks.TaskChange> {
 	return tasks.createTask(ctx.sql, await self(ctx.sql), {
 		op: "task.create",
-		title: `${report.kind === "issue" ? "Desk, issue" : "Desk, help"}: ${report.subject}`.slice(0, 300),
+		title: deskTitle(report),
 		description: framed(report, admitted),
 		assignee: agent.id,
 		// The desk agent and people, and nobody else: another machine's text is not the project's business.

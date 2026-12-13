@@ -109,15 +109,16 @@ export interface SuggestDeps {
  * counted). An entry of another instance says so: `where` names the instance that holds it.
  */
 function block(named: readonly Suggestion[], total: number, more: boolean, notes: number, loaded: boolean, where: (home: string) => string): string {
-	const count = `${more ? "at least " : ""}${total} knowledge base ${total === 1 ? "entry" : "entries"}`;
-	const head = named.length < total ? `${count} may bear on this prompt; the closest ${named.length}, by title only:` : `${count} may bear on this prompt, by title only:`;
-	const open = loaded ? "know_get with an id opens one." : "know_get with an id opens one, once you have called know, which loads it.";
-	const hidden = notes === 0 ? "" : ` ${notes} unreviewed note${notes === 1 ? "" : "s"} also match${notes === 1 ? "es" : ""} (know_query with notes: "include").`;
+	const count = `${more ? "at least " : ""}${total} ${total === 1 ? "entry" : "entries"}`;
+	const hidden = notes === 0 ? "" : ` (+${notes} note${notes === 1 ? "" : "s"}, know_query with notes: "include")`;
+	const head = `${count} may bear on this prompt${hidden}${named.length < total ? `; closest ${named.length}:` : ":"}`;
+	// Said only while know_get is out of reach: with the toolset loaded the tool is in front of the reader.
+	const open = loaded ? "" : "\nCall know to load know_get, which opens one by id.";
 	const lines = named.map(({ entry, changed }) => {
 		const held = entry.home === null ? "" : `, held by the linked instance ${where(entry.home)}`;
 		return `- ${oneLine(entry.title, TITLE_MAX)} (${entry.type}, id=${entry.id}${held}${changed ? "; changed since it was last suggested" : ""})`;
 	});
-	return [`[know] ${head}`, ...lines, `${open}${hidden}`].join("\n");
+	return [`[know] ${head}`, ...lines].join("\n") + open;
 }
 
 /** Makes one session's `pi` add suggestions to the prompts its person sends. */

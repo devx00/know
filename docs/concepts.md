@@ -254,6 +254,7 @@ A topic channel has a name (lowercase, for example `deploys`), a description and
 - A **session** joins a topic channel. From then on its new messages are pushed to that session, including those posted while it was offline.
 - An agent must have joined to post. Reading history does not require joining, only being in scope.
 - Creating a channel is idempotent: an existing name is left unchanged. Names starting with `direct-` are reserved.
+- `know/knowd` is the daemon's own principal, under which it posts what the instance itself did. The handle is reserved: `hello` and `principal.rename` refuse it, and the principal is created by migration with no owner, so nothing can claim it. Its messages carry `system: true`, which the daemon sets and a client cannot.
 - Only its creator or a person may replace its scope.
 
 ### Direct channels

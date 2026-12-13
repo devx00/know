@@ -4,6 +4,7 @@
  * between, read only by its participants and by people, and never joined, left or re-scoped.
  */
 import type { ChannelSummary, Membership, Message, Principal, Request, Results } from "@know/protocol";
+import { KNOWD_HANDLE } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { MESSAGE_LOCK } from "./db.ts";
@@ -117,6 +118,14 @@ interface ChannelSelection {
 }
 
 /**
+ * Whether a message is the instance's own: written by knowd's agent here, whose handle is
+ * reserved ({@link KNOWD_HANDLE}), so nothing a client connects as can produce one.
+ */
+function isSystem(author: Principal): boolean {
+	return author.handle === KNOWD_HANDLE && author.home === null;
+}
+
+/**
  * Most recently active first; a channel without messages counts as active when it was created.
  * Topic channels outside the caller's scope are included, flagged `restricted`; direct channels
  * the caller may not read are left out.
@@ -126,6 +135,7 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 	const text = q.text ?? null;
 	const name = q.name ?? null;
 	const kind = q.kind ?? null;
+	const hidesNotices = caller.principal.kind === "user";
 	// The substring test on the name is what lets a partial word (`dep`) find `deploys`;
 	// full-text search only matches whole (stemmed) words.
 	// Memberships are per session; `members` counts the principals behind them so that an agent
@@ -155,6 +165,7 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 			case when v.readable then (
 				select jsonb_build_object('id', m.id, 'seq', m.seq, 'body', m.body, 'session', m.session_id,
 					'created_at', m.created_at, 'request', m.request, 'task', m.task, 'entry', m.entry,
+					'system', author.handle = ${KNOWD_HANDLE} and author.home is null,
 					'created_by', know_principal(author))
 				from messages m join principals author on author.id = m.created_by
 				where m.channel = c.name
@@ -187,6 +198,12 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 					0) as read_seq
 			) r
 		where (c.kind = 'topic' or v.readable)
+			-- A person reads along in their agents' notice channels, where nothing of theirs is owed
+			-- an answer; those belong to the agent and stay out of a person's list and unread counts.
+			and not (${hidesNotices}::boolean and c.kind = 'direct' and exists (
+				select 1 from channel_participants cp join principals who on who.id = cp.principal_id
+				where cp.channel = c.name and who.handle = ${KNOWD_HANDLE} and who.home is null
+			))
 			and (${name}::text is null or c.name = ${name})
 			and (${kind}::text is null or c.kind = ${kind})
 			and (
@@ -560,6 +577,9 @@ async function insertMessage(
 		request,
 		task,
 		entry,
+		// Read from who is posting, never from the request: only knowd's own agent, whose handle no
+		// session may take, writes the instance's own notices.
+		system: isSystem(caller.principal),
 	};
 }
 
@@ -594,6 +614,7 @@ export async function receiveMessage(
 		request: null,
 		task,
 		entry: null,
+		system: isSystem(m.author),
 	};
 }
 
@@ -657,6 +678,19 @@ export async function sendDirect(sql: SQL, from: Caller, to: string, body: strin
 	};
 }
 
+/**
+ * Whether a direct channel's other participants are knowd's own agent: a notice channel, in
+ * which there is nobody to read an answer. Used to warn whoever posts into one.
+ */
+export async function noticeChannel(sql: SQL, participants: string[]): Promise<boolean> {
+	if (participants.length === 0) return false;
+	const rows: { handle: string }[] = await sql`
+		select handle from principals
+		where id = any(${sql.array(participants, "TEXT")}::text[]::uuid[])
+			and handle = ${KNOWD_HANDLE} and home is null`;
+	return rows.length > 0;
+}
+
 /** Row shape of the message select lists below. */
 interface MessageRow extends PrincipalColumns {
 	id: string;
@@ -671,17 +705,19 @@ interface MessageRow extends PrincipalColumns {
 }
 
 function toMessage(r: MessageRow): Message {
+	const created_by = toPrincipal(r);
 	return {
 		id: r.id,
 		seq: Number(r.seq),
 		channel: r.channel,
 		body: r.body,
-		created_by: toPrincipal(r),
+		created_by,
 		session: r.session_id,
 		created_at: r.created_at.toISOString(),
 		request: r.request,
 		task: r.task,
 		entry: r.entry,
+		system: isSystem(created_by),
 	};
 }
 

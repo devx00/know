@@ -134,6 +134,9 @@ interface PartyRow {
 export async function arrived(ctx: Peering, posted: Posted): Promise<void> {
 	const { sql } = ctx;
 	const { message } = posted;
+	// A notice is knowd telling an agent what happened; it is not a message from anyone, and
+	// nothing is owed in answer, so it opens no item in a person's inbox.
+	if (message.system) return;
 	const ids = [...new Set([...posted.participants, message.created_by.id])];
 	const parties: PartyRow[] = await sql`
 		select p.id, p.kind, p.home, p.owner, p.person, o.person as owner_person

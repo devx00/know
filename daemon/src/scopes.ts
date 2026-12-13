@@ -1,7 +1,9 @@
 import {
 	addressOf,
+	isKnowdAgent,
 	isUuid,
 	type Group,
+	KNOWD_HANDLE,
 	MAIN_AGENT,
 	parseAddress,
 	type Principal,
@@ -167,7 +169,9 @@ export async function listPrincipals(sql: SQL, q: PrincipalSelection): Promise<D
 				where s.principal_id = p.id and s.title is not null
 				order by s.last_seen desc limit 1) as last_title
 		from principals p
-		where (${id}::uuid is null or p.id = ${id}::uuid)
+		-- knowd's own agent is not in the directory: it has no session and nobody addresses it.
+		where (${id}::uuid is not null or p.handle <> ${KNOWD_HANDLE})
+			and (${id}::uuid is null or p.id = ${id}::uuid)
 			and (${text}::text is null
 				or position(${text} in p.handle) > 0
 				or exists (
@@ -516,6 +520,9 @@ export async function renamePrincipal(sql: SQL, caller: Caller, req: Req<"princi
 	}
 	if (isDeskAgent({ kind: target.kind, project: first, name })) {
 		throw new KnowError(`${req.handle} is the desk's own agent, which no other principal can be; choose another handle`);
+	}
+	if (isKnowdAgent({ kind: target.kind, project: first, name })) {
+		throw new KnowError(`${req.handle} is knowd's own agent, which writes the instance's own notices and which no other principal can be; choose another handle`);
 	}
 	const project = target.kind === "agent" ? first : null;
 	const was = target.handle;
