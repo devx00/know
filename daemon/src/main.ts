@@ -36,6 +36,7 @@ import * as discovery from "./discovery.ts";
 import * as peering from "./peering.ts";
 import * as people from "./people.ts";
 import * as peers from "./peers.ts";
+import * as replication from "./replication.ts";
 import * as scopes from "./scopes.ts";
 import * as store from "./store.ts";
 import * as tasks from "./tasks.ts";
@@ -365,11 +366,17 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			if (req.instance !== undefined) return federation.putEntry(crossing, caller, req.instance, req);
 			const { entry, outcome, notify, hints } = await store.putEntry(sql, caller, req);
 			if (notify && outcome !== "unchanged") hub.publish({ kind: "entry", entry });
+			// Subscribers of other instances are told there is something after their cursor; it
+			// carries no content, and only those that may read this entry are told at all.
+			if (outcome !== "unchanged") replication.nudge(crossing, entry);
 			return { id: entry.id, seq: entry.seq, revision: entry.revision, outcome, hints };
 		}
 		case "entry.bulk": {
 			const { result, published } = await store.putEntries(sql, caller, req);
-			for (const entry of published) hub.publish({ kind: "entry", entry });
+			for (const entry of published) {
+				hub.publish({ kind: "entry", entry });
+				replication.nudge(crossing, entry);
+			}
 			return result;
 		}
 		case "entry.query":
@@ -394,6 +401,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "entry.retire": {
 			const { entry, notify } = await store.retireEntry(sql, caller, req);
 			if (notify) hub.publish({ kind: "entry", entry });
+			// A retirement has to reach the copies: it is a revision like any other in the feed.
+			replication.nudge(crossing, entry);
 			return { id: entry.id, seq: entry.seq, revision: entry.revision };
 		}
 		case "entry.links":
@@ -409,12 +418,23 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return store.assessEntry(sql, caller, req);
 		case "entry.import":
 			return federation.importEntry(crossing, caller, req);
+		case "replica.create":
+			return replication.createReplica(crossing, caller, req);
+		case "replica.list":
+			return replication.listReplicas(sql, caller);
+		case "replica.set":
+			return replication.setReplica(crossing, caller, req);
+		case "replica.remove":
+			return replication.removeReplica(sql, caller, req);
 		case "proposal.list":
 			return federation.listProposals(sql, caller, req);
 		case "proposal.resolve":
 			return federation.resolveProposal(crossing, caller, req);
 		case "entry.scope": {
 			const entry = await store.setEntryScope(sql, caller, req);
+			// A scope change is a feed position of its own, so a subscriber hears of it as of a
+			// revision: it may bring the entry into a subscription or take it out of one.
+			replication.nudge(crossing, entry);
 			// Who may read a note decides whose pending notes it counts among.
 			if (entry.type === NOTE_TYPE) announceNotes();
 			return entry;

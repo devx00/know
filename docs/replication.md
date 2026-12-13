@@ -159,6 +159,12 @@ source revision, `home`/`imported` as `entry.import` sets them today (`EntryHead
 Replication adds the subscription it came from, so that the owner can see why a copy is here and
 stop it in one place.
 
+**What provenance holds, and what it does not.** The build records the source's author and reviser
+on `entry_origins`, and **not the change line**: `peer.feed` serves entries, and an entry carries
+who wrote it and who last revised it but not the line describing that revision, which lives in
+`entry.history` at the source. Carrying it would mean adding a field to what the feed serves, which
+is the source's build task, not the receiver's.
+
 **Who the copy is recorded by.** The copy is written by the subscription, under the principal that
 created it (`replicas.created_by`), exactly as `entry.import` records the importer: `record()`
 takes `created_by`/`revised_by` from the caller (`recording.ts:303`, and import passes the caller,
@@ -212,7 +218,10 @@ replicas(id, peer, scopes[], types[] | null, mode, local_scope[], cursor, on_rev
 ```
 
 `know replicas` (and a web page section) lists them: what each pulls, from whom, how far it has
-got, when it last ran, what it skipped and what went wrong if anything did.
+got, when it last ran, how many entries it holds and how many of those are snapshots, what it
+skipped and what went wrong if anything did. `know replicas add <peer>` starts one (`--scope`,
+`--type`, `--local-scope`, `--every`, `--on-revoke`), `know replicas set <id>` changes it or runs
+a pass now (`--run`), and `know replicas remove <id>` stops it; [cli.md](cli.md) has the flags.
 
 ### Writing to a copy
 
@@ -358,6 +367,18 @@ or overrule, not settled.
 ## Build, when it is approved
 
 Four tasks, in order, each with its own checks. The first three are the first cut.
+
+Build task 1 (the source) is merged. Build task 2 (the receiver) is built as described, with two
+things that turned out differently from the page and are written here rather than left for the next
+reader to discover:
+
+- **A subscription writes under a session of its own** (`replica-<id>`), kept across passes.
+  Every revision names the session that wrote it (`entry_revisions.session_id`), so a label is not
+  enough, and one session per subscription is what makes a copy's history say which subscription
+  brought it.
+- **A run asked for while a pass is going is kept, not dropped.** A nudge, or a person pressing
+  run, usually arrives while the pass it belongs to is still finishing; dropping it would lose that
+  write until the interval came round, which for a subscription set to a day is a day.
 
 1. **The source.** `peer.feed` (with `subscription` and a capped `limit`) over `entry_revisions`
    ordered by `greatest(seq, scope_seq)`; `entries.scope_seq` under `ENTRY_LOCK`, one position per

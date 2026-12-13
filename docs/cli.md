@@ -884,6 +884,24 @@ know pairing set --requests auto --agent support --expires 8h
 
 What happens to a request to be linked that carries no invite: `invite` turns it away, `ask` (the default) leaves it for you in `know contacts`, `auto` accepts it at once with the grant the same command gives (`--agent`, `--read`, `--write`, `--tasks`, `--expires`). **`auto` is a risk**: any instance that finds this one, by its address, on the local network or through a hub, is let in without anyone being asked. It is off unless you turn it on, `know pairing set` asks before it does, and knowd refuses `auto` unless the grant is said, so that what strangers get is never left open. `--confirm on` makes each request to be linked carry six digits that you give to the person asking; the link waits until they enter them.
 
+### `know replicas`, `know replicas list|add|set|remove`
+
+```sh
+know replicas                                                      # every subscription: what it pulls, how far it has got, what it skipped
+know replicas add acme --scope api.retries --local-scope api/*     # from someone else's instance: say what the copies are scoped as here
+know replicas add acme --scope api.retries --type finding --every 300
+know replicas add workstation                                      # a peer of tier `mine`: everything you may read there, keeping its own scopes
+know replicas set 4f2a --scope api.retries --scope webapp.deploys --run
+know replicas set 4f2a --all-types --on-revoke retire
+know replicas remove 4f2a
+```
+
+A subscription pulls one way from one linked instance; the copies it brings are read-only here, and changing one means writing to the instance it came from ([replication.md](replication.md)). Both instances need the `replication` capability, and this one needs the read grant covering what it asks for.
+
+`--scope <selector>` (repeatable) is what to pull, read as the source reads it; left out it asks for everything you may read there, which only a peer of tier `mine` may do. `--type <name>` (repeatable) narrows it to those entry types, and `know replicas set --all-types` widens it back to every type. `--local-scope <selector>` (repeatable) is what the copies are scoped as here: required for a peer of tier `peer`, whose selectors mean nothing on this instance, and left out for one of tier `mine`, whose copies keep the source's own scopes. `--every <seconds>` (60 to 86400, 900 by default) is how often a pass runs while the peer is connected, and `know replicas set --run` runs one now. `--on-revoke keep|retire|hide` says what becomes of the copies when the access behind them ends; `keep` is the default.
+
+The listing gives each subscription a block: the peer and whose instance it is, what it pulls and what the copies are scoped as here, how far it has got (the source's feed position), when it last ran and whether it is idle, running or failed, how many entries it holds and how many of those are snapshots fetched for a reference, the last error if there was one, and what it skipped — each entry's title and id, why it was passed over, and when. `--json` prints the subscriptions as they are. `know replicas remove` stops one; what it copied stays here, still read-only.
+
 ## The desk: reports without linking
 
 A desk is one agent of an instance that takes a report (an issue, or a request for help) from any instance that can reach it, without the two being linked. The report becomes a task for that agent; what the agent writes on it is fetched by whoever filed it. Nothing else is opened. [desk.md](desk.md) describes all of it.

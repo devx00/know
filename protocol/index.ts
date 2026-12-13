@@ -1275,6 +1275,48 @@ export const Request = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("entry.relate"), id: z.uuid(), scopes: z.array(ScopeSelector).max(20) }),
 
 	/**
+	 * Replication: a standing subscription that pulls a slice of a linked instance into this one,
+	 * described in `docs/replication.md`. A subscription is one direction and one peer; copies
+	 * arrive as imported entries (`EntryHead.imported`) and are read-only here for content.
+	 *
+	 * `scopes` names what to pull, as the source reads them: leaving it out asks for everything the
+	 * subscriber may read there, which only a peer of tier `mine` (the same person on both
+	 * machines) may do. `local_scope` is what the copies are scoped as here and is required for
+	 * tier `peer`, whose selectors mean nothing on this instance; for `mine` it must be left out,
+	 * since those copies keep the source's own selectors. Both sides need the `replication`
+	 * capability. People only: a subscription writes entries on its owner's behalf.
+	 */
+	z.object({
+		op: z.literal("replica.create"),
+		peer: PeerRef,
+		/** Omitted: everything the subscriber may read there. Tier `mine` only, and never `["*"]`. */
+		scopes: Scope.optional(),
+		/** Only entries of these types; omitted is every type. */
+		types: z.array(TypeName).min(1).max(50).optional(),
+		/** Required for a peer of tier `peer`, and never `*`; left out for one of tier `mine`. */
+		local_scope: Scope.optional(),
+		/** Seconds between passes while the peer is connected; 900 by default. */
+		every_seconds: z.number().int().min(60).max(86400).optional(),
+		on_revoke: z.enum(["keep", "retire", "hide"]).default("keep"),
+	}),
+	/** Every subscription of this instance, newest first. People only. */
+	z.object({ op: z.literal("replica.list") }),
+	/** Changes what a subscription pulls or how often. People only; what is left out is kept. */
+	z.object({
+		op: z.literal("replica.set"),
+		id: z.uuid(),
+		scopes: Scope.optional(),
+		types: z.array(TypeName).min(1).max(50).nullable().optional(),
+		local_scope: Scope.optional(),
+		every_seconds: z.number().int().min(60).max(86400).optional(),
+		on_revoke: z.enum(["keep", "retire", "hide"]).optional(),
+		/** Runs a pass now, instead of waiting for the interval. */
+		run: z.boolean().optional(),
+	}),
+	/** Stops a subscription. What it copied stays as it is; build task 3 is what `on_revoke` does. */
+	z.object({ op: z.literal("replica.remove"), id: z.uuid() }),
+
+	/**
 	 * Notes. A note is the cheap way to contribute: free text and, optionally, the entries it is
 	 * about, with no type, topic, tags or schema to choose. It is an entry of type
 	 * {@link NOTE_TYPE}, so scopes, links and search by meaning work as for any entry, but it is
@@ -2743,6 +2785,36 @@ export interface Proposal {
 	revision: number | null;
 }
 
+/** A standing subscription that pulls a slice of one linked instance; see `replica.create`. */
+export interface Replica {
+	id: string;
+	peer: { id: InstanceId; name: string; tier: Tier };
+	/** What it asks the source for; null is everything the subscriber may read there. */
+	scopes: string[] | null;
+	/** Only these types; null is every type. */
+	types: string[] | null;
+	mode: "mirror";
+	/** What the copies are scoped as here; empty for tier `mine`, where the source's selectors are kept. */
+	local_scope: string[];
+	/** How far it has got, as a feed position of the source. */
+	cursor: number;
+	on_revoke: "keep" | "retire" | "hide";
+	state: "idle" | "running" | "failed";
+	/** Seconds between passes while the peer is connected. */
+	every_seconds: number;
+	/** When a pass last finished; null before the first. */
+	last_at: string | null;
+	/** Why the last pass stopped, if it did. */
+	last_error: string | null;
+	/** How many entries it holds, and how many of those are snapshots fetched for a reference. */
+	entries: number;
+	snapshots: number;
+	/** What a pass could not bring and moved past: newest first, at most twenty. */
+	skipped: { entry: string; title: string | null; reason: string; at: string }[];
+	created_by: Principal;
+	created_at: string;
+}
+
 export interface TaskDetail extends Task {
 	/** Oldest first. */
 	events: TaskEvent[];
@@ -3311,6 +3383,11 @@ export interface Results {
 	"entry.assess": EntryScore;
 	/** As `entry.put`: the copy's id (the original's), its revision here, and whether anything changed. */
 	"entry.import": { id: string; seq: number; revision: number; outcome: "created" | "updated" | "unchanged" };
+	"replica.create": Replica;
+	"replica.list": Replica[];
+	"replica.set": Replica;
+	/** Nothing: a subscription that is gone has nothing to report. */
+	"replica.remove": Record<string, never>;
 	"proposal.list": Proposal[];
 	"proposal.resolve": Proposal;
 	"entry.scope": Entry;
@@ -3970,6 +4047,19 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		...acting,
 	}),
 	/**
+	 * There is something after `after` for a subscription of yours: ask the feed now rather than
+	 * waiting for your interval. It carries no content, only the position, and is sent only to an
+	 * instance that has asked this feed before (`peer.feed` keeps the record). A receiver that does
+	 * not know the subscription ignores it; one that is asleep loses nothing, since the next pass
+	 * catches up from its cursor.
+	 */
+	z.object({
+		op: z.literal("peer.nudge"),
+		subscription: z.uuid(),
+		after: z.number().int().nonnegative(),
+		...acting,
+	}),
+	/**
 	 * The receiver's principal `to` proposed a write on the sender (`peer.entry` answered
 	 * `proposed`), and `as` there has now accepted or rejected it. The receiver records the outcome
 	 * and tells `to` with `notice`, a message from `as` in the direct channel between the two (and
@@ -4172,6 +4262,7 @@ export interface PeerResults {
 	 * `principals` as for `peer.entry`.
 	 */
 	"peer.feed": { entries: Entry[]; withdrawn: string[]; cursor: number; more: boolean; principals: PeerPrincipal[] };
+	"peer.nudge": Record<string, never>;
 	"peer.proposal": Record<string, never>;
 	"peer.task": Record<string, never>;
 	"peer.answered": Record<string, never>;

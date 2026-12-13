@@ -39,6 +39,12 @@ const EXCLUDED = [
 	"note.watch",
 	"person.status",
 	"person.create",
+	// A subscription is a person's to arrange: it writes entries on their behalf under their read
+	// filter on another instance, and the ops refuse an agent anyway.
+	"replica.create",
+	"replica.list",
+	"replica.set",
+	"replica.remove",
 	"person.certify",
 	"person.adopt",
 	"person.revoke",

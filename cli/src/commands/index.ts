@@ -14,6 +14,7 @@ import { MESSAGES } from "./messages.ts";
 import { NOTES } from "./notes.ts";
 import { PEOPLE } from "./people.ts";
 import { PROPOSALS } from "./proposals.ts";
+import { REPLICAS } from "./replicas.ts";
 import { CONFIG_KEYS_HELP, PROJECT } from "./project.ts";
 import { SETUP } from "./setup.ts";
 import { TASKS } from "./tasks.ts";
@@ -83,7 +84,7 @@ const SECTIONS: readonly { title: string; commands: readonly Command[] }[] = [
 	{ title: "Agents and messages", commands: MESSAGES },
 	{ title: "People, inbox and blocks", commands: PEOPLE },
 	{ title: "Notifications and hand-off (run on your machine)", commands: HOST },
-	{ title: "Linked instances", commands: [...LINKING, ...FINDING] },
+	{ title: "Linked instances", commands: [...LINKING, ...FINDING, ...REPLICAS] },
 	{ title: "The desk: reports without linking", commands: DESK },
 	{ title: "Tasks", commands: TASKS },
 	{ title: "Activity", commands: ACTIVITY },
