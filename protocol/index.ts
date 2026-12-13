@@ -2860,12 +2860,13 @@ export interface Block {
 	/** The blocked principal. Also set for a person without a person key (`what` is `person`): the person as this instance knows them. */
 	principal: Principal | null;
 	/**
-	 * The blocked person, when they have a person key. `id` is their principal id when this
-	 * instance knows them as one, and otherwise their 64-character person key itself; `name` is
+	 * The blocked person, when they have a person key. `id` is the id of their `persons` row when
+	 * this instance has one for them, and otherwise their 64-character person key itself; `name` is
 	 * what they call themselves, which for a stranger is whatever their certificate said. `known`
-	 * is false when nobody of that key has ever been seen here, so the block waits for them.
+	 * is false when nobody of that key has ever been seen here, so the block waits for them; older
+	 * instances leave it out.
 	 */
-	person: { id: string; name: string; known: boolean } | null;
+	person: { id: string; name: string; known?: boolean } | null;
 	instance: { id: InstanceId; name: string } | null;
 	reason: string | null;
 	created_by: Principal;

@@ -273,8 +273,14 @@ async function inboxHand(ctx: Context, input: Input): Promise<void> {
 
 function blockBlock(block: Block): string {
 	// A person without a person key is named by their principal here: there is no key to tie their instances together.
-	// A stranger's name is theirs to choose, so it is quoted rather than printed as a handle.
-	const named = block.person === null ? (block.principal?.handle ?? "whoever it was") : block.principal === null ? JSON.stringify(block.person.name) : `@${block.person.name}`;
+	// A person known here is named as a person is; a stranger's name is theirs to choose, so it is
+	// quoted rather than printed as one.
+	const named =
+		block.person === null
+			? (block.principal?.handle ?? "whoever it was")
+			: block.person.known === false
+				? JSON.stringify(block.person.name)
+				: `@${block.person.name}`;
 	const whom =
 		block.what === "principal"
 			? (block.principal?.handle ?? "a principal")
@@ -302,7 +308,7 @@ async function blockCreate(ctx: Context, input: Input): Promise<void> {
 		? knowd.request({ op: "block.create", instance: whom, ...rest })
 		: seeing(knowd, [whom], () => knowd.request(input.on("person") ? { op: "block.create", person: whom, ...rest } : { op: "block.create", principal: whom, ...rest })));
 	const waiting =
-		block.person !== null && !block.person.known
+		block.person !== null && block.person.known === false
 			? "\nNobody of that key has been seen here yet, so it refuses nothing until one reports: check the key if you expected otherwise."
 			: "";
 	ctx.show(block, () => `Blocked: what they ask of this instance is refused at the door and logged (\`know peers log\`); nothing reaches anyone here. \`know unblock ${block.id.slice(0, 8)}\` lifts it.${waiting}\n${blockBlock(block)}`);

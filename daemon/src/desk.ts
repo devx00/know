@@ -322,7 +322,12 @@ async function reportOf(sql: SQL, me: peers.Instance, from: string, op: string, 
 	// `desk.follow` and `desk.status` carry no certificate, so the person is the one whose
 	// certificate the report was filed with: blocking them has to stop reading and adding to it
 	// too, not only filing anew.
-	const barred = report.person_key === null ? null : await inbox.blockOnPersonKey(sql, report.person_key);
+	// The report's own key when it carried a certificate, else the one its instance last certified.
+	const key =
+		report.person_key ??
+		((await sql`select person_key from desk_reporters where instance = ${from} and person_key is not null`) as { person_key: string }[])[0]?.person_key ??
+		null;
+	const barred = key === null ? null : await inbox.blockOnPersonKey(sql, key);
 	if (barred !== null) {
 		const until = barred.until === null ? "" : ` until ${barred.until.toISOString()}`;
 		return refuse(sql, from, op, "blocked", `the person the report was filed by is blocked${until}`, `${me.name} refuses what that person asks${until}`);
@@ -557,7 +562,12 @@ async function report(ctx: Peering, me: peers.Instance, from: string, req: PeerR
 		insert into desk_reporters (instance, name, person_key, person_name)
 		values (${from}, ${req.name}, ${person?.key ?? null}, ${person?.name ?? null})
 		on conflict (instance) do update
-			set name = excluded.name, person_key = excluded.person_key, person_name = excluded.person_name, last_seen = now()`;
+			set name = excluded.name,
+				-- A report without a certificate says nothing about whose instance it is: what was
+				-- proved before stands, or a blocked person would shed the block by showing none.
+				person_key = coalesce(excluded.person_key, desk_reporters.person_key),
+				person_name = coalesce(excluded.person_name, desk_reporters.person_name),
+				last_seen = now()`;
 	const filed: Held = { ticket: req.ticket, instance: from, name: req.name, filed_as: req.filed_as, kind: req.kind, subject: req.subject, body: req.body };
 	if (admitted === null) {
 		// Kept and given to nobody: the agent sees nothing of an instance its person did not admit.

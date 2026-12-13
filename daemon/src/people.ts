@@ -48,6 +48,9 @@ type PeerReq<O extends PeerRequest["op"]> = Extract<PeerRequest, { op: O }>;
 
 /** DER wrappers of a raw Ed25519 key: what turns 32 bytes into a key `node:crypto` takes. */
 const SPKI = Buffer.from("302a300506032b6570032100", "hex");
+/** A date and a time with an offset, as `Date.prototype.toISOString` writes one. */
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
 const PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
 const SECRET_PREFIX = "know-person-1:";
 
@@ -117,8 +120,10 @@ function readCertificate(text: string): Certified | null {
 	if (said === null || said.t !== "know-instance") return null;
 	const { name, instance, issued, expires } = said;
 	if (typeof name !== "string" || typeof instance !== "string" || !InstanceId.safeParse(instance).success) return null;
-	if (typeof issued !== "string" || Number.isNaN(Date.parse(issued))) return null;
-	if (expires !== null && (typeof expires !== "string" || Number.isNaN(Date.parse(expires)))) return null;
+	// A full ISO timestamp, not what Date.parse takes: "2024" is a year, and a certificate that
+	// says only that cannot be told from one issued any moment of it.
+	if (typeof issued !== "string" || !ISO_TIMESTAMP.test(issued) || Number.isNaN(Date.parse(issued))) return null;
+	if (expires !== null && (typeof expires !== "string" || !ISO_TIMESTAMP.test(expires) || Number.isNaN(Date.parse(expires)))) return null;
 	return { v: 1, t: "know-instance", person: said.person as string, name, instance, issued, expires };
 }
 

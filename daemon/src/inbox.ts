@@ -407,10 +407,12 @@ const BLOCK = `
 	select b.id, case when p.id is not null then know_principal(p) end as principal,
 		case
 			when s.id is not null then jsonb_build_object('id', s.id, 'name', s.name, 'known', true)
+			-- A key block on a person this instance does know: named as that person, not by their key.
+			when b.person_key is not null and exists (select 1 from persons k where k.key = b.person_key)
+				then (select jsonb_build_object('id', k.id, 'name', k.name, 'known', true) from persons k where k.key = b.person_key)
 			when b.person_key is not null then jsonb_build_object('id', b.person_key,
 				-- A name a stranger chose for itself: kept to one line, since it is shown in terminals.
-				'known', exists (select 1 from persons k where k.key = b.person_key)
-					or exists (select 1 from desk_reporters k where k.person_key = b.person_key),
+				'known', exists (select 1 from desk_reporters k where k.person_key = b.person_key),
 				'name', coalesce((select regexp_replace(left(r.person_name, 200), '[[:cntrl:]]+', ' ', 'g') from desk_reporters r
 					where r.person_key = b.person_key and r.person_name is not null order by r.last_seen desc, r.instance limit 1), left(b.person_key, 16)))
 		end as person,
@@ -427,7 +429,7 @@ const BLOCK = `
 interface BlockRow {
 	id: string;
 	principal: Principal | null;
-	person: { id: string; name: string; known: boolean } | null;
+	person: { id: string; name: string; known?: boolean } | null;
 	instance: { id: string; name: string } | null;
 	reason: string | null;
 	created_by: Principal;

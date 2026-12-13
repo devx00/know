@@ -277,10 +277,16 @@ await show(forged({ issued: new Date(Date.now() - 2 * hour).toISOString(), expir
 const expired = await file(dee, "with a certificate that ran out");
 check("a certificate that has run out admits nobody", expired.status === "held", expired);
 check("and the desk records no person for it", (await owner.request({ op: "desk.reports", all: true, limit: 50 })).find(one => one.subject === "with a certificate that ran out")?.person === null);
-await show(forged({ issued: "2024", expires: "the day after tomorrow" }));
+await show(forged({ issued: new Date().toISOString(), expires: "the day after tomorrow" }));
 const nonsense = await file(dee, "with a certificate dated nonsense");
-check("a certificate whose dates are no dates admits nobody", nonsense.status === "held", nonsense);
+check("a certificate whose end is no date admits nobody", nonsense.status === "held", nonsense);
 check("and the desk records no person for that one either", (await owner.request({ op: "desk.reports", all: true, limit: 50 })).find(one => one.subject === "with a certificate dated nonsense")?.person === null);
+// `issued` alone, with nothing else wrong: a year is a date to Date.parse, so the check would
+// pass for the wrong reason if it also carried a bad `expires`.
+await show(forged({ issued: "2024", expires: null }));
+const yearOnly = await file(dee, "with a certificate issued in a year");
+check("a certificate issued at a year rather than a time admits nobody", yearOnly.status === "held", yearOnly);
+check("and no person is recorded for it", (await owner.request({ op: "desk.reports", all: true, limit: 50 })).find(one => one.subject === "with a certificate issued in a year")?.person === null);
 
 await sql(psqlD, "update principals set person = null where kind = 'user' and name = 'dee'");
 await sql(psqlD, "delete from person_instances");
@@ -295,7 +301,7 @@ check("an instance of the owner's own person is taken without being admitted by 
 const olivesReport = (await owner.request({ op: "desk.reports", all: false, limit: 50 })).find(one => one.subject === "from one of my own");
 check("and the agent is told it is one of its person's instances, and that an agent wrote the report", (await owner.request({ op: "task.get", id: olivesReport?.task ?? "" })).description.includes(`It showed a valid certificate of your own person's key ("olive", ${olive.key.slice(0, 16)}…)`));
 // The borrowed certificate and the two forged ones above were held, as was D's first report.
-check("what was held of D before stays held", (await owner.request({ op: "desk.settings" })).held === 3);
+check("what was held of D before stays held", (await owner.request({ op: "desk.settings" })).held === 4);
 check("until its instance is admitted", (await owner.request({ op: "desk.admit", instance: d.id })).held === 0);
 const withoutCat = await owner.request({ op: "desk.admit", person: cat.key.slice(0, 16), remove: true });
 check("a person is taken out again, by the start of their key", withoutCat.admitted.persons.length === 0, withoutCat.admitted);
@@ -366,6 +372,23 @@ await owner.request({ op: "block.lift", id: blockedCat.id });
 // Admitted again above, so it is taken outright where the block refused it.
 const afterLift = await file(outsider, "after the block was lifted");
 check("lifting it lets the next one through", afterLift.status === "open", afterLift);
+
+// ── A report that carries no certificate at all ─────────────────────────────────────────────
+// C stops showing one. What it proved before stands: a block must not be shed by going quiet.
+await sql(psqlC, "delete from person_instances");
+// Its instance is admitted, so the report is open although it names nobody: that is the case the
+// fallback is for, since a held report takes nothing anyway.
+await owner.request({ op: "desk.admit", instance: c.id ?? "" });
+const bare = await file(outsider, "with no certificate at all");
+check("a report without a certificate is taken on the instance's admission", bare.status === "open", bare);
+check("and the key its instance certified before is kept", (await sql(psqlA, `select person_key from desk_reporters where instance = '${c.id}'`)) === cat.key);
+const quietBlock = await owner.request({ op: "block.create", person: cat.key, reason: "the check blocks cat again" });
+await refusal("a blocked person cannot shed the block by showing no certificate", () => file(outsider, "blocked and quiet"), /blocked/);
+await refusal("nor add to a report it filed without one", () => outsider.request({ op: "desk.follow", ticket: bare.ticket, body: "a note while blocked" }), /refuses what that person asks/);
+await refusal("nor read how that one stands", () => outsider.request({ op: "desk.check", ticket: bare.ticket }), /refuses what that person asks/);
+await owner.request({ op: "block.lift", id: quietBlock.id });
+// The instance's admission was only for this section: what follows is about its person again.
+await owner.request({ op: "desk.admit", instance: c.id ?? "", remove: true });
 
 // The name a report carries is the one its certificate showed, not whatever its instance calls
 // its person later.
