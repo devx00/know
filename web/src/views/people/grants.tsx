@@ -13,7 +13,7 @@ import { useKnowd } from "../../knowd.tsx";
 import { useNow } from "../../ui.tsx";
 import { Expiry, GrantedSummary, NO_POLICY, PolicyFields, policyDraft, policyProblem, PolicySummary, policyRequest } from "../instances/grant.tsx";
 import { useInstancesChanged } from "../instances/queries.ts";
-import { ConfirmButton, Failure, Legacy, When } from "./parts.tsx";
+import { ConfirmButton, Failure, When } from "./parts.tsx";
 
 type GrantRequest = Extract<RequestInput, { op: "peer.grant" }>;
 
@@ -99,24 +99,22 @@ function GrantRow({ grant, now, onChange }: { grant: Grant; now: number; onChang
 	});
 	return (
 		<Paper withBorder p="xs" opacity={grant.live ? 1 : 0.65}>
-			<Legacy>
-				<PolicySummary policy={grant}>
-					<li>
-						{grant.principal !== null ? (
-							<>
-								For <span className="who mono">{grant.principal.handle}</span> alone.
-							</>
-						) : (
-							"For every principal of the instance."
-						)}
-					</li>
-					<li>{grant.revoked_at !== null ? `Revoked ${grant.revoked_at.slice(0, 10)}.` : <Expiry expires={grant.expires} now={now} />}</li>
-					{/* Who stands behind the grant: a person set it, or redeeming an invite started it. */}
-					<li>
-						{grant.invite !== null ? "Started by an invite" : `Set by ${grant.created_by.handle}`}, <When at={grant.created_at} />
-					</li>
-				</PolicySummary>
-			</Legacy>
+			<PolicySummary policy={grant}>
+				<li>
+					{grant.principal !== null ? (
+						<>
+							For <span className="who mono">{grant.principal.handle}</span> alone.
+						</>
+					) : (
+						"For every principal of the instance."
+					)}
+				</li>
+				<li>{grant.revoked_at !== null ? `Revoked ${grant.revoked_at.slice(0, 10)}.` : <Expiry expires={grant.expires} now={now} />}</li>
+				{/* Who stands behind the grant: a person set it, or redeeming an invite started it. */}
+				<li>
+					{grant.invite !== null ? "Started by an invite" : `Set by ${grant.created_by.handle}`}, <When at={grant.created_at} />
+				</li>
+			</PolicySummary>
 			{onChange && (
 				<Group gap="xs" mt="xs">
 					<Button size="xs" variant="default" disabled={revoke.isPending} onClick={onChange}>
@@ -187,11 +185,7 @@ function GrantEditor({ peer, grant, onDone }: { peer: PeerInfo; grant: Grant | n
 					This grant is recorded now and is in force the moment that instance is accepted, with nobody asked again.
 				</Text>
 			)}
-			<Legacy>
-				<div className="instances-form">
-					<PolicyFields draft={draft} onChange={setDraft} starts="from now" />
-				</div>
-			</Legacy>
+			<PolicyFields draft={draft} onChange={setDraft} starts="from now" />
 			<Group gap="xs">
 				{ahead ? (
 					<ConfirmButton
@@ -240,9 +234,7 @@ export function GrantedThere({ peer }: { peer: PeerInfo }) {
 			</Group>
 			<Failure error={granted.error} />
 			{granted.isSuccess && (
-				<Legacy>
-					<GrantedSummary granted={granted.data} now={now} />
-				</Legacy>
+				<GrantedSummary granted={granted.data} now={now} />
 			)}
 		</Stack>
 	);

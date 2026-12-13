@@ -1,3 +1,9 @@
+/**
+ * Everything that sets up how knowledge is shared rather than being knowledge:
+ * `#/config/<section>[/<item>]`. Mantine throughout, so it wears no `.legacy` wrapper and needs
+ * no stylesheet of its own.
+ */
+import { Badge, ScrollArea, Stack, Tabs } from "@mantine/core";
 import { useAccessRequests } from "../data.ts";
 import { placeHref, usePlace } from "../route.ts";
 import { Access } from "./Access.tsx";
@@ -28,7 +34,6 @@ const SECTIONS = [
 ] as const;
 type Section = (typeof SECTIONS)[number]["id"];
 
-/** Everything that sets up how knowledge is shared rather than being knowledge: `#/config/<section>[/<item>]`. */
 export function Config() {
 	const { path } = usePlace();
 	const offers = usePersonStatus();
@@ -43,23 +48,36 @@ export function Config() {
 	// Without a section, or with one that does not exist: the one where something may be waiting for an answer.
 	const section: Section = SECTIONS.find(known => known.id === named)?.id ?? "access";
 	return (
-		<div className="config">
-			<nav className="subnav" aria-label="Configuration">
+		<Tabs value={section} keepMounted={false} h="100%" styles={{ root: { display: "flex", flexDirection: "column", minHeight: 0 } }}>
+			{/* The tabs are links, so a section can be opened in another tab and a deep link still works. */}
+			<Tabs.List aria-label="Configuration" style={{ flexWrap: "nowrap", overflowX: "auto" }}>
 				{SECTIONS.map(({ id, label, title }) => (
-					<a key={id} href={placeHref("config", [id])} title={title} aria-current={id === section ? "page" : undefined}>
+					<Tabs.Tab
+						key={id}
+						value={id}
+						renderRoot={props => <a href={placeHref("config", [id])} {...props} />}
+						title={title}
+						style={{ whiteSpace: "nowrap" }}
+						rightSection={
+							(waiting[id] ?? 0) > 0 ? (
+								<Badge size="xs" circle title={`${waiting[id]} waiting for an answer`}>
+									{waiting[id]}
+								</Badge>
+							) : undefined
+						}
+					>
 						{label}
-						{(waiting[id] ?? 0) > 0 && (
-							<span className="badge" title={`${waiting[id]} waiting for an answer`}>
-								{waiting[id]}
-							</span>
-						)}
-					</a>
+					</Tabs.Tab>
 				))}
-			</nav>
-			<div className="config-body">
-				<CurrentSection section={section} />
-			</div>
-		</div>
+			</Tabs.List>
+			<Tabs.Panel value={section} style={{ flex: 1, minHeight: 0 }}>
+				<ScrollArea h="100%" type="auto" offsetScrollbars="y">
+					<Stack gap="md" pt="md" pb="xl" maw={1100} miw={0}>
+						<CurrentSection section={section} />
+					</Stack>
+				</ScrollArea>
+			</Tabs.Panel>
+		</Tabs>
 	);
 }
 

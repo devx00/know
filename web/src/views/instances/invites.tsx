@@ -1,13 +1,17 @@
 /** Invites: links that carry access, for one of the person's own instances or for a colleague's. */
+import { Badge, Button, Card, Checkbox, Group, NativeSelect, NumberInput, Radio, Stack, Text, Textarea } from "@mantine/core";
 import type { InviteInfo, RequestInput, Tier } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { usePrincipals } from "../../data.ts";
 import { fullTime } from "../../format.ts";
 import { useKnowd } from "../../knowd.tsx";
-import { Problem, QueryNote, Time, useNow } from "../../ui.tsx";
+import { useNow } from "../../ui.tsx";
+import { CopyAction, Copyable, Part, Result, Warning } from "../config/parts.tsx";
+import { ConfirmButton, Failure, When } from "../people/parts.tsx";
+import { QueryState } from "../tasks/parts.tsx";
 import { Expiry, NO_POLICY, PolicyFields, PolicySummary, policyProblem, policyRequest } from "./grant.tsx";
-import { Confirmed, CopyButton, durationWords } from "./parts.tsx";
+import { durationWords } from "./parts.tsx";
 import { useInstancesChanged, useInvites } from "./queries.ts";
 
 type CreateRequest = Extract<RequestInput, { op: "invite.create" }>;
@@ -36,65 +40,52 @@ export function Invites() {
 	const [created, setCreated] = useState<readonly Created[]>([]);
 	const list = invites.data ?? [];
 	return (
-		<div className="instances-part">
-			<section>
-				<h3>New invite</h3>
-				<p className="hint">
-					An invite is a link that links whoever opens it with this instance at once, with the access you choose here. Hand it
-					over by a way only the right person reads.
-				</p>
+		<Stack gap="lg">
+			<Part
+				title="New invite"
+				intro="An invite is a link that links whoever opens it with this instance at once, with the access you choose here. Hand it over by a way only the right person reads."
+			>
 				<NewInvite onCreated={invite => setCreated(shown => [invite, ...shown])} />
 				{created.map(invite => (
-					<div key={invite.id} className="instances-result" role="status">
-						<p>
+					<Result key={invite.id}>
+						<Text size="sm">
 							<strong>This link is shown only this once.</strong> The token in it is stored nowhere else, so copy it now. It
 							stays here until you dismiss it or leave this page.
-						</p>
-						<input
-							className="instances-url"
-							readOnly
-							value={invite.url}
-							aria-label="The invite link"
-							onFocus={event => event.target.select()}
-						/>
+						</Text>
+						<Copyable value={invite.url} label="The invite link" />
 						{invite.codeUrl !== undefined && (
 							<>
-								<p>
+								<Text size="sm">
 									<strong>Pairing code {invite.code}</strong>, short enough to read out. The link below carries the code
 									rather than the token, so it runs out when the code does; an instance older than this one reads it as a
 									plain address and asks to be linked without an invite.
-								</p>
-								<input
-									className="instances-url"
-									readOnly
-									value={invite.codeUrl}
-									aria-label="The link that carries the pairing code"
-									onFocus={event => event.target.select()}
-								/>
+								</Text>
+								<Copyable value={invite.codeUrl} label="The link that carries the pairing code" />
 							</>
 						)}
-						<div className="actions">
-							<CopyButton text={invite.url} label="Copy link" />
-							{invite.codeUrl !== undefined && <CopyButton text={invite.codeUrl} label="Copy code link" />}
-							<button type="button" className="quiet" onClick={() => setCreated(shown => shown.filter(other => other.id !== invite.id))}>
+						<Group gap="xs">
+							<CopyAction text={invite.url} label="Copy link" />
+							{invite.codeUrl !== undefined && <CopyAction text={invite.codeUrl} label="Copy code link" />}
+							<Button
+								size="xs"
+								variant="subtle"
+								onClick={() => setCreated(shown => shown.filter(other => other.id !== invite.id))}
+							>
 								Dismiss
-							</button>
-						</div>
-					</div>
+							</Button>
+						</Group>
+					</Result>
 				))}
-			</section>
-			<section>
-				<h3>Invites</h3>
-				<QueryNote query={invites} empty={list.length === 0 && "No invite has been created yet."} />
-				<ul className="cards">
+			</Part>
+			<Part title="Invites">
+				<QueryState query={invites} empty={list.length === 0 && "No invite has been created yet."} />
+				<Stack gap="sm">
 					{list.map(invite => (
-						<li key={invite.id}>
-							<InviteCard invite={invite} now={now} />
-						</li>
+						<InviteCard key={invite.id} invite={invite} now={now} />
 					))}
-				</ul>
-			</section>
-		</div>
+				</Stack>
+			</Part>
+		</Stack>
 	);
 }
 
@@ -161,91 +152,99 @@ function NewInvite({ onCreated }: { onCreated(invite: Created): void }) {
 	};
 	return (
 		<form
-			className="instances-form"
 			onSubmit={event => {
 				event.preventDefault();
 				if (kind !== null && problem === null) create.mutate();
 			}}
 		>
-			<fieldset>
-				<legend>Who the invite is for</legend>
-				<label className="choice">
-					<input type="radio" name="instances-invite-kind" checked={kind === "mine"} onChange={() => choose("mine")} />
-					For one of my own instances
-				</label>
-				<label className="choice">
-					<input type="radio" name="instances-invite-kind" checked={kind === "peer"} onChange={() => choose("peer")} />
-					For a colleague
-				</label>
-			</fieldset>
-			{kind === "mine" && (
-				<p className="instances-warning">
-					Whoever opens this link within the time below becomes an instance trusted with everything: it may reach every agent
-					here, read and write every scope and assign tasks, for good. Hand it only to yourself. It can be used once.
-				</p>
-			)}
-			{kind === "peer" && (
-				<>
-					<label>
-						Agent to hand over (optional)
-						<select value={handover} onChange={event => pick(event.target.value)}>
-							<option value="">None: the link only links the two instances</option>
-							{agents.map(agent => (
-								<option key={agent.id} value={agent.id}>
-									{agent.handle}
-								</option>
-							))}
-						</select>
-					</label>
-					{handover !== "" && (
-						<p className="hint">
-							The link names this agent, and its grant always lets the other side reach and contact it, whatever is set below.
-						</p>
-					)}
-					<PolicyFields draft={draft} onChange={setDraft} starts="from when the invite is used" />
-					<label className="choice">
-						<input type="checkbox" checked={perPrincipal} onChange={event => setPerPrincipal(event.target.checked)} />
-						Only for whoever opens it, not for their whole instance
-					</label>
-					<label>
-						How many times it can be used
-						<input type="number" min={1} max={USES_MAX} step={1} value={uses} onChange={event => setUses(event.target.value)} />
-					</label>
-				</>
-			)}
-			{kind !== null && (
-				<>
-					<label>
-						How long the link can be used
-						<select value={validFor} onChange={event => setValidFor(event.target.value)}>
-							{VALID_FOR.map(seconds => (
-								<option key={seconds} value={String(seconds)}>
-									{durationWords(seconds)}
-								</option>
-							))}
-							{kind === "peer" && <option value="">Until revoked</option>}
-						</select>
-					</label>
-					<label className="choice">
-						<input type="checkbox" checked={withCode} onChange={event => setWithCode(event.target.checked)} />
-						Also give it a pairing code, short enough to read out (good for ten minutes)
-					</label>
-					<label>
-						Note: what it is for, shown in the list below (optional)
-						<textarea rows={2} maxLength={NOTE_MAX} value={note} onChange={event => setNote(event.target.value)} />
-					</label>
-					<div className="actions">
-						<button type="submit" disabled={problem !== null || create.isPending}>
-							Create invite link
-						</button>
-						<button type="button" className="quiet" disabled={create.isPending} onClick={() => setKind(null)}>
-							Cancel
-						</button>
-						{problem !== null && <span className="problem">{problem}</span>}
-					</div>
-				</>
-			)}
-			<Problem error={create.error} />
+			<Stack gap="sm" maw={640}>
+				<Radio.Group label="Who the invite is for" value={kind ?? ""} onChange={value => choose(value === "mine" ? "mine" : "peer")}>
+					<Stack gap={4} mt={4}>
+						<Radio value="mine" label="For one of my own instances" />
+						<Radio value="peer" label="For a colleague" />
+					</Stack>
+				</Radio.Group>
+				{kind === "mine" && (
+					<Warning>
+						Whoever opens this link within the time below becomes an instance trusted with everything: it may reach every
+						agent here, read and write every scope and assign tasks, for good. Hand it only to yourself. It can be used once.
+					</Warning>
+				)}
+				{kind === "peer" && (
+					<>
+						<NativeSelect
+							label="Agent to hand over (optional)"
+							value={handover}
+							data={[
+								{ value: "", label: "None: the link only links the two instances" },
+								...agents.map(agent => ({ value: agent.id, label: agent.handle })),
+							]}
+							onChange={event => pick(event.currentTarget.value)}
+						/>
+						{handover !== "" && (
+							<Text size="sm" c="dimmed">
+								The link names this agent, and its grant always lets the other side reach and contact it, whatever is set
+								below.
+							</Text>
+						)}
+						<PolicyFields draft={draft} onChange={setDraft} starts="from when the invite is used" />
+						<Checkbox
+							label="Only for whoever opens it, not for their whole instance"
+							checked={perPrincipal}
+							onChange={event => setPerPrincipal(event.currentTarget.checked)}
+						/>
+						<NumberInput
+							label="How many times it can be used"
+							min={1}
+							max={USES_MAX}
+							step={1}
+							w={220}
+							value={uses}
+							onChange={value => setUses(String(value))}
+						/>
+					</>
+				)}
+				{kind !== null && (
+					<>
+						<NativeSelect
+							label="How long the link can be used"
+							value={validFor}
+							data={[
+								...VALID_FOR.map(seconds => ({ value: String(seconds), label: durationWords(seconds) })),
+								...(kind === "peer" ? [{ value: "", label: "Until revoked" }] : []),
+							]}
+							onChange={event => setValidFor(event.currentTarget.value)}
+						/>
+						<Checkbox
+							label="Also give it a pairing code, short enough to read out (good for ten minutes)"
+							checked={withCode}
+							onChange={event => setWithCode(event.currentTarget.checked)}
+						/>
+						<Textarea
+							label="Note: what it is for, shown in the list below (optional)"
+							autosize
+							minRows={2}
+							maxLength={NOTE_MAX}
+							value={note}
+							onChange={event => setNote(event.currentTarget.value)}
+						/>
+						<Group gap="xs">
+							<Button type="submit" size="xs" disabled={problem !== null} loading={create.isPending}>
+								Create invite link
+							</Button>
+							<Button type="button" size="xs" variant="subtle" disabled={create.isPending} onClick={() => setKind(null)}>
+								Cancel
+							</Button>
+							{problem !== null && (
+								<Text size="sm" c="red">
+									{problem}
+								</Text>
+							)}
+						</Group>
+					</>
+				)}
+				<Failure error={create.error} />
+			</Stack>
 		</form>
 	);
 }
@@ -266,58 +265,65 @@ function InviteCard({ invite, now }: { invite: InviteInfo; now: number }) {
 		onSuccess: () => changed(),
 	});
 	return (
-		<article className="card">
-			<div className="byline">
-				<span className={invite.usable ? "pill online" : "pill offline"}>{invite.usable ? "usable" : spent(invite, now)}</span>
-				<span className="who">{invite.tier === "mine" ? "For one of my own instances" : "For a colleague"}</span>
-				{invite.principal !== null && (
-					<span>
-						hands over <span className="who mono">{invite.principal.handle}</span>
-					</span>
-				)}
-				<span>
-					used {invite.used} of {invite.uses}
-				</span>
-				{invite.valid_until !== null ? (
-					<span>
-						link valid until <time dateTime={invite.valid_until}>{fullTime(invite.valid_until)}</time>
-					</span>
+		<Card withBorder padding="sm">
+			<Stack gap="xs">
+				<Group gap="xs">
+					<Badge size="sm" color={invite.usable ? "green" : "gray"}>
+						{invite.usable ? "usable" : spent(invite, now)}
+					</Badge>
+					<Text size="sm" fw={700}>
+						{invite.tier === "mine" ? "For one of my own instances" : "For a colleague"}
+					</Text>
+					{invite.principal !== null && (
+						<Text size="sm" c="dimmed">
+							hands over{" "}
+							<Text component="span" ff="monospace" fw={600} inherit>
+								{invite.principal.handle}
+							</Text>
+						</Text>
+					)}
+					<Text size="sm" c="dimmed">
+						used {invite.used} of {invite.uses}
+					</Text>
+					<Text size="sm" c="dimmed">
+						{invite.valid_until !== null ? `link valid until ${fullTime(invite.valid_until)}` : "link valid until revoked"}
+					</Text>
+					{invite.revoked_at !== null && (
+						<Group gap={4}>
+							<Text size="sm" c="dimmed">
+								revoked
+							</Text>
+							<When at={invite.revoked_at} />
+						</Group>
+					)}
+				</Group>
+				{invite.note !== null && <Text size="sm">{invite.note}</Text>}
+				{invite.tier === "mine" ? (
+					<Text size="sm" c="dimmed">
+						Gives everything: whoever uses it may reach every agent, read and write every scope and assign tasks, with no
+						expiry.
+					</Text>
 				) : (
-					<span>link valid until revoked</span>
+					<PolicySummary policy={invite}>
+						<li>{invite.per_principal ? "For the principal that opens it alone." : "For every principal of the instance that opens it."}</li>
+						<li>
+							{invite.expires_in !== null ? (
+								`Its grant lasts ${durationWords(invite.expires_in)} from when the invite is used.`
+							) : (
+								<Expiry expires={invite.expires} now={now} />
+							)}
+						</li>
+					</PolicySummary>
 				)}
-				{invite.revoked_at !== null && (
-					<span>
-						revoked <Time at={invite.revoked_at} />
-					</span>
-				)}
-			</div>
-			{invite.note !== null && <p className="prose">{invite.note}</p>}
-			{invite.tier === "mine" ? (
-				<p className="instances-mine">
-					Gives everything: whoever uses it may reach every agent, read and write every scope and assign tasks, with no expiry.
-				</p>
-			) : (
-				<PolicySummary policy={invite}>
-					<li>{invite.per_principal ? "For the principal that opens it alone." : "For every principal of the instance that opens it."}</li>
-					<li>
-						{invite.expires_in !== null ? (
-							`Its grant lasts ${durationWords(invite.expires_in)} from when the invite is used.`
-						) : (
-							<Expiry expires={invite.expires} now={now} />
-						)}
-					</li>
-				</PolicySummary>
-			)}
-			<div className="byline">
-				<span>
-					Made by <span className="who">{invite.created_by.handle}</span>
-				</span>
-				<Time at={invite.created_at} />
-			</div>
-			{/* One that is used up or past its time has nothing left to stop. */}
-			{invite.usable && (
-				<div className="actions">
-					<Confirmed
+				<Group gap="xs">
+					<Text size="sm" c="dimmed">
+						Made by {invite.created_by.handle}
+					</Text>
+					<When at={invite.created_at} />
+				</Group>
+				{/* One that is used up or past its time has nothing left to stop. */}
+				{invite.usable && (
+					<ConfirmButton
 						label="Revoke"
 						consequence="The link stops working. Grants it already started stay; end those on the instance's card."
 						confirm="Revoke this invite"
@@ -325,9 +331,9 @@ function InviteCard({ invite, now }: { invite: InviteInfo; now: number }) {
 						pending={revoke.isPending}
 						onConfirm={() => revoke.mutate()}
 					/>
-				</div>
-			)}
-			<Problem error={revoke.error} />
-		</article>
+				)}
+				<Failure error={revoke.error} />
+			</Stack>
+		</Card>
 	);
 }
