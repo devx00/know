@@ -865,7 +865,7 @@ export async function confirmPeer(ctx: Peering, caller: Caller, req: Req<"peer.c
 export async function acceptPeer(ctx: Peering, caller: Caller, req: Req<"peer.accept">): Promise<Results["peer.accept"]> {
 	const { peer, waited, asked, requests } = await peers.acceptPeer(ctx.sql, caller, req);
 	await syncGate(ctx);
-	if (waited) await tellAccepted(ctx, peer);
+	if (waited && peer.status === "accepted") await tellAccepted(ctx, peer);
 	for (const asker of asked) await tellAnswer(ctx, caller, peer.id, asker, null, true);
 	for (const request of requests) await inbox.notifyRequest(ctx, request);
 	return peers.peerInfo(ctx.sql, peer.id);
@@ -951,7 +951,18 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 		const wantsCode = err instanceof PeerRefusal && err.code === "code_pending";
 		const asked = await sql.begin(tx =>
 			// A new request supersedes whatever an earlier one closed: what is owed in digits is what this answer says.
-			peers.recordPeer(tx, { id: url.instance, status: "requested", tier: req.tier, where, unlinked: true, wantsCode, codeClosed: false }),
+			peers.recordPeer(tx, {
+				id: url.instance,
+				status: "requested",
+				tier: req.tier,
+				where,
+				// The other side's answer, which was true when it was given; an acceptance that
+				// landed while it travelled is newer and stands.
+				unlinked: true,
+				acceptedSince: known?.accepted_at ?? null,
+				wantsCode,
+				codeClosed: false,
+			}),
 		);
 		await peers.recordAsk(sql, { peer: asked.id, principal: caller.principal.id, target: url.principal });
 		await syncGate(ctx);
@@ -983,6 +994,8 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 			status: owed === undefined ? "accepted" : "requested",
 			tier: req.tier,
 			where,
+			// This instance's own rule, not the other side's answer: digits it asked for are owed
+			// until they are entered, whatever the other side did meanwhile.
 			unlinked: owed !== undefined,
 			codeClosed: false,
 			speaks: speaksIn(result.speaks),

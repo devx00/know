@@ -305,6 +305,15 @@ interface Sighting {
 	where?: Whereabouts;
 	/** The instance itself said it does not hold this one as a peer: a link recorded here is no more. */
 	unlinked?: boolean;
+	/**
+	 * The peer's `accepted_at` as it stood when what `unlinked` says was decided, `null` for a
+	 * peer that was not accepted then. A remote answer is only as true as the moment it was given:
+	 * while this instance waited for one, the other may have accepted it, and that acceptance
+	 * arrives by itself (`peer.accepted`). A different `accepted_at` now means exactly that, and
+	 * the older answer does not undo it. Compared value to value, never against a clock: knowd's
+	 * clock and Postgres's are not the same one.
+	 */
+	acceptedSince?: Date | null;
 	/** It wants the digits its person gave this one's person before anything it granted is in effect. */
 	wantsCode?: boolean;
 	/** It closed the request that asked for digits: nothing there waits for a code any more. */
@@ -313,19 +322,41 @@ interface Sighting {
 	acceptedBy?: PeerInfo["accepted_by"];
 	/** What it reported of its peer protocol and features, when it said. */
 	speaks?: Speaks;
+	/**
+	 * Only what the instance says about itself (the name it calls itself, what it speaks): its
+	 * standing here is whatever is recorded and is not touched. `status` is then only what to
+	 * record for an instance that is not known yet.
+	 */
+	details?: boolean;
 }
 
 /**
  * Records an instance or what changed about it. Two instances that each asked the other are
  * linked; a linked one stays linked whatever it asks. Call in a transaction.
  */
+/** The peer's row, locked for the rest of the transaction: what is decided from it cannot change under it. */
+export async function lockPeer(tx: SQL, id: string): Promise<PeerRow | undefined> {
+	const rows: PeerRow[] = await tx`select * from peers where id = ${id} for update`;
+	return rows[0];
+}
+
 export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
 	const before: PeerRow[] = await tx`select * from peers where id = ${seen.id} for update`;
 	const [known] = before;
+	// Only what the instance says about itself, and it was removed meanwhile: nothing of it is
+	// recorded again, least of all a standing. A removed peer comes back by being accepted again.
+	if (seen.details === true && known?.status === "removed") return known;
 	let status = seen.status;
+	// An answer that says "not linked" is kept only while no acceptance has landed since it was given.
+	const accepted = known?.accepted_at ?? null;
+	const since = seen.acceptedSince;
+	const stale = seen.unlinked === true && since !== undefined && accepted !== null && (since === null || accepted.getTime() !== since.getTime());
+	const unlinked = seen.unlinked === true && !stale;
+	// `removed` is impossible here (returned above); the test is what tells the compiler so.
+	if (seen.details === true) status = known === undefined || known.status === "removed" ? seen.status : known.status;
 	// A link is never inferred for an instance that is only known to have asked, when `unlinked` says so.
-	if (known?.status === "accepted") status = seen.unlinked ? seen.status : "accepted";
-	else if (known && !seen.unlinked && known.status !== "removed" && known.status !== seen.status) status = "accepted";
+	else if (known?.status === "accepted") status = unlinked ? seen.status : "accepted";
+	else if (known && !unlinked && known.status !== "removed" && known.status !== seen.status) status = "accepted";
 	const tier: Tier = seen.tier === "mine" || known?.tier === "mine" ? "mine" : "peer";
 	const given = seen.givenName ?? known?.given_name ?? seen.id.slice(0, 12);
 	// A name made from the id only stood in until the instance said what it calls itself; a name a
@@ -852,7 +883,10 @@ export async function acceptPeer(
 	requirePerson(caller, "accept another instance");
 	const ahead = InstanceId.safeParse(req.peer.toLowerCase());
 	return sql.begin(async tx => {
-		const known = ahead.success ? await peerById(tx, ahead.data) : await findPeer(tx, req.peer);
+		// Locked at the first read: everything below is decided from this row, and an acceptance
+		// arriving from the other instance meanwhile would otherwise undo what is written here.
+		const found = ahead.success ? await peerById(tx, ahead.data) : await findPeer(tx, req.peer);
+		const known = found === undefined ? undefined : await lockPeer(tx, found.id);
 		if (!known && !ahead.success) throw new Error(`peer ${req.peer} was found and lost`);
 		const id = known?.id ?? (ahead.success ? ahead.data : "");
 		const own = await getInstance(tx);
@@ -869,7 +903,13 @@ export async function acceptPeer(
 			where peer = ${id} and status in ('pending', 'accepted') and confirmation is not null and confirmed_at is null`;
 		const waitingCode = coded.length > 0 && known?.status !== "accepted";
 		let peer = waitingCode
-			? await recordPeer(tx, { id, status: known?.status === "requested" ? "requested" : "pending", tier: req.tier, givenName: known ? undefined : req.name, unlinked: true })
+			? await recordPeer(tx, {
+					id,
+					status: known?.status === "requested" ? "requested" : "pending",
+					tier: req.tier,
+					givenName: known ? undefined : req.name,
+					unlinked: true,
+				})
 			: await recordPeer(tx, { id, status: "accepted", tier: req.tier, givenName: known ? undefined : req.name });
 		if (req.tier === "peer" && peer.tier === "mine") peer = await retier(tx, peer, "peer");
 		if (req.name !== undefined && req.name !== peer.name) peer = await renamePeer(tx, peer, req.name);
