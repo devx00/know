@@ -15,6 +15,7 @@
  */
 import { spawn } from "node:child_process";
 import { readdirSync } from "node:fs";
+import { SQL } from "bun";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -40,8 +41,42 @@ const PORT_SPAN = 10;
  */
 const run = process.env.KNOW_TEST_RUN ?? `${process.pid.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const given = process.env.KNOW_TEST_PORT;
+/** The suite that is running now, so that a signal reaches it rather than only this process. */
+let running = null;
+/** Set by a signal: no further suite is started, or the loop would race the cleanup. */
+let stopping = false;
+
+/**
+ * Drops every database of this run. The harness drops what a suite made when the suite is told to
+ * stop, but a signal usually reaches this process, and its child is killed without running its own
+ * handler: without this, an interrupted run leaves its databases on a shared Postgres.
+ */
+async function dropRun() {
+	const admin = new SQL(process.env.DATABASE_URL ?? "postgres://know:know@127.0.0.1:5432/postgres");
+	try {
+		const rows = await admin`select datname from pg_database where datname like ${`know_t_${run}_%`}`;
+		for (const { datname } of rows) await admin.unsafe(`drop database if exists ${datname} with (force)`);
+	} finally {
+		await admin.close();
+	}
+}
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+	process.on(signal, () => {
+		if (stopping) return;
+		stopping = true;
+		// The suite first: it holds the daemons, and a database with a connection on it cannot go.
+		running?.kill(signal);
+		setTimeout(() => {
+			running?.kill("SIGKILL");
+			dropRun().finally(() => process.exit(1));
+		}, 1500);
+	});
+}
+
 const results = [];
 for (const [i, name] of chosen.entries()) {
+	if (stopping) break;
 	console.log(`\n═══ ${name}`);
 	const started = Date.now();
 	const code = await new Promise(resolve => {
@@ -55,7 +90,11 @@ for (const [i, name] of chosen.entries()) {
 			},
 			stdio: "inherit",
 		});
-		proc.on("exit", code => resolve(code ?? 1));
+		running = proc;
+		proc.on("exit", code => {
+			running = null;
+			resolve(code ?? 1);
+		});
 	});
 	results.push({ name, code, seconds: Math.round((Date.now() - started) / 1000) });
 }
