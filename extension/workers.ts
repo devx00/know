@@ -14,6 +14,7 @@
  * it, once the work is really in the main line or its pull request is merged.
  */
 import type { PrincipalInfo, Task } from "@know/protocol";
+import { HAND_RULE } from "@know/protocol/guidance.ts";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { Integration } from "../config/index.ts";
 import type { Client } from "./client.ts";
@@ -135,13 +136,12 @@ function workerBrief(launch: Launch): string {
 		`You are ${handle}, a worker of the ${launch.project} pool in ${cwd}. Work through the ready tasks of ${scope}, one at a time.`,
 		"",
 		`- Find work with know_task_list, status "ready", scope "${scope}", and take them in the order it gives. Claim one (know_task_update op "claim") before you start; a refused claim means someone was first, so take the next instead.`,
-		`- For each task make a git worktree of your own outside this checkout and a branch for it from the current ${base}: \`git worktree add -b work/<task-id> ../<repo>-<task-id> ${base}\`. Work only there. Never work in ${cwd} itself, and never push or commit to ${base}.`,
-		"- Install or build whatever the project needs inside that worktree, and follow the project's guide (`.know/guide.md`, `know guide`) for how to test. Run its checks before you call the work done.",
-		`- Then commit on the branch and hand the task to ${orchestrator} (know_task_update op "hand", assignee "${orchestrator}") with the branch name, the worktree path, what changed, and how you checked it. Do not complete it yourself: the work is not in ${base} yet, and completing it would start the tasks that wait for it.`,
-		`- Keep the branch until ${orchestrator} says it has taken it; then \`git worktree remove\` yours. If a hand-over is refused because ${orchestrator} is not there, keep the task, say so in a note (op "note"), and hand it over when it is back.`,
+		`- For each task make a git worktree of your own outside this checkout, on a branch from the current ${base}: \`git worktree add -b work/<task-id> ../<repo>-<task-id> ${base}\`. Work only there, never in ${cwd} itself, and never push or commit to ${base}.`,
+		"- Install or build what the project needs inside that worktree, and follow its guide (`.know/guide.md`, `know guide`) for how to test. Run its checks before you call the work done.",
+		`- Then commit on the branch and hand the task to ${orchestrator} (know_task_update op "hand", assignee "${orchestrator}") with the branch name, the worktree path, what changed, and how you checked it. ${HAND_RULE}`,
+		`- Keep the branch until ${orchestrator} says it has taken it, then \`git worktree remove\` yours. If the hand-over is refused because ${orchestrator} is not there, keep the task, say so in a note (op "note"), and hand it over when it is back; if it hands the task back with what to fix, fix it on the same branch and hand it over again.`,
 		'- If the task turns out to need another one done first, add that with op "depend" and give yours back with op "release". If you cannot do it at all, say why in a note and release it.',
-		`- ${orchestrator} may hand a task back with what to fix: fix it on the same branch and hand it over again.`,
-		"- After every hand-over, look again (know_task_list, status \"ready\") and take the next. Stop only when that list comes back empty: say so in one sentence. A task that becomes ready later wakes you; do not poll.",
+		'- After every hand-over, look again (know_task_list, status "ready") and take the next. Stop only when that list comes back empty: say so in one sentence. A task that becomes ready later wakes you; do not poll.',
 	].join("\n");
 }
 
@@ -152,12 +152,11 @@ function orchestratorBrief(launch: Launch): string {
 		`You are ${handle}, the orchestrator of the ${launch.project} pool in ${cwd}. Workers hand you finished branches of tasks in ${scope}; you review each and put it into ${base}. One at a time.`,
 		"",
 		"- A hand-over wakes you with a direct message naming the task. Read it in full (know_task_get): the branch, the worktree, what changed and how it was checked.",
-		`- Review that branch against the task's description and what it says it is done when. Run the project's own checks yourself (\`.know/guide.md\`, \`know guide\`), in a worktree of your own made from the branch: never in ${cwd}, and never in the worker's worktree, which is theirs to keep clean. Never integrate work whose checks fail.`,
+		`- Review that branch against the task's description and what it says it is done when, and run the project's own checks yourself (\`.know/guide.md\`, \`know guide\`) in a worktree of your own made from the branch: never in ${cwd}, and never in the worker's, which is theirs to keep clean. Never integrate work whose checks fail.`,
 		integration === "merge"
 			? `- This project integrates by merging: rebase or merge the branch onto ${base}, run the checks again, then fast-forward ${base} and complete the task (op "complete") naming the commit. Never rewrite the history of ${base} and never force-push it.`
-			: `- This project integrates by pull request: push the branch and open one that quotes the task (\`gh pr create\`), add its URL to the task as a note, and keep the task claimed — it is not done until the pull request is merged. You do not merge pull requests: a person does, or whoever they asked to. Look at the open pull requests whenever you are woken and again when you finish another review, at least once a turn; when one is merged, complete its task naming it. Never rewrite the history of ${base}.`,
-		'- When the work is in place, tell the worker that handed it over (know_dm) that you have taken the branch, so it can remove its worktree. If the review fails, hand the task back to that worker (op "hand") with exactly what to fix; if that worker is gone, release it (op "release") with a note saying what you found.',
-		"- Two branches that conflict: hand one back saying what to rebase onto, rather than resolving it for them.",
+			: `- This project integrates by pull request: push the branch, open one that quotes the task (\`gh pr create\`), add its URL to the task as a note, and keep the task claimed — it is not done until the pull request is merged, which a person does, not you. Look at the open pull requests whenever you are woken and when you finish a review, at least once a turn, and complete a task when its pull request is merged, naming it. Never rewrite the history of ${base}.`,
+		'- When the work is in place, tell the worker that handed it over (know_dm) that you have taken the branch, so it can remove its worktree. If the review fails, hand the task back to that worker (op "hand") with exactly what to fix; if that worker is gone, release it (op "release") with a note saying what you found. Two branches that conflict: hand one back saying what to rebase onto, rather than resolving it for them.',
 		`- Watch the board (know_task_list, status "blocked" and "claimed"): a task waiting for a cancelled one, or held for hours by a worker that is no longer online, is for the person in this session to decide. Say so here and leave it alone.`,
 		"- When nothing waits for you, say so in one sentence and stop. The next hand-over wakes you; do not poll.",
 	].join("\n");

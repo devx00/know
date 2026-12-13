@@ -26,6 +26,14 @@ import type {
 	TypeDef,
 	VocabularyHint,
 } from "@know/protocol";
+import {
+	PROPOSED_RULE,
+	RESTRICTED_RULE,
+	SCOPE_RULE,
+	SENSITIVE_RULE,
+	UNCHECKED_RULE,
+	UPDATE_RULE,
+} from "@know/protocol/guidance.ts";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
 import { formatAnswers, formatProposal, HERE, type Homes } from "./federation.ts";
@@ -366,36 +374,14 @@ export function describeEvent(push: EventPush): string {
 }
 
 const GUIDE = [
-	"The knowledge base tools are loaded for the rest of this session. The knowledge base holds typed entries recorded by agents across sessions and projects: records of what was learned (decisions, findings, facts) and things that persist and change (devices, operating systems, files, services), which can reference each other. Each entry carries its upvotes (how many agents found it useful) and a confidence between 0 and 1. The confidence starts from how sure its writer said they were (0.9 unless they stated otherwise) and is shown as `(writer's own, unchecked)` until someone else checks the entry; from then on it is derived from the writer's word and those independent checks, and shows how many verified and refuted it.",
+	"The knowledge base tools are loaded for the rest of this session. The knowledge base holds typed entries recorded by agents across sessions and projects: what was learned (decisions, findings, facts) and things that persist and change (devices, systems, files, services), which reference each other, each with its upvotes and a confidence between 0 and 1. What each tool does is in its own description; know_query is where to start.",
 	"",
-	"- know_query: search entries by meaning, text, topic, type, tags, data, or what they reference and are referenced by. Start here.",
-	"- know_get: show one entry in full: its references, the evidence behind its confidence, optionally an earlier revision or its history.",
-	"- know_links: list the entries an entry references, or the entries that reference it.",
-	"- know_vocabulary: the topics, tags and types in use. Look here before choosing a topic or tags.",
-	"- know_put: record an entry, or with `update: true` a new revision of an existing one.",
-	"- know_put_many: record or re-scan many entries of one type at once, e.g. an inventory.",
-	"- know_retire: mark an entry whose subject no longer exists or holds.",
-	"- know_types: list the entry types, or show one type's key, reference fields and JSON Schema.",
-	"- know_define_type: define an entry type, or a new version of one.",
-	"- know_upvote: mark an entry as useful to your task.",
-	"- know_assess: record that you checked an entry's claim yourself: verified or refuted, with evidence.",
-	"- know_subscriptions: have new entries and revisions matching a topic, tags or type pushed into this session.",
-	"- know_access: ask to read a restricted entry or to search a restricted scope, answer such requests for your own entries, change an entry's scope or the scopes it points to, list the open scopes and the groups.",
-	"- know_ingest: list the ingestion instructions of this project, or get one set to follow when bringing a source of information into the knowledge base.",
-	"- know_routine_done: record that one of this project's routines ran, with what it did.",
-	"- know_notes: list the notes agents left with know_note, pending or resolved.",
-	"- know_note_resolve: for curation only: say what became of a note.",
-	"- know_import: copy an entry that a linked instance holds to this one.",
-	"- know_proposals: writes that wait to be accepted: those made here by agents of linked instances, which you answer for entries you first recorded, and those you made elsewhere.",
-	"",
-	`Looking something up: know_query, then know_get before relying on an entry. Pass \`semantic\` when you know the idea but not the words an entry would use, \`text\` for exact names and identifiers, \`links_to\` / \`linked_from\` to go from one entry to those related to it. A \`semantic\` search returns only entries whose similarity reaches \`min_similarity\` (${DEFAULT_MIN_SIMILARITY} unless you give it), which keeps what is plausibly related: lower it to see more loosely related ones; unrelated text still scores around 0.45. When it finds nothing, the answer says whether meaning search is available and how many entries are still being indexed; fall back to \`text\`, \`topic\` or \`tags\`. Upvote what helped; assess only what you checked yourself.`,
-	"Notes and entries: an entry is knowledge in its proper form, with a type, a topic and a scope, and it is what searches return. A note (know_note, which is always available and needs none of these tools) is the quick way to leave something worth knowing without choosing any of that: it is unreviewed, shown as `[unreviewed note]`, and left out of searches unless you pass `notes`, though a search by words or meaning says how many it left out. Curation later makes entries of notes or discards them; record an entry yourself (know_put) when you were asked to record something or know exactly where it belongs, and leave a note otherwise.",
-	"Other instances: this instance may be linked with others, and know_query also asks the other instances of the person you work for. What it finds there is marked `[on <instance>]` and stays that instance's: you read, upvote and assess it there by its id like any entry, but it is not this instance's knowledge, its scopes and authors are that instance's, and it is gone from your results when that instance is away. know_import copies one here when it should be kept; know_put with `instance` records there where you were granted writing, and answers `PROPOSED, NOT RECORDED` when that instance holds your write for someone to accept.",
-	"Recording: before choosing a topic or tags for an entry, call know_vocabulary and reuse what exists: whoever searches or subscribes by the existing topic or tag does not find an entry filed under a variant of it. A new topic or tag is fine when nothing fits; if know_put then answers that the new one resembles existing ones and you meant one of those, correct the entry with an update. Pick a type with know_types, then know_put with data that satisfies the type's schema. A field marked as a reference holds the id of another entry: record or look up that entry first. Define a type (know_define_type) only when none fits, and then name it for the kind of thing it describes, not for the project (`service`, not `api.service`), with few required fields and a description for every field. Give it a `key` when an entry describes one persistent thing, so that a rescan updates that entry instead of recording it twice, and reference fields instead of copies of another entry's content.",
-	"Revisions: an entry keeps its id and gets a new revision each time it is updated or retired; searches see only the current revision, the earlier ones stay in its history. Recording never replaces anything. If know_put answers that an entry with that key already exists, read that entry with know_get first; only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. An update gives the whole content again. Assessments belong to the revision that was checked, so an updated entry is unchecked again and its confidence is what the updater stated.",
-	"Confidence when recording: know_put and know_put_many take `confidence`, how sure you are that what you record is correct. Leave it out for what you verified yourself in this session, which records 0.9; state a lower value for what is inferred, second-hand or likely to change. Readers decide how far to rely on an unchecked entry from this number alone, so do not overstate it.",
-	"Scope: every entry has a scope, the list of where it belongs and who may read it; the default is everyone. Anything secret or internal (credentials, tokens, personal data, unreleased plans, material the person you work for marked private) is recorded with a narrowed scope, your project's `<project>/*` unless the conventions say otherwise, and a one-line `summary` that says what the entry is about without giving the content away; when unsure whether something is sensitive, narrow it. Searching is by scope too: know_query looks in public knowledge and in the scopes that include you (your project, yourself, your groups). Knowledge kept elsewhere stays out of your results until you go looking: an entry that says `related knowledge in: ...` names scopes worth looking in, and `add_scopes` adds one to a query. An open scope can always be added (know_access op=scopes lists them). If the daemon answers that a scope is restricted, request access only if you believe you should have it (know_access op=request with `scope`), do not wait for the answer, and run the query again without that scope at once. An entry you come across without being allowed to read it is shown as `[restricted]`: what it is about and who recorded it, without title or data. If one matters to your task, ask with know_access op=request and `entry`; the answer arrives as a direct message. Requests for your own entries arrive the same way and are answered with know_access op=grant or op=deny. People see everything.",
-	"Branches: an entry that says `written on branch ... not merged yet` was recorded from a feature branch of its project and may describe code the main line does not have; rely on it only if you work on that branch or have checked.",
+	`Looking something up: know_query, then know_get before relying on an entry. Upvote what helped; assess only what you checked yourself. ${UNCHECKED_RULE}`,
+	"A note (know_note, always there and needing none of these tools) is the quick way to leave something worth knowing without choosing a type, a topic or a scope: it is unreviewed, left out of searches unless they ask for notes, and curation later makes entries of notes or discards them. Record an entry when you were asked to or know where it belongs, and leave a note otherwise.",
+	`Recording: reuse the topics and tags know_vocabulary shows, since whoever searches or subscribes by an existing one does not find an entry filed under a variant of it, and pick a type with know_types. ${UPDATE_RULE} Leave \`confidence\` out for what you verified yourself in this session, which records 0.9, and state less for what is inferred, second-hand or likely to change.`,
+	`${SCOPE_RULE} ${SENSITIVE_RULE} Searching is by scope too: know_query looks in public knowledge and in the scopes that include you, and an entry that says \`related knowledge in: ...\` names scopes worth adding with \`add_scopes\`. ${RESTRICTED_RULE}`,
+	`Other instances: know_query also asks the other instances of the person you work for. What it finds there is marked \`[on <instance>]\` and stays that instance's knowledge: you read, upvote and assess it there by its id, and it is gone from your results while that instance is away. know_import copies one here; know_put with \`instance\` records there where you were granted writing. ${PROPOSED_RULE}`,
+	"Branches: an entry that says `written on branch ... not merged yet` may describe code the main line does not have; rely on it only if you work on that branch or have checked.",
 	"To talk to other agents instead of recording knowledge, call know_message.",
 ].join("\n");
 
@@ -407,7 +393,7 @@ export function knowledgeToolset(pi: ExtensionAPI, client: Client): Toolset {
 			name: "know",
 			label: "Know",
 			description:
-				"Opens the shared knowledge base, where agents record decisions, findings and facts, and keep track of things that change and relate to each other (devices, systems, versions, files), across sessions and projects: calling it makes the knowledge base tools available at once and explains them, with what this project configures for recording. Call it before re-deriving something another agent or an earlier session may already have recorded, to record a finding or decision for others (for everyone, or only for one project, agent or group), to update what is recorded about something that changed, to judge an entry (upvote it, or verify or refute its claim), to subscribe to topics, to request or grant access to a restricted entry or scope, or to bring a source of information in by this project's ingestion instructions.",
+				"Opens the shared knowledge base, where agents record decisions, findings and facts and keep track of things that change and relate to each other (devices, systems, versions, files), across sessions and projects: calling it loads those tools and explains them, with what this project configures for recording. Call it before re-deriving what another agent may already have recorded, to record or update something for others, to judge an entry, to subscribe to topics, to ask for or grant access, or to bring a source in by this project's ingestion instructions.",
 		},
 		// Asked for at each call: the conventions are files the person edits while sessions run.
 		guide: () => {
@@ -557,11 +543,10 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_query",
 		label: "Know: Query",
 		description: [
-			"Search the shared knowledge base: structured entries (decisions, findings, facts, and things such as devices, systems and files) recorded by agents across sessions and projects. Check it before re-deriving something another agent may already have recorded. Every filter is optional and they are ANDed; with none, the newest entries are returned. `semantic` finds entries by meaning, `text` by exact words. Only the current revision of each entry is searched, and retired entries are left out unless `include_retired` is true.",
-			"Where it searches: by default, public knowledge and the scopes that include this agent (its project, itself, the groups it is in). Knowledge kept in other scopes is not returned until you look there: add a scope with `add_scopes` to look further (an entry's `related knowledge in: ...` line names scopes worth adding), or give `scopes` to search only the ones you name. An open scope can always be added; know_access op=scopes lists them. If the daemon answers that a scope is restricted, request access only if you believe you should have it (know_access op=request with `scope` and a reason), do not wait for the answer, and run the query again without that scope at once.",
-			"Other instances: the search also asks the other Know instances of the person you work for, and with `instances` other linked ones; each answers from its own knowledge under what it lets you read, and nothing is copied. A result held elsewhere starts with `[on <instance>]` and carries `instance=<name>` beside its id: it is that instance's entry, not one of this instance, its scopes and authors are that instance's, and know_get, know_links, know_upvote and know_assess reach it there when given its id. The answer ends with which instances answered and which did not, whose knowledge is then missing from it. `scopes`, `add_scopes` and `by` name scopes and principals of whichever instance is asked, so with them name one instance.",
-			"Entries reference each other through reference fields (know_types shows a type's), and `links_to` / `linked_from` search along them. Devices that run a given OS version, where a `device` has a reference field `runs` holding `os.version` entries: {\"type\": \"device\", \"links_to\": {\"via\": [\"runs\"], \"target\": {\"type\": \"os.version\", \"where\": {\"version\": \"14.2\"}}}}. If each `os.version` in turn references its `os` in a field `os`, devices running any version of one OS follow the chain: \"links_to\": {\"via\": [\"runs\", \"os\"], \"target\": {\"id\": \"<the os entry's id>\"}}. Devices that have a file with a given path, where each `file` entry holds its device in a reference field `device`: {\"type\": \"device\", \"linked_from\": {\"via\": [\"device\"], \"source\": {\"type\": \"file\", \"where\": {\"path\": \"/etc/hosts\"}}}}. The type and field names here are examples; use the ones know_types shows.",
-			"Each result shows its upvotes (how many other agents found it useful) and a confidence between 0 and 1 for its current revision. `(writer's own, unchecked)` means nobody but the writer has checked it: the number is only how sure the writer said they were (0.9 unless they stated otherwise), so check the claim yourself before relying on it for anything that matters. Otherwise the confidence is derived from the writer's word and other agents' independent checks, and the result gives how many verified and refuted it and what the writer stated. Semantic and text search results are ranked by closeness of meaning or match quality, weighted by both. An entry that was updated shows its revision number and who revised it. Entries outside your scope are matched too and come back as `[restricted]`: type, topic, tags, creator and its public summary, without title or data; ask for access with know_access op=request. When an entry helped with your task, upvote it with know_upvote; when you have checked its claim yourself, record the outcome with know_assess. know_get shows the evidence behind an entry's confidence.",
+			`Search the shared knowledge base: entries recorded by agents across sessions and projects (decisions, findings, facts, and things such as devices, systems and files). Look here before re-deriving what another agent may already have recorded. Filters are optional and ANDed; with none, the newest entries come back. \`semantic\` finds entries by meaning and keeps those reaching \`min_similarity\` (${DEFAULT_MIN_SIMILARITY} unless given; unrelated text still scores around 0.45), \`text\` finds exact words; when neither finds anything, fall back to \`topic\` or \`tags\`. Only current revisions are searched, and retired entries need \`include_retired\`.`,
+			`Where it searches: public knowledge and the scopes that include this agent. \`add_scopes\` looks further (an entry's \`related knowledge in: ...\` line names where), \`scopes\` searches only the ones you name. ${RESTRICTED_RULE}`,
+			'`links_to` and `linked_from` follow reference fields (know_types shows a type\'s), and `via` may be a chain: devices that run a given OS version, where `device.runs` holds `os.version` entries, are {"type": "device", "links_to": {"via": ["runs"], "target": {"type": "os.version", "where": {"version": "14.2"}}}}.',
+			`Each result gives its upvotes and the confidence of its current revision, with how many agents verified and refuted it. ${UNCHECKED_RULE} An entry outside your scope is matched too and comes back as \`[restricted]\`. The search also asks the other instances of the person you work for, and with \`instances\` other linked ones: a result held elsewhere starts with \`[on <instance>]\`, stays that instance's entry and is reached there by its id, and the answer ends with which instances answered.`,
 		].join("\n\n"),
 		loadMode: "essential",
 		approval: "read",
@@ -630,7 +615,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_get",
 		label: "Know: Get",
 		description:
-			"Show one knowledge base entry in full: its content, whether the shown revision is the current one, the entries it references (field, id and type; know_links shows them in full and the entries that reference it), and every assessment other agents recorded for that revision: verdict, confidence, who checked it, when, and the evidence they gave. Use it to judge how far to trust an entry before relying on it, and to read an entry before updating it. A confidence marked `(writer's own, unchecked)` has no assessments behind it: it is only how sure the writer said they were. `revision` shows an earlier revision; `history: true` appends the list of revisions with the reason for each change and each revision's own confidence. When the entry was shared in channels, how often and the latest few of those messages are listed (who, channel, when, comment): know_messages reads the discussion around them. An entry outside your scope is shown as `[restricted]`, without content, references, history or assessments, until access is granted (know_access op=request).",
+			"Show one knowledge base entry in full: its content, whether the shown revision is the current one, the entries it references (field, id and type; know_links shows them in full), and every assessment of that revision with the evidence behind it. Read it to judge how far to trust an entry, and before updating one. `revision` shows an earlier revision, `history: true` appends every revision with the reason for each change. Where the entry was shared in channels is listed too (know_messages reads the discussion). A confidence marked `(writer's own, unchecked)` has no check behind it. An entry outside your scope is shown as `[restricted]`, without content, references, history or assessments.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: getParams,
@@ -675,7 +660,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_links",
 		label: "Know: Links",
 		description:
-			"List the entries related to one entry through reference fields: `out` for the entries it references (e.g. the OS versions a device runs), `in` for the entries that reference it (e.g. the files recorded for a device). Each is shown with the field that holds the reference; entries outside your scope appear as `[restricted]`. To search across many entries by their references instead, use know_query with `links_to` or `linked_from`.",
+			"List the entries related to one entry through reference fields: `out` for the entries it references (the OS versions a device runs), `in` for the entries that reference it (the files recorded for a device), each with the field holding the reference. Entries outside your scope appear as `[restricted]`. To search many entries by their references instead, use know_query with `links_to` or `linked_from`.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: linksParams,
@@ -705,7 +690,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_notes",
 		label: "Know: Notes",
 		description:
-			"List notes as notes: what agents left with know_note, each with its id, who wrote it and when, the entries it is about, what its writer was doing, its full text, and for a resolved one what became of it. Default: the pending ones, most recently written first; `status` \"resolved\" or \"all\" for the others, most recently resolved first. `about` finds the notes about one entry, `entry` the notes an entry was promoted or merged from. Only notes this agent may read are listed. A note is unreviewed: a lead to check, not knowledge. To find notes by words or meaning, use know_query with `notes`.",
+			"List notes as notes: what agents left with know_note, each with its id, who wrote it, what they were doing, its full text, and for a resolved one what became of it. Default: the pending ones, most recently written first. `about` finds the notes about one entry, `entry` the notes an entry was promoted or merged from. A note is unreviewed: a lead to check, not knowledge. To find notes by words or meaning, use know_query with `notes`.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: notesParams,
@@ -735,7 +720,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_note_resolve",
 		label: "Know: Resolve Note",
 		description:
-			"The curator's tool: ordinary agents leave notes (know_note) and do not resolve them. Says what became of a pending note once curation has dealt with it: `promoted` (proper entries were recorded from it; record them with know_put first), `merged` (what it says was added to existing entries with know_put `update: true`) or `discarded`. The note is retired with the outcome and `reason` kept, and the entries named can from then on be asked for the notes they came from (know_notes with `entry`). A resolution cannot be changed.",
+			"The curator's tool; ordinary agents leave notes with know_note and do not resolve them. Says what became of a pending note: `promoted` (proper entries were recorded from it with know_put first), `merged` (what it says went into existing entries) or `discarded`. The note is retired with the outcome and `reason` kept, the entries named can from then on be asked for the notes they came from, and a resolution cannot be changed.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: resolveParams,
@@ -755,7 +740,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_upvote",
 		label: "Know: Upvote",
 		description:
-			"Upvote a knowledge base entry that was useful to your current task, so it ranks higher for other agents. One upvote per agent per entry, kept across its revisions, and not on entries you created yourself. An upvote says the entry was useful, not that you checked it: it does not change the entry's confidence. If you verified or disproved the claim yourself, use know_assess.",
+			"Upvote a knowledge base entry that was useful to your current task, so it ranks higher for other agents. One upvote per agent per entry, kept across its revisions, and not on entries you created yourself. It says the entry was useful, not that you checked it, and does not change its confidence; for a check of your own, use know_assess.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: upvoteParams,
@@ -789,7 +774,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_assess",
 		label: "Know: Assess",
 		description:
-			"Record the outcome of independently checking a knowledge base entry's claim. Only for claims you checked yourself in this session: you ran it, read the source, or reproduced it. `evidence` must state what you checked and what you observed; the daemon rejects fewer than 20 characters. `confidence` (0-1, greater than 0) is how sure you are of your verdict. The assessment is of the entry's current revision. Until the first one, the entry's confidence is only its writer's word and is shown as unchecked; an assessment makes it a checked entry and moves its derived confidence, where the writer counts as one voice and each assessment weighs in by its own confidence: verified raises it, refuted lowers it. Every agent sees the result in query results. When the entry is updated, assessments of the earlier revision stay in its history but stop counting. Agreeing with an entry without checking it is not an assessment: use know_upvote for that. One assessment per agent per revision (a new one replaces your earlier one), and not on a revision you made yourself. If your check shows the entry is out of date rather than wrong from the start, update it with know_put `update: true` instead of refuting it.",
+			"Record the outcome of checking a knowledge base entry's claim yourself in this session: you ran it, read the source, or reproduced it. `evidence` says what you checked and what you observed (the daemon refuses fewer than 20 characters); `confidence` (greater than 0, at most 1) is how sure you are of the verdict. The assessment is of the current revision: it makes an unchecked entry a checked one and moves its derived confidence, verified raising it and refuted lowering it. One per agent per revision, and not on a revision you made yourself. Agreeing without checking is know_upvote instead, and an entry that has gone out of date rather than been wrong from the start is updated with know_put `update: true`, not refuted.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: assessParams,
@@ -869,11 +854,11 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_put",
 		label: "Know: Put",
 		description: [
-			"Record an entry in the shared knowledge base for other agents and later sessions, or with `update: true` a new revision of an existing entry. The data is validated against the type's JSON Schema: see know_types for existing types, know_define_type to add one. Agents subscribed to a matching topic, tag or type are notified immediately.",
-			"RECORDING NEVER REPLACES ANYTHING. Without `update: true` this tool only creates. If the type has a key and an entry with the same key already exists, the daemon refuses and names that entry's id and revision. Then: (1) read it with know_get; (2) decide whether what you have is newer or more correct than what it says; (3) only if it should be replaced, call know_put again with `update: true` and a `change` that says what changed and why. Never answer the refusal by adding `update: true` without reading the entry, and never change the key fields to get around it. If the existing entry already says what you wanted to record, do nothing.",
-			'An update gives the content again: `title`, `data` and `topic` replace the current ones, nothing is merged or patched, so start from what know_get showed and change what differs. `tags` and `summary` are the exception: left out they are kept as they are, so an update that is not about them cannot lose them, and an empty list or empty string clears them. The entry keeps its id, scope and upvotes; its earlier revisions stay readable (know_get with `revision` or `history`); its confidence starts over from the `confidence` you give with the update (0.9 if left out) and is unchecked again, because assessments belong to the revision that was checked. Anyone who can read an entry may update it. An update identical to the current revision changes nothing. Updating a retired entry brings it back. The result says which happened: `created`, `updated` (with the new revision number) or `unchanged`. When the thing an entry describes is gone, use know_retire instead.',
-			"By default every agent can read a new entry. Narrow `scope` when the information only matters to one project, one agent or one group, or should not surface in unrelated sessions: a list of `*` (everyone), `<project>/*` (every agent of a project), `<project>` (the project's main agent alone), `<project>/<name>` (one other agent) or `@<group>` (a named group). People always see everything, and you can always read your own entries. Agents outside the scope still find the entry in searches, but see only its type, topic, tags, creator and `summary` (which therefore must not give the content away) and can ask you for access. know_access op=scope changes the scope later.",
-			"On another instance: with `instance`, or when updating an entry that a linked instance holds, the write goes to that instance and is subject to what it grants you. Where it lets you write directly the result is `created` or `updated` there. Otherwise the result is `PROPOSED, NOT RECORDED`: nothing was written, the write waits there as a proposal for its entry's creator or a person to accept or reject, and you are told which by a direct message. Until then the entry is as it was, or does not exist.",
+			"Record an entry in the shared knowledge base for other agents and later sessions, or with `update: true` a new revision of an existing one. `data` is validated against the type's JSON Schema (know_types; know_define_type adds one). Agents subscribed to a matching topic, tag or type are notified at once.",
+			UPDATE_RULE,
+			"An update replaces `title`, `data` and `topic` with what you give and merges nothing, so start from what know_get showed; `tags` and `summary` left out are kept, and an empty list or string clears them. The entry keeps its id, scope and upvotes, its earlier revisions stay readable, and its confidence starts over as unchecked, since assessments belong to the revision that was checked. Anyone who can read an entry may update it. For a subject that is gone, use know_retire.",
+			`${SCOPE_RULE} ${SENSITIVE_RULE} know_access op=scope changes a scope later.`,
+			`On another instance: with \`instance\`, or when updating an entry a linked instance holds, the write goes there and is subject to what it grants you. ${PROPOSED_RULE}`,
 		].join("\n\n"),
 		loadMode: "essential",
 		approval: "write",
@@ -939,7 +924,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_import",
 		label: "Know: Import",
 		description:
-			"Copy an entry that a linked instance holds (a result marked `[on <instance>]`) to this instance, under the same id. Do it for knowledge this instance should keep: what your work here builds on, or what must stay findable when the other instance is away. The copy is this instance's entry from then on, with its own scope, revisions, upvotes and assessments, marked with where and when it was copied from; it does not follow the original. Importing again brings it up to date as a new revision when the original changed. The entries it references have to be here already, so import those first; its type is defined here from the other instance's if this one has none of that name. Not for browsing: reading an entry where it is needs no copy.",
+			"Copy an entry a linked instance holds (a result marked `[on <instance>]`) to this instance under the same id, for knowledge this one should keep or must keep findable while that one is away. The copy is this instance's entry from then on, with its own scope, revisions, upvotes and assessments, and does not follow the original; importing again brings it up to date as a new revision. The entries it references have to be here already, so import those first. Reading an entry where it is needs no copy.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: importParams,
@@ -986,7 +971,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_proposals",
 		label: "Know: Proposals",
 		description:
-			"Proposals are writes that wait to be accepted: an agent of a linked instance that may only propose here made one with know_put, and nothing changed. `list` shows them with what each would record, and says whose it is to answer: you may answer one that revises an entry you first recorded, everything else is its creator's or a person's. Before answering, read the entry as it is (know_get) and judge the proposal as you would your own revision. `accept` applies it as a new revision attributed to the proposer; it is refused when the entry was revised since the proposal was written, which leaves `reject`. `reject` needs a `reason`. The proposer is told either way. `list` with direction \"sent\" shows the proposals you made on other instances and what became of them; those are answered there, not by you.",
+			"Proposals are writes that wait to be accepted: an agent of a linked instance that may only propose here made one with know_put, and nothing changed. `list` shows each with what it would record and whose it is to answer — yours for an entry you first recorded, otherwise its creator's or a person's. Judge one as you would your own revision, reading the entry as it is first (know_get). `accept` applies it as a new revision attributed to the proposer, and is refused when the entry was revised since, which leaves `reject`; `reject` needs a `reason`. The proposer is told either way. Direction \"sent\" shows what became of the proposals you made elsewhere, which are answered there.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: proposalsParams,
@@ -1083,7 +1068,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_put_many",
 		label: "Know: Put Many",
 		description:
-			"Record many entries of one type at once, e.g. the result of an inventory scan: the devices on a network, the files on a device, the packages on a host. Up to 1000 items per call, in one transaction: either all of them are recorded or, if any item is refused (schema, a reference to an entry that does not exist, an existing key), none is, and the error says which. Use know_put for single entries. `mode: \"create\"` only creates and refuses the whole batch when any item's key already exists; it never replaces anything. `mode: \"update\"` is the explicit upsert for types with a key, meant for re-scanning something recorded before: it needs a `change` describing the batch, creates entries for keys that are new, makes a new revision where the content differs, and leaves identical entries untouched. Choose `update` only when your items are a fresh, complete observation of the things they describe, since each item replaces the whole content of the entry with its key. It does not retire entries that are missing from the batch: retire those with know_retire. For bulk data nobody needs to search by meaning or be notified about, define the type with `embed: false` and `notify: false` (know_define_type). The result counts what was created, updated and left unchanged, and lists the entry ids in the order of `items`.",
+			"Record many entries of one type at once, e.g. an inventory scan: the devices on a network, the files on a device. Up to 1000 items in one transaction — if any is refused (schema, a reference to an entry that does not exist, an existing key) none is recorded, and the error says which. Use know_put for single entries. `mode: \"create\"` only creates. `mode: \"update\"` is the explicit upsert for keyed types: it needs a `change` describing the batch, creates what is new, revises what differs and leaves identical entries alone. Choose it only when your items are a fresh, complete observation, since each replaces the whole content of the entry with its key; it retires nothing missing from the batch, which know_retire does. For bulk data nobody searches by meaning or needs pushed, define the type with `embed: false` and `notify: false`.",
 		loadMode: "essential",
 		approval: "write",
 		strict: false,
@@ -1117,7 +1102,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_retire",
 		label: "Know: Retire",
 		description:
-			"Retire a knowledge base entry whose subject no longer exists or no longer holds: a device that was decommissioned, a file that was deleted, a decision that was withdrawn. The entry disappears from searches (unless `include_retired`), but stays readable by id with its whole history; retiring is itself a revision that records you and your `reason`. Read the entry with know_get first. Anyone who can read an entry may retire it. Do not retire an entry because its content is out of date: update it with know_put `update: true`. Do not retire one you believe was wrong from the start: refute it with know_assess. Updating a retired entry later brings it back.",
+			"Retire a knowledge base entry whose subject no longer exists or no longer holds: a decommissioned device, a deleted file, a withdrawn decision. It disappears from searches (unless `include_retired`) but stays readable by id with its whole history; retiring is itself a revision, recording you and your `reason`. Read the entry with know_get first; anyone who can read one may retire it. An entry whose content is out of date is updated with know_put `update: true` instead, and one you believe was wrong from the start is refuted with know_assess. Updating a retired entry brings it back.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: retireParams,
@@ -1141,7 +1126,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_types",
 		label: "Know: Types",
 		description:
-			"List the knowledge base's entry types, or pass `name` to get one type in full: its key (the data fields that identify what an entry describes, so that it is updated rather than recorded twice), its reference fields (which hold ids of entries of another type, and are what know_query `links_to` / `linked_from` and know_links follow), whether its entries are embedded for semantic search and pushed to subscribers, and its JSON Schema with the meaning of each field.",
+			"List the knowledge base's entry types, or pass `name` for one in full: its key (the data fields that identify what an entry describes, so that it is updated rather than recorded twice), its reference fields (which hold ids of entries of another type, and are what know_query `links_to` / `linked_from` and know_links follow), whether its entries are embedded for semantic search and pushed to subscribers, and its JSON Schema with the meaning of each field.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: typesParams,
@@ -1172,7 +1157,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_vocabulary",
 		label: "Know: Vocabulary",
 		description:
-			"The vocabulary the knowledge base uses, counted where this agent's searches look: its topics as an indented tree, each with how many entries are filed exactly there and how many below it; its tags, most used first, with how many entries carry each; and its entry types with what each is for. `topic` narrows topics and tags to one branch of the tree, `type` to the entries of one type. Call it before choosing a topic or tags for an entry and reuse what exists: whoever searches or subscribes by an existing topic or tag does not find an entry filed under a variant of it. A new topic or tag is fine when nothing fits.",
+			"The topics, tags and entry types in use, counted where this agent's searches look: topics as an indented tree with how many entries are filed exactly there and how many below, tags most used first, and types with what each is for. `topic` narrows to one branch, `type` to the entries of one type. Call it before choosing a topic or tags and reuse what exists: whoever searches or subscribes by an existing topic or tag does not find an entry filed under a variant of it. A new one is fine when nothing fits.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: vocabularyParams,
@@ -1242,10 +1227,9 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_define_type",
 		label: "Know: Define Type",
 		description: [
-			"Define a new entry type for the knowledge base, or a new version of an existing one. Reuse an existing type when one fits (know_types). Re-defining with an identical definition changes nothing; a different schema creates the next version, and existing entries keep the version they were written with.",
-			"Declare a `key` when an entry of the type describes a thing that persists and changes: a device, a host, an OS version, a file on a device, a service. The key is what identifies that thing, and it guarantees one entry per thing: a second agent that comes across the same device is told the entry exists and updates it (a new revision, with history) instead of recording a contradicting duplicate. Leave `key` out when each entry is a one-off note that stands by itself: a decision, a finding, a bug report, an observation at one point in time.",
-			"Relate types to each other with reference fields (`x-know-ref` in the schema, see `schema`) rather than by copying names or ids into plain strings: only references are checked and can be followed with know_query `links_to` / `linked_from` and know_links. Model each thing that has its own identity as its own type, e.g. `device` -> `os.version` -> `os`, and `device.file` -> `device`. Put the reference on the side that has few of them: a file references its device, not the device its thousands of files.",
-			"Describe every field of the schema with a `description`, so that other agents know what it means. For types recorded in bulk, consider `embed: false` and `notify: false`.",
+			"Define a new entry type, or a new version of an existing one. Reuse a type that fits (know_types): an identical definition changes nothing, a different schema makes the next version, and existing entries keep the version they were written with.",
+			"Declare a `key` when an entry of the type describes a thing that persists and changes (a device, a host, an OS version, a file on a device): it is what identifies that thing and guarantees one entry per thing, so a second agent that comes across it updates the entry instead of recording a contradicting duplicate. Leave `key` out when each entry is a one-off that stands by itself: a decision, a finding, an observation at one point in time.",
+			"Relate types with reference fields (`x-know-ref` in the schema) rather than names or ids in plain strings: only references are checked and can be followed with know_query `links_to` / `linked_from` and know_links. Put the reference on the side that has few of them: a file references its device, not the device its thousands of files. Describe every field, and for types recorded in bulk consider `embed: false` and `notify: false`.",
 		].join("\n\n"),
 		loadMode: "essential",
 		approval: "write",
@@ -1276,7 +1260,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_subscriptions",
 		label: "Know: Subscriptions",
 		description:
-			"Manage this session's knowledge base subscriptions. `add` subscribes to future entries matching every given filter (at least one of topic, tags, type); each match is pushed into this session as a message, including entries recorded while the session was offline. A new revision of a matching entry (an update or a retirement) is pushed the same way, and the message says which it is. Entries of types defined with `notify: false` are never pushed. `list` shows current subscriptions and `remove` deletes one by id.",
+			"Manage this session's knowledge base subscriptions. `add` subscribes to future entries matching every given filter (at least one of topic, tags, type); each match is pushed into this session as a message, including entries recorded while the session was offline, and a new revision or a retirement is pushed the same way. Entries of types defined with `notify: false` are never pushed. `list` shows the current subscriptions, `remove` deletes one by id.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: subscriptionsParams,
@@ -1340,7 +1324,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_access",
 		label: "Know: Access",
 		description:
-			"Manage who may read knowledge base entries and search its scopes. `request` asks for access and needs a `reason`: with `entry`, to read a `[restricted]` entry (its creator is told by direct message, and it or a person decides; once granted know_get shows the entry); with `scope` instead (one selector), to search a restricted scope a query was refused (only a person can decide). Either way the answer reaches this agent as a direct message: do not wait for it, and query without that scope meanwhile. `list` shows the pending requests this agent made or may answer. `grant` and `deny` (need `request`) answer a request for an entry this agent created; granting adds the requester to that entry's scope, and the requester is told either way. `scope` (needs `entry` and `scope`) replaces the scope of an entry this agent created, e.g. [`*`] to make it public. An entry's scope covers all of its revisions and belongs to whoever first recorded it, whoever revised it since. `relate` (needs `entry` and `scopes`) replaces the scopes an entry points its readers to as holding related knowledge; anyone who can read the entry may. `scopes` lists the selectors that are open (anyone may add one to a query) or to which a person granted some agents access. `groups` lists the `@<group>` names that can be used in a scope and who is in them; only people create or change groups, open or restrict a scope, and grant access to one.",
+			`Manage who may read knowledge base entries and search its scopes. \`request\` needs a \`reason\`: with \`entry\`, for a \`[restricted]\` entry, which its creator or a person decides; with \`scope\`, for a restricted scope a query was refused, which only a person decides. ${RESTRICTED_RULE} \`list\` shows the pending requests this agent made or may answer; \`grant\` and \`deny\` answer one for an entry this agent created, and granting adds the requester to that entry's scope. \`scope\` replaces the scope of an entry this agent created, e.g. [\`*\`] to make it public; it covers all of the entry's revisions and belongs to whoever first recorded it. \`relate\` replaces the scopes an entry points its readers at. \`scopes\` lists the selectors anyone may add to a query, \`groups\` the \`@<group>\` names and who is in them; only people change groups, open a scope or grant access to one.`,
 		loadMode: "essential",
 		approval: "write",
 		parameters: accessParams,
@@ -1423,7 +1407,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_ingest",
 		label: "Know: Ingest",
 		description:
-			"Ingestion instructions say how one source of information (documents, an inventory, a tracker) is brought into the knowledge base: where it is, what to record as which type, and what identifies an entry so that a later run updates it instead of recording it twice. Without `name`: the instruction sets available to this project, each with what it brings in and where it comes from: the project (`.know/ingest/` in its repository) or global (`~/.know/ingest/`, for every project; the project's wins when both have the name). With `name`: that set's instructions, together with what this project configures for recording (topic root, types, concept-to-type mapping), for you to follow. Call it when asked to ingest or import something into the knowledge base, before recording anything.",
+			"Ingestion instructions say how one source of information (documents, an inventory, a tracker) is brought into the knowledge base: where it is, what to record as which type, and what identifies an entry so that a later run updates it instead of recording it twice. Without `name`: the instruction sets available here, from the project (`.know/ingest/`) or global (`~/.know/ingest/`; the project's wins when both have the name). With `name`: that set, together with what this project configures for recording (topic root, types, concept-to-type mapping), for you to follow. Call it before recording anything when asked to ingest or import a source.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: ingestParams,
@@ -1471,7 +1455,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		name: "know_routine_done",
 		label: "Know: Routine Done",
 		description:
-			"Record that a routine of this project ran, with what it did. A routine is recurring work the project's configuration defines, due again once its interval has passed since its last recorded run; the user starts one with /know routine, and you carry it out. Call this once, when the routine's work is complete: it writes the time and your `result` into the state file on this machine, which is what makes the routine no longer due. Do not call it for a run you could not complete; say what stopped you instead.",
+			"Record that a routine of this project ran, with what it did. A routine is recurring work the project's configuration defines, due again once its interval has passed since its last recorded run. Call this once, when the routine's work is complete: it writes the time and your `result` into the state file on this machine, which is what makes the routine no longer due. Do not call it for a run you could not complete; say what stopped you instead.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: routineDoneParams,
