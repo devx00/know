@@ -1,10 +1,13 @@
 // The one-way confirmation code: the instance that is asked makes the digits, its person hands
 // them over by another channel, and the asking person enters them. Two instances: alpha asks,
 // charlie grants. Run with `bun daemon/test/run.mjs confirm`.
+import { SQL } from "bun";
 import { REAL, check, connect, done, instances, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
 
 const { list } = await instances(["alpha", "charlie"]);
 const [A, C] = list;
+/** Charlie's own database, for planting what only a link made before any of this was recorded has. */
+const charlieDb = new SQL(C.database);
 const ann = await connect(A.port, { kind: "user", name: "ann" });
 const alice = await connect(A.port, { kind: "agent", project: "pa" }, { owner: "ann" });
 const cara = await connect(C.port, { kind: "user", name: "cara" });
@@ -87,6 +90,10 @@ const late = await ann.req({ op: "peer.confirm", peer: C.id, code: newDigits ?? 
 check("entering the digits then links at once", late.linked === true && late.peer.status === "accepted", late);
 check("and says what is granted", late.granted !== undefined, late.granted);
 check("so the asking side can ask something of it", (await refused(ann.req({ op: "peer.directory", peer: C.id }))) === null);
+// Digits are the second half of an answer a person gave: the granting side holds both halves,
+// not a pairing code it would have been linked by whoever held it.
+const byDigits = (await cara.req({ op: "peer.list" })).find(p => p.id === A.id);
+check("the granting side records a person and the digits as how the link came about", byDigits?.accepted_by === "person_digits", byDigits?.accepted_by);
 
 section("too many wrong tries");
 const third = await askAgain();
@@ -118,8 +125,13 @@ err = await refused(alice.req({ op: "channel.direct", with: [agentThere.id] }));
 check("a linked instance asking for contact is recorded without digits", err !== null, err?.message);
 const forAgent = await until(async () => (await cara.req({ op: "contact.list" })).find(r => r.to !== null));
 check("that request carries no code", forAgent?.confirmation === null && forAgent.confirmed === false, forAgent);
+// A link made before any of this was recorded has no origin, as the migration leaves it: the
+// contact request answered below is not what linked the two, so it must not be credited with it.
+await charlieDb`update peers set accepted_by = null where id = ${A.id}`;
 const gave = await cara.req({ op: "contact.resolve", id: forAgent.id, accept: true });
 check("and accepting it grants as before", gave.status === "accepted", gave);
+const stillUnrecorded = (await cara.req({ op: "peer.list" })).find(p => p.id === A.id);
+check("answering a contact request of an instance that is a peer already records no origin for the link", stillUnrecorded?.accepted_by === null, stillUnrecorded?.accepted_by);
 check("the link stays in effect throughout", (await ann.req({ op: "peer.list" })).find(p => p.id === C.id)?.status === "accepted");
 check("and no request of an instance in effect reads as waiting for digits", (await cara.req({ op: "contact.list", status: "all" })).every(r => !(r.status === "accepted" && r.confirmation !== null && !r.confirmed && r.peer.status === "accepted")));
 
@@ -191,5 +203,6 @@ check("no digits of any request reached the asking instance", [digits, newDigits
 check("and no six-digit group reached it at all", !/"[^"]*\b\d{3} \d{3}\b[^"]*"/.test(everything), (everything.match(/\d{3} \d{3}/) ?? [])[0]);
 
 for (const client of [ann, alice, cara, asking, granting, chat]) client.close();
+await charlieDb.close();
 await stopAll(list);
 done();

@@ -1514,7 +1514,9 @@ export async function resolveContact(sql: SQL, caller: Caller, req: Req<"contact
 		const before = await peerById(tx, asked.peer.id);
 		// With a code asked for, accepting is only half of it: the link waits until the digits arrive.
 		const waiting = asked.confirmation !== null && !asked.confirmed;
-		const peer = waiting ? before : await recordPeer(tx, { id: asked.peer.id, status: "accepted", acceptedBy: "person" });
+		// A person pressing Accept on a contact request of an instance that is a peer already is not
+		// how that link came about: only an acceptance that makes the link records how it was made.
+		const peer = waiting ? before : await recordPeer(tx, { id: asked.peer.id, status: "accepted", acceptedBy: before?.status === "accepted" ? undefined : "person" });
 		if (!peer) throw new Error(`peer ${asked.peer.id} vanished while its request was answered`);
 		if (asked.to !== null) {
 			const expiresAt =
@@ -1569,8 +1571,9 @@ export async function confirmRequest(sql: SQL, request: string): Promise<PeerRow
 		const [row] = rows;
 		if (!row) throw new Error(`contact request ${request} was not read back`);
 		if (row.status !== "accepted") return null;
-		// A person here had accepted the request; what brought the link into effect is the code they gave.
-		return recordPeer(tx, { id: row.peer, status: "accepted", acceptedBy: "code" });
+		// A person here accepted the request and the instance that asked then entered the digits its
+		// owner gave: confirmation digits of one request, not a pairing code that stands on its own.
+		return recordPeer(tx, { id: row.peer, status: "accepted", acceptedBy: "person_digits" });
 	});
 }
 

@@ -62,5 +62,21 @@ check("and is told to ask for an invite instead", busy?.message.includes("invite
 const stillLinked = await refused(c.req({ op: "peer.connect", url: urlOfA }));
 check("a linked instance asking again is not held back", stillLinked === null, stillLinked?.message);
 
+section("a person accepting a request by hand");
+// Nothing is owed in digits here: A takes requests by asking a person (`ask`), and asks for no
+// confirmation. B is a stranger again, so its asking is a plain request that waits for a person.
+await a.req({ op: "peer.remove", peer: B.id });
+await b.req({ op: "peer.remove", peer: A.id });
+const dana = await connect(B.port, { kind: "user", name: "dana" });
+await dana.req({ op: "notify.watch" });
+const waits = await b.req({ op: "peer.connect", url: urlOfA });
+check("the request waits, with no code wanted of it", waits.accepted === false && waits.confirm === false, waits);
+// Six digits nobody has: told that A wants a code, the person at B would go looking for them.
+const toldOfCode = await dana.push(p => p.push === "notify" && p.notification.kind === "code", 1500);
+check("and the asking instance's people are not told to find digits", toldOfCode === null, toldOfCode?.notification?.title);
+await a.req({ op: "peer.accept", peer: B.id });
+const byHand = (await a.req({ op: "peer.list" })).find(p => p.id === B.id);
+check("accepting it records that a person here did", byHand?.status === "accepted" && byHand.accepted_by === "person", byHand?.accepted_by);
+
 await stopAll(list);
 done();

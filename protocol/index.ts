@@ -2933,12 +2933,13 @@ export interface PeerInfo {
 	/** `tier: "mine"` rests on a certificate of a key of a person of this instance, not on a person's word alone. */
 	proven: boolean;
 	/**
-	 * How the link came about: a person accepted it (`person`), it redeemed an invite (`invite`)
-	 * or a pairing code (`code`), this instance takes requests automatically (`auto`), or one
-	 * agent of this instance takes contact unasked (`auto_accept`). Null for a link made before
-	 * this was recorded and whose peer log no longer says.
+	 * How the link came about: a person accepted it (`person`), a person accepted it and the
+	 * instance that asked then entered the digits its owner gave (`person_digits`), it redeemed an
+	 * invite (`invite`) or a pairing code (`code`), this instance takes requests automatically
+	 * (`auto`), or one agent of this instance takes contact unasked (`auto_accept`). Null for a
+	 * link made before this was recorded and whose peer log no longer says.
 	 */
-	accepted_by: "person" | "invite" | "code" | "auto" | "auto_accept" | null;
+	accepted_by: "person" | "person_digits" | "invite" | "code" | "auto" | "auto_accept" | null;
 	/**
 	 * What it last reported it speaks ({@link PEER_PROTOCOL}, {@link CAPABILITIES}); null for one
 	 * that has not said, which is taken to have {@link ASSUMED_CAPABILITIES}.
