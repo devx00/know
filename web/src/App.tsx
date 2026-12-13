@@ -14,7 +14,6 @@ import {
 	Group,
 	Kbd,
 	NavLink,
-	Popover,
 	ScrollArea,
 	Text,
 	Tooltip,
@@ -131,7 +130,7 @@ export function App() {
 					Choose the name you appear under. It identifies you to the agents sharing this knowledge base: your messages,
 					upvotes and assessments are recorded under it.
 				</p>
-				<NameForm initial="" submit="Continue" onSubmit={storeName} />
+				<NameForm onSubmit={storeName} />
 			</main>
 		);
 	}
@@ -144,8 +143,9 @@ export function App() {
 				<Navbar place={place} onGo={close} />
 			</AppShell.Navbar>
 			{/* One bounded cell: every page was built to scroll its own panes inside the frame, not to
-			    let the document scroll. The height is the viewport less the header and this cell's padding. */}
-			<AppShell.Main h={`calc(100dvh - ${HEADER}px)`} style={{ minHeight: 0 }}>
+			    let the document scroll. Main starts at the top of the viewport and carries the header as
+			    padding, so its height is the viewport itself; the header and the padding come off inside. */}
+			<AppShell.Main h="100dvh" style={{ minHeight: 0 }}>
 				<CurrentView view={place.view} />
 			</AppShell.Main>
 			<Palette />
@@ -154,9 +154,11 @@ export function App() {
 }
 
 function CurrentView({ view }: { view: View }) {
-	// Every view is still the hand-written page; `.legacy` is what its stylesheet now hangs on.
+	// Every view is still the hand-written page; `.legacy` is what its stylesheet now hangs on, and
+	// `.page-frame` is the bounded cell it is laid out in. The two are separate because only this
+	// element is the frame: `.legacy` is worn by anything that wants the old bare-element rules.
 	return (
-		<div className="legacy">
+		<div className="legacy page-frame">
 			{view === "knowledge" && <Knowledge />}
 			{view === "channels" && <Channels />}
 			{view === "tasks" && <Tasks />}
@@ -337,40 +339,17 @@ function SchemeToggle() {
 	);
 }
 
-/** Who you are, and the way to act as another person, as the old sidebar had it. */
+/** Who you are. Becoming someone else is the CLI's `know config set user.name`, not a page control. */
 function Who({ name, handle }: { name: string; handle: string }) {
-	const [open, setOpen] = useState(false);
 	return (
-		<Popover opened={open} onChange={setOpen} position="bottom-end" withArrow shadow="md">
-			<Popover.Target>
-				<UnstyledButton
-					onClick={() => setOpen(current => !current)}
-					title={`You are ${handle}. Act as another person; to rename yourself, use Rename on your card under Agents`}
-				>
-					<Group gap="xs" wrap="nowrap">
-						<Box className="avatar user" aria-hidden="true">
-							{name.slice(0, 1).toUpperCase()}
-						</Box>
-						<Text size="sm" visibleFrom="sm">
-							{handle}
-						</Text>
-					</Group>
-				</UnstyledButton>
-			</Popover.Target>
-			<Popover.Dropdown>
-				<div className="legacy">
-					<NameForm
-						initial={name}
-						submit="Act as this person"
-						onSubmit={next => {
-							setOpen(false);
-							if (next !== name) storeName(next);
-						}}
-						onCancel={() => setOpen(false)}
-					/>
-				</div>
-			</Popover.Dropdown>
-		</Popover>
+		<Group gap="xs" wrap="nowrap" title={`You are ${handle}; to rename yourself, use Rename on your card under Agents`}>
+			<Box className="avatar user" aria-hidden="true">
+				{name.slice(0, 1).toUpperCase()}
+			</Box>
+			<Text size="sm" visibleFrom="sm">
+				{handle}
+			</Text>
+		</Group>
 	);
 }
 
@@ -413,6 +392,10 @@ function Palette() {
 			query={query}
 			onQueryChange={setQuery}
 			shortcut="mod + K"
+			// ⌘K is a chord no text field consumes, and the page's own search boxes are where the hands
+			// already are: the palette opens from them too, rather than being inert exactly there.
+			tagsToIgnore={[]}
+			triggerOnContentEditable
 			nothingFound={offline ? "knowd is unreachable; only the pages are listed." : "Nothing matches that."}
 			highlightQuery
 			// What the daemon matched it matched on more than the label (a description, a body), so
@@ -507,21 +490,14 @@ function useSpotlightSearch(text: string): SpotlightActionGroupData[] {
 			})),
 		},
 	];
+	// Offline the daemon answers nothing, but its last answers are still cached (`keepPreviousData`),
+	// and listing people and channels that may since have gone would be a lie: only the pages remain.
+	if (!online) return [];
 	return groups.filter(group => group.actions.length > 0);
 }
 
-function NameForm({
-	initial,
-	submit,
-	onSubmit,
-	onCancel,
-}: {
-	initial: string;
-	submit: string;
-	onSubmit(name: string): void;
-	onCancel?(): void;
-}) {
-	const [name, setName] = useState(initial);
+function NameForm({ onSubmit }: { onSubmit(name: string): void }) {
+	const [name, setName] = useState("");
 	const problem = nameProblem(name);
 	return (
 		<form
@@ -555,13 +531,8 @@ function NameForm({
 			)}
 			<div className="actions">
 				<button type="submit" disabled={problem !== null}>
-					{submit}
+					Continue
 				</button>
-				{onCancel && (
-					<button type="button" className="quiet" onClick={onCancel}>
-						Cancel
-					</button>
-				)}
 			</div>
 		</form>
 	);

@@ -162,19 +162,19 @@ body {
 	height: 100dvh;
 }
 
-/*
- * One bounded cell, so each view's panes scroll on their own instead of the page, and views fold
- * by its width rather than the window's. The shell renders `.legacy` directly inside
- * `AppShell.Main`, which is the cell; `.app > main` is kept for anything still rendering the old
- * frame.
- */
 .legacy {
-	/* Mantine's body rule is 1.55; every legacy page was laid out at this. */
+	/* Mantine's baseline sets the body to its own `md` (16px) and 1.55; every legacy page was laid
+	   out at the root's 14px and 1.45. `1rem` is that root, so Mantine's own components keep theirs. */
+	font-size: 1rem;
 	line-height: 1.45;
 }
 
-.legacy,
-:where(.legacy) .app > main {
+/*
+ * One bounded cell, so each view's panes scroll on their own instead of the page, and views fold
+ * by its width rather than the window's. Its own class, not `.legacy`: `.legacy` is worn by
+ * anything that wants the old bare-element rules, and such an element must not become a frame.
+ */
+.page-frame {
 	display: grid;
 	height: 100%;
 	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
