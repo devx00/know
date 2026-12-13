@@ -66,6 +66,13 @@ const RECONCILE_TRIES = 8;
  * between widths, still finds the message they were reading in it.
  */
 const SNAPSHOT_SCREENS = 1;
+/**
+ * How far the range the scroller exposes may stand from the range the chain holds before that is a
+ * failure of the extent rather than rounding. The extent's height is stated in whole pixels and the
+ * scroller's own padding is outside the percentage it is worked out from, so a few pixels either
+ * way mean nothing; anything more means the extent is not what the chain said it was.
+ */
+const RANGE_SLACK_PX = 16;
 
 /** What the chain measured and corrected, and then accepted as the layout the reader is seeing. */
 interface Accepted {
@@ -498,7 +505,10 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 			cancelAnimationFrame(pending.current);
 			pending.current = 0;
 		}
+		// Back to the state of a chain that has not been measured: no range stated, and nothing
+		// clipped, so the next conversation scrolls over all of itself before its first hold.
 		extent.current?.style.removeProperty("--chain-lease");
+		extent.current?.style.removeProperty("--chain-clip");
 	}
 
 	/** Where the conversation ends, which is never where the lease ends. */
@@ -512,37 +522,55 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		clientHeight: element.clientHeight,
 		flowHeight: list.current?.offsetHeight ?? 0,
 	});
-	/** The range the scroller is exposing. Range is not height: this is what has to stay exposed. */
+	/** The range the scroller is exposing. Range is not height: this is what the chain has to own. */
 	const exposedRange = (element: HTMLElement) => element.scrollHeight - element.clientHeight;
 	/**
-	 * Holds a range. The extent is this much plus the view's own height, worked out in CSS, so the
-	 * protection follows `clientHeight` during the layout that changes it. What is held is the range
-	 * the scroller has **exposed**, not the furthest the view has been: the compositor can carry a
-	 * reader into range the chain never wrote to, and range the chain does not hold is range the
-	 * layout can take away under them. It only ever grows here; the one way it comes down is a
-	 * commit, below.
+	 * The range the conversation itself needs, measured from the flow and not from the scroller: the
+	 * extent is a height the chain sets, so anything the flow needs beyond it would be clipped away
+	 * rather than scrolled to. Every hold is at least this.
+	 */
+	const contentRange = (element: HTMLElement) => Math.max(flowBottom() - element.clientHeight, 0);
+	/**
+	 * Publishes what the extent is: a height the chain states — the range it holds plus the view's
+	 * own height, worked out in CSS so that it follows `clientHeight` during the layout that changes
+	 * it — and the clipping that makes that height the whole of the scrollable area. A minimum would
+	 * only be a floor: intrinsic content could still push the extent, and the scroller, past what is
+	 * held, which is the band this exists to close. Until the first hold the extent does not clip,
+	 * so a chain that has not been measured yet still scrolls over all of itself.
+	 */
+	const publishRange = () => {
+		const node = extent.current;
+		if (node === null) return;
+		node.style.setProperty("--chain-lease", `${Math.ceil(reach.current)}px`);
+		node.style.setProperty("--chain-clip", "clip");
+	};
+	/**
+	 * Holds a range. What is held is the range the scroller has **exposed**, not the furthest the
+	 * view has been: the compositor can carry a reader into range the chain never wrote to, and
+	 * range the chain does not hold is range the layout can take away under them. It only ever grows
+	 * here; the one way it comes down is a commit, below.
 	 */
 	const holdRange = (range: number) => {
 		if (range <= reach.current) return;
 		reach.current = range;
-		extent.current?.style.setProperty("--chain-lease", `${Math.ceil(range)}px`);
+		publishRange();
 	};
 	/**
 	 * Gives range back the only way it may be given back: the view is put inside the range that will
 	 * remain, and only then is the range lowered, so that the lowering clamps nothing. Both steps
 	 * are the chain's own and the position is read back after them — there is no moment at which the
-	 * layout decides where the reader is.
+	 * layout decides where the reader is. It never goes below what the conversation needs, which
+	 * would clip the conversation instead of shortening the extent.
 	 */
 	const commitRange = (element: HTMLElement, range: number) => {
-		const limit = Math.max(range, 0);
+		const limit = Math.max(range, contentRange(element), 0);
 		if (limit >= reach.current) {
 			holdRange(limit);
 			return;
 		}
 		if (element.scrollTop > limit) element.scrollTop = limit;
 		reach.current = limit;
-		if (limit === 0) extent.current?.style.removeProperty("--chain-lease");
-		else extent.current?.style.setProperty("--chain-lease", `${Math.ceil(limit)}px`);
+		publishRange();
 		believed.current = element.scrollTop;
 	};
 	/**
@@ -552,11 +580,10 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 	 * a write the layout would not take is exactly what the debt is for.
 	 */
 	const place = (element: HTMLElement, top: number) => {
-		holdRange(top);
+		holdRange(Math.max(top, contentRange(element)));
 		element.scrollTop = top;
 		const landed = element.scrollTop;
 		believed.current = landed;
-		holdRange(exposedRange(element));
 		return landed;
 	};
 	/** Keeps the messages around the view as this layout rendered them. */
@@ -633,9 +660,9 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		pending.current = 0;
 		const element = scroller.current;
 		if (!element || !list.current) return;
-		// Whatever the scroller is exposing is held first, before anything in this pass can take it
-		// away: the range is protected without consulting what it is protecting against.
-		holdRange(exposedRange(element));
+		// What the conversation needs, and whatever is exposed beyond it, is held first — before
+		// anything in this pass can take it away, and without consulting what it protects against.
+		holdRange(Math.max(contentRange(element), exposedRange(element)));
 		// What moved while the layout was between accepted ones is the reader's — the range was held
 		// throughout, so nothing could have been clamped — and it is answered here, in a layout the
 		// chain is about to accept, rather than against one nobody was reading. A breach says the
@@ -785,13 +812,16 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 					const landed = element.scrollTop;
 					const moved = believed.current === null ? 0 : landed - believed.current;
 					believed.current = landed;
-					// Whatever is exposed is held, every time, before anything else is decided: the
-					// reader can be carried by the compositor into range the chain never wrote to, and
-					// range that is not held is range the next layout can take away under them.
-					holdRange(exposedRange(element));
-					// A range below what is held is the premise failing, not something to explain the
-					// movement away with: it is counted for the run that has to falsify it.
-					if (reach.current > 0 && exposedRange(element) + 1 < reach.current) {
+					// What the conversation needs, and whatever is exposed beyond it, is held every
+					// time, before anything else is decided: the reader can be carried by the
+					// compositor into range the chain never wrote to, and range that is not held is
+					// range the next layout can take away under them.
+					holdRange(Math.max(contentRange(element), exposedRange(element)));
+					// The extent is a height the chain states, so the range it exposes is what the
+					// chain holds — no less, and no more. Either way round is the premise failing, not
+					// something to explain the movement away with: it is counted for the run that has
+					// to falsify it, and the movement is treated as it would have been anyway.
+					if (reach.current > 0 && Math.abs(exposedRange(element) - reach.current) > RANGE_SLACK_PX) {
 						breaches.current += 1;
 						element.dataset.chainBreaches = String(breaches.current);
 					}
@@ -849,13 +879,16 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 				}}
 			>
 				{/* The extent: everything the chain shows is inside it, and it owns the whole scroll
-				    range. Its height is the range the chain holds plus the height of the view, worked
-				    out in CSS, so the range follows `clientHeight` during the layout that changes it
-				    rather than being installed from a callback after that layout has already clamped.
-				    `overflow: clip` so that nothing inside can expose range the chain does not hold,
-				    with a margin for what paints outside its box — the control that removes a message
-				    hangs beside its bubble. Not positioned: messages are measured against the scroller. */}
-				<div ref={extent} style={{ minHeight: "calc(var(--chain-lease, 0px) + 100%)", overflow: "clip", overflowClipMargin: "120px" }}>
+				    range. Its height is **stated** — the range the chain holds plus the height of the
+				    view, worked out in CSS so that it follows `clientHeight` during the layout that
+				    changes it — and what is inside is clipped to it. A minimum would only be a floor:
+				    content could grow the extent, and the scroller, past what is held, and the range
+				    beyond the hold is exactly what may be taken away under a reader. The clip has a
+				    margin for what paints outside the box — the control that removes a message hangs
+				    beside its bubble — and it starts off, so a chain whose range the controller has
+				    not stated yet scrolls over all of itself. Not positioned: the messages and the
+				    unread divider are measured against the scroller. */}
+				<div ref={extent} style={{ height: "calc(var(--chain-lease, 0px) + 100%)", overflow: "var(--chain-clip, visible)", overflowClipMargin: "120px" }}>
 					{hasNextPage ? (
 						<Button
 							variant="subtle"
