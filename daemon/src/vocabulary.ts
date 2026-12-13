@@ -94,10 +94,10 @@ function wordDistance(a: Word, b: Word, abbreviations: boolean): number | null {
 
 /**
  * How far apart two topics are, lower being closer; null when they are unrelated.
- * The same words all through, however they are cut into segments (0): `api-api.auth` and
- * `api.api.auth`. Same depth: all segments but one the same word, and that one related (1 to 3).
+ * The same words all through, however they are cut into segments (0): `webapp-api.auth` and
+ * `webapp.api.auth`. Same depth: all segments but one the same word, and that one related (1 to 3).
  * One level apart: the deeper one is the other with a segment put in above the leaf (4), as
- * `api.auth` and `api.api.auth`: the same leaf, filed directly and under a sibling.
+ * `webapp.auth` and `webapp.api.auth`: the same leaf, filed directly and under a sibling.
  */
 function topicDistance(a: Word[], b: Word[]): number | null {
 	if (a.map(segment => segment.joined).join("") === b.map(segment => segment.joined).join("")) return 0;

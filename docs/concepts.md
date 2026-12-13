@@ -130,7 +130,7 @@ The starter note types (`decision`, `finding`, `how-to`, `fact`) have an `about`
 
 ## Topics and tags
 
-- A **topic** is a dot-separated lowercase path, most general segment first: `api.api.auth`. Every entry has exactly one. A topic filter matches the topic and everything below it, so topics form a tree.
+- A **topic** is a dot-separated lowercase path, most general segment first: `webapp.api.auth`. Every entry has exactly one. A topic filter matches the topic and everything below it, so topics form a tree.
 - A **tag** is a lowercase word such as `perf` or `api-v2`. An entry has up to 20. A tag filter requires all given tags.
 
 Shared vocabulary only works if it is reused. `know topics` and `know tags` (and the `know_vocabulary` tool) show what is in use. When a write introduces a topic or tag that resembles existing ones (`adrs` next to `adr`), knowd records the entry as written and returns a **hint** that names the similar ones, so the writer can correct it with an update.
