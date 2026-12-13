@@ -7,6 +7,7 @@
  * key stands as the principal they are here, and an instance nobody here is known to own stands
  * for itself. Both ways in — by person and by instance — read the same rows.
  */
+import { isKnowdAgent } from "@know/protocol";
 import type { Block, ContactRequest, DiscoveryCard, InstanceInfo, PeerInfo, PersonInfo, PersonInstance, Principal, PrincipalInfo } from "@know/protocol";
 
 /** One principal of an instance: a person of it, or an agent that works for one. */
@@ -39,6 +40,8 @@ export interface InstanceRow {
 	/** The person it proved to belong to by a certificate; null when it showed none. */
 	person: { id: string; name: string } | null;
 	agents: AgentRow[];
+	/** The people of this instance: their own principals, which are no agents of theirs. */
+	people: PrincipalInfo[];
 	block: Block | null;
 	/** Requests of this instance that wait for an answer here, newest first. */
 	requests: ContactRequest[];
@@ -147,12 +150,15 @@ export function buildOverview(sources: Sources): Overview {
 	const listedBy = new Map(discovery.map(card => [card.principal.id, card.listed]));
 	const here = instance?.id ?? HERE;
 	// Agents only: a person's own principal lives on an instance too, and counting it here would
-	// show every person as having one agent more than they have.
+	// show every person as having one agent more than they have. knowd's own principal is the
+	// instance's voice rather than anyone's agent, so it is left out as well.
 	const agentsOfInstance = (home: string | null): AgentRow[] =>
 		principals
-			.filter(principal => principal.home === home && principal.kind === "agent")
+			.filter(principal => principal.home === home && principal.kind === "agent" && !isKnowdAgent(principal))
 			.map(principal => agentRow(principal, live, home === null ? (listedBy.get(principal.id) ?? null) : null))
 			.sort(byHandle);
+
+	const peopleOfInstance = (home: string | null): PrincipalInfo[] => principals.filter(principal => principal.home === home && principal.kind === "user");
 
 	const hereRow: InstanceRow = {
 		id: here,
@@ -163,6 +169,7 @@ export function buildOverview(sources: Sources): Overview {
 		info: instance ?? null,
 		person: me === null ? null : { id: me.id, name: me.name },
 		agents: agentsOfInstance(null),
+		people: peopleOfInstance(null),
 		block: null,
 		requests: [],
 		waiting: [],
@@ -183,6 +190,7 @@ export function buildOverview(sources: Sources): Overview {
 			info: null,
 			person: peer.person,
 			agents: agentsOfInstance(peer.id),
+			people: peopleOfInstance(peer.id),
 			block: live.find(block => block.instance?.id === peer.id) ?? null,
 			requests,
 			waiting: waitingOf(peer, requests, offers.has(peer.id)),
@@ -237,9 +245,10 @@ export function buildOverview(sources: Sources): Overview {
 	// A person without a key is the principal they are: one row per instance they are a person of,
 	// which is what they are — nothing ties two keyless principals on two instances together.
 	for (const row of instances) {
-		for (const agent of row.agents) {
-			const principal = agent.principal;
-			if (principal.kind !== "user" || rowOfPrincipal.has(principal.id)) continue;
+		// Their own principals, not the instance's agents: a person is no agent of anyone, and
+		// looking for them among the agents is what hid every keyless person from the page.
+		for (const principal of row.people) {
+			if (rowOfPrincipal.has(principal.id)) continue;
 			// Its instance says which person with a key it is, when it knows.
 			const keyed = principal.person == null ? undefined : rows.find(other => other.person?.id === principal.person);
 			if (keyed) {

@@ -6,7 +6,7 @@
  * `principal.list`, `person.list`, `contact.list`, `block.list`, `discovery.found` and
  * `instance.get` read together.
  */
-import { type Block, type ContactRequest, type Found, type Grant, type Granted, type InstanceInfo, type PeerInfo, type PersonInfo, type PersonInstance, type PrincipalInfo, readsMessages, sessionRoleText } from "@know/protocol";
+import { type Block, isKnowdAgent, type ContactRequest, type Found, type Grant, type Granted, type InstanceInfo, type PeerInfo, type PersonInfo, type PersonInstance, type PrincipalInfo, readsMessages, sessionRoleText } from "@know/protocol";
 import { count, elapsed, stateText, when } from "../../format.ts";
 import { type App, type Place, View, WAITING_POLL_MS } from "../app.ts";
 import type { Pane } from "../ui.ts";
@@ -32,6 +32,17 @@ const FOR: readonly { value: string; label: string }[] = [
 type Grouping = "person" | "instance";
 
 /** A person as one row, whether they have a person key or are only a principal here. */
+/**
+ * The agents of one instance that work for `theirs`, the principal the person is there: a person
+ * with a key is named by their certificate, one without is their own principal, and knowd's own
+ * principal is the instance speaking rather than anyone's agent. Exported so that the check can
+ * compare this grouping with the page's and the CLI's.
+ */
+export function agentsWorkingFor(principals: readonly PrincipalInfo[], theirs: string | undefined): PrincipalInfo[] {
+	if (theirs === undefined) return [];
+	return principals.filter(principal => principal.kind === "agent" && !isKnowdAgent(principal) && principal.owner === theirs);
+}
+
 interface PersonRow {
 	id: string;
 	name: string;
@@ -39,6 +50,8 @@ interface PersonRow {
 	key: PersonInfo | null;
 	/** Their principal on this instance, when they are a person of it. */
 	local: PrincipalInfo | null;
+	/** The principal that owns their agents when they have no key; null for a person with one. */
+	theirs?: string;
 	/** The instances they hold their key on, this one included; one entry for a person without a key. */
 	instances: { id: string | null; peer: PeerInfo | null; certificate: PersonInstance | null }[];
 }
@@ -213,9 +226,13 @@ export class PeopleView extends View {
 			if (principal.kind !== "user" || claimed.has(principal.id)) continue;
 			rows.push({
 				id: principal.id,
-				name: principal.handle,
+				// Their own name, not their handle: `dana`, whichever instance she is a person of.
+				name: principal.name,
 				key: null,
 				local: principal.home === null ? principal : null,
+				// Whose agents are theirs on that instance: their own principal, which a keyless
+				// person has instead of a certificate.
+				theirs: principal.id,
 				instances: [{ id: principal.home, peer: principal.home === null ? null : (peers.find(peer => peer.id === principal.home) ?? null), certificate: null }],
 			});
 		}
@@ -300,9 +317,8 @@ export class PeopleView extends View {
 				if (!this.#keepInstance(instance.peer === null && instance.id !== null ? null : instance.peer)) continue;
 				if (instance.id !== null && instance.peer === null) continue;
 				under.push({ kind: "instance", peer: instance.peer, depth: 1, owner: person });
-				const theirs = instance.certificate?.principal?.id ?? (instance.id === null ? person.local?.id : undefined);
-				for (const principal of this.#principalsOf(instance.id)) {
-					if (principal.kind !== "agent" || principal.owner !== (theirs ?? null)) continue;
+				const theirs = instance.certificate?.principal?.id ?? person.theirs ?? (instance.id === null ? person.local?.id : undefined);
+				for (const principal of agentsWorkingFor(this.#principalsOf(instance.id), theirs)) {
 					if (!this.#keepPrincipal(principal)) continue;
 					under.push({ kind: "agent", principal, depth: 2 });
 				}

@@ -11,6 +11,7 @@ import {
 	type InboxItem,
 	type InstanceId,
 	type InstanceInfo,
+	isKnowdAgent,
 	isUuid,
 	type PeerInfo,
 	type PersonInfo,
@@ -420,7 +421,8 @@ function instanceName(info: InstanceInfo): string {
 /** The agents of `home` (null: this instance) that work for the principal `owner`. */
 function agentsFor(principals: readonly PrincipalInfo[], home: InstanceId | null, owner: Principal | null): PrincipalInfo[] {
 	if (owner === null) return [];
-	return principals.filter(principal => principal.kind === "agent" && principal.home === home && principal.owner === owner.id);
+	// knowd's own principal is the instance speaking, not an agent of anyone.
+	return principals.filter(principal => principal.kind === "agent" && !isKnowdAgent(principal) && principal.home === home && principal.owner === owner.id);
 }
 
 /** A person first, by how much is to be decided about them: yourself, then those waiting, then by name. */
@@ -538,7 +540,7 @@ export function peopleOverview(parts: {
 		here: true,
 		peer: null,
 		people: principals.filter(principal => principal.home === null && principal.kind === "user"),
-		agents: principals.filter(principal => principal.home === null && principal.kind === "agent"),
+		agents: principals.filter(principal => principal.home === null && principal.kind === "agent" && !isKnowdAgent(principal)),
 		blocks: [],
 		requests: [],
 	};
@@ -551,7 +553,7 @@ export function peopleOverview(parts: {
 				here: false,
 				peer,
 				people: theirs.filter(principal => principal.kind === "user"),
-				agents: theirs.filter(principal => principal.kind === "agent"),
+				agents: theirs.filter(principal => principal.kind === "agent" && !isKnowdAgent(principal)),
 				blocks: blocks.filter(block => block.instance?.id === peer.id),
 				requests: requests.filter(request => request.peer.id === peer.id),
 			};

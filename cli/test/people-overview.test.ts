@@ -9,6 +9,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Block, ContactRequest, InstanceInfo, PeerInfo, PersonInfo, PrincipalInfo } from "@know/protocol";
 import { agentsOf, buildOverview, type PersonRow } from "../../web/src/views/people/model.ts";
+import { agentsWorkingFor } from "../src/tui/views/people.ts";
 import { peopleOverview } from "../src/commands/people.ts";
 
 const HERE = "0".repeat(64);
@@ -33,12 +34,17 @@ function principal(over: Partial<PrincipalInfo> & { id: string; handle: string; 
 /** The instance the review ran against: a person here with two agents, and a person of a linked instance with none. */
 const instance: InstanceInfo = { id: HERE, name: "inst-p", endpoint: null, hints: [], relays: [], speaks: null } as unknown as InstanceInfo;
 const dana = principal({ id: DANA, handle: "user/dana", kind: "user" });
-const sam = principal({ id: SAM, handle: "user/sam@inst-q", kind: "user", home: THERE });
+// A person of a linked instance with no person key, which is what most linked parties are: her
+// own two agents there, and that instance's knowd, which is its voice and nobody's agent.
+const sam = principal({ id: SAM, handle: "user/sam@inst-q", kind: "user", name: "sam", home: THERE });
 const principals: PrincipalInfo[] = [
 	dana,
 	sam,
 	principal({ id: "33333333-3333-4333-8333-333333333333", handle: "infra", kind: "agent", project: "infra", owner: DANA }),
 	principal({ id: "44444444-4444-4444-8444-444444444444", handle: "api", kind: "agent", project: "api", owner: DANA }),
+	principal({ id: "55555555-5555-4555-8555-555555555555", handle: "webapp@inst-q", kind: "agent", project: "webapp", name: "main", owner: SAM, home: THERE }),
+	principal({ id: "66666666-6666-4666-8666-666666666666", handle: "api@inst-q", kind: "agent", project: "api", name: "main", owner: SAM, home: THERE }),
+	principal({ id: "77777777-7777-4777-8777-777777777777", handle: "know/knowd@inst-q", kind: "agent", project: "know", name: "knowd", owner: null, home: THERE }),
 ];
 const peer: PeerInfo = {
 	id: THERE,
@@ -79,25 +85,61 @@ function pageAgents(row: PersonRow): Record<string, string[]> {
 
 describe("a person's agents", () => {
 	test("the page counts the agents that work for a person, not the person themselves", () => {
-		const [row] = page.people;
+		const row = page.people.find(one => one.name === "dana");
 		expect(row).toBeDefined();
 		expect(pageAgents(row as PersonRow)).toEqual({ "inst-p": ["api", "infra"] });
 	});
 
-	test("a person of a linked instance with no agents here has none, not one", () => {
-		const row = page.people[1];
+	test("a person without a key is a person, named as she is, with her own agents", () => {
+		const row = page.people.find(one => one.name === "sam");
 		expect(row).toBeDefined();
-		expect(pageAgents(row as PersonRow)["inst-q"]).toEqual([]);
+		expect(pageAgents(row as PersonRow)).toEqual({ "inst-q": ["api@inst-q", "webapp@inst-q"] });
 	});
 
-	test("the page and `know people` count the same agents on the same instance", () => {
-		// Matched by instance rather than by the person's name: the two name a keyless person
-		// differently, which is wording; who works for whom is the thing that must agree.
-		for (const said of text.instances) {
-			const one = page.instances.find(row => row.name === said.name);
-			expect(one).toBeDefined();
-			expect((one?.agents ?? []).map(agent => agent.principal.handle).sort()).toEqual(said.agents.map(agent => agent.handle).sort());
+	test("the page and `know people` give the same person the same agents", () => {
+		// Matched by person: the three clients must agree on who someone is, not only on how many
+		// agents an instance holds, and a keyless person is named by her own name in all of them.
+		expect(page.people.map(one => one.name).sort()).toEqual(text.people.map(one => one.name).sort());
+		for (const said of text.people) {
+			const row = page.people.find(one => one.name === said.name);
+			expect(row).toBeDefined();
+			const theirs = pageAgents(row as PersonRow);
+			for (const one of said.instances) {
+				expect(theirs[one.name] ?? []).toEqual(one.agents.map(agent => agent.handle).sort());
+			}
 		}
+	});
+
+	test("the instance's own knowd is nobody's agent", () => {
+		for (const one of page.instances) expect(one.agents.some(agent => agent.principal.handle.startsWith("know/knowd"))).toBe(false);
+		for (const one of text.instances) expect(one.agents.some(agent => agent.handle.startsWith("know/knowd"))).toBe(false);
+	});
+});
+
+describe("the TUI groups them the same way", () => {
+	test("a keyless person's agents are the ones that work for her own principal", () => {
+		const theirs = principals.filter(one => one.home === THERE);
+		expect(agentsWorkingFor(theirs, SAM).map(one => one.handle).sort()).toEqual(["api@inst-q", "webapp@inst-q"]);
+	});
+
+	// The defect: with no principal to match, the filter compared against null and kept exactly the
+	// principals nobody owns — the instance's own knowd — while dropping the person's real agents.
+	test("a person with no principal on an instance has no agents there, not the ownerless ones", () => {
+		const theirs = principals.filter(one => one.home === THERE);
+		expect(agentsWorkingFor(theirs, undefined)).toEqual([]);
+	});
+
+	test("and knowd is not among them, nor is she", () => {
+		const theirs = principals.filter(one => one.home === THERE);
+		expect(agentsWorkingFor(theirs, SAM).some(one => one.handle.startsWith("know/knowd") || one.kind === "user")).toBe(false);
+	});
+
+	test("the three clients name the same agents for her", () => {
+		const row = page.people.find(one => one.name === "sam") as PersonRow;
+		const said = text.people.find(one => one.name === "sam");
+		const tui = agentsWorkingFor(principals.filter(one => one.home === THERE), SAM).map(one => one.handle).sort();
+		expect(pageAgents(row)["inst-q"]).toEqual(tui);
+		expect((said?.instances[0]?.agents ?? []).map(one => one.handle).sort()).toEqual(tui);
 	});
 });
 
