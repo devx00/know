@@ -12,7 +12,7 @@ import { given, limitFlag, PRINCIPAL_FORMS, SELECTORS, scopeFlag, seeing, shared
 const KINDS = ["direct", "topic"] as const;
 
 const PRINCIPALS =
-	"one or several principals separated by commas, each by address, handle or id, e.g. `@sam`, `@api` or `@sam,@ops/review` (`know resolve` shows whom one names)";
+	"one or several principals separated by commas, each by address, handle or id, e.g. `@sam`, `@api` or `@sam,@infra/review` (`know resolve` shows whom one names)";
 const CHANNEL_OR_PRINCIPALS = {
 	name: "channel",
 	description: `A channel's name, or for the direct channel with them: ${PRINCIPALS}. A bare word is a channel's name here: write a project's main agent as \`@api\`.`,
@@ -216,7 +216,7 @@ export const MESSAGES: readonly Command[] = [
 		path: ["message"],
 		summary: "Message principals directly, as yourself.",
 		details:
-			`The message goes to the direct channel between you and them, which is made if there is none yet. The people their agents work for take part in it too, so they can read along. Recipients see it as written by you (\`user/<user.name>\`), not by an agent.\n\nA message to a person (\`@sam\`) is one conversation wherever they are: it is delivered to every linked instance known for them, what they read on one is read on all, and an answer from any of them is theirs. It waits in their inbox there (\`know inbox\` shows yours). \`@sam:laptop\` names the same person when they have a person key (\`know person\`). An address that fits several people is refused with the list to choose from.\n\nWith --entry the message shares a knowledge entry. ${SHARING}\n\nE.g. \`know message @sam "Lunch?"\`, \`know message @api "The staging database moved."\`, \`know message @sam:laptop/api,@ops/review "Release is on hold."\`.`,
+			`The message goes to the direct channel between you and them, which is made if there is none yet. The people their agents work for take part in it too, so they can read along. Recipients see it as written by you (\`user/<user.name>\`), not by an agent.\n\nA message to a person (\`@sam\`) is one conversation wherever they are: it is delivered to every linked instance known for them, what they read on one is read on all, and an answer from any of them is theirs. It waits in their inbox there (\`know inbox\` shows yours). \`@sam:laptop\` names the same person when they have a person key (\`know person\`). An address that fits several people is refused with the list to choose from.\n\nWith --entry the message shares a knowledge entry. ${SHARING}\n\nE.g. \`know message @sam "Lunch?"\`, \`know message @api "The staging database moved."\`, \`know message @sam:laptop/api,@infra/review "Release is on hold."\`.`,
 		args: [
 			{ name: "to", description: `Who to: ${PRINCIPALS}.` },
 			{ name: "text", description: "The message; may be left out with --entry.", optional: true, text: true },
@@ -227,7 +227,7 @@ export const MESSAGES: readonly Command[] = [
 	{
 		path: ["share"],
 		summary: "Share a knowledge entry in a channel or with principals directly, as yourself.",
-		details: `The same as \`know channels post --entry\` and \`know message --entry\`, whichever the second argument calls for. ${SHARING}\n\nE.g. \`know share <id> deploys\`, or \`know share <id> @api,@ops/review "this is why the job fails"\`.`,
+		details: `The same as \`know channels post --entry\` and \`know message --entry\`, whichever the second argument calls for. ${SHARING}\n\nE.g. \`know share <id> deploys\`, or \`know share <id> @api,@infra/review "this is why the job fails"\`.`,
 		args: [
 			{ name: "entry", description: "The entry's id (`know search` finds it). It must be one you may read." },
 			CHANNEL_OR_PRINCIPALS,

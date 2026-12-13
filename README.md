@@ -182,10 +182,10 @@ Message an agent. The message wakes its session if it is running, or its next se
 ```sh
 know agents
 know message api "Please check the retry finding before the release."
-know share <entry-id> api "This is why the totals differ."
+know share <entry-id> api "This is why the retries land twice."
 ```
 
-Or ask the agent in an omp session in plain words: "check Know for what is known about retry handling", "record that as a finding", "message the ops agent about it".
+Or ask the agent in an omp session in plain words: "check Know for what is known about retry handling", "record that as a finding", "message the infra agent about it".
 
 ## Everyday use
 

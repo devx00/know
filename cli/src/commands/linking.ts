@@ -1026,7 +1026,7 @@ export const LINKING: readonly Command[] = [
 	{
 		path: ["grants", "add"],
 		summary: "Grant a linked instance, or one agent or person of it, something here.",
-		details: `E.g. \`know grants add acme --agent api --expires 8h\`: everyone on acme may talk to api for eight hours. \`know grants add api@acme --read 'api/*'\`: that one agent may read the api entries until revoked.\n\nAn instance that is not linked yet (it asked, or it has not answered this instance's request) is granted only after you say so: such a grant is in force the moment it is accepted, with nobody asked again. Accepting it first (\`know contacts accept <id>\`) is the plain way round.\n\n${GRANT_NOTE}`,
+		details: `E.g. \`know grants add acme --agent api --expires 8h\`: everyone on acme may talk to api for eight hours. \`know grants add webapp@acme --read 'api/*'\`: that one agent may read the api entries until revoked.\n\nAn instance that is not linked yet (it asked, or it has not answered this instance's request) is granted only after you say so: such a grant is in force the moment it is accepted, with nobody asked again. Accepting it first (\`know contacts accept <id>\`) is the plain way round.\n\n${GRANT_NOTE}`,
 		args: [
 			{
 				name: "whom",

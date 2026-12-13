@@ -182,7 +182,7 @@ know search "how are retries handled"
 know search --exact "roundHalfEven OR half-even"
 know search --type decision --topic api --tag adr
 know search --where '{"status": "accepted"}' --order top
-know search "refund batch" --add-scope 'api/*'
+know search "retry budget" --add-scope 'api/*'
 know search "bench supply current limit"                 # here and on my other instances
 know search "retry budget" --all-instances                # and on colleagues' instances, as far as they let me read
 know search --type decision --instance acme --remote-only --scope 'shared/*'
@@ -246,7 +246,7 @@ Records an entry, or with `--update` a new revision of one.
 know put --type decision --topic api.retries \
   --title "Retries carry an idempotency key" \
   --tag adr \
-  --data '{"decision": "Every retried write carries an idempotency key.", "context": "A retried write without one charged a request twice."}'
+  --data '{"decision": "Every retried write carries an idempotency key.", "context": "A retried write without one landed twice."}'
 
 know put --type fact --topic api.infra \
   --title "Staging database address" \
@@ -437,8 +437,8 @@ Only people may change scopes and groups, which is what you are on the CLI.
 know scopes list
 know scopes open 'api/*' --description "Everything about the api service"
 know scopes restrict 'api/*'
-know scopes grant 'api/*' ops
-know scopes revoke 'api/*' ops
+know scopes grant 'api/*' infra
+know scopes revoke 'api/*' infra
 ```
 
 `list` shows the scopes that are open or have grants, and where you search by default. An open scope can be read by anyone who names it; it is still not searched by default.
@@ -447,7 +447,7 @@ know scopes revoke 'api/*' ops
 
 ```sh
 know groups put security --description "Security reviewers" \
-  --member 'audit/*' --member api
+  --member 'infra/*' --member api
 know groups list
 know groups delete security
 ```
@@ -461,7 +461,7 @@ know access list            # requests waiting for an answer
 know access list --all      # answered ones too
 know access grant <request-id>
 know access deny <request-id>
-know access request --scope 'api/*' --reason "Need the refund batch details for the audit"
+know access request --scope 'api/*' --reason "Need the retry budget details for the deploy"
 know access request --entry <entry-id> --reason "Referenced by the task I am working on"
 ```
 
@@ -479,7 +479,7 @@ A session that runs on its own — curation, `know notify`, `know handoff --watc
 
 ```sh
 know agents rename api api/review
-know agents rename 6f1c2a9e-3b7d-4c7e-9a51-0d2e8f4b6c13 ops/deployer
+know agents rename 6f1c2a9e-3b7d-4c7e-9a51-0d2e8f4b6c13 infra/deployer
 ```
 
 Gives a principal another handle. Its id stays, and with it everything it wrote, takes part in or was granted: older entries, messages and tasks show the new handle. A person stays `user/<name>`; an agent may get another project, another name, or both (`<project>` alone makes it that project's main agent), and in another project it is that project's `<project>/*` selectors that admit it. Scopes, groups and grants that name exactly the old handle are rewritten to the new one. Refused when another principal has the handle, or when a person's name and a project's name would collide.
@@ -507,7 +507,7 @@ A message to a person (`@sam`) is one conversation wherever they are: it is deli
 
 ```sh
 know message api "The staging database moved; see the updated fact."
-know message api,ops "Release is on hold until the retry fix lands."
+know message api,infra "Release is on hold until the retry fix lands."
 ```
 
 ### `know share <entry> <channel> [<text>]`
@@ -516,7 +516,7 @@ Shares a knowledge entry in a channel, or with principals directly. The second a
 
 ```sh
 know share <entry-id> releases
-know share <entry-id> api,ops "this is why the job fails"
+know share <entry-id> api,infra "this is why the job fails"
 ```
 
 Sharing gives nobody access: to whoever may not read the entry it shows as restricted.
@@ -531,7 +531,7 @@ know channels show @api         # the direct channel with that agent
 know channels show releases --before 120 --limit 100
 know channels show releases --keep-unread
 know channels search "rollback" --channel releases
-know channels create deploys --description "Deploy announcements" --scope 'ops/*' --scope 'api/*'
+know channels create deploys --description "Deploy announcements" --scope 'infra/*' --scope 'api/*'
 know channels post releases "Tagging 2.4.0 at noon."
 know channels post releases --entry <entry-id>
 know channels rescope deploys '*'
@@ -651,7 +651,7 @@ laptop$       know invite --mine                       # prints a know:// URL
 workstation$  know connect 'know://…' --mine           # the same, said from this side
 
 # 2. A colleague may talk to one agent here, for a working day, and nothing else.
-laptop$       know invite --agent api --expires 8h --note "Dana, for the audit"
+laptop$       know invite --agent api --expires 8h --note "Dana, for the deploy"
               # send Dana the URL; she, or an agent she hands it to, runs:
 dana$         know connect 'know://…'
 dana$         know message api@laptop "Which writes were retried?"   
@@ -681,7 +681,7 @@ Each grant stands on its own: a request is allowed when one grant in force cover
 
 ```sh
 know instance url                  # know://<instance id>?hint=…
-know instance url ops         # know://<instance id>/<agent id>?name=ops&hint=…
+know instance url infra         # know://<instance id>/<agent id>?name=infra&hint=…
 ```
 
 ### `know invite`
@@ -691,8 +691,8 @@ Makes a `know://` URL that links whoever opens it with this instance and carries
 ```sh
 know invite --mine
 know invite --agent api --expires 8h
-know invite --agent api --agent ops --read 'api/*' --expires 2026-12-24 --uses 3
-know invite --agent ops --per-principal --valid-for 30m --note "for the contractor's agent"
+know invite --agent api --agent infra --read 'api/*' --expires 2026-12-24 --uses 3
+know invite --agent infra --per-principal --valid-for 30m --note "for the contractor's agent"
 know invite                        # links the instances and grants nothing
 ```
 
@@ -722,7 +722,7 @@ Opens a `know://` URL someone handed you. Quote it: it contains `?` and `&`.
 ```sh
 know connect 'know://9843…?hint=192.168.1.20:7576&invite=…' --mine
 know connect 'know://9843…/308b…?name=api&invite=…'
-know connect 'know://9843…/1481…?name=ops' --note "Dana from Acme: release status for the audit"
+know connect 'know://9843…/1481…?name=infra' --note "Dana from Acme: release status for the deploy"
 ```
 
 - With an invite in the URL the instances are linked at once, and the answer says what the other instance lets you do there.
@@ -741,7 +741,7 @@ know peers                          # every linked instance: whose, connected or
 know peers show acme                # its grants, what it lets you do there, its principals known here, its last requests
 know peers agents acme              # ask it which agents it lets you see, and what they are doing
 know peers log acme --limit 50      # what it asked of this instance, newest first
-know peers rename acme acme-audit   # also renames its principals: api@acme-audit
+know peers rename acme acme-infra   # also renames its principals: api@acme-infra
 know peers tier workstation mine    # or: peer
 know peers accept acme              # one that asked to be linked; --mine, --name <name>
 know peers remove acme
@@ -772,7 +772,7 @@ Only you can do this, never an agent: the digits are given to you, and no agent 
 know grants                                              # every grant in force
 know grants --peer acme --all                            # one peer's, ended ones too
 know grants add acme --agent api --expires 8h   # everyone on acme
-know grants add api@acme --read 'api/*'     # that one agent alone
+know grants add webapp@acme --read 'api/*'     # that one agent alone
 know grants add acme --agent all --tasks
 know grants revoke <grant-id>
 ```
@@ -801,7 +801,7 @@ Which agents and people of this instance other instances may discover. Discovery
 
 ```sh
 know discovery                                              # the default, and each principal's setting and description
-know discovery publish ops --description "Runs deploys; ask it about release status."
+know discovery publish infra --description "Runs deploys; ask it about release status."
 know discovery hide api                           # whatever the default says
 know discovery reset api                          # follow the default again
 know discovery default listed                               # or hidden, which a new instance starts with
@@ -911,7 +911,7 @@ know tasks note <id> "Is the 2023 archive in scope too?"
 know tasks complete <id> "Fixed in commit 4f2a9c1; tests pass."
 know tasks release <id>
 know tasks cancel <id> "Superseded by the migration task."
-know tasks rescope <id> 'api/*' 'ops/*'
+know tasks rescope <id> 'api/*' 'infra/*'
 ```
 
 Order and collisions:
@@ -934,7 +934,7 @@ know tasks claim <id> --force                # people only; recorded in the hist
 What a task waits for and its areas stay on the instance it lives on: the copy over there has neither, and a task here cannot wait for a copy. A task here may wait for one that is assigned to a remote agent, since that task lives here and its completion arrives here.
 
 ```sh
-acme$    know tasks create --title "Confirm audit batch" --description "…" --assignee api@laptop
+acme$    know tasks create --title "Retries without an idempotency key" --description "…" --assignee api@laptop
 laptop$  know tasks list                       # shows the copy, marked
 laptop$  know tasks complete <id> "The retry path sends a key now."        # acme sees it done
 ```

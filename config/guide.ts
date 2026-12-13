@@ -93,7 +93,7 @@ const WHERE: Record<GuideLayer, { title: string; reach: string; topics: string; 
 		title: "Conventions for agents recording in Know",
 		reach: "Agents you start read this file at the beginning of a session, in every project. A project adds its own in <root>/.know/guide.md.",
 		topics: "- Topics start with the project's name, then the area: `api.retries`, `api.search.auth`.",
-		scope: "- Anything about my own machines and api is recorded for me alone: scope `user/<my name>`.",
+		scope: "- Anything about my own machines and logins is recorded for me alone: scope `user/<my name>`.",
 	},
 	project: {
 		title: "Conventions for agents recording in Know for this project",

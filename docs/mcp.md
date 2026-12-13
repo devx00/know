@@ -35,7 +35,7 @@ So the simplest configuration is a URL:
 http://127.0.0.1:7575/mcp?project=api&user=sam
 ```
 
-The agent then acts as `api`, the main agent of the project, working for `user/sam`. With `&agent=reviewer` it is `api/reviewer`. There is no `api/main`: `agent=main` means the same as leaving it out.
+The agent then acts as `api`, the main agent of the project, working for `user/sam`. With `&agent=review` it is `api/review`. There is no `api/main`: `agent=main` means the same as leaving it out.
 
 How to register an HTTP MCP server differs per client; give it the URL above, or the base URL with the three headers. A client that only speaks stdio MCP needs a bridge, which this project does not provide.
 
@@ -43,7 +43,7 @@ Without a project or a user, `tools/list` still works, and every `tools/call` an
 
 Things to know about MCP identities:
 
-- All MCP calls with the same project and agent are one principal and one session (`mcp:<handle>`, e.g. `mcp:api` or `mcp:api/reviewer`). Channel memberships made with `channel_join` persist across requests.
+- All MCP calls with the same project and agent are one principal and one session (`mcp:<handle>`, e.g. `mcp:api` or `mcp:api/review`). Channel memberships made with `channel_join` persist across requests.
 - The identity is never made unique: two MCP clients configured as `api` are the same principal, and the same principal as an omp session called `api`. Give each client its own `agent` if you want to tell them apart.
 - MCP agents never show as online in the directory, because they hold no connection.
 - As everywhere in Know, the identity is self-declared.
