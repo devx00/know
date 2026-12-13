@@ -146,6 +146,16 @@ The starter note types (`decision`, `finding`, `how-to`, `fact`) have an `about`
 
 Shared vocabulary only works if it is reused. `know topics` and `know tags` (and the `know_vocabulary` tool) show what is in use. When a write introduces a topic or tag that resembles existing ones (`adrs` next to `adr`), knowd records the entry as written and returns a **hint** that names the similar ones, so the writer can correct it with an update.
 
+### Entity catalogs and knowledge about entities
+
+Catalog topics such as `services`, `tools` and `software` describe the entities themselves. Choose the existing type that fits the identity: `service`, `tool`, `software`, `component` or a suitable dynamic type. This is a filing convention, not a fixed type allowlist or a database restriction.
+
+Knowledge about a particular entity belongs in a non-catalog topic and links to that entity through a schema-declared reference field (`about` on the starter types). Do not copy the subject entity's catalog topic onto a finding, decision, how-to or fact, and do not imitate existing misfiled records. Reuse an appropriate non-catalog topic; when none fits, ordinary roots such as `findings`, `decisions` and `procedures` are valid. A rare claim genuinely about the entire catalog or a large collection may remain directly in that catalog only with an explicit justification of its breadth.
+
+For example, Nest USB backup and Pineapple capture procedures are `how-to` entries, the HA temperature-unit fallback is a `decision`, and the Know DB-pool deadlock is a `finding`. These records belong outside the entity catalogs, with references to the actual Nest, Pineapple, HA or Know entities they concern.
+
+Search for and reuse each entity's identity before recording. If an identity is missing, add it only using an existing suitable type and facts supported by the source, then reference the entry that was actually created. Never invent reference ids or unsupported identity details. Pending notes remain in their holding topics (such as `notes.<project>`) until curation promotes or merges their knowledge.
+
 ## Confidence and assessments
 
 Every entry carries a confidence between 0 and 1: the derived belief that it is correct.
