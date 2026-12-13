@@ -1,5 +1,5 @@
 /** The two modes that list results: flat, or under the topic tree. The selected entry opens in the drawer beside them. */
-import { Box, Group, ScrollArea, Stack, Text, Title } from "@mantine/core";
+import { Box, Flex, Group, ScrollArea, Stack, Text, Title } from "@mantine/core";
 import { useMemo, useState } from "react";
 import { count } from "../../format.ts";
 import { QueryState } from "../tasks/parts.tsx";
@@ -31,9 +31,10 @@ export function TreeMode() {
 	const total = topic === "" ? roots.reduce((sum, root) => sum + root.total, 0) : (node?.total ?? 0);
 	return (
 		<>
-			<Group align="flex-start" gap="lg" wrap="nowrap" style={{ minHeight: 0 }}>
-				<Box component="nav" w={RAIL} style={{ flexShrink: 0 }} aria-label="Topics">
-					<ScrollArea.Autosize mah="70vh" type="auto">
+			{/* Side by side needs room for both: below `sm` the topics go above the entries. */}
+			<Flex direction={{ base: "column", sm: "row" }} align={{ base: "stretch", sm: "flex-start" }} gap="lg" style={{ minHeight: 0 }}>
+				<Box component="nav" w={{ base: "100%", sm: RAIL }} style={{ flexShrink: 0 }} aria-label="Topics">
+					<ScrollArea.Autosize mah={{ base: "30vh", sm: "70vh" }} type="auto">
 						<QueryState query={topics} empty={roots.length === 0 && "No entries match, so there are no topics."} />
 						{roots.length > 0 && (
 							<TopicTree roots={roots} selected={topic} href={next => narrowed({ topic: next })} toggled={toggled} onToggle={setToggled} />
@@ -54,7 +55,7 @@ export function TreeMode() {
 					</Group>
 					<Results find={spot.find} />
 				</Stack>
-			</Group>
+			</Flex>
 			<EntryDrawer />
 		</>
 	);

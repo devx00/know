@@ -3,7 +3,7 @@
  * topic tree is the way around. Every link between pages stays in this mode.
  */
 import type { EntryDetail, EntryResult, EntryStub } from "@know/protocol";
-import { Accordion, Anchor, Badge, Box, Breadcrumbs, Card, Group, ScrollArea, SimpleGrid, Stack, Text, Title } from "@mantine/core";
+import { Accordion, Anchor, Badge, Box, Breadcrumbs, Card, Flex, Group, ScrollArea, SimpleGrid, Stack, Text, Title } from "@mantine/core";
 import { useMemo, useState } from "react";
 import { preview, Prose } from "../../boundary.tsx";
 import { useEntry, useEntryHistory } from "../../data.ts";
@@ -54,9 +54,10 @@ export function WikiMode() {
 	const topicLink: TopicLink = topic => to({ find: { ...find, topic }, entry: null, revision: null });
 	const tree = { roots, href: topicLink, toggled, onToggle: setToggled };
 	return (
-		<Group align="flex-start" gap="lg" wrap="nowrap" style={{ minHeight: 0 }}>
-			<Box component="nav" w={RAIL} style={{ flexShrink: 0 }} aria-label="Topics">
-				<ScrollArea.Autosize mah="70vh" type="auto">
+		// Side by side needs room for both: below `sm` the topics go above the page.
+		<Flex direction={{ base: "column", sm: "row" }} align={{ base: "stretch", sm: "flex-start" }} gap="lg" style={{ minHeight: 0 }}>
+			<Box component="nav" w={{ base: "100%", sm: RAIL }} style={{ flexShrink: 0 }} aria-label="Topics">
+				<ScrollArea.Autosize mah={{ base: "30vh", sm: "70vh" }} type="auto">
 					<QueryState query={topics} empty={roots.length === 0 && "No entries match, so there are no topics."} />
 					{roots.length > 0 &&
 						// The tree is this instance's: an entry of a linked instance has no place in it.
@@ -77,7 +78,7 @@ export function WikiMode() {
 					<WikiPage key={spot.entry} id={spot.entry} revision={spot.revision} topicLink={topicLink} />
 				)}
 			</Box>
-		</Group>
+		</Flex>
 	);
 }
 
