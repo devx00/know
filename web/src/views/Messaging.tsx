@@ -23,9 +23,9 @@ import { useInboxWaiting } from "./inbox/queries.ts";
 const ONE_PANE = "(max-width: 800px)";
 /**
  * How wide the conversation list is while both panes are shown. The least is what a row needs for a
- * badge beside a title; the share is what leaves the filter box its placeholder on a 1280 window.
+ * badge beside a title; the share is what leaves the conversation beside it room on a 900 window and the filter box its placeholder on a 1280 one.
  */
-const LIST_WIDTH = "clamp(300px, 34%, 380px)";
+const LIST_WIDTH = "clamp(250px, 32%, 380px)";
 
 export function Messaging() {
 	const place = readPlace(usePlace());

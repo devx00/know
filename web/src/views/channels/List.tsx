@@ -141,8 +141,8 @@ export function ChannelList({
 									variant={current ? "filled" : "default"}
 									aria-current={current ? "true" : undefined}
 									component="a"
-									// The inbox address carries no kind, so narrowing the list shows the conversations.
-									href={channelsHref({ ...place, kind: shownKind, involving: null, inbox: false })}
+									// Narrowing the list leaves what the right pane shows alone, the inbox included.
+									href={channelsHref({ ...place, kind: shownKind, involving: null })}
 								>
 									{KIND_LABELS[shownKind]}
 								</Button>
