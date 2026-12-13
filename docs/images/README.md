@@ -21,6 +21,10 @@ Use the current checkout for **both** the web bundle and CLI. Do not reuse an ol
 installed `know` binary merely because it still runs. Record the source commit, runtime version,
 image digest, capture viewport, PNG dimensions and bytes with the capture hand-off.
 
+After committing refreshed PNGs, update every screenshot link in `README.md`, `docs/web-ui.md`
+and `docs/tui.md` with `?v=<image-commit>` using that commit's short hash. Changing the image URL
+prevents browsers and image caches from continuing to show the previous capture.
+
 ### Isolated fixture
 
 One scratch daemon is enough for all seven images. Reuse installed dependencies and a cached Bun
