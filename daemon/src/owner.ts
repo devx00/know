@@ -65,7 +65,19 @@ export async function setOwner(sql: SQL, caller: Caller, req: Req<"owner.set">):
 				`no person of this instance is called ${req.name}: this instance has ${people.map(person => person.name).join(", ")}. \`know owner <name>\` makes one of those its person; rename them afterwards if the name is to change`,
 			);
 		}
-		await sql`update instance set owner = ${chosen.id}::uuid where owner is null`;
+		// Two sessions may be choosing at once, and both have read that nobody is chosen. Whose the
+		// instance is, is said by the row this changed and not by having asked: the one that came
+		// second changed nothing, and is told whose it became instead of that it chose.
+		const won: { owner: string }[] = await sql`update instance set owner = ${chosen.id}::uuid where owner is null returning owner`;
+		if (won.length === 0) {
+			const settled = await instanceOwner(sql);
+			if (settled === null) throw new Error("the owner chosen in the meantime was not read back");
+			if (settled.id !== chosen.id) {
+				throw new KnowError(
+					`this instance is ${settled.name}'s: they were chosen as its person while you were choosing ${req.name}, and a Know instance has one person. Nothing was changed by choosing ${req.name}; connect as \`user/${settled.name}\``,
+				);
+			}
+		}
 		return { owner: chosen, renamed: false, others: await others(sql, chosen.id) };
 	}
 	if (caller.principal.id !== owner.id) {

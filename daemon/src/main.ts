@@ -29,7 +29,7 @@ import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, su
 import { Hub, type Posted, type Session, sessionClient, sessionState } from "./hub.ts";
 import { Link } from "./link.ts";
 import { handleMcp } from "./mcp.ts";
-import { refusedOrigin } from "./origin.ts";
+import { refusedOrigin, refusedPage } from "./origin.ts";
 import * as inbox from "./inbox.ts";
 import * as notes from "./notes.ts";
 import * as owner from "./owner.ts";
@@ -863,15 +863,17 @@ const server = Bun.serve<Conn>({
 	fetch(req, server) {
 		const { pathname } = new URL(req.url);
 		if (pathname === "/healthz") return new Response("ok");
-		// `/link` is know-link's and proves itself with the shared secret; everything a page could reach is checked.
-		const refused = pathname === "/mcp" || pathname === "/ws" || pathname === "/owner" ? refusedOrigin(req) : null;
+		// `/link` is know-link's and proves itself with the shared secret; everything a page could
+		// reach is checked. `/owner` is asked by this instance's own page only, and is held to its
+		// names by `Host` as well.
+		const refused = pathname === "/owner" ? refusedPage(req) : pathname === "/mcp" || pathname === "/ws" ? refusedOrigin(req) : null;
 		if (refused !== null) return refused;
 		// Whose instance this is, for a client that has to know before it can say hello: the web UI
 		// sends the owner's name as its identity rather than asking the person to type a name. Null
 		// means nobody has connected yet, or a database from before 038 where the owner has still to
 		// be chosen, and then `people` names those there are to choose between. The owner's name is
 		// on the instance's discovery card too, so nothing is given away to whoever may ask — and
-		// after the check above, that is this instance's own page and clients that are not pages.
+		// after the check above, that is whoever reaches knowd under one of its own names.
 		if (pathname === "/owner") {
 			return owner.card(sql).then(
 				card => Response.json(card, { headers: { "cache-control": "no-store" } }),

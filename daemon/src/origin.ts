@@ -9,14 +9,18 @@
  * only when that origin is this instance's own web UI. A request without one comes from a client
  * that is not a browser page (the CLI, the extension, an MCP client) and is taken as before.
  *
- * `Origin` alone leaves DNS rebinding open, where a page's own name is re-pointed at `127.0.0.1`:
- * to the browser that request is then same-origin, so it sends no `Origin` at all, and only the
- * name it was addressed to — `Host` — still carries where the page came from. So a request a
- * browser says is its own (`Sec-Fetch-Site`, which every browser sends and no page can set) has
- * its `Host` held to the same names. A client that is not a browser sends neither header and is
- * taken under whatever name it reaches knowd by, which is how a CLI pointed at another machine
- * goes on working; a browser too old to send `Sec-Fetch-Site` is the one thing this does not
- * cover.
+ * `Origin` is what stands between a page and `/ws` and `/mcp`: a WebSocket handshake always
+ * carries it, and so does every `POST`, which is all `/mcp` takes. That holds for DNS rebinding
+ * too, where a page's own name is re-pointed at `127.0.0.1`: the page's origin is still its name.
+ *
+ * A `GET` is different. To a rebound page it is same-origin, so the browser sends no `Origin`, and
+ * only the name it addressed knowd by — `Host` — still says where the page came from.
+ * `Sec-Fetch-Site` does not tell such a request apart either: a browser sends it to `https` and to
+ * the loopback's own names only, never to a plain-`http` name, which is what a rebound page is
+ * (and what `http://know` is). So the one `GET` that tells a page anything, `/owner`, has its
+ * `Host` held to this instance's names whatever else the request says ({@link refusedPage}); only
+ * this instance's own page asks it. `/ws` and `/mcp` are taken under any `Host` unless the request
+ * says a browser made it, which is how a CLI pointed at another machine goes on working.
  */
 
 /** The names the web UI is served under: the loopback, and `know` for `http://know`. */
@@ -49,13 +53,30 @@ function refusal(what: string, value: string): Response {
 	);
 }
 
-/** Null when the request may go on; otherwise the answer that refuses it. */
+/**
+ * Null when the request may go on; otherwise the answer that refuses it. For `/ws` and `/mcp`,
+ * which a client that is not a page reaches under whatever name it was pointed at.
+ */
 export function refusedOrigin(req: Request): Response | null {
 	const origin = req.headers.get("origin");
 	if (origin !== null && !allowed.has(hostOf(origin))) return refusal("the origin", origin);
-	// Only a browser sends this, and then the name it addressed knowd by has to be one of ours too.
+	// A browser's alone, and sent by it to https and the loopback's own names only: where it is
+	// there, the name knowd was addressed by has to be one of ours too.
 	if (req.headers.get("sec-fetch-site") === null) return null;
 	const host = req.headers.get("host");
 	if (host !== null && !allowed.has(hostOf(host))) return refusal("the host", host);
+	return null;
+}
+
+/**
+ * The same for a route only this instance's own page asks (`GET /owner`): its `Host` has to be one
+ * of this instance's names whatever the request says of itself. A page whose own name was
+ * re-pointed at the loopback sends nothing else that says so, and cannot change this.
+ */
+export function refusedPage(req: Request): Response | null {
+	const refused = refusedOrigin(req);
+	if (refused !== null) return refused;
+	const host = req.headers.get("host");
+	if (host === null || !allowed.has(hostOf(host))) return refusal("the host", host ?? "(none)");
 	return null;
 }
