@@ -32,6 +32,23 @@ async function others(sql: SQL, owner: string): Promise<OwnerSet["others"]> {
 	return Promise.all(people.map(async person => ({ person, agents: await agentsOf(sql, person.id) })));
 }
 
+/** What `GET /owner` answers: see the route in main.ts. */
+export interface OwnerCard {
+	/** The owner's name, or null while there is none to connect as. */
+	owner: string | null;
+	/**
+	 * While `owner` is null, the people this database holds, for a client to choose between: an
+	 * instance with an owner is theirs alone, and an instance with no person yet has nobody here.
+	 */
+	people: string[];
+}
+
+export async function card(sql: SQL): Promise<OwnerCard> {
+	const found = await instanceOwner(sql);
+	if (found !== null) return { owner: found.name, people: [found.name] };
+	return { owner: null, people: (await localPeople(sql)).map(person => person.name) };
+}
+
 /**
  * Renames the owner, or chooses one where that has still to be done. Returns who the instance
  * belongs to now and whoever else its database holds: those people's agents work for the owner as
@@ -48,13 +65,34 @@ export async function setOwner(sql: SQL, caller: Caller, req: Req<"owner.set">):
 				`no person of this instance is called ${req.name}: this instance has ${people.map(person => person.name).join(", ")}. \`know owner <name>\` makes one of those its person; rename them afterwards if the name is to change`,
 			);
 		}
-		await sql`update instance set owner = ${chosen.id}::uuid where owner is null`;
+		// Two sessions may be choosing at once, and both have read that nobody is chosen. Whose the
+		// instance is, is said by the row this changed and not by having asked: the one that came
+		// second changed nothing, and is told whose it became instead of that it chose.
+		const won: { owner: string }[] = await sql`update instance set owner = ${chosen.id}::uuid where owner is null returning owner`;
+		if (won.length === 0) {
+			const settled = await instanceOwner(sql);
+			if (settled === null) throw new Error("the owner chosen in the meantime was not read back");
+			if (settled.id !== chosen.id) {
+				throw new KnowError(
+					`this instance is ${settled.name}'s: they were chosen as its person while you were choosing ${req.name}, and a Know instance has one person. Nothing was changed by choosing ${req.name}; connect as \`user/${settled.name}\``,
+				);
+			}
+		}
 		return { owner: chosen, renamed: false, others: await others(sql, chosen.id) };
 	}
 	if (caller.principal.id !== owner.id) {
 		throw new KnowError(`this instance is ${owner.name}'s, and only they can rename its person; you are ${caller.principal.handle}`);
 	}
 	if (req.name === owner.name) return { owner: caller.principal, renamed: false, others: await others(sql, owner.id) };
+	// An instance is not handed over. Renaming the owner onto somebody else's principal would make
+	// everything the owner recorded, wrote and assessed read as that person's, which is the one
+	// thing this must not quietly do.
+	const taken = (await localPeople(sql)).find(person => person.name === req.name && person.id !== owner.id);
+	if (taken !== undefined) {
+		throw new KnowError(
+			`${taken.handle} is another person this instance's database holds, and renaming ${owner.name} to ${req.name} would make everything ${owner.name} recorded and wrote read as theirs. A Know instance is not handed from one person to another: for ${req.name} to have an instance, set one up for them (\`know setup\` against a database of their own) and link the two (\`know peers\`). To rename ${owner.name}, pick a name no one here has`,
+		);
+	}
 	await requireFreeName(sql, { person: req.name });
 	const renamed = await renamePrincipal(sql, caller, { op: "principal.rename", principal: owner.id, handle: `user/${req.name}` });
 	return { owner: renamed, renamed: true, others: await others(sql, owner.id) };

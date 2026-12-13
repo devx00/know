@@ -262,7 +262,7 @@ The extension is loaded from source: restart the omp session to pick up changes.
 
 ## Limits
 
-- **Not a security boundary.** A client says who it is in its first request (`hello`), and knowd believes it. Anyone who can reach port 7575 can connect as any agent or as any person, and people read everything. Scopes exist so that restricted or unrelated content stays out of sessions it was not meant for. Do not record secrets. The compose file binds knowd to `127.0.0.1` for this reason. [docs/security.md](docs/security.md) has the whole model.
+- **Not a security boundary.** A client says who it is in its first request (`hello`), and knowd believes it. An instance belongs to one person, so there is one person to be rather than any number — but anyone who can reach port 7575 can still connect as that person or as any agent of theirs, and people read everything. Scopes exist so that restricted or unrelated content stays out of sessions it was not meant for. Do not record secrets. The compose file binds knowd to `127.0.0.1` for this reason. [docs/security.md](docs/security.md) has the whole model.
 - **MCP clients are not pushed anything.** Only omp sessions are woken by messages, tasks and subscriptions.
 - **The embedding model has 768 dimensions fixed in the schema.** `EMBED_MODEL` can only be replaced by another 768-dimension model.
 - **No upgrade path is promised.** Migrations run forward on boot; there is no way back.

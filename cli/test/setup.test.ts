@@ -735,4 +735,17 @@ describe("--check", () => {
 		// Never the old meaning: nothing is compared, and nobody reads digits to you.
 		expect(on.map(finding => finding.text).join(" ")).not.toContain("compare");
 	});
+
+	test("a daemon too old to report an owner is said to be, not read through", async () => {
+		const box = sandbox({}, { ".know/config.yaml": "user:\n  name: sam\n" });
+		// `instance.get` grew `owner` and `people` with the one-person rule; a daemon from before it
+		// sends neither, and reading through the absent field threw where it was shown.
+		box.knowd.reportsOwner = false;
+		const identity = SECTIONS.find(section => section.id === "identity");
+		const findings = identity?.check(await probe(box.host)) ?? [];
+		const owner = findings.find(finding => finding.text.includes("Whose instance this is"));
+		expect(owner?.level).toBe("info");
+		expect(owner?.text).toContain("this instance's daemon is older and does not report an owner");
+		expect(findings.map(finding => finding.text).join(" ")).not.toContain("no person of its own");
+	});
 });
