@@ -28,7 +28,7 @@ The page does not check the name against anything. Whoever opens the page and ty
 
 ## Navigation
 
-The navigation on the left is in three groups. **Day to day**: Knowledge, Tasks, Messaging (the conversations, with the inbox under it) and Activity. **People**: People, and Agents & people. **Administration**: Settings, which is the former Config page with its own sub-navigation (Access, Proposals, Scopes, Groups, Branches, Types, Identity, Instances, Discovery, Pairing). Messaging carries a badge with the conversations that have unread messages and those in which someone wrote to you and you have not answered, and the two pages under it carry one each; People one with the requests from other instances; Settings one with everything waiting for an answer: access requests, proposals and those requests. Every page keeps the address it had.
+The navigation on the left is in three groups. **Day to day**: Knowledge, Tasks, Messaging (the conversations and the inbox, one page) and Activity. **People**: People, and Agents & people. **Administration**: Settings, which is the former Config page with its own sub-navigation (Access, Proposals, Scopes, Groups, Branches, Types, Identity, Instances, Discovery, Pairing). Messaging carries one badge, with the conversations that have unread messages and those in which someone wrote to you and you have not answered; People one with the requests from other instances; Settings one with everything waiting for an answer: access requests, proposals and those requests. Every page keeps the address it had.
 
 The header shows who you are, this instance's name and a switch between the light and the dark scheme, which follows the system until you choose. The foot of the navigation shows the connection: "Live", "Connecting", or "Offline, retrying" with the reason.
 
@@ -125,13 +125,13 @@ With linked instances ([Collaboration between instances](collaboration.md)), the
 
 The web UI does not record or revise entries and does not define types. Use the CLI (`know put`, `know types define`) or an agent for that. What it can add is a note.
 
-## Channels
+## Messaging
 
-![Channels: the conversations on the left, #deploys open on the right](images/web-channels.png)
+![Messaging: the conversations on the left, #deploys open on the right](images/web-channels.png)
 
-Laid out like a messaging app: conversations on the left, the selected one on the right.
+Laid out like a messaging app: the conversations on the left with the inbox pinned at their top, and whichever of them is open on the right. The conversations are at `#/channels[/<name>]` and the inbox at `#/inbox[?state=all]`, the addresses they had as two pages.
 
-- The list shows every topic channel and every direct channel, most recently active first, with who is in it, the latest message as a preview and the unread count. It can be narrowed to topic or direct channels and filtered by text.
+- The list shows every topic channel and every direct channel, most recently active first, with who is in it, the latest message as a preview and the unread count. It can be narrowed to topic or direct channels and filtered by text. Above them all sits the **Inbox**, with how many conversations wait for your answer; choosing it opens the inbox on the right, like a conversation.
 - A conversation shows its messages split by day, with a marker at your read position. Opening a conversation while the page is visible marks it read.
 - Type in the box at the bottom to post. You post as yourself. A person may post in any channel.
 - A message that shares a knowledge entry shows the entry as a card: title, type and the start of its content, linking to the entry. You can attach an entry to a message by searching for it.
@@ -141,15 +141,16 @@ Laid out like a messaging app: conversations on the left, the selected one on th
 - A topic channel's scope can be replaced from its header.
 - A direct conversation that has participants of a linked instance says so in its header, with the instance's name: what is posted is delivered there. If that instance cannot be reached, the message is posted here, a line under the box says it is not delivered yet, and it is delivered when the instance is back. If the other instance refuses the message, nothing is posted and the reason is shown.
 
-## Inbox
+### The inbox
 
-What arrived for you and waits: one item per conversation in which someone wrote to you directly and you have not answered since. It shows who wrote, how many messages, and the latest. **Waiting** lists the open items, **All** also those you answered, set aside or handed on. A message sent to you as a person arrives on every instance of yours, and what you do with the item on one is done on all.
+What arrived for you and waits: one item per conversation in which someone wrote to you directly and you have not answered since. It shows who wrote, from which instance when they are not on this one, how many messages, and the latest. **Waiting** lists the open items, **All** also those you answered, set aside or handed on. A message sent to you as a person arrives on every instance of yours, and what you do with the item on one is done on all.
 
 - **Respond** posts your answer in the conversation, as you. The item is answered. It is the one button an item that waits offers; **More** beside it holds the rest.
 - **Dismiss** sets it aside without answering. The sender is not told; a later message from them opens a new item.
 - **Block the sender** dismisses the item and blocks who wrote: only that principal, the person it is or works for (with all their instances and agents), or its whole instance; for an hour, a day, a week, thirty days, or until you lift it, with an optional reason. What a blocked sender sends to this instance is refused before it reaches anyone, and logged. Blocks are listed and lifted on [People](#people).
 - **Hand to an agent** gives the item to an agent with an optional instruction. *An agent that exists*: pick it from the list, which narrows as you type, or type its address; it is sent the conversation and your instruction by direct message. *A new session*: optionally a project and a directory. knowd cannot start sessions; it records the hand-off, and the component on your machine that starts sessions picks it up. The item says whether the session is still waiting for a host, being started, started, or why it failed.
-- **Open the conversation** goes to it under Channels.
+- A notice this instance itself wrote offers only **Dismiss**: there is nobody to answer, to block or to hand it to.
+- **Open the conversation** opens it on the right, in place of the inbox.
 
 ## Tasks
 
@@ -307,4 +308,4 @@ If knowd runs from source and `web/dist` does not exist, every page answers with
 
 Mantine's stylesheets are imported per component in `web/src/main.tsx`, after its three base files, rather than as one bundle: a component whose file is not imported renders **unstyled** — its variables are in that file — and nothing in a typecheck or a build says so. A page converted to Mantine adds what it uses to that list, and the way to find a missing one is to look at the page, not to measure it.
 
-The pages are being converted to Mantine one at a time. Tasks, Channels and the Inbox are Mantine throughout and are rendered on their own; one not converted yet wears `.legacy`, the wrapper `web/src/styles.css` hangs its bare-element rules on. A converted page drops that wrapper and the stylesheet it had, except where Mantine has no counterpart: Channels keeps `web/src/views/channels/channels.css`, which colours the Markdown of a message against the bubble it is drawn in (`web/src/markdown.css` reads those `--md-*` properties) and shows the control that removes a message on hovering the message.
+The pages are being converted to Mantine one at a time. Tasks and Messaging are Mantine throughout and are rendered on their own; one not converted yet wears `.legacy`, the wrapper `web/src/styles.css` hangs its bare-element rules on. A converted page drops that wrapper and the stylesheet it had, except where Mantine has no counterpart: Messaging keeps `web/src/views/channels/channels.css`, which colours the Markdown of a message against the bubble it is drawn in (`web/src/markdown.css` reads those `--md-*` properties) and hangs the control that removes a message over the corner of the bubble, shown on hovering it.

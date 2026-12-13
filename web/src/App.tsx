@@ -29,7 +29,6 @@ import {
 	IconBook2,
 	IconChecklist,
 	IconDeviceDesktop,
-	IconInbox,
 	IconMessages,
 	IconMoon,
 	IconSearch,
@@ -46,12 +45,11 @@ import { useConnectionState, useKnowd } from "./knowd.tsx";
 import { channelHref, entryHref, go, type Place, placeHref, taskHref, usePlace, type View } from "./route.ts";
 import { Activity } from "./views/Activity.tsx";
 import { Agents } from "./views/Agents.tsx";
-import { Channels } from "./views/Channels.tsx";
 import { Config } from "./views/Config.tsx";
-import { Inbox } from "./views/Inbox.tsx";
 import { useInboxWaiting } from "./views/inbox/queries.ts";
 import { useInstance, usePendingContacts } from "./views/instances/queries.ts";
 import { Knowledge } from "./views/Knowledge.tsx";
+import { Messaging } from "./views/Messaging.tsx";
 import { People } from "./views/People.tsx";
 import { usePendingProposals } from "./views/proposals/queries.ts";
 import { Tasks } from "./views/Tasks.tsx";
@@ -67,9 +65,7 @@ interface Item {
 	/** Which view, and for the settings sections which first path segment, it stands for. */
 	view: View;
 	section?: string;
-	badge?: "messaging" | "unread" | "inbox" | "settings" | "instances";
-	/** Pages shown under this one; the parent is current while any of them is. */
-	under?: Item[];
+	badge?: "messaging" | "settings" | "instances";
 }
 
 const GROUPS: { title: string; items: Item[] }[] = [
@@ -78,19 +74,9 @@ const GROUPS: { title: string; items: Item[] }[] = [
 		items: [
 			{ label: "Knowledge", icon: IconBook2, href: placeHref("knowledge"), view: "knowledge" },
 			{ label: "Tasks", icon: IconChecklist, href: placeHref("tasks"), view: "tasks" },
-			// Channels and the inbox become one page in step 2; until then Messaging opens the
-			// conversations and the inbox is the page under it, both at the addresses they had.
-			{
-				label: "Messaging",
-				icon: IconMessages,
-				href: placeHref("channels"),
-				view: "channels",
-				badge: "messaging",
-				under: [
-					{ label: "Conversations", icon: IconMessages, href: placeHref("channels"), view: "channels", badge: "unread" },
-					{ label: "Inbox", icon: IconInbox, href: placeHref("inbox"), view: "inbox", badge: "inbox" },
-				],
-			},
+			// The conversations and the inbox are one page: the inbox is pinned at the top of its
+			// conversation list and keeps the address it had.
+			{ label: "Messaging", icon: IconMessages, href: placeHref("channels"), view: "channels", badge: "messaging" },
 			{ label: "Activity", icon: IconActivity, href: placeHref("activity"), view: "activity" },
 		],
 	},
@@ -166,8 +152,8 @@ function CurrentView({ view }: { view: View }) {
 		return (
 			<div className="page-frame">
 				{view === "tasks" && <Tasks />}
-				{view === "channels" && <Channels />}
-				{view === "inbox" && <Inbox />}
+				{/* The conversations and the inbox are one page; `#/inbox` opens it with the inbox shown. */}
+				{view !== "tasks" && <Messaging />}
 			</div>
 		);
 	}
@@ -201,8 +187,6 @@ function useBadges(): Record<NonNullable<Item["badge"]>, { count: number; title:
 			count: unread + waiting,
 			title: `${count(unread, "conversation")} with unread messages, ${count(waiting, "conversation")} in which someone wrote to you and you have not answered`,
 		},
-		unread: { count: unread, title: `${unread} with unread messages` },
-		inbox: { count: waiting, title: `${count(waiting, "conversation")} in which someone wrote to you and you have not answered` },
 		instances: { count: contacts, title: `${count(contacts, "request", "requests")} from other instances` },
 		// Contact requests are People's, not Settings': the badge there is the one that answers them.
 		settings: {
@@ -216,7 +200,8 @@ type Badges = Record<NonNullable<Item["badge"]>, { count: number; title: string 
 
 /** Whether `item` stands for where the page is now. */
 function current(item: Item, place: Place): boolean {
-	if (place.view !== item.view) return false;
+	// Messaging stands for the conversations and for the inbox, which is a pane of the same page.
+	if (item.view === "channels" ? place.view !== "channels" && place.view !== "inbox" : place.view !== item.view) return false;
 	// Instances is a settings section of its own in the navigation: it is current only for that
 	// section, and Settings for every other.
 	if (item.view !== "config") return true;
@@ -224,12 +209,7 @@ function current(item: Item, place: Place): boolean {
 }
 
 function NavItem({ item, place, badges, onGo }: { item: Item; place: Place; badges: Badges; onGo(): void }) {
-	const under = item.under ?? [];
-	const below = under.some(child => current(child, place));
-	// Open while the page is one of its own, but marked only when it is the page itself: otherwise
-	// Messaging and Conversations would both read as current.
-	const here = current(item, place) && !below;
-	const open = here || below;
+	const here = current(item, place);
 	const badge = item.badge === undefined ? undefined : badges[item.badge];
 	return (
 		<NavLink
@@ -238,26 +218,19 @@ function NavItem({ item, place, badges, onGo }: { item: Item; place: Place; badg
 			active={here}
 			// Mantine marks `data-active`; a screen reader needs this.
 			aria-current={here ? "page" : undefined}
-			// An item with pages under it is open exactly while it is where the page is.
-			opened={under.length > 0 ? open : undefined}
 			label={item.label}
 			leftSection={<item.icon size={18} stroke={1.6} />}
 			rightSection={
 				badge && badge.count > 0 ? (
-					<Badge size="sm" circle variant={open ? "filled" : "light"} title={badge.title}>
-						{badge.count}
+					// Round only while one digit fits in a circle: `circle` sets the width to the height,
+					// and two digits were cut off in it.
+					<Badge size="sm" circle={badge.count < 10} variant={here ? "filled" : "light"} title={badge.title}>
+						{badge.count > 99 ? "99+" : badge.count}
 					</Badge>
 				) : null
 			}
-			onClick={() => {
-				// Mantine cancels the click on a link that has links under it, to fold them; the
-				// fold here follows the page, so the click has to do the navigating itself.
-				if (under.length > 0) window.location.hash = item.href;
-				onGo();
-			}}
-		>
-			{under.length === 0 ? null : under.map(child => <NavItem key={child.label} item={child} place={place} badges={badges} onGo={onGo} />)}
-		</NavLink>
+			onClick={onGo}
+		/>
 	);
 }
 
@@ -303,10 +276,12 @@ function Header({ name, opened, onToggle }: { name: string; opened: boolean; onT
 		<Group h="100%" px="md" justify="space-between" wrap="nowrap">
 			<Group gap="sm" wrap="nowrap">
 				<Burger opened={opened} onClick={onToggle} hiddenFrom="sm" size="sm" aria-label="Views" aria-expanded={opened} />
-				{/* Folded away, the navigation's counts would be invisible until it is opened. */}
+				{/* Folded away, the navigation's counts would be invisible until it is opened. Round only
+				    while one digit fits, as in the navigation: `circle` sets the width to the height,
+				    and a two-digit count was cut to "2..". */}
 				{waiting > 0 && (
-					<Badge size="sm" circle hiddenFrom="sm" title="Waiting for you across the pages">
-						{waiting}
+					<Badge size="sm" circle={waiting < 10} hiddenFrom="sm" title="Waiting for you across the pages">
+						{waiting > 99 ? "99+" : waiting}
 					</Badge>
 				)}
 				<Text component="a" href={placeHref("knowledge")} fw={700} size="lg" style={{ letterSpacing: "-0.02em", color: "inherit", textDecoration: "none" }}>
@@ -390,17 +365,19 @@ function Palette() {
 	const pages = useMemo(
 		() => ({
 			group: "Pages",
-			// The pages under an item (the inbox under Messaging) are findable by their own names.
-			actions: GROUPS.flatMap(group =>
-				group.items.flatMap(item =>
-					[item, ...(item.under ?? [])].map(page => ({
-						id: `page-${page.label}`,
-						label: page.label,
+			// The inbox is a pane of Messaging rather than a page of its own, and is named here so
+			// that looking for it still goes there.
+			actions: [
+				...GROUPS.flatMap(group =>
+					group.items.map(item => ({
+						id: `page-${item.label}`,
+						label: item.label,
 						description: group.title,
-						onClick: () => go(page.href),
+						onClick: () => go(item.href),
 					})),
 				),
-			),
+				{ id: "page-Inbox", label: "Inbox", description: "Day to day", onClick: () => go(placeHref("inbox")) },
+			],
 		}),
 		[],
 	);

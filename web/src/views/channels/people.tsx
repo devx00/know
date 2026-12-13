@@ -101,7 +101,10 @@ export function Avatar({ principal, small = false }: { principal: Principal; sma
 			size={small ? 26 : 36}
 			// Agents are squared, so they are told from people at a glance.
 			radius={principal.kind === "agent" ? "sm" : "xl"}
-			color={principal.kind === "user" ? "indigo" : "gray"}
+			// Both filled: the light variant drew an agent's initials in grey on a square barely off
+			// the background, which in the dark scheme was hard to make out at all.
+			variant="filled"
+			color={principal.kind === "user" ? "indigo" : "teal"}
 			aria-hidden="true"
 		>
 			<Text fz={small ? 10 : 13} fw={600} lh={1}>

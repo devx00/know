@@ -10,7 +10,7 @@ of it is anyone's real knowledge base, and nothing may be taken from the running
 | `web-knowledge.png` | Knowledge, list view, with an entry open |
 | `web-knowledge-graph.png` | Knowledge, graph view |
 | `web-tasks.png` | The Tasks board, with a blocked card naming what it waits for |
-| `web-channels.png` | Channels, with `#deploys` open |
+| `web-channels.png` | Messaging, with `#deploys` open |
 | `web-people.png` | People, by person, with a person of a linked instance |
 | `tui-knowledge.png` | `know tui`, the Knowledge page |
 | `tui-tasks.png` | `know tui`, the Tasks board |
