@@ -325,14 +325,19 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 	 * already have taken (a shared entry's card, an image), and then the correction is wrong by it.
 	 */
 	const anchor = useRef<{ key: string; top: number } | null>(null);
+	/**
+	 * Remembers where the message being read sits, before older ones are loaded above it. The
+	 * anchor is a **message id**: an item's key is not one, since the day divider at the top is
+	 * keyed by the first loaded message of that day and a run by its first message, both of which
+	 * change the moment older messages arrive, leaving nothing to find afterwards.
+	 */
 	const holdPosition = () => {
 		const element = scroller.current;
 		if (!element || !list.current) return;
-		for (const item of list.current.children) {
-			if (!(item instanceof HTMLElement)) continue;
-			const key = item.dataset.item;
-			if (key !== undefined && item.offsetTop + item.offsetHeight > element.scrollTop) {
-				anchor.current = { key, top: item.offsetTop - element.scrollTop };
+		for (const bubble of list.current.querySelectorAll<HTMLElement>("[data-message]")) {
+			const id = bubble.dataset.message;
+			if (id !== undefined && bubble.offsetTop + bubble.offsetHeight > element.scrollTop) {
+				anchor.current = { key: id, top: bubble.offsetTop - element.scrollTop };
 				return;
 			}
 		}
@@ -361,7 +366,7 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		} else if (first?.id !== before.first) {
 			// Older messages were added above: keep the one being read where it is.
 			const held = anchor.current;
-			const item = held === null ? null : list.current?.querySelector<HTMLElement>(`[data-item="${CSS.escape(held.key)}"]`);
+			const item = held === null ? null : list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(held.key)}"]`);
 			if (held !== null && item) element.scrollTop = Math.max(item.offsetTop - held.top, 0);
 			else element.scrollTop += element.scrollHeight - before.height;
 			anchor.current = null;
@@ -400,7 +405,10 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 				pb={6}
 				// Positioned, so that the read-position divider's `offsetTop` is measured against this scroller.
 				pos="relative"
-				style={{ minHeight: 0, overflow: "auto", overscrollBehavior: "contain" }}
+				// `overflowAnchor: none`: the browser's own scroll anchoring moves the view when content is
+				// added above, which fights the arithmetic below and leaves it nowhere near the message
+				// being read when the scroll sits within a few pixels of the top.
+				style={{ minHeight: 0, overflow: "auto", overscrollBehavior: "contain", overflowAnchor: "none" }}
 				ref={scroller}
 				onScroll={event => {
 					const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
@@ -552,6 +560,7 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
 				{messages.map(message => (
 					<Paper
 						key={message.id}
+						data-message={message.id}
 						className="channels-bubble"
 						withBorder
 						radius="lg"
