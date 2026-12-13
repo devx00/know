@@ -1,4 +1,5 @@
 /** How long a block lasts and why: the part every way of blocking a sender shares. */
+import { NativeSelect, Stack, TextInput } from "@mantine/core";
 import { durationWords } from "../instances/parts.tsx";
 import { BLOCK_LASTS } from "./queries.ts";
 
@@ -22,22 +23,19 @@ export function termsRequest(terms: BlockTerms): { for_seconds?: number; reason?
 
 export function BlockTermsFields({ terms, onChange }: { terms: BlockTerms; onChange(next: BlockTerms): void }) {
 	return (
-		<>
-			<label>
-				For how long
-				<select value={terms.lasts} onChange={event => onChange({ ...terms, lasts: event.target.value })}>
-					{BLOCK_LASTS.map(seconds => (
-						<option key={seconds} value={String(seconds)}>
-							{durationWords(seconds)}
-						</option>
-					))}
-					<option value="">Until I lift it</option>
-				</select>
-			</label>
-			<label>
-				Why (optional; kept with the block)
-				<input value={terms.reason} maxLength={REASON_MAX} onChange={event => onChange({ ...terms, reason: event.target.value })} />
-			</label>
-		</>
+		<Stack gap="sm">
+			<NativeSelect
+				label="For how long"
+				value={terms.lasts}
+				onChange={event => onChange({ ...terms, lasts: event.currentTarget.value })}
+				data={[...BLOCK_LASTS.map(seconds => ({ value: String(seconds), label: durationWords(seconds) })), { value: "", label: "Until I lift it" }]}
+			/>
+			<TextInput
+				label="Why (optional; kept with the block)"
+				value={terms.reason}
+				maxLength={REASON_MAX}
+				onChange={event => onChange({ ...terms, reason: event.currentTarget.value })}
+			/>
+		</Stack>
 	);
 }

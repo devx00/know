@@ -1065,6 +1065,12 @@ body {
 	font-weight: 600;
 }
 
+/* A destructive submit took the accent as its background from the rule above while keeping the
+   warning colour as its text, which left it at 1.07:1 and unreadable. It is a bordered button. */
+:where(.legacy) button.destructive[type="submit"] {
+	background: var(--panel);
+}
+
 :where(.legacy) fieldset {
 	display: flex;
 	flex-wrap: wrap;
@@ -1469,12 +1475,4 @@ body {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-}
-
-/* In the new-conversation pane: what the typed address names, with the button that adds it. */
-.channels-addressed {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 6px 8px;
 }

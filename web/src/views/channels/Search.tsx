@@ -1,14 +1,15 @@
 /** The right pane while messages are searched: in every conversation, or in the open one. */
 import type { ChannelSummary } from "@know/protocol";
+import { Anchor, Box, Button, Group, NativeSelect, Paper, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { useState } from "react";
 import { preview } from "../../boundary.tsx";
 import { useMessageSearch } from "../../data.ts";
 import { count, fullTime, shortTime } from "../../format.ts";
 import { accessHref, entryHref, go, taskHref } from "../../route.ts";
-import { QueryNote } from "../../ui.tsx";
-import { ConversationAvatar, conversationTitle, principalLabel, Role, unknownTitle } from "./people.tsx";
-import { SharedTitle } from "./share.tsx";
+import { QueryState } from "../tasks/parts.tsx";
+import { ConversationAvatar, conversationTitle, principalLabel, RoleText, unknownTitle } from "./people.tsx";
 import { type ChannelsPlace, channelsHref, conversationHref } from "./place.ts";
+import { SharedTitle } from "./share.tsx";
 
 /** The most `channel.search` takes. */
 const TEXT_MAX = 500;
@@ -18,20 +19,28 @@ export function SearchPane({ place, channels, me }: { place: ChannelsPlace; chan
 	const openTitle = place.channel === null ? null : open ? conversationTitle(open, me) : unknownTitle(place.channel);
 	return (
 		<>
-			<header className="channels-head">
-				<div className="channels-head-top">
-					<h2 className="channels-head-title">Search messages</h2>
-					<a className="channels-head-search" href={conversationHref(place, place.channel)}>
+			<Stack
+				component="header"
+				gap="xs"
+				px="md"
+				py="xs"
+				style={{ flex: "none", borderBottom: "1px solid var(--mantine-color-default-border)" }}
+			>
+				<Group gap="sm" wrap="nowrap">
+					<Title order={3} fz="md" flex={1} style={{ minWidth: 0 }}>
+						Search messages
+					</Title>
+					<Button variant="subtle" size="compact-sm" component="a" href={conversationHref(place, place.channel)}>
 						Close search
-					</a>
-				</div>
+					</Button>
+				</Group>
 				{/* Keyed by what is applied, so back and forward reset what is typed to what is shown. */}
 				<SearchForm key={channelsHref(place)} place={place} openTitle={openTitle} />
-			</header>
+			</Stack>
 			{place.q === "" ? (
-				<p className="empty channels-empty">
+				<Text size="sm" c="dimmed" ta="center" m="auto" p="xl" maw={420}>
 					Search the messages of {place.here && openTitle !== null ? openTitle : "every conversation, topic and direct"}.
-				</p>
+				</Text>
 			) : (
 				<Results place={place} channels={channels} me={me} />
 			)}
@@ -44,17 +53,21 @@ function SearchForm({ place, openTitle }: { place: ChannelsPlace; openTitle: str
 	const [text, setText] = useState(place.q);
 	const [here, setHere] = useState(place.here);
 	return (
-		<form
-			className="channels-search-form"
-			onSubmit={event => {
+		<Group
+			component="form"
+			gap="xs"
+			wrap="wrap"
+			align="flex-end"
+			onSubmit={(event: React.FormEvent) => {
 				event.preventDefault();
 				go(channelsHref({ ...place, search: true, q: text.trim(), here }));
 			}}
 		>
-			<input
+			<TextInput
 				type="search"
+				flex="1 1 200px"
 				value={text}
-				onChange={event => setText(event.target.value)}
+				onChange={event => setText(event.currentTarget.value)}
 				placeholder="Words in a message"
 				aria-label="Search messages"
 				maxLength={TEXT_MAX}
@@ -62,15 +75,21 @@ function SearchForm({ place, openTitle }: { place: ChannelsPlace; openTitle: str
 				autoFocus={place.q === ""}
 			/>
 			{openTitle !== null && (
-				<select value={here ? "here" : "all"} onChange={event => setHere(event.target.value === "here")} aria-label="Where to search">
-					<option value="all">Every conversation</option>
-					<option value="here">Only {openTitle}</option>
-				</select>
+				<NativeSelect
+					flex="0 1 220px"
+					value={here ? "here" : "all"}
+					onChange={event => setHere(event.currentTarget.value === "here")}
+					aria-label="Where to search"
+					data={[
+						{ value: "all", label: "Every conversation" },
+						{ value: "here", label: `Only ${openTitle}` },
+					]}
+				/>
 			)}
-			<button type="submit" disabled={text.trim() === ""}>
+			<Button type="submit" disabled={text.trim() === ""}>
 				Search
-			</button>
-		</form>
+			</Button>
+		</Group>
 	);
 }
 
@@ -78,45 +97,65 @@ function Results({ place, channels, me }: { place: ChannelsPlace; channels: read
 	const results = useMessageSearch(place.q, place.here ? place.channel : null);
 	const messages = results.data ?? [];
 	return (
-		<div className="channels-results">
-			<QueryNote query={results} empty={messages.length === 0 && "No messages match."} />
-			{messages.length > 0 && <p className="hint">{count(messages.length, "message")}, best match first.</p>}
-			<ul>
+		<Box flex={1} px="md" py="sm" style={{ minHeight: 0, overflow: "auto" }}>
+			<QueryState query={results} empty={messages.length === 0 && "No messages match."} />
+			{messages.length > 0 && (
+				<Text size="xs" c="dimmed" mb="xs">
+					{count(messages.length, "message")}, best match first.
+				</Text>
+			)}
+			<Stack gap="xs">
 				{messages.map(message => {
 					const summary = channels.find(known => known.name === message.channel);
 					const by = message.created_by;
 					return (
-						<li key={message.id} className="channels-result">
-							<div className="channels-result-head">
-								{summary && <ConversationAvatar summary={summary} me={me} />}
-								<a className="channels-result-title" href={conversationHref(place, message.channel)}>
-									{summary ? conversationTitle(summary, me) : unknownTitle(message.channel)}
-								</a>
-								<time className="time" dateTime={message.created_at} title={fullTime(message.created_at)}>
-									{shortTime(message.created_at)}
-								</time>
-							</div>
-							<p className="channels-result-text">
-								<span className="channels-row-sender">{by.id === me ? "You" : principalLabel(by)}</span>{" "}
-								{by.id !== me && (
-									<span className={`channels-role channels-role-${by.kind}`}>
-										<Role principal={by} me={me} />
-									</span>
-								)}
-							</p>
-							<p className="channels-result-text channels-result-body">
-								{message.body === "" && message.entry !== null ? <SharedTitle id={message.entry} /> : preview(message.body)}
-							</p>
-							<p className="channels-result-links">
-								<a href={conversationHref(place, message.channel)}>Open the conversation</a>
-								{message.task !== null && <a href={taskHref(message.task)}>Open the task</a>}
-								{message.entry !== null && <a href={entryHref(message.entry)}>Open the entry</a>}
-								{message.request !== null && <a href={accessHref(message.request)}>Open the access request</a>}
-							</p>
-						</li>
+						<Paper key={message.id} withBorder p="xs">
+							<Stack gap={3}>
+								<Group gap="xs" wrap="nowrap" align="center">
+									{summary && <ConversationAvatar summary={summary} me={me} size={24} />}
+									<Anchor href={conversationHref(place, message.channel)} fw={600} truncate="end" flex={1} style={{ minWidth: 0 }}>
+										{summary ? conversationTitle(summary, me) : unknownTitle(message.channel)}
+									</Anchor>
+									<Tooltip label={fullTime(message.created_at)} withArrow openDelay={400}>
+										<Text component="time" dateTime={message.created_at} size="xs" c="dimmed" style={{ flex: "none" }}>
+											{shortTime(message.created_at)}
+										</Text>
+									</Tooltip>
+								</Group>
+								<Group gap={6} align="baseline" wrap="wrap">
+									<Text size="sm" fw={600}>
+										{by.id === me ? "You" : principalLabel(by)}
+									</Text>
+									{by.id !== me && <RoleText principal={by} me={me} />}
+								</Group>
+								<Text size="sm" lineClamp={6} style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
+									{message.body === "" && message.entry !== null ? <SharedTitle id={message.entry} /> : preview(message.body)}
+								</Text>
+								<Group gap="md" wrap="wrap">
+									<Anchor size="xs" href={conversationHref(place, message.channel)}>
+										Open the conversation
+									</Anchor>
+									{message.task !== null && (
+										<Anchor size="xs" href={taskHref(message.task)}>
+											Open the task
+										</Anchor>
+									)}
+									{message.entry !== null && (
+										<Anchor size="xs" href={entryHref(message.entry)}>
+											Open the entry
+										</Anchor>
+									)}
+									{message.request !== null && (
+										<Anchor size="xs" href={accessHref(message.request)}>
+											Open the access request
+										</Anchor>
+									)}
+								</Group>
+							</Stack>
+						</Paper>
 					);
 				})}
-			</ul>
-		</div>
+			</Stack>
+		</Box>
 	);
 }

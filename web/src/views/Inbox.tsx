@@ -1,18 +1,41 @@
-/** What arrived for the person and waits for them: `#/inbox[?state=all]`. One item per conversation in which someone wrote to them. */
+/**
+ * What arrived for the person and waits for them: `#/inbox[?state=all]`. One item per conversation
+ * in which someone wrote to them. Mantine throughout, so it wears no `.legacy` wrapper and needs no
+ * stylesheet of its own.
+ */
 import { type Handoff, type InboxItem, isKnowdPrincipal, noticeTitle, type RequestInput } from "@know/protocol";
+import {
+	Anchor,
+	Badge,
+	Box,
+	Button,
+	Card,
+	Group,
+	Menu,
+	Radio,
+	ScrollArea,
+	Stack,
+	Text,
+	Textarea,
+	TextInput,
+	Title,
+} from "@mantine/core";
+import { IconDotsVertical } from "@tabler/icons-react";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { AddressField, useResolved } from "../address.tsx";
+import { useResolved } from "../address.tsx";
 import { Prose } from "../boundary.tsx";
 import { useHandles, usePrincipals } from "../data.ts";
 import { count } from "../format.ts";
 import { nameProblem, SLUG_MAX } from "../identity.ts";
 import { useConnectionState, useKnowd } from "../knowd.tsx";
 import { channelHref, placeHref, usePlace } from "../route.ts";
-import { Avatar, homeName, Problem, principalRole, QueryNote, Time } from "../ui.tsx";
-import "./inbox/inbox.css";
+import { homeName, principalRole, Time } from "../ui.tsx";
+import { Avatar } from "./channels/people.tsx";
 import { useHandoffs, useInbox, useInboxChanged } from "./inbox/queries.ts";
 import { type BlockTerms, BlockTermsFields, DAY_BLOCK, termsRequest } from "./inbox/terms.tsx";
+// The Mantine pieces step 2 built for the Tasks view; shared rather than written twice.
+import { AssigneeField, Fault, QueryState } from "./tasks/parts.tsx";
 
 type DismissRequest = Extract<RequestInput, { op: "inbox.dismiss" }>;
 type HandRequest = Extract<RequestInput, { op: "inbox.hand" }>;
@@ -28,8 +51,8 @@ const STATE_LABELS: Record<InboxItem["state"], string> = {
 	dismissed: "set aside",
 	handed: "handed to an agent",
 };
-/** The class that colours each state like the other statuses of the page. */
-const STATE_CLASSES: Record<InboxItem["state"], string> = { new: "pending", answered: "granted", dismissed: "", handed: "granted" };
+/** The colour each state is shown in, the one the other statuses of the page use. */
+const STATE_COLOURS: Record<InboxItem["state"], string> = { new: "yellow", answered: "teal", dismissed: "gray", handed: "teal" };
 
 export function Inbox() {
 	const { params } = usePlace();
@@ -38,31 +61,39 @@ export function Inbox() {
 	const items = inbox.data ?? [];
 	const handoffs = useHandoffs(items.some(item => item.handoff !== null));
 	return (
-		<section className="stream inbox">
-			<div className="toolbar">
-				<nav className="segmented" aria-label="Which items">
-					<a href={placeHref("inbox")} aria-current={all ? undefined : "true"}>
+		<Stack h="100%" gap="md" p="md" style={{ minHeight: 0 }}>
+			<Group justify="space-between" align="center" wrap="nowrap">
+				<Title order={2}>Inbox</Title>
+				{/* Links rather than a segmented control: each state is an address of its own. */}
+				<Group gap={0} role="navigation" aria-label="Which items">
+					<Button variant={all ? "default" : "filled"} size="compact-sm" radius={0} component="a" href={placeHref("inbox")}>
 						Waiting
-					</a>
-					<a href={placeHref("inbox", [], { state: "all" })} aria-current={all ? "true" : undefined}>
+					</Button>
+					<Button
+						variant={all ? "filled" : "default"}
+						size="compact-sm"
+						radius={0}
+						component="a"
+						href={placeHref("inbox", [], { state: "all" })}
+					>
 						All
-					</a>
-				</nav>
-			</div>
-			<p className="hint">
-				When someone writes to you directly, the conversation waits here until you answer it, set it aside or hand it to an
-				agent. A message sent to you as a person arrives on every instance of yours; what you do with it on one is done on
-				all of them.
-			</p>
-			<QueryNote query={inbox} empty={items.length === 0 && (all ? "Nothing has arrived for you yet." : "Nothing waits for you.")} />
-			<ul className={inbox.isPlaceholderData ? "cards stale" : "cards"}>
-				{items.map(item => (
-					<li key={item.id}>
-						<ItemCard item={item} handoff={handoffs.data?.find(known => known.id === item.handoff)} />
-					</li>
-				))}
-			</ul>
-		</section>
+					</Button>
+				</Group>
+			</Group>
+			<Text size="sm" c="dimmed" maw="80ch">
+				When someone writes to you directly, the conversation waits here until you answer it, set it aside or hand it to an agent. A
+				message sent to you as a person arrives on every instance of yours; what you do with it on one is done on all of them.
+			</Text>
+			<QueryState query={inbox} empty={items.length === 0 && (all ? "Nothing has arrived for you yet." : "Nothing waits for you.")} />
+			<ScrollArea flex={1} style={{ minHeight: 0 }}>
+				{/* What the last request answered, while the next one is on its way. */}
+				<Stack gap="md" maw={900} opacity={inbox.isPlaceholderData ? 0.55 : 1}>
+					{items.map(item => (
+						<ItemCard key={item.id} item={item} handoff={handoffs.data?.find(known => known.id === item.handoff)} />
+					))}
+				</Stack>
+			</ScrollArea>
+		</Stack>
 	);
 }
 
@@ -83,92 +114,143 @@ function ItemCard({ item, handoff }: { item: InboxItem; handoff: Handoff | undef
 	const waiting = item.state === "new";
 	const toggle = (next: Act) => setAct(current => (current === next ? null : next));
 	return (
-		<article className="card inbox-item">
-			<div className="byline">
-				<Avatar principal={from} />
-				<span className={notice ? "who" : "who mono"}>{notice ? noticeTitle(last.body) : from.handle}</span>
-				<span>{principalRole(from, handles)}</span>
-				{item.for.id !== me && (
-					<span>
-						to <span className="who mono">{item.for.handle}</span>
-					</span>
-				)}
-				<span>{count(item.messages, "message")}</span>
-				<Time at={item.updated_at} />
-				<span className={`status ${STATE_CLASSES[item.state]}`}>{STATE_LABELS[item.state]}</span>
-			</div>
-			<div className="inbox-last">
-				{last.created_by.id !== from.id && <span className="who">{last.created_by.handle}: </span>}
-				{last.body !== "" ? (
-					<Prose text={last.body} />
-				) : last.entry !== null ? (
-					"Shared a knowledge entry."
-				) : (
-					"An empty message."
-				)}
-			</div>
-			{item.state === "handed" && <Handed item={item} handoff={handoff} />}
-			<div className="actions">
-				{waiting && (
-					<>
-						{!notice && (
-							<button type="button" className="primary" aria-expanded={act === "respond"} onClick={() => toggle("respond")}>
-								Respond
-							</button>
-						)}
-						{!notice && (
-							<button type="button" aria-expanded={act === "hand"} onClick={() => toggle("hand")}>
-								Hand to an agent
-							</button>
-						)}
-						<button
-							type="button"
-							disabled={dismiss.isPending}
-							onClick={() => dismiss.mutate()}
-							title={
-								notice
-									? "Sets the notice aside: it stops waiting for you. What it says happened stands."
-									: "Sets it aside without answering. The sender is not told. A later message from them opens a new item."
-							}
-						>
-							Dismiss
-						</button>
-						{!notice && (
-							<button type="button" className="quiet" aria-expanded={act === "block"} onClick={() => toggle("block")}>
-								Block the sender
-							</button>
-						)}
-					</>
-				)}
-				<a href={channelHref(item.channel)}>Open the conversation</a>
-			</div>
-			<Problem error={dismiss.error} />
-			{waiting && act === "respond" && <RespondForm item={item} onDone={() => setAct(null)} />}
-			{waiting && act === "hand" && <HandForm item={item} onDone={() => setAct(null)} />}
-			{waiting && act === "block" && <BlockForm item={item} onDone={() => setAct(null)} />}
-		</article>
+		<Card component="article">
+			<Stack gap="xs">
+				<Group gap="sm" align="center" wrap="wrap">
+					<Avatar principal={from} small />
+					<Text size="sm" fw={600} ff={notice ? undefined : "monospace"}>
+						{notice ? noticeTitle(last.body) : from.handle}
+					</Text>
+					<Text size="xs" c="dimmed">
+						{principalRole(from, handles)}
+					</Text>
+					{item.for.id !== me && (
+						<Text size="xs" c="dimmed">
+							to{" "}
+							<Text span inherit fw={600} ff="monospace">
+								{item.for.handle}
+							</Text>
+						</Text>
+					)}
+					<Text size="xs" c="dimmed">
+						{count(item.messages, "message")}
+					</Text>
+					<Time at={item.updated_at} />
+					<Badge size="sm" variant="light" color={STATE_COLOURS[item.state]} tt="none" ml="auto">
+						{STATE_LABELS[item.state]}
+					</Badge>
+				</Group>
+				<Box style={{ overflowWrap: "anywhere" }}>
+					{last.created_by.id !== from.id && (
+						<Text span size="sm" fw={600}>
+							{last.created_by.handle}:{" "}
+						</Text>
+					)}
+					{last.body !== "" ? (
+						<Prose text={last.body} />
+					) : (
+						<Text span size="sm">
+							{last.entry !== null ? "Shared a knowledge entry." : "An empty message."}
+						</Text>
+					)}
+				</Box>
+				{item.state === "handed" && <Handed item={item} handoff={handoff} />}
+				<Group gap="sm" align="center" wrap="wrap">
+					{waiting &&
+						(notice ? (
+							<Button
+								size="compact-sm"
+								variant="default"
+								disabled={dismiss.isPending}
+								onClick={() => dismiss.mutate()}
+								title="Sets the notice aside: it stops waiting for you. What it says happened stands."
+							>
+								Dismiss
+							</Button>
+						) : (
+							<>
+								<Button size="compact-sm" aria-expanded={act === "respond"} onClick={() => toggle("respond")}>
+									Respond
+								</Button>
+								{/* The rest on demand: one card offers one obvious answer, the others are a menu away. */}
+								<Menu position="bottom-start" withinPortal>
+									<Menu.Target>
+										<Button variant="default" size="compact-sm" leftSection={<IconDotsVertical size={14} />}>
+											More
+										</Button>
+									</Menu.Target>
+									<Menu.Dropdown>
+										<Menu.Item onClick={() => toggle("hand")}>Hand to an agent</Menu.Item>
+										<Menu.Item
+											disabled={dismiss.isPending}
+											onClick={() => dismiss.mutate()}
+											title="Sets it aside without answering. The sender is not told. A later message from them opens a new item."
+										>
+											Dismiss
+										</Menu.Item>
+										<Menu.Item color="red" onClick={() => toggle("block")}>
+											Block the sender
+										</Menu.Item>
+									</Menu.Dropdown>
+								</Menu>
+							</>
+						))}
+					<Anchor size="sm" href={channelHref(item.channel)}>
+						Open the conversation
+					</Anchor>
+				</Group>
+				<Fault error={dismiss.error} />
+				{waiting && act === "respond" && <RespondForm item={item} onDone={() => setAct(null)} />}
+				{waiting && act === "hand" && <HandForm item={item} onDone={() => setAct(null)} />}
+				{waiting && act === "block" && <BlockForm item={item} onDone={() => setAct(null)} />}
+			</Stack>
+		</Card>
 	);
 }
 
 /** Where a handed item went, and for a new session what became of starting it. */
 function Handed({ item, handoff }: { item: InboxItem; handoff: Handoff | undefined }) {
+	const failed = item.handed_to === null && handoff?.status === "failed";
 	return (
-		<p className="hint">
+		<Text size="sm" c={failed ? "red" : "dimmed"}>
 			{item.handed_to !== null ? (
 				<>
-					Handed to <span className="who mono">{item.handed_to.handle}</span>.
+					Handed to{" "}
+					<Text span inherit fw={600} ff="monospace">
+						{item.handed_to.handle}
+					</Text>
+					.
 				</>
 			) : handoff === undefined || handoff.status === "pending" ? (
 				"Handed to a new session, which no host has started yet. A component on your machine that starts sessions has to be running for that."
 			) : handoff.status === "claimed" ? (
 				`Handed to a new session, which ${handoff.host ?? "a host"} is starting.`
 			) : handoff.status === "failed" ? (
-				<span className="problem">The new session could not be started: {handoff.error ?? "no reason was given"}.</span>
+				`The new session could not be started: ${handoff.error ?? "no reason was given"}.`
 			) : (
 				"Handed to a new session, which was started."
 			)}
 			{item.prompt !== null && <> Your instruction: {item.prompt}</>}
-		</p>
+		</Text>
+	);
+}
+
+/** What an action asks for, under the buttons that opened it. */
+function ActForm({ children, onSubmit }: { children: React.ReactNode; onSubmit(): void }) {
+	return (
+		<Stack
+			component="form"
+			gap="sm"
+			maw={640}
+			pt="xs"
+			style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}
+			onSubmit={(event: React.FormEvent) => {
+				event.preventDefault();
+				onSubmit();
+			}}
+		>
+			{children}
+		</Stack>
 	);
 }
 
@@ -185,27 +267,31 @@ function RespondForm({ item, onDone }: { item: InboxItem; onDone(): void }) {
 		},
 	});
 	return (
-		<form
-			className="inbox-form"
-			onSubmit={event => {
-				event.preventDefault();
+		<ActForm
+			onSubmit={() => {
 				if (text !== "" && !respond.isPending) respond.mutate();
 			}}
 		>
-			<label>
-				Your answer, posted in the conversation as you
-				<textarea rows={3} maxLength={BODY_MAX} value={body} onChange={event => setBody(event.target.value)} autoFocus />
-			</label>
-			<div className="actions">
-				<button type="submit" className="primary" disabled={text === "" || respond.isPending}>
+			<Textarea
+				label="Your answer, posted in the conversation as you"
+				autosize
+				minRows={3}
+				maxRows={12}
+				maxLength={BODY_MAX}
+				value={body}
+				onChange={event => setBody(event.currentTarget.value)}
+				autoFocus
+			/>
+			<Group gap="sm" wrap="wrap">
+				<Button type="submit" disabled={text === "" || respond.isPending}>
 					Send
-				</button>
-				<button type="button" className="quiet" onClick={onDone}>
+				</Button>
+				<Button variant="subtle" onClick={onDone}>
 					Cancel
-				</button>
-			</div>
-			<Problem error={respond.error} />
-		</form>
+				</Button>
+			</Group>
+			<Fault error={respond.error} />
+		</ActForm>
 	);
 }
 
@@ -252,68 +338,84 @@ function HandForm({ item, onDone }: { item: InboxItem; onDone(): void }) {
 		},
 	});
 	return (
-		<form
-			className="inbox-form"
-			onSubmit={event => {
-				event.preventDefault();
+		<ActForm
+			onSubmit={() => {
 				if (problem === null && !hand.isPending) hand.mutate();
 			}}
 		>
-			<fieldset>
-				<legend>Who deals with it</legend>
-				<label className="choice">
-					<input type="radio" name={`inbox-hand-${item.id}`} checked={!fresh} onChange={() => setFresh(false)} />
-					An agent that exists
-				</label>
-				<label className="choice">
-					<input type="radio" name={`inbox-hand-${item.id}`} checked={fresh} onChange={() => setFresh(true)} />A new session
-				</label>
-			</fieldset>
+			<Radio.Group
+				label="Who deals with it"
+				value={fresh ? "fresh" : "existing"}
+				onChange={value => setFresh(value === "fresh")}
+				name={`inbox-hand-${item.id}`}
+			>
+				<Stack gap={6} mt={6}>
+					<Radio value="existing" label="An agent that exists" />
+					<Radio value="fresh" label="A new session" />
+				</Stack>
+			</Radio.Group>
 			{fresh ? (
 				<>
-					<p className="hint">
-						knowd cannot start sessions itself. It records the hand-off, and the component on your machine that starts sessions
-						picks it up; until one is running, the hand-off waits. The session is given who wrote, what they wrote, your
-						instruction and how to answer.
-					</p>
-					<label>
-						Project the session works in (optional; otherwise the host chooses)
-						<input
-							className="mono"
-							value={project}
-							onChange={event => setProject(event.target.value.trim().toLowerCase())}
-							maxLength={SLUG_MAX}
-							spellCheck={false}
-							autoCapitalize="off"
-							autoComplete="off"
-						/>
-					</label>
-					<label>
-						Directory to start it in, on the host (optional)
-						<input className="mono" value={cwd} onChange={event => setCwd(event.target.value)} maxLength={CWD_MAX} spellCheck={false} autoComplete="off" />
-					</label>
+					<Text size="sm" c="dimmed">
+						knowd cannot start sessions itself. It records the hand-off, and the component on your machine that starts sessions picks it
+						up; until one is running, the hand-off waits. The session is given who wrote, what they wrote, your instruction and how to
+						answer.
+					</Text>
+					<TextInput
+						label="Project the session works in (optional; otherwise the host chooses)"
+						value={project}
+						onChange={event => setProject(event.currentTarget.value.trim().toLowerCase())}
+						maxLength={SLUG_MAX}
+						spellCheck={false}
+						autoCapitalize="off"
+						autoComplete="off"
+						styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }}
+					/>
+					<TextInput
+						label="Directory to start it in, on the host (optional)"
+						value={cwd}
+						onChange={event => setCwd(event.currentTarget.value)}
+						maxLength={CWD_MAX}
+						spellCheck={false}
+						autoComplete="off"
+						styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }}
+					/>
 				</>
 			) : (
-				<>
-					<p className="hint">The agent is sent the conversation and your instruction by direct message.</p>
-					<AddressField label="Agent: pick one below, or type part of its handle or its address" value={to} onChange={setTo} resolving={resolving} offered={agents} autoFocus />
-				</>
+				<AssigneeField
+					label="Agent: pick one below, or type part of its handle or its address"
+					description="The agent is sent the conversation and your instruction by direct message."
+					value={to}
+					onChange={setTo}
+					resolving={resolving}
+					offered={agents}
+					autoFocus
+				/>
 			)}
-			<label>
-				What it should do with it (optional)
-				<textarea rows={2} maxLength={PROMPT_MAX} value={prompt} onChange={event => setPrompt(event.target.value)} />
-			</label>
-			<div className="actions">
-				<button type="submit" className="primary" disabled={problem !== null || hand.isPending}>
+			<Textarea
+				label="What it should do with it (optional)"
+				autosize
+				minRows={2}
+				maxRows={10}
+				maxLength={PROMPT_MAX}
+				value={prompt}
+				onChange={event => setPrompt(event.currentTarget.value)}
+			/>
+			<Group gap="sm" wrap="wrap">
+				<Button type="submit" disabled={problem !== null || hand.isPending}>
 					Hand over
-				</button>
-				<button type="button" className="quiet" onClick={onDone}>
+				</Button>
+				<Button variant="subtle" onClick={onDone}>
 					Cancel
-				</button>
-				{problem !== null && (fresh || to.trim() !== "") && !resolving.waiting && resolving.problem === null && <span className="problem">{problem}</span>}
-			</div>
-			<Problem error={hand.error} />
-		</form>
+				</Button>
+				{problem !== null && (fresh || to.trim() !== "") && !resolving.waiting && resolving.problem === null && (
+					<Text size="xs" c="red">
+						{problem}
+					</Text>
+				)}
+			</Group>
+			<Fault error={hand.error} />
+		</ActForm>
 	);
 }
 
@@ -345,36 +447,37 @@ function BlockForm({ item, onDone }: { item: InboxItem; onDone(): void }) {
 	];
 	if (home !== null) choices.push({ what: "instance", label: `The whole instance ${home}: everyone and everything on it` });
 	return (
-		<form
-			className="inbox-form"
-			onSubmit={event => {
-				event.preventDefault();
+		<ActForm
+			onSubmit={() => {
 				if (!block.isPending) block.mutate();
 			}}
 		>
-			<fieldset>
-				<legend>Whom to block</legend>
-				{choices.map(choice => (
-					<label key={choice.what} className="choice">
-						<input type="radio" name={`inbox-block-${item.id}`} checked={what === choice.what} onChange={() => setWhat(choice.what)} />
-						{choice.label}
-					</label>
-				))}
-			</fieldset>
+			<Radio.Group
+				label="Whom to block"
+				value={what}
+				onChange={value => setWhat(value as BlockWhat)}
+				name={`inbox-block-${item.id}`}
+			>
+				<Stack gap={6} mt={6}>
+					{choices.map(choice => (
+						<Radio key={choice.what} value={choice.what} label={choice.label} />
+					))}
+				</Stack>
+			</Radio.Group>
 			<BlockTermsFields terms={terms} onChange={setTerms} />
-			<p className="hint">
-				This sets the item aside and blocks the sender. Whatever a blocked sender sends to this instance is refused before it
-				reaches anyone, and logged; they are told they are blocked. Lift a block under Config, Blocks.
-			</p>
-			<div className="actions">
-				<button type="submit" className="destructive" disabled={block.isPending}>
+			<Text size="sm" c="dimmed">
+				This sets the item aside and blocks the sender. Whatever a blocked sender sends to this instance is refused before it reaches
+				anyone, and logged; they are told they are blocked. Lift a block under Config, Blocks.
+			</Text>
+			<Group gap="sm" wrap="wrap">
+				<Button type="submit" color="red" disabled={block.isPending}>
 					Dismiss and block
-				</button>
-				<button type="button" className="quiet" onClick={onDone}>
+				</Button>
+				<Button variant="subtle" onClick={onDone}>
 					Cancel
-				</button>
-			</div>
-			<Problem error={block.error} />
-		</form>
+				</Button>
+			</Group>
+			<Fault error={block.error} />
+		</ActForm>
 	);
 }
