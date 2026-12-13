@@ -98,8 +98,8 @@ on who asks, and it is worth being exact, because the first draft of this page w
   behalf — as it already is in `entry.get` and `know import` for that person today.
 
 What keeps a restricted entry restricted is therefore not the filter but **the scope rule on the
-receiver**: a `mine` copy keeps the source's selectors verbatim, so an entry scoped `accounts/*` on
-the workstation is scoped `accounts/*` on the laptop, readable there by the person and by no agent
+receiver**: a `mine` copy keeps the source's selectors verbatim, so an entry scoped `api/*` on
+the workstation is scoped `api/*` on the laptop, readable there by the person and by no agent
 outside that scope. The danger the first draft carried was the opposite rule — inheriting
 `entry.import`'s default of `["*"]` for a person (`federation.ts:680`) — which would have turned a
 restricted entry into one every agent on the receiver can read.
@@ -167,8 +167,9 @@ build deliberately rather than discover:
 
 - A target fetched that way is outside the subscription's scopes, so no later pass refreshes it: it
   is a **snapshot**, marked as one in `know replicas`, and it stays at the revision it arrived with
-  until someone widens the subscription. It may also be a copy at the source, which the "a feed
-  serves only what its instance grew" rule does not cover, since it did not come through the feed.
+  until someone widens the subscription. A target that is itself a copy at the source — its
+  `entry.get` answer carries `imported` — is **not** fetched: the item that needs it is skipped and
+  listed, which keeps "a copy is never replicated onward" true without an exception.
 - Two entries that reference **each other** cannot pass the missing-target check at all, whichever
   is written first. The receiver stores such a pair in one transaction and applies their links once
   both rows exist.
@@ -179,9 +180,10 @@ build lifts that for the replication path. A branch mark does not travel: import
 `origin: null` (`federation.ts:710`), so a branch-marked revision arrives as plain content, which is
 how `entry.import` behaves today.
 
-A new table, in a new append-only migration, numbered above whatever is on master when it is
-written (master holds `030_principal_person.sql` today, and the other open pull requests have to be
-checked for a clash):
+Migrations: each build task carries its own, append-only and numbered above whatever is on master
+when it is written (master holds `030_principal_person.sql` today, and the other open pull requests
+have to be checked for a clash). The source's task adds `entries.scope_seq` and the served record;
+the receiver's adds the table below and the provenance columns on `entry_origins`:
 
 ```
 replicas(id, peer, scopes[], types[] | null, mode, local_scope[], cursor, on_revoke,
@@ -205,13 +207,14 @@ local scope (`federation.ts:680`, where an update passes an empty scope), so a l
 
 That removes conflicts rather than resolving them: with one writer, the feed revision is simply
 applied. `contribute` — a local write carried upstream as the grant says, `direct` or as a proposal
-(`federation.ts:488`) — is designed but not in the first cut; it is the only thing that could make
-a copy diverge, and it is a build task of its own (below).
+(`federation.ts:488`) — is named here, not designed: this page carries no divergence rules, so it
+is the one thing that could make a copy diverge and it would have to be designed before it is
+built. It is a build task of its own (below).
 
 ### Scope on the receiving side
 
-Scope follows content, but a scope selector is a *local* statement: `accounts/*` means the agents of
-the accounts project **on the instance that holds the entry**. What that is worth differs by tier,
+Scope follows content, but a scope selector is a *local* statement: `api/*` means the agents of
+the api project **on the instance that holds the entry**. What that is worth differs by tier,
 and the design treats the two differently:
 
 - **`mine`** — the same person on both machines, the same namespaces. The copy keeps the source's
@@ -253,7 +256,7 @@ behaviour:
 | --- | --- |
 | `keep` (default) | Kept, marked "origin no longer reachable" |
 | `retire` | Each copy is retired (a revision, reversible by reading the history, nothing destroyed) |
-| `hide` | Each copy is retired *and* re-scoped to a people-only scope, which is what "out of sight" can mean with what exists: nothing in the daemon has a "hidden" flag, and a retired entry is already out of queries unless `include_retired` is given |
+| `hide` | Each copy is retired *and* re-scoped to the handle of the person the subscription belongs to (`replicas.created_by`, e.g. `user/sam` — the form an access grant already writes into `entries.scope`), a selector that names no agent. That is what "out of sight" can mean with what exists: nothing in the daemon has a "hidden" flag, a retired entry is already out of queries unless `include_retired` is given, and a person still reads it |
 
 There is no hard delete. Nothing in `daemon/src` deletes an entry today, and `entries(id)` is
 referenced by `entry_links.target_id`, `messages.entry` (`015_shared_entries.sql:4`),
