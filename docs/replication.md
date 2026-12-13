@@ -74,7 +74,8 @@ One new peer op, carried like the rest:
 
 ```
 peer.feed { subscription: <uuid>, since: <position or null>, scopes: [<selector>...] | omitted, limit: <n, capped> }
-  -> { entries: [<EntryHead with current revision>...], withdrawn: [<id>...], cursor: <position>, more: <bool> }
+  -> { entries: [<entry with its current revision, content and all>...], withdrawn: [<id>...],
+       cursor: <position>, more: <bool>, principals: [<principal>...] }
 ```
 
 `subscription` is the receiver's id for it: the source keeps a record per subscription of what it
@@ -83,6 +84,10 @@ is capped, as the other list ops cap theirs. `scopes` **omitted** means everythi
 read, which is what "all my own stuff from the workstation" asks for; `scopes: ["*"]` is not that —
 `inScopes` is `en.scope && scopes` (`store.ts:923-924`), so `["*"]` selects the entries whose scope
 contains `*`, the public ones.
+
+`principals` describes every principal the entries name, each with its true home and its owner, as
+`peer.entry` answers it: the receiver has to know who wrote what before it can keep that as
+provenance beside `imported`.
 
 The source answers through the same read filter as a federated query. What that filter does depends
 on who asks, and it is worth being exact, because the first draft of this page was wrong about it:
@@ -299,7 +304,10 @@ it is **a capability, not a protocol bump**:
 - A new peer op `peer.feed`, and a new push for the nudge. New ops and new push kinds cost nothing.
 - A new capability `replication` in `CAPABILITIES` (`protocol/index.ts:118`), required for
   `peer.feed` through the `NEEDS` map (`peers.ts:175`). An instance that does not speak it refuses
-  the op and the subscription says so in plain words rather than failing obscurely.
+  the op and the subscription says so in plain words rather than failing obscurely. It holds both
+  ways: a feed is a standing arrangement, with a served record kept for it and a nudge sent to it,
+  so the source serves one only to an instance that reports `replication` and names the capability
+  in the refusal when it does not.
 - New local ops `replica.create|list|set|remove`, new tables, no change to any existing field's
   meaning. `entry_origins`, `EntryHead.home` and `EntryHead.imported` are reused as they are.
 - `ASSUMED_CAPABILITIES` (`protocol/index.ts:125`) is not touched: an older instance is assumed not
@@ -316,7 +324,7 @@ or overrule, not settled.
 2. **The default `local_scope`.** *Proposed: `mine` keeps the source's selectors verbatim; `peer`
    must name one, with no default.* The cost is that a `mine` copy of a project name the receiver
    does not have admits only people until someone re-scopes it.
-3. **The nudge.** *Proposed: yes, built with the source (task 1)* — `peer.nudge { after: <position> }`
+3. **The nudge.** *Proposed: yes, as its own task on top of the source's* — `peer.nudge { after: <position> }`
    through the outbox, coalesced per peer, sent only when a write matches scopes that subscriber may
    read, so it says nothing it could not already ask for. Sending it is the source's work and needs
    the served record task 1 keeps, which is why it is not the receiver's. Without it, up to one
@@ -340,8 +348,10 @@ Four tasks, in order, each with its own checks. The first three are the first cu
    row, bumped by all three writers of `entries.scope` (`store.ts:1486`, which gains a transaction,
    `access.ts:297`, `scopes.ts:538-540`); the filter narrowed to `readableOnly` with stubs dropped
    for an agent; copies (`entry_origins` rows) not served on; the per-subscription served record,
-   `withdrawn`, and the recompute over it when a grant is narrowed; the `replication` capability;
-   and sending the nudge. Checked on two scratch daemons: a restricted entry reaches a `mine` feed
+   `withdrawn`, and the recompute over it when a grant is narrowed; and the `replication`
+   capability. The nudge is a task of its own, built on the record this one leaves (`peer_feeds`,
+   which keeps per subscription who asked for what, how far it was served and when it last asked).
+   Checked on two scratch daemons: a restricted entry reaches a `mine` feed
    asked on a person's behalf and arrives carrying its source scope, where an agent outside that
    scope cannot read it; a stub is not in an agent's feed; an entry re-scoped in afterwards appears;
    one re-scoped out comes back as `withdrawn`; a page cut inside a bulk re-scope skips nothing.

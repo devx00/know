@@ -29,7 +29,9 @@ const aOnC = (await c.req({ op: "peer.list" })).find(p => p.id === A.id);
 check("the new side records the link", cOnA?.status === "accepted", cOnA?.status);
 check("the old side records it too", aOnC?.status === "accepted", aOnC?.status);
 check("the new side records what the baseline speaks", cOnA?.speaks?.protocol === 1 && cOnA.speaks.min === 1, cOnA?.speaks);
-check("and misses nothing of what this build needs of it", (cOnA?.missing ?? []).length === 0, cOnA?.missing);
+// Every capability added since the baseline tag is one the baseline cannot report; `replication`
+// (the source's half of it) is the only one so far, and the flows below are what still works.
+check("and misses only what this build has added since the baseline", JSON.stringify(cOnA?.missing ?? []) === JSON.stringify(["replication"]), cOnA?.missing);
 check("the two are not outdated to each other", cOnA?.outdated === null, cOnA?.outdated);
 check("the old side ignores the fields it does not know", aOnC?.name === "alpha" && aOnC.given_name === "alpha", aOnC);
 

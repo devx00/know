@@ -178,6 +178,7 @@ const NEEDS: Partial<Record<PeerRequest["op"], Capability>> = {
 	"peer.task": "tasks",
 	"peer.proposal": "proposals",
 	"peer.read": "inbox.read",
+	"peer.feed": "replication",
 	"hub.publish": "hub",
 	"hub.query": "hub",
 	"hub.introduce": "hub",
@@ -185,6 +186,13 @@ const NEEDS: Partial<Record<PeerRequest["op"], Capability>> = {
 	"desk.follow": "desk",
 	"desk.status": "desk",
 };
+
+/** The capability an op needs that the peer does not report; null when nothing is in the way. */
+export function lacking(peer: PeerRow, op: PeerRequest["op"]): Capability | null {
+	const needed = NEEDS[op];
+	if (needed === undefined || speaksOf(peer).capabilities.includes(needed)) return null;
+	return needed;
+}
 
 /**
  * Refuses here, before anything is sent, what the other instance cannot take: a protocol outside
@@ -200,8 +208,8 @@ export function requireCapable(peer: PeerRow, op: PeerRequest["op"]): void {
 			`${peer.name} speaks version ${speaks.protocol} of the instance protocol and answers ${speaks.min} and up; this instance speaks ${PEER_PROTOCOL} and answers ${MIN_PEER} and up, so the two no longer fit and nothing was sent. The link and its grants stand: update Know on ${old} and everything works again (docs/backups.md has the steps)`,
 		);
 	}
-	const needed = NEEDS[op];
-	if (needed === undefined || speaks.capabilities.includes(needed)) return;
+	const needed = lacking(peer, op);
+	if (needed === null) return;
 	throw new KnowError(
 		`${peer.name} does not do \`${needed}\`, which ${op} needs: it runs an older build of Know than this one${peer.speaks === null ? " and reports nothing of what it can do" : ""}. Nothing was sent. Updating that instance is what makes this work`,
 	);
@@ -636,6 +644,7 @@ export async function insertGrant(sql: SQL, g: NewGrant): Promise<string> {
 		returning id`;
 	const [row] = rows;
 	if (!row) throw new Error(`grant for ${g.peer} was not read back`);
+	await recheckFeeds(sql, g.peer);
 	return row.id;
 }
 
@@ -694,9 +703,93 @@ export async function revokeGrant(sql: SQL, caller: Caller, id: string): Promise
 	await sql`
 		update peer_grants set revoked_at = now(), revoked_by = ${caller.principal.id}::uuid
 		where id = ${id}::uuid and revoked_at is null`;
+	await sql`update peer_feeds f set recheck = true from peer_grants g where g.id = ${id}::uuid and f.peer = g.peer`;
 	const [grant] = await selectGrants(sql, { id });
 	if (!grant) throw new KnowError(`unknown grant ${id}; list the linked instances (peer.list) to see their grants and ids`);
 	return grant;
+}
+
+// ─── Feeds ──────────────────────────────────────────────────────────────────────────────────
+
+/** A subscription of a peer as the source holds it: what it asked for and how far it was served. */
+export interface FeedRecord {
+	id: string;
+	cursor: number;
+	/** A grant changed since the last request: what was served has to be weighed again. */
+	recheck: boolean;
+}
+
+/** Row shape of the lookups below; `bigint` comes back as text. */
+interface FeedRow {
+	id: string;
+	cursor: string;
+	recheck: boolean;
+}
+
+/**
+ * The record of a subscription, made on its first request. The scopes asked for are kept with it:
+ * the nudge has to know what a subscriber wants before anything is served to it.
+ */
+export async function feedRecord(sql: SQL, peer: string, principal: string, subscription: string, scopes: string[] | null): Promise<FeedRecord> {
+	const rows: FeedRow[] = await sql`
+		insert into peer_feeds (peer, principal_id, subscription, scopes, asked_at)
+		values (${peer}, ${principal}::uuid, ${subscription}::uuid, ${scopes === null ? null : sql.array(scopes, "TEXT")}::text[], now())
+		on conflict (peer, subscription) do update
+			set principal_id = excluded.principal_id, scopes = excluded.scopes, asked_at = now()
+		returning id, cursor::text as cursor, recheck`;
+	const [row] = rows;
+	if (!row) throw new Error(`feed record for subscription ${subscription} was not read back`);
+	return { id: row.id, cursor: Number(row.cursor), recheck: row.recheck };
+}
+
+/**
+ * Of the entries served to this subscription, those the principal may no longer read. For the case
+ * no pass can find: narrowing a grant moves no entry's position, so nothing would bring it past
+ * the cursor again.
+ */
+export async function servedUnreadable(sql: SQL, feed: string, reader: string): Promise<string[]> {
+	const rows: { id: string }[] = await sql`
+		select en.id from peer_feed_served s join entries en on en.id = s.entry_id
+		where s.feed = ${feed}::uuid
+			and not know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${reader}::uuid)`;
+	return rows.map(row => row.id);
+}
+
+/** Of `ids`, those this subscription was served: only what a receiver holds can be withdrawn from it. */
+export async function servedAmong(sql: SQL, feed: string, ids: string[]): Promise<string[]> {
+	if (ids.length === 0) return [];
+	const rows: { entry_id: string }[] = await sql`
+		select entry_id from peer_feed_served
+		where feed = ${feed}::uuid and entry_id = any(${sql.array(ids, "TEXT")}::text[]::uuid[])`;
+	return rows.map(row => row.entry_id);
+}
+
+/** Records what a page served, so that it can be withdrawn later. */
+export async function recordServed(sql: SQL, feed: string, ids: string[]): Promise<void> {
+	if (ids.length === 0) return;
+	await sql`
+		insert into peer_feed_served (feed, entry_id)
+		select ${feed}::uuid, id from unnest(${sql.array(ids, "TEXT")}::text[]::uuid[]) as id
+		on conflict (feed, entry_id) do nothing`;
+}
+
+/** Forgets what was withdrawn: the subscription no longer holds it, so nothing is owed about it. */
+export async function forgetServed(sql: SQL, feed: string, ids: string[]): Promise<void> {
+	if (ids.length === 0) return;
+	await sql`delete from peer_feed_served where feed = ${feed}::uuid and entry_id = any(${sql.array(ids, "TEXT")}::text[]::uuid[])`;
+}
+
+/** Moves the subscription's record on: how far it was served, and that its grants were weighed. */
+export async function feedServed(sql: SQL, feed: string, cursor: number): Promise<void> {
+	await sql`update peer_feeds set cursor = greatest(cursor, ${cursor}), recheck = false where id = ${feed}::uuid`;
+}
+
+/**
+ * Marks every feed of a peer for a recheck of what it was served. Called where a grant changes:
+ * a narrower grant takes entries out of the asker's reach without moving them in the log.
+ */
+export async function recheckFeeds(sql: SQL, peer: string): Promise<void> {
+	await sql`update peer_feeds set recheck = true where peer = ${peer}`;
 }
 
 /** What a request from a peer needs a grant for. */

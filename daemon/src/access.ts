@@ -2,6 +2,7 @@ import type { AccessRequest, Principal, Request } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { sendDirect } from "./channels.ts";
+import { ENTRY_LOCK } from "./db.ts";
 import type { Posted } from "./hub.ts";
 import { admit, requireGroups, scopeReach } from "./scopes.ts";
 import { type EntryHeadRow, entryAccess, KnowError, toEntryHead } from "./store.ts";
@@ -284,6 +285,9 @@ export async function resolveAccess(sql: SQL, caller: Caller, req: Req<"access.r
 	if (asked.status !== "pending") throw answered(asked.status);
 	const status: AccessRequest["status"] = req.grant ? "granted" : "denied";
 	const resolved: boolean = await sql.begin(async tx => {
+		// Granting widens the entry's scope, which is a change a feed has to carry: the lock and the
+		// position come from the same sequence as a revision's, so both kinds of change are one order.
+		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
 		const updated: IdRow[] = await tx`
 			update access_requests set status = ${status}, resolved_by = ${me.id}::uuid, resolved_at = now()
 			where id = ${req.id} and status = 'pending'
@@ -294,7 +298,7 @@ export async function resolveAccess(sql: SQL, caller: Caller, req: Req<"access.r
 			// A public scope stays public; naming the requester, by the handle it has now, keeps the
 			// grant when a group changes.
 			await tx`
-				update entries en set scope = en.scope || p.handle
+				update entries en set scope = en.scope || p.handle, scope_seq = nextval('entry_revisions_seq_seq')
 				from principals p
 				where en.id = ${entry.id} and p.id = ${requester}::uuid
 					and not ('*' = any (en.scope)) and not (p.handle = any (en.scope))`;

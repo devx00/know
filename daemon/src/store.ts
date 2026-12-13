@@ -1109,6 +1109,65 @@ export async function countEntries(sql: SQL, q: EntryFilter & { semantic?: strin
 	return rows[0]?.count ?? 0;
 }
 
+/** One entry of a feed window: where it stands in the order, and how it stands with the asker. */
+export interface FeedCandidate {
+	id: string;
+	/** The log position of its current revision, for reading the revision back. */
+	seq: number;
+	/** Its position in the feed: the later of its revision and its last scope change. */
+	position: number;
+	/** Whether the asker may read it; one it may only see as a stub is not served. */
+	readable: boolean;
+	/** Whether its scope meets the scopes asked for; true when none were named. */
+	wanted: boolean;
+}
+
+/** Row shape of the lookup in {@link feedWindow}; `bigint` comes back as text. */
+interface FeedWindowRow {
+	id: string;
+	seq: string;
+	position: string;
+	readable: boolean;
+	wanted: boolean;
+}
+
+/**
+ * The next `limit` entries of the feed after `since`, in one order over two kinds of change: a
+ * new current revision (`entry_revisions.seq`) and a scope change (`entries.scope_seq`). Both
+ * take their positions from one sequence, so `greatest` of the two orders them totally and no
+ * change can hide behind a cursor.
+ *
+ * What the asker may not read is in the window and not filtered out of it: the page is cut over
+ * every change, so that a cursor never skips one, and an entry that left the asker's reach is
+ * what withdrawal is made of. A copy of another instance's entry (an `entry_origins` row) is left
+ * out altogether: an instance serves on only what it grew itself.
+ */
+export async function feedWindow(sql: SQL, q: { reader: Principal; scopes?: string[]; since: number; limit: number }): Promise<FeedCandidate[]> {
+	const scopes = q.scopes ? sql.array(q.scopes, "TEXT") : null;
+	// Each branch of the union is a lookup by one indexed column; the position is the same for an
+	// entry whichever branch found it, so the union folds the two into one row.
+	const rows: FeedWindowRow[] = await sql`
+		with moved (entry_id, position) as (
+			select e.entry_id, greatest(e.seq, coalesce(en.scope_seq, 0))
+			from entry_revisions e join entries en on en.id = e.entry_id
+			where e.current and e.seq > ${q.since}
+			union
+			select en.id, greatest(e.seq, en.scope_seq)
+			from entries en join entry_revisions e on e.entry_id = en.id and e.current
+			where en.scope_seq > ${q.since}
+		)
+		select m.entry_id as id, e.seq::text as seq, m.position::text as position,
+			know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${q.reader.id}) as readable,
+			(${scopes}::text[] is null or en.scope && ${scopes}::text[]) as wanted
+		from moved m
+			join entries en on en.id = m.entry_id
+			join entry_revisions e on e.entry_id = m.entry_id and e.current
+		where not exists (select 1 from entry_origins o where o.entry_id = m.entry_id)
+		order by m.position
+		limit ${q.limit}`;
+	return rows.map(row => ({ id: row.id, seq: Number(row.seq), position: Number(row.position), readable: row.readable, wanted: row.wanted }));
+}
+
 /** The refusal of an entry op used on a note: `done` completes "a note is not ... with this operation". */
 function notesHaveTheirOwnOps(done: string): KnowError {
 	return new KnowError(
@@ -1483,7 +1542,15 @@ export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.sc
 		);
 	}
 	const scope = await normalizeScope(sql, req.scope);
-	await sql`update entries set scope = ${sql.array(scope, "TEXT")} where id = ${req.id}`;
+	// A scope change is a change the feed has to carry: it takes its own position from the log's
+	// sequence under ENTRY_LOCK, as every writer of a revision does, so that the order of
+	// positions is the order the changes committed in.
+	await sql.begin(async tx => {
+		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
+		await tx`
+			update entries set scope = ${sql.array(scope, "TEXT")}, scope_seq = nextval('entry_revisions_seq_seq')
+			where id = ${req.id}`;
+	});
 	return readableEntry(sql, caller.principal, req.id);
 }
 

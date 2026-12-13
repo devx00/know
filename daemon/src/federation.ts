@@ -7,6 +7,7 @@
 
 import {
 	ANY_TYPE,
+	type Entry,
 	type EntryDetail,
 	type EntryHead,
 	type EntryResult,
@@ -146,25 +147,29 @@ async function filterFor(
 		reader: actor,
 	};
 	if (peer.tier === "mine") return { ...filter, search: { scopes: r.scopes, addScopes: r.add_scopes } };
-	const readable = (await peers.grantedTo(sql, peer, actor.id))?.read ?? [];
-	const named = r.scopes ?? r.add_scopes ?? [];
-	const missing = readable === "all" ? [] : named.filter(scope => !readable.includes(scope));
-	if (missing.length > 0) {
-		await peers.logUse(sql, {
-			peer: peer.id,
-			principal: actor.id,
-			op: "peer.entry",
-			detail: `${r.op} in ${missing.join(", ")}`,
-			allowed: false,
-			reason: "scopes outside the grant",
-		});
-		throw new PeerError(
-			"not_granted",
-			`${me.name} does not let you read ${missing.join(", ")}: the scopes granted to you there are ${readable === "all" ? "all" : readable.join(", ")}. Leave \`scopes\` out to search everything you may read there`,
-		);
-	}
+	await requireGrantedScopes(sql, asker, r.scopes ?? r.add_scopes ?? []);
 	// Out of its grant nothing exists for it: no stubs, no counts.
 	return { ...filter, inScopes: r.scopes, readableOnly: true, readableWalks: true };
+}
+
+/** Refuses a request that names scopes the asker's grant does not cover; a `mine` peer names none of this. */
+async function requireGrantedScopes(sql: SQL, asker: Asker, named: string[]): Promise<void> {
+	const { me, peer, actor } = asker;
+	const readable = (await peers.grantedTo(sql, peer, actor.id))?.read ?? [];
+	const missing = readable === "all" ? [] : named.filter(scope => !readable.includes(scope));
+	if (missing.length === 0) return;
+	await peers.logUse(sql, {
+		peer: peer.id,
+		principal: actor.id,
+		op: "peer.entry",
+		detail: `${asker.op} in ${missing.join(", ")}`,
+		allowed: false,
+		reason: "scopes outside the grant",
+	});
+	throw new PeerError(
+		"not_granted",
+		`${me.name} does not let you read ${missing.join(", ")}: the scopes granted to you there are ${readable === "all" ? "all" : readable.join(", ")}. Leave \`scopes\` out to search everything you may read there`,
+	);
 }
 
 /** What became of a carried write. */
@@ -339,6 +344,85 @@ export async function answerEntry(ctx: Peering, me: peers.Instance, peer: PeerRo
 	await peers.logUse(sql, { peer: peer.id, principal: actor.id, op: req.op, detail, allowed: true, grant });
 	const named = [...mentioned.map(principal => principal.id), ...notices.map(notice => notice.to)];
 	return { result, principals: await peers.describePrincipals(sql, me.id, [...new Set(named)], true), notices };
+}
+
+/**
+ * Answers `peer.feed`: the next page of this instance's entry log for one subscription of the
+ * asking instance, in one order over new revisions and scope changes alike.
+ *
+ * The feed narrows the read filter itself rather than inheriting a search's, and the first part of
+ * that is what made the design's first draft unsafe:
+ *
+ * - `readableOnly`, for **every** tier: `filterFor` returns for a `mine` peer without it, which
+ *   for a search only decides stub or content, but for a feed would decide what is copied. An
+ *   entry the asker may see only as a stub is left out of the page altogether, since a copy
+ *   carries content and a stub is not something to write one from.
+ * - `readableOnly` is a **no-op for a principal of kind `user`**, and deliberately so:
+ *   `know_reader_keys` answers null for a person (`019_federation.sql`), so `know_admits` holds
+ *   for every entry. A restricted entry therefore is in a `mine` feed asked on a person's behalf,
+ *   as it is in `entry.get` and `know import` for that person today. What keeps it restricted is
+ *   the scope the copy is written with on the receiver, which keeps the source's selectors
+ *   verbatim — not this filter.
+ * - a copy (an entry with an `entry_origins` row) is never served on: two subscriptions pointing
+ *   each way would otherwise feed an entry back to the instance it came from, where the import
+ *   path refuses it for ever.
+ */
+export async function answerFeed(ctx: Peering, me: peers.Instance, peer: PeerRow, req: PeerReq<"peer.feed">): Promise<PeerResults["peer.feed"]> {
+	const { sql } = ctx;
+	const actor = await actorOf(sql, peer, req);
+	const asker: Asker = { me, peer, actor, op: req.op };
+	// A feed is a standing arrangement, not one read: the source keeps a record of what it served
+	// this subscription and will nudge the instance that asked. It serves one only to an instance
+	// that reports it does replication, and says which capability is missing when it does not.
+	const lacks = peers.lacking(peer, "peer.feed");
+	if (lacks !== null) {
+		await peers.logUse(sql, { peer: peer.id, principal: actor.id, op: req.op, detail: null, allowed: false, reason: `it does not report \`${lacks}\`` });
+		throw new PeerError(
+			"unsupported",
+			`${me.name} serves a feed only to an instance that does \`${lacks}\`, and yours last reported that it does not: it runs a build from before replication, or the two have not told each other what they speak since it was updated (peer.identity does that). Nothing was served`,
+		);
+	}
+	const grant = (await requireGrant(sql, asker, { read: true }, "read its entries")).grant;
+	// `scopes` left out is everything the asker may read, which is what the filter below answers
+	// anyway; naming scopes outside the grant is refused as it is for a search.
+	if (peer.tier !== "mine") await requireGrantedScopes(sql, asker, req.scopes ?? []);
+	const feed = await peers.feedRecord(sql, peer.id, actor.id, req.subscription, req.scopes ?? null);
+	const since = req.since ?? 0;
+	// One more than asked for, to tell whether anything is behind the page.
+	const window = await store.feedWindow(sql, { reader: actor, scopes: req.scopes, since, limit: req.limit + 1 });
+	const more = window.length > req.limit;
+	const page = more ? window.slice(0, req.limit) : window;
+	const cursor = page.at(-1)?.position ?? since;
+	const serve = page.filter(row => row.readable && row.wanted);
+	// A scope change moves an entry's position, so this pass meets one that left the subscription;
+	// a grant narrowed since the last request moves nothing, which is what the recheck is for.
+	const left = page.filter(row => !(row.readable && row.wanted)).map(row => row.id);
+	const withdrawn = [
+		...new Set([...(await peers.servedAmong(sql, feed.id, left)), ...(feed.recheck ? await peers.servedUnreadable(sql, feed.id, actor.id) : [])]),
+	];
+	await peers.forgetServed(sql, feed.id, withdrawn);
+	await peers.recordServed(sql, feed.id, serve.map(row => row.id));
+	await peers.feedServed(sql, feed.id, cursor);
+	// A note is an entry like any other here: what a subscription keeps of what it is served is
+	// the receiver's to decide.
+	const found =
+		serve.length === 0
+			? []
+			: await store.selectEntries(sql, { reader: actor, readableOnly: true, notes: "include", seqs: serve.map(row => row.seq), order: "newest", limit: serve.length });
+	const order = new Map(serve.map((row, at) => [row.id, at]));
+	const entries = found
+		.filter((entry): entry is Entry => !entry.restricted)
+		.sort((one, other) => (order.get(one.id) ?? 0) - (order.get(other.id) ?? 0));
+	const named = entries.flatMap(entry => [entry.created_by.id, entry.revised_by.id]);
+	await peers.logUse(sql, {
+		peer: peer.id,
+		principal: actor.id,
+		op: req.op,
+		detail: `${entries.length} served, ${withdrawn.length} withdrawn, to ${cursor}`,
+		allowed: true,
+		grant,
+	});
+	return { entries, withdrawn, cursor, more, principals: await peers.describePrincipals(sql, me.id, [...new Set(named)], true) };
 }
 
 // ─── Asking a peer ──────────────────────────────────────────────────────────────────────────
