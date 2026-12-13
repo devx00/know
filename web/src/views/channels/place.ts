@@ -1,4 +1,4 @@
-/** The Channels part of the URL: `#/channels[/<channel>]?kind=&with=&new=&search=&q=&here=`. */
+/** Where the Messaging page is: `#/channels[/<channel>]?kind=&with=&new=&search=&q=&here=`, or the inbox at `#/inbox[?state=all]`. */
 import { type Place, placeHref } from "../../route.ts";
 
 export const KINDS = ["all", "topic", "direct"] as const;
@@ -20,25 +20,36 @@ export interface ChannelsPlace {
 	q: string;
 	/** The search covers only the open conversation. */
 	here: boolean;
+	/** The inbox is what the right pane shows: the conversation list keeps it pinned at its top. */
+	inbox: boolean;
+	/** The inbox shows every item, not only those that wait for an answer. */
+	inboxAll: boolean;
 }
 
-export function readPlace({ path, params }: Place): ChannelsPlace {
-	const channel = path[0] ?? null;
+export function readPlace({ view, path, params }: Place): ChannelsPlace {
+	// `#/inbox` is the inbox opened as a conversation; it carries no conversation of its own.
+	const inbox = view === "inbox";
+	const channel = inbox ? null : (path[0] ?? null);
 	const kind = params.get("kind");
 	const creating = params.get("new");
-	const q = params.get("q") ?? "";
+	const q = inbox ? "" : (params.get("q") ?? "");
 	return {
 		channel,
 		kind: kind === "topic" || kind === "direct" ? kind : "all",
-		involving: params.get("with") || null,
-		creating: creating === "direct" || creating === "topic" ? creating : null,
-		search: q !== "" || params.get("search") === "1",
+		involving: inbox ? null : params.get("with") || null,
+		creating: !inbox && (creating === "direct" || creating === "topic") ? creating : null,
+		search: !inbox && (q !== "" || params.get("search") === "1"),
 		q,
 		here: channel !== null && params.get("here") === "1",
+		inbox,
+		inboxAll: inbox && params.get("state") === "all",
 	};
 }
 
 export function channelsHref(place: ChannelsPlace): string {
+	// The inbox keeps the address it had as a page of its own, with the state it is shown in. A form
+	// or the search is shown in its place, so a link to one of those is a link to the conversations.
+	if (place.inbox && place.creating === null && !place.search) return placeHref("inbox", [], { state: place.inboxAll ? "all" : null });
 	return placeHref("channels", place.channel === null ? [] : [place.channel], {
 		kind: place.kind === "all" ? null : place.kind,
 		with: place.involving,
@@ -50,7 +61,12 @@ export function channelsHref(place: ChannelsPlace): string {
 	});
 }
 
-/** The same list, with a conversation open (or none) and neither form nor search over it. */
+/** The same list, with a conversation open (or none) and neither inbox, form nor search over it. */
 export function conversationHref(place: ChannelsPlace, channel: string | null): string {
-	return channelsHref({ ...place, channel, creating: null, search: false, q: "", here: false });
+	return channelsHref({ ...place, channel, creating: null, search: false, q: "", here: false, inbox: false });
+}
+
+/** The same list, with the inbox open on the right, showing the items that wait or all of them. */
+export function inboxHref(place: ChannelsPlace, all: boolean): string {
+	return channelsHref({ ...place, creating: null, search: false, q: "", here: false, inbox: true, inboxAll: all });
 }

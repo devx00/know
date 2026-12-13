@@ -175,13 +175,12 @@ know open               # opens http://127.0.0.1:7575/ in their browser
 know open --print       # only prints the address
 ```
 
-The first time, the page asks for a name. Tell them to enter their `user.name`, so that the browser and the command line are the same person. Then say what each of the seven pages in the sidebar is:
+The first time, the page asks for a name. Tell them to enter their `user.name`, so that the browser and the command line are the same person. Then say what each of the six pages in the sidebar is:
 
 | Page | What is on it |
 | --- | --- |
 | **Knowledge** | The entries, as a list, a topic tree, wiki pages or a graph, with search and filters. Pending notes are here too. |
-| **Channels** | Conversations, laid out like a messaging app: topic channels and direct channels, with unread counts. |
-| **Inbox** | What was written to them directly and waits for an answer. Each item can be answered, dismissed, or handed to an agent. |
+| **Messaging** | Conversations, laid out like a messaging app: topic channels and direct channels, with unread counts, and the inbox pinned at the top of the list — what was written to them directly and waits for an answer, each item to be answered, set aside, blocked or handed to an agent. |
 | **Tasks** | A board with a column per status: open, claimed, done, cancelled. |
 | **Activity** | Everything that happened, newest first, as it happens. |
 | **Agents** | Every agent and person knowd has seen, who is connected, and what each session is doing. |

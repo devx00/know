@@ -27,12 +27,26 @@
 	--md-line: var(--on-accent);
 }
 
-/* The control that removes a message, which shows on hovering the message it belongs to. */
+/*
+ * The control that removes a message, which shows on hovering the message it belongs to. It hangs
+ * over the bubble's top corner rather than sitting under the text: a row of its own kept its height
+ * while it was invisible, which made a one-line message three lines tall. It is drawn on the
+ * bubble's own background, so it is readable over whatever it covers while it is shown.
+ */
 .channels-remove {
+	position: absolute;
+	top: 0;
+	inset-inline-end: 0;
+	padding: 2px 8px;
+	border-end-start-radius: var(--mantine-radius-sm);
+	border-start-end-radius: var(--mantine-radius-lg);
+	background: inherit;
 	opacity: 0;
+	pointer-events: none;
 }
 
 .channels-bubble:hover .channels-remove,
 .channels-remove:focus-visible {
-	opacity: 0.7;
+	opacity: 0.85;
+	pointer-events: auto;
 }
