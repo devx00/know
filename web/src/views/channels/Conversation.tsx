@@ -326,10 +326,10 @@ function Remove({ id }: { id: string }) {
 		<button
 			type="button"
 			className="channels-remove"
-			title="Remove this message: its text goes and who removed it is shown in its place, here and on the other instances that hold it."
+			title="Remove this message on this instance: its text goes and who removed it is shown in its place. The other party is told and keeps its own copy until someone there removes it."
 			disabled={remove.isPending}
 			onClick={() => {
-				if (window.confirm("Remove this message? Its text goes for everyone in the conversation and cannot be brought back.")) remove.mutate();
+				if (window.confirm("Remove this message here? Its text goes on this instance and cannot be brought back. The other party keeps its copy until someone there removes it.")) remove.mutate();
 			}}
 		>
 			Remove

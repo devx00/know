@@ -323,12 +323,6 @@ class ConversationPane extends Pane {
 			else this.#input.key(event);
 			return true;
 		}
-		// `x` removes the message the cursor is on: the text goes here, and the other instance is
-		// told it was removed rather than made to forget it. People only, which knowd enforces.
-		if (event.name === "x") {
-			this.#remove();
-			return true;
-		}
 		const before = this.#doc.atStart;
 		if (!this.#doc.key(event)) return false;
 		// Going up from the top asks for the page before.
@@ -336,19 +330,27 @@ class ConversationPane extends Pane {
 		return true;
 	}
 
-	/** Removes the message under the cursor, if the cursor is on one. */
-	#remove(): void {
+	/** The id of the message the cursor is on, if it is on one. */
+	#under(): string | null {
 		const id = this.#doc.lines[this.#doc.cursor]?.id;
-		const named = typeof id === "string" && /^[a-z]:/.test(id) ? id.slice(2) : null;
-		if (named === null) return;
+		return typeof id === "string" && /^[a-z]:/.test(id) ? id.slice(2) : null;
+	}
+
+	/** Removes the message under the cursor, after the person has said so. */
+	#remove(): void {
 		const app = this.view.app;
-		app.request({ op: "message.remove", id: named }).then(
-			() => {
+		const id = this.#under();
+		if (id === null) return;
+		app.confirm(
+			"Remove this message",
+			"Its text goes on this instance and cannot be brought back; who removed it stays in its place. The other party is told and keeps its own copy until someone there removes it.",
+			"Remove it",
+			async () => {
+				await app.request({ op: "message.remove", id });
 				this.#feed?.refresh();
 				app.store.invalidate("ch|");
-				app.redraw();
+				return "The message was removed here.";
 			},
-			(err: unknown) => app.fail(err),
 		);
 	}
 
@@ -366,6 +368,12 @@ class ConversationPane extends Pane {
 		if (channel === null || summary?.restricted === true) return [];
 		const actions: Action[] = [
 			{ key: "i", label: "write", help: "Write a message: Enter sends it, Ctrl-J starts a new line, Esc leaves the box.", run: () => (this.#typing = true) },
+			{
+				key: "x",
+				label: "remove message",
+				help: "Remove the message the cursor is on: its text goes on this instance and who removed it is shown in its place. It asks first, and cannot be undone.",
+				run: () => this.#remove(),
+			},
 			{ key: "enter", label: "write / follow", help: "On a line marked ›, open what it names; otherwise write a message.", run: () => (this.#typing = true) },
 			{
 				key: "e",

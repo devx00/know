@@ -293,7 +293,7 @@ export const MESSAGES: readonly Command[] = [
 		path: ["message", "remove"],
 		summary: "Remove a message from a channel: its text goes, and who removed it is shown in its place.",
 		details:
-			"For a message that should not stay: a hostile one, or one that was sent by mistake. The text is deleted here and on every linked instance that holds the conversation and is new enough to take the removal; who removed it and when stay, so readers see that something was removed rather than a gap. It is left out of search and of the previews in `know channels list`. Only you, a person, may remove one, whoever wrote it. It cannot be undone.",
+			"For a message that should not stay: a hostile one, or one that was sent by mistake. The text is deleted on this instance; who removed it and when stay, so readers see that something was removed rather than a gap. It is left out of search and of the previews in `know channels list`, and a delivery that has not gone out yet is dropped. A removal does not cross: a linked instance in the conversation is told that it was removed here and by whom, and keeps its own copy until someone there removes it; one too old to know `message.remove` is not even told. Only you, a person, may remove one, whoever wrote it. It cannot be undone.",
 		args: [{ name: "id", description: "The message's id, as `know channels show --json` and `know channels search --json` give it." }],
 		run: messageRemove,
 	},

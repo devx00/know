@@ -655,13 +655,9 @@ export async function removeMessage(ctx: Peering, caller: Caller, id: string): P
 				as: caller.principal.id,
 				principals: await peers.describePrincipals(sql, own.id, [caller.principal.id], true),
 			};
-			try {
-				await link.send(peer.id, "link", req, peer);
-			} catch (err) {
-				// The removal here stands whatever the other side hears; the notice is owed, so it
-				// waits in the outbox and goes out when that instance is reachable again.
-				console.warn(`${peer.name} was not reachable; the notice that a message was removed waits for it:`, err instanceof Error ? err.message : err);
-			}
+			// Something that has already happened here and the peer only has to be told: `tell`
+			// sends it now, or queues it so that it goes out when that instance is back.
+			await tell(ctx, peer, req);
 		}
 	}
 	return message;

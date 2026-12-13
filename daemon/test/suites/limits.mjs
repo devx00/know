@@ -175,7 +175,13 @@ modern.close();
 // An instance that does not list the capability is told nothing at all: it keeps its copy, and
 // nothing here waits in its outbox for a notice it could not read.
 const speaks = new SQL(A.database);
-await speaks`update peers set speaks = jsonb_set(speaks, '{capabilities}', (select jsonb_agg(c) from jsonb_array_elements(speaks->'capabilities') c where c::text <> '"message.remove"'))`;
+// Bun hands jsonb back as text here, so it is parsed before it is read or put back.
+// What a peer says it speaks is overwritten wholesale here and put back the same way, rather
+// than edited in place: a half-edited value would silently take `message.remove` away from the
+// rest of the suite, which is how this check first passed for the wrong reason.
+const before = (await speaks`select id, speaks from peers`).map(row => ({ id: row.id, said: typeof row.speaks === "string" ? row.speaks : JSON.stringify(row.speaks) }));
+const WITHOUT = JSON.stringify({ protocol: 1, min: 1, capabilities: ["instance.name", "confirm.code", "desk", "hub", "tasks", "proposals", "entries", "inbox.read"] });
+await speaks`update peers set speaks = ${WITHOUT}::jsonb`;
 const quiet = await ann.req({ op: "channel.post", channel: direct.name, body: "an instance that cannot be told" });
 await until(async () => (await pat.req({ op: "channel.history", channel: direct.name, limit: 20 })).find(m => m.id === quiet.id));
 await ann.req({ op: "message.remove", id: quiet.id });
@@ -184,7 +190,10 @@ const theirCopy = (await pat.req({ op: "channel.history", channel: direct.name, 
 check("an instance without the capability is told nothing and keeps its copy", theirCopy?.body === "an instance that cannot be told" && theirCopy.removed_elsewhere == null, theirCopy?.removed_elsewhere);
 const owed = await speaks`select count(*)::int as n from peer_outbox where req->>'op' = 'peer.message.remove'`;
 check("and no notice waits for it", owed[0]?.n === 0, owed[0]);
-await speaks`update peers set speaks = jsonb_set(speaks, '{capabilities}', (speaks->'capabilities') || '["message.remove"]'::jsonb)`;
+// Put back exactly what each peer said before.
+for (const row of before) await speaks`update peers set speaks = ${row.said}::jsonb where id = ${row.id}`;
+const after = (await speaks`select speaks from peers`).map(row => (typeof row.speaks === "string" ? row.speaks : JSON.stringify(row.speaks)));
+check("and they say again afterwards exactly what they said before", after.join("|") === before.map(row => row.said).join("|"), after);
 await speaks.end();
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
@@ -193,12 +202,35 @@ await setDown(B, true);
 const queued = await ann.req({ op: "channel.post", channel: direct.name, body: "never to be delivered" });
 await ann.req({ op: "message.remove", id: queued.id });
 const outbox = new SQL(A.database);
-const waiting = await outbox`select req->'message'->>'body' as body from peer_outbox where req->>'op' = 'peer.message' and req->'message'->>'id' = ${queued.id}`;
-check("the queued delivery no longer carries the text", waiting.every(row => row.body === ""), waiting);
+const waiting = await outbox`select req->>'op' as op, req->'message'->>'body' as body, refused_at from peer_outbox where req->'message'->>'id' = ${queued.id}`;
+// Dropped, not blanked: a blank body is malformed to the receiver, so the row would sit refused.
+check("the delivery that never went out is gone from the queue", waiting.length === 0, waiting);
+const notice = await outbox`select req->>'op' as op, req->>'id' as id from peer_outbox`;
+check("and nothing of that message waits in the queue but the notice, if anything", notice.every(row => row.op !== "peer.message" || row.id !== queued.id), notice);
 await outbox.end();
 await setDown(B, false);
-const arrived = await until(async () => (await pat.req({ op: "channel.history", channel: direct.name, limit: 20 })).find(m => m.id === queued.id), 10_000);
-check("what arrives when the instance is back carries no text", arrived === undefined || arrived.body === "", arrived?.body);
+// It was never sent, so the other side has no such message at all — which is a different thing
+// from holding an empty one, and the check has to be able to tell them apart.
+await sleep(1500);
+const arrived = (await pat.req({ op: "channel.history", channel: direct.name, limit: 20 })).find(m => m.id === queued.id);
+check("the other instance never receives it", arrived === undefined, arrived);
+// A message posted and then removed while the other side was away: it was never delivered, so
+// there is nothing there to be told about either.
+const told = (await pat.req({ op: "channel.history", channel: direct.name, limit: 20 })).find(m => m.id === queued.id);
+check("so there is nothing there to tell it about", told === undefined, told);
+// A message it did receive, removed while it is away: the notice waits and reaches it when it is back.
+const seen = await ann.req({ op: "channel.post", channel: direct.name, body: "delivered, then removed later" });
+await until(async () => (await pat.req({ op: "channel.history", channel: direct.name, limit: 20 })).find(m => m.id === seen.id));
+await setDown(B, true);
+await ann.req({ op: "message.remove", id: seen.id });
+const owedRows = await new SQL(A.database)`select req->>'op' as op, refused_at, last_error from peer_outbox`;
+check("the notice is in the queue while the instance is away", owedRows.some(row => row.op === "peer.message.remove"), owedRows);
+await setDown(B, false);
+const late = await until(async () => {
+	const copy = (await pat.req({ op: "channel.history", channel: direct.name, limit: 20 })).find(m => m.id === seen.id);
+	return copy?.removed_elsewhere ? copy : null;
+}, 15_000);
+check("a notice owed while the instance was away reaches it when it is back", late?.removed_elsewhere?.by.handle === "user/ann@alpha", late?.removed_elsewhere);
 
 await stopAll(list);
 done();

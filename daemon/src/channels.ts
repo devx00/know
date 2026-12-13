@@ -471,11 +471,11 @@ export async function removeMessage(sql: SQL, caller: Caller, id: string): Promi
 			update messages set body = '', entry = null, task = null, request = null,
 				removed_at = now(), removed_by = ${caller.principal.id}::uuid
 			where id = ${id}::uuid and removed_at is null`;
-		// A delivery that has not gone out yet goes out without the text: the other instance is
-		// told what was posted and that it was removed here, never the words.
+		// A delivery that has not gone out yet is dropped: the other instance never receives the
+		// words at all. Blanking it instead would send a body the peer refuses as malformed, and
+		// the row would sit in the queue refused.
 		await tx`
-			update peer_outbox
-			set req = jsonb_set(req, '{message,body}', '""'::jsonb)
+			delete from peer_outbox
 			where refused_at is null and req->>'op' = 'peer.message' and req->'message'->>'id' = ${id}`;
 	});
 	return await messageById(sql, id);
