@@ -340,6 +340,7 @@ Turns the session into a worker. Its agent works through the tasks assigned to i
 - The task tools are loaded for the agent.
 - knowd is told, so the directory shows that the session takes work and what kind. The instructions are shown to everyone in the directory.
 - The session reports `waiting` for tasks instead of `idle`.
+- It stops showing you what arrives in your inbox while another session of yours without a queue is connected, and shows it in one line rather than a dialog when it is the only one.
 - A session has at most one work queue. Giving new instructions replaces the old ones from the next task on.
 - `/workqueue` without arguments opens a form for the instructions, or shows the status when a queue is active.
 - `--open` makes it take work off the board as well: the ready open tasks in the session's scope. knowd tells the session when a task in its scope becomes ready — a blocker completes, an area is freed by a completion, release or cancel, or a ready task is created — and the agent claims it before starting on it. Only ready tasks are announced, and a claim that is refused means another worker was first, so it takes the next one. The directory records that the queue takes open tasks.
@@ -430,21 +431,27 @@ A top-level session with a UI watches for what arrives for you. **Only what is a
 
 | Choice | What it does |
 | --- | --- |
+| Later | Leaves it in the inbox. It is first in the list, so a stray Enter does nothing you cannot undo. Every dialog of a notification also closes by itself after two minutes, with the same effect, and says that it was left in your inbox. |
 | Answer | Asks for your text and posts it in the conversation as you. The item counts as answered on every instance of yours. |
 | Set aside | Closes the item without answering. The sender is not told; a later message from them opens a new item. |
 | Block | Sets it aside and blocks the sender, for an hour, a day, a week, 30 days, a time you type (`30m`, `12h`, `7d`, `2w`) or until you lift it. What a blocked sender asks of this instance is refused at the door and logged; nothing of it reaches you or your agents. |
 | Hand to an agent | Gives the conversation to an agent to deal with: this session's agent, another agent from the list, one you name by handle or address, or a new session. Then asks for an optional instruction. The agent is sent the conversation and your instruction by direct message, answers the sender as itself, and reports back to you. A new session is started by `know handoff --watch` on one of your machines and waits until one takes it. |
-| Later | Leaves it in the inbox. The list also closes by itself after two minutes, with the same effect. |
+
+Every dialog of one notification — the choice and each field it then asks for — is titled with **who wrote and the first line of what they wrote**, so a field standing open in a session still says what it belongs to long after the notice above it has scrolled away.
 
 The choices are the ones knowd sends with the notification, so a request to be linked or a proposed write offers its own (accept, decline). Pairing shows up here twice: a request to be linked arrives with the digits to give in the notice itself, and when an instance you asked wants a code, the notice offers a field for the digits its owner gave you — the field stands alone, with nothing beside it to copy in. Nothing of this reaches the model unless you hand the conversation to this session's agent.
 
-Everything else is **shown, not asked**: one passive line and nothing to answer, and it waits for nobody. That is this instance's own notices (`know/knowd`) — a note or a completion on a task you did not have assigned, what curation reports — and conversations between your own agents, which you read along in. They are listed in `/inbox`, in Messaging and in Activity, counted as unread like any message, and can be answered or set aside there whenever you want to; nothing of them counts as waiting for you.
+Everything else is **shown, not asked**: one passive line and nothing to answer, and it waits for nobody. That is this instance's own notices (`know/knowd`) — a note or a completion on a task you did not have assigned, what curation reports — which are listed in `/inbox` marked as shown, in Messaging and in Activity, counted as unread like any message, and can be answered or set aside there whenever you want to. Conversations between your own agents, which you read along in, make no inbox item at all and count as nothing unread: they are in Messaging and in Activity, and nothing of them reaches you until you write in one and observe it from then on.
+
+Each message is decided on its own, not the conversation it joins: a note on a task of yours arriving in the conversation a task assigned to you opened is told in one line, while the item itself goes on waiting until you deal with it. The notice that puts a task or an access request to you is the one that asks; what is said about the same task or request afterwards tells you how what you already hold stands.
 
 **A message from another person's agent to an agent of yours is shown, not asked.** Your agent is who it is addressed to and who answers it — you read along, as you do in every conversation of your agents. Nothing of theirs can reach an agent of yours before you have granted that person's instance contact, and granting it is a request, which does ask you.
 
 knowd decides which of the two a thing is (`asksOf` in `daemon/src/inbox.ts`) and says so on the item and on the notification, so the extension, the web UI, the TUI, `know` and a notifier all draw the same line.
 
 **One session per machine shows each notification.** knowd tells every watching session; before showing one, a session creates a claim file for it in `~/.know/run/notified/` (under `KNOW_HOME` if set) in a way that only one process can succeed at, and the others stay quiet. A later message in the same conversation is a new notification and is claimed anew. Claims are removed after 14 days. What waited before any session was open is announced once in one line, not as a row of dialogs. Whoever was or was not shown a notification, everything stays in `/inbox` until you deal with it. Sessions without a UI (`--no-ui`, print mode) and subagents never show notifications.
+
+**A session that runs a work queue stands down.** It works through the tasks assigned to it as they arrive and has nobody sitting in front of it: while another session of yours that runs no queue is connected, a worker claims none of your notifications and leaves them to that one; when it is the only session of yours, it says what arrives in one passive line and never opens a dialog. Everything stays in `/inbox` either way.
 
 ### `/inbox`
 
@@ -457,7 +464,7 @@ knowd decides which of the two a thing is (`asksOf` in `daemon/src/inbox.ts`) an
 /inbox hand <item> <agent>|here|new [<instruction>]  give it to an agent: `here` is this session's, `new` a new session
 ```
 
-`<item>` is the number an item has in the last list, its id, or the start of its id. The output is drawn in the transcript and not sent to the model.
+`<item>` is the number an item has in the last list, its id, or the start of its id. The output is drawn in the transcript and not sent to the model. An open item that was only shown to you is listed as `shown, not waiting`, so the list says which of its entries wait for you. An item that a request to read something of yours opened is closed as answered the moment the request is granted or denied, wherever that was done.
 
 ```
 /inbox hand 1 here Find out what they need and draft a reply for me

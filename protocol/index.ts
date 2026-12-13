@@ -125,8 +125,11 @@ export const MIN_PEER_PROTOCOL = holdWindow("MIN_PEER_PROTOCOL", PEER_PROTOCOL, 
  * refuse as a kind it does not know, leaving its copy saying what the task no longer says.
  * `inbox.read`: `peer.read`. `replication`: `peer.feed`, the entries a subscription of the asking
  * instance is to copy.
+ * `channel.observe`: a person is no party to the conversations of their agents but observes
+ * them, so neither side puts the owners of its principals into a direct channel; an instance
+ * without it is given them, as it was before.
  */
-export const CAPABILITIES = ["instance.name", "confirm.code", "desk", "hub", "tasks", "task.edit", "proposals", "entries", "inbox.read", "message.remove", "replication"] as const;
+export const CAPABILITIES = ["instance.name", "confirm.code", "desk", "hub", "tasks", "task.edit", "proposals", "entries", "inbox.read", "message.remove", "replication", "channel.observe"] as const;
 /** A name of {@link CAPABILITIES}, or one a newer instance has that this build does not know. */
 export type Capability = (typeof CAPABILITIES)[number] | (string & {});
 /**
@@ -923,8 +926,8 @@ export const Request = z.discriminatedUnion("op", [
 		cwd: z.string().max(1000).optional(),
 		/**
 		 * Required for an agent session: the name of the person it works for (the `user.name` of
-		 * whoever runs it). That person is a participant of every direct channel the agent is in, so
-		 * they can read along and speak as themselves.
+		 * whoever runs it). That person can read every direct channel the agent is in and may answer
+		 * as themselves; they are not a participant of it.
 		 */
 		owner: Slug.optional(),
 		/** What the session is working on, e.g. its title in the client. Shown in the directory while it is connected. */
@@ -1467,7 +1470,10 @@ export const Request = z.discriminatedUnion("op", [
 	}),
 	/**
 	 * The direct channel between the caller and `with`, created if there is none yet. Its
-	 * participants are those principals plus the person each agent among them works for.
+	 * participants are exactly those principals, and they are what its name is derived from. The
+	 * person an agent among them works for is not one of them: they can read the conversation and
+	 * may answer as themselves, which makes them observe it (`channel.observe`), but nothing in it
+	 * is addressed to or delivered to them until they do.
 	 *
 	 * A person with a person key is one participant however many instances they have: the
 	 * conversation with them is one channel, held by every instance of theirs that the caller's
@@ -1475,12 +1481,12 @@ export const Request = z.discriminatedUnion("op", [
 	 * it is delivered to each of them under one message id; an answer written on any of their
 	 * instances is the person's answer and reaches the others; and what the person has read on
 	 * one counts as read on all, as far as the instances can reach each other. This holds for a
-	 * person who is named in `with`; one who is in the channel only because their agent is reads
-	 * along on that agent's instance as before.
+	 * person who is named in `with`; one whose agent is in the conversation reads along on that
+	 * agent's instance as before.
 	 *
 	 * A message for a person opens an item in their inbox (`inbox.list`): when someone else's
-	 * principal writes in a direct channel in which no agent of theirs takes part, and when their
-	 * own agent writes to them alone.
+	 * principal writes in a direct channel in which no agent of theirs takes part, when their
+	 * own agent writes to them alone, and in a conversation they observe.
 	 */
 	z.object({ op: z.literal("channel.direct"), with: z.array(PrincipalRef).min(1).max(10) }),
 	/**
@@ -1553,6 +1559,15 @@ export const Request = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("channel.ack"), channel: ChannelName, seq: Seq }),
 	/** Replaces a topic channel's scope. Only its creator or a person may. */
 	z.object({ op: z.literal("channel.scope"), channel: ChannelName, scope: Scope }),
+	/**
+	 * A person stops, or takes up again, observing a direct channel they do not take part in: a
+	 * conversation of their agents, which they read along in. Posting in such a conversation starts
+	 * it on its own, so clients need this only to stop. While it is on, what is posted there is
+	 * delivered to them and counts as unread; off, they read it and nothing more. Who takes part —
+	 * and with it the channel's name, which is derived from the participants — never changes either
+	 * way. People only, and only for a direct channel the caller is not a participant of.
+	 */
+	z.object({ op: z.literal("channel.observe"), channel: ChannelName, observing: z.boolean() }),
 
 	/**
 	 * The directory: every principal ever seen, or those whose handle, or what one of their sessions
@@ -2508,19 +2523,82 @@ export interface ChannelSummary {
 	scope: string[];
 	/** The caller is outside a topic channel's scope: it can see this summary but not join, read or search the channel. */
 	restricted: boolean;
-	/** Direct channels: who takes part, the agents' owners included. Empty for topic channels. */
+	/**
+	 * Direct channels: who takes part, which is what the channel's name is derived from. Empty for
+	 * topic channels. The person an agent works for is not among them: they read the conversation
+	 * and may answer in it (see `observing`), but it is not addressed to them.
+	 */
 	participants: Principal[];
 	/** Topic channels: distinct principals with a session that has joined. Direct channels: the participants. */
 	members: number;
 	messages: number;
 	/** The latest message, for a preview; null when there is none or the caller may not read the channel. */
 	last_message: Message | null;
-	/** Whether the caller is in it: its session joined (topic) or its principal takes part (direct). */
+	/**
+	 * Whether the caller is a party to it: its session joined (topic) or its principal takes part
+	 * (direct). Who they are to the channel, and nothing about what reaches them: that is
+	 * `delivered`.
+	 */
 	joined: boolean;
 	/** How far the caller's principal has read this channel (see `channel.ack`); 0 if never. */
 	read_seq: number;
-	/** Messages by others after `read_seq`; 0 when the caller may not read the channel. */
+	/**
+	 * Messages by others after `read_seq`, and after the caller took observing up; 0 wherever
+	 * nothing in the channel is delivered to them (`delivered`).
+	 */
 	unread: number;
+	/**
+	 * Whether what is posted here is delivered to the caller: it is pushed to their sessions,
+	 * counts in `unread` and opens an inbox item. The daemon works it out from what they may read,
+	 * who takes part and what they decided (`observing`), and it is the one field a client reads
+	 * for the badge, for the unread count and for which of Observe and Stop observing it offers.
+	 * Taking part is not delivery: a person who takes part in a conversation of their agents and
+	 * stopped it is `joined` with nothing delivered, and one who observes a conversation they are
+	 * no party to is the other way round. Absent from an older daemon, which had no such state:
+	 * there a person was a participant of their agents' conversations, so taking part was
+	 * delivery, and that is what {@link delivers} falls back to.
+	 */
+	delivered?: boolean;
+	/**
+	 * What the caller decided about a direct channel, where they decided anything: `"on"` they
+	 * observe it (`channel.observe`, or having written in it), `"off"` they stopped it. Absent
+	 * where they never decided either way — a conversation of their agents they have only read
+	 * along in, one they are simply a party to, any topic channel — and from an older daemon.
+	 * Whether what is posted reaches them is `delivered`; this says whether they said so
+	 * themselves, which is what tells an explicit stop apart from never having started.
+	 */
+	observing?: "on" | "off";
+}
+
+/** What a direct channel delivers to the caller, and on what grounds ({@link deliveryOf}). */
+export type Delivery =
+	/** They take part and decided nothing: it is addressed to them. */
+	| "party"
+	/** They observe it: what is posted reaches them because they said so, party to it or not. */
+	| "observing"
+	/** They stopped it: they read every word of it and nothing of it is delivered to them. */
+	| "stopped"
+	/** A conversation of their agents they read along in and never took up. */
+	| "reading";
+
+/**
+ * Whether what is posted in this channel is delivered to the caller: the one field a client reads
+ * for the badge, the unread count and the control. An older daemon sends no `delivered`, and
+ * there a person was a participant of their agents' conversations, so taking part was delivery;
+ * that is what this reads instead of leaving a client to guess.
+ */
+export function delivers(summary: ChannelSummary): boolean {
+	return summary.delivered ?? summary.joined;
+}
+
+/**
+ * How a direct channel stands to the caller: what is delivered and why, which is what a badge
+ * says and what the control offers. For `kind === "direct"`; a topic channel has no such states
+ * and only {@link delivers} is meaningful for one.
+ */
+export function deliveryOf(summary: ChannelSummary): Delivery {
+	if (delivers(summary)) return summary.joined && summary.observing === undefined ? "party" : "observing";
+	return summary.observing === "off" ? "stopped" : "reading";
 }
 
 /** The caller's membership of one channel. */
@@ -3522,6 +3600,7 @@ export interface Results {
 	"channel.search": Message[];
 	"channel.ack": Record<string, never>;
 	"channel.scope": ChannelSummary;
+	"channel.observe": ChannelSummary;
 	"channel.direct": ChannelSummary;
 	"principal.list": PrincipalInfo[];
 	"principal.rename": Principal;
@@ -4056,11 +4135,12 @@ export const PeerRequest = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("peer.directory"), text: z.string().min(1).max(200).optional(), ...acting }),
 	/**
 	 * Opens the direct channel between principals of the two instances. `between`: the sender's
-	 * participants, each in `principals` with its owner; the sender has already added the owners.
-	 * `with`: the receiver's principals asked for; the receiver adds their owners. Both instances
-	 * then hold a channel of the same name (derived from the participants' ids) with the same
-	 * participants. Needs a grant with `contact` that reaches every agent in `with`; otherwise a
-	 * contact request is recorded and the refusal is `contact_pending`.
+	 * participants, each described in `principals`. `with`: the receiver's principals asked for.
+	 * Neither side adds the person an agent works for: a person reads their agents' conversations
+	 * and is not a party to them. Both instances then hold a channel of the same name (derived
+	 * from the participants' ids) with the same participants. Needs a grant with `contact` that
+	 * reaches every agent in `with`; otherwise a contact request is recorded and the refusal is
+	 * `contact_pending`.
 	 */
 	z.object({
 		op: z.literal("peer.direct"),

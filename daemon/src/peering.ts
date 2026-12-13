@@ -77,6 +77,13 @@ import * as tasklink from "./tasklink.ts";
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 type PeerReq<O extends PeerRequest["op"]> = Extract<PeerRequest, { op: O }>;
 
+/**
+ * The capability of an instance that knows a person is no party to the conversations of their
+ * agents but observes them. Towards one without it, a direct channel is opened the way it was
+ * before: with the owners of each side's principals among its participants.
+ */
+const OBSERVING = "channel.observe";
+
 /** Tells the endpoint whom to let in and whom it may dial, as the database has it now. */
 async function syncGate(ctx: Peering): Promise<void> {
 	ctx.link.peers(await peers.gateList(ctx.sql));
@@ -580,9 +587,14 @@ async function direct(ctx: Peering, me: peers.Instance, peer: PeerRow, req: Peer
 			`${why}. A contact request was recorded, and the owner of ${me.name} can accept it or grant your instance contact; until then no conversation is opened and nothing was delivered. Tell the person you work for, carry on with other work, and try again later`,
 		);
 	}
-	const owners = found.flatMap(principal => (principal.owner === null ? [] : [principal.owner]));
 	// A person asked for is one participant on all their instances: the others this instance
-	// knows take part too, so that an answer written here reaches them.
+	// knows take part too, so that an answer written here reaches them. The person an agent works
+	// for is no party to it: they read their agents' conversations and may answer in them, which
+	// makes them observe them (`channel.observe`). An instance from before that is given the old
+	// shape, owners and all: it accepts a message only from a participant, so dropping them there
+	// would stop its people writing in their own agents' conversations.
+	const observes = peers.speaksOf(peer).capabilities.includes(OBSERVING);
+	const owners = observes ? [] : found.flatMap(principal => (principal.owner === null ? [] : [principal.owner]));
 	const selves = (await Promise.all(found.filter(principal => principal.kind === "user").map(principal => people.otherSelves(sql, principal.id)))).flat();
 	const channel = await channels.ensureDirect(sql, req.as, [...new Set([...req.between, ...wanted, ...owners, ...selves])]);
 	await peers.logUse(sql, { peer: peer.id, principal: req.as, op: req.op, detail: `${handles} in #${channel.name}`, allowed: true, grant: verdict.grant });
@@ -606,11 +618,16 @@ async function message(ctx: Peering, me: peers.Instance, peer: PeerRow, req: Pee
 		on conflict do nothing`;
 	const channel = await channels.directState(sql, req.channel);
 	const author = channel?.participants.find(participant => participant.id === req.as);
-	if (!channel || !author || author.home !== peer.id) {
+	// A person of the peer whose agent is a party to the conversation reads it there as a person
+	// here reads their agents' conversations, and may answer in it as themselves. Their answer is
+	// taken, and they observe this instance's copy from then on; who takes part is not touched.
+	const observing =
+		channel !== undefined && author === undefined && (await channels.observeAsOwner(sql, req.channel, req.as, peer.id));
+	if (!channel || (!observing && (!author || author.home !== peer.id))) {
 		await peers.logUse(sql, { peer: peer.id, principal: req.as, op: req.op, detail: `#${req.channel}`, allowed: false, reason: "no such conversation" });
 		throw new PeerError(
 			"unknown_channel",
-			`${me.name} holds no direct channel #${req.channel} that you take part in; open the conversation first (peer.direct) and post to the channel that names`,
+			`${me.name} holds no direct channel #${req.channel} that you take part in or read along in; open the conversation first (peer.direct) and post to the channel that names`,
 		);
 	}
 	let grant: string | null = null;
@@ -1260,7 +1277,14 @@ export async function directChannel(ctx: Peering, caller: Caller, req: Req<"chan
 	const own = await peers.requireInstance(sql);
 	const locals = [caller.principal, ...others.filter(principal => principal.home === null)].map(principal => principal.id);
 	const between = await peers.describePrincipals(sql, own.id, locals, true);
-	const ours = between.map(principal => principal.id);
+	// The cards describe the owners too, so that the other instance knows whose agents these are;
+	// the parties are the principals named. An instance from before observing adds the owners of
+	// its own principals to its copy and vouches for them, and `taken` carries them back here, so
+	// both sides go on agreeing on the name; towards such an instance this side keeps the old
+	// shape as well, or its people could no longer write in their agents' conversations there.
+	const known = await Promise.all(homes.map(home => peers.peerById(sql, home)));
+	const observes = known.every(peer => peer !== undefined && peers.speaksOf(peer).capabilities.includes(OBSERVING));
+	const ours = observes ? [...locals] : between.map(principal => principal.id);
 	// As far as this instance knows them; each other instance has the last word on its own side.
 	const theirs = await peers.describePrincipals(sql, own.id, remote.map(principal => principal.id), true);
 	const everyone = [...ours, ...theirs.map(principal => principal.id)];

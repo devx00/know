@@ -409,6 +409,18 @@ check("@pat:bravo is bravo's pat alone", afterRevoke.participants.filter(p => p.
 const still = await refused(resolve(alice, "@pat:charlie"));
 check("charlie's pat is still reachable by instance", still === null, still?.message);
 
-for (const c of [ann, alice, review, zed, patB, bob, patC, cara, notifierB, starter, fresh, cal, annNotifier]) c.close();
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("what a curator reports");
+// An agent of pat's writing to pat alone waits for them (bob, above). A curator doing the same is
+// curation running and nobody asking, so it is shown to them and waits for nothing.
+const tidy = await connect(B.port, { kind: "agent", project: "tidy" }, { owner: "pat" });
+await patB.req({ op: "note.curator", principal: tidy.me.id, curator: true });
+const curating = await tidy.req({ op: "channel.direct", with: ["@pat"] });
+await tidy.req({ op: "channel.post", channel: curating.name, body: "curation pass: three entries merged, one note resolved" });
+const curated = await until(async () => (await patB.req({ op: "inbox.list", state: "all" })).find(i => i.channel === curating.name) ?? null);
+check("what a curator writes to its person is only shown", curated?.asks === false, curated);
+check("so a client counts nothing of it as waiting", (await patB.req({ op: "inbox.list" })).every(i => i.channel !== curating.name || i.asks === false), await patB.req({ op: "inbox.list" }));
+
+for (const c of [ann, alice, review, zed, patB, bob, patC, cara, notifierB, starter, fresh, cal, annNotifier, tidy]) c.close();
 await stopAll(list);
 done();

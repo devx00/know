@@ -1,5 +1,5 @@
 /** The right pane with a conversation open: who it is with, its messages, and the box to post in it. */
-import { type ChannelSummary, type Message, parties, type Principal } from "@know/protocol";
+import { type ChannelSummary, type Delivery, deliveryOf, delivers, type Message, parties, type Principal } from "@know/protocol";
 import {
 	Anchor,
 	Badge,
@@ -112,7 +112,7 @@ function Head({ name, summary, me, place }: { name: string; summary: ChannelSumm
 						withArrow
 						multiline
 						w={360}
-						label="Fixed when it was opened: the principals it was opened with and the person each agent among them works for. A person with a person key is one participant however many instances of theirs take part."
+						label="Fixed when it was opened: the principals it was opened with. The person an agent works for is not one of them; they read the conversation and may answer in it. A person with a person key is one participant however many instances of theirs take part."
 					>
 						<Text size="xs" c="dimmed" tt="uppercase" lts={0.4}>
 							{count(parties(summary.participants).length, "participant")}
@@ -123,6 +123,7 @@ function Head({ name, summary, me, place }: { name: string; summary: ChannelSumm
 					))}
 				</Group>
 			)}
+			{summary?.kind === "direct" && (!summary.joined || canDecide(summary, me)) && <Observing summary={summary} />}
 			{homes.length > 0 && (
 				<Group gap="xs" align="baseline" wrap="nowrap">
 					<Badge size="xs" variant="light" color="indigo" tt="none" style={{ flex: "none" }}>
@@ -162,6 +163,66 @@ function Head({ name, summary, me, place }: { name: string; summary: ChannelSumm
 		</Stack>
 	);
 }
+
+/**
+ * Whether the reader may decide what a conversation they take part in delivers to them: one of
+ * their agents is in it and two others are left talking to each other, which makes it a
+ * conversation of their agents whoever put them in it. Their own agent writing to them alone, or
+ * a conversation with somebody else's principals, is addressed to them and the daemon refuses it.
+ */
+function canDecide(summary: ChannelSummary, me: string | null): boolean {
+	const others = summary.participants.filter(party => party.id !== me);
+	return others.length >= 2 && summary.participants.some(party => party.kind === "agent" && party.owner === me);
+}
+
+/**
+ * A conversation of the reader's agents: what it means, and the one control that decides whether
+ * what is said there reaches them. Who takes part does not change either way, so the conversation
+ * keeps its name and its history — which is why a conversation they were made a party to before
+ * this rule, and go on receiving, can be stopped here as well.
+ */
+function Observing({ summary }: { summary: ChannelSummary }) {
+	const { connection } = useKnowd();
+	const changed = useChannelChanged();
+	// What the daemon says is delivered, and nothing worked out from who takes part: a person who
+	// takes part and stopped is offered the same Observe here as one who never started.
+	const delivery = deliveryOf(summary);
+	const reaches = delivers(summary);
+	const change = useMutation({
+		mutationFn: async () => changed(await connection.request({ op: "channel.observe", channel: summary.name, observing: !reaches })),
+	});
+	return (
+		<Group gap="xs" align="baseline" wrap="nowrap">
+			<Badge size="xs" variant="light" color={reaches ? "teal" : "gray"} tt="none" style={{ flex: "none" }}>
+				{BADGE[delivery]}
+			</Badge>
+			<Text size="xs" c="dimmed">
+				{SAYS[delivery]}
+			</Text>
+			<Button variant="default" size="compact-xs" loading={change.isPending} onClick={() => change.mutate()} style={{ flex: "none" }}>
+				{reaches ? "Stop observing" : "Observe"}
+			</Button>
+		</Group>
+	);
+}
+
+/** What the badge in the header says of each state a conversation of one's agents can be in. */
+const BADGE: Record<Delivery, string> = {
+	party: "a party to it",
+	observing: "observing",
+	stopped: "stopped",
+	reading: "your agents'",
+};
+
+/** What is said beside that badge. */
+const SAYS: Record<Delivery, string> = {
+	party:
+		"You are a party to this conversation of your agents, from before a person read along in them: what is posted here is delivered to you and counts as unread. Stopping leaves who takes part, and the conversation, exactly as they are.",
+	observing: "You are observing this conversation: what is posted here is delivered to you and counts as unread.",
+	stopped:
+		"You stopped this conversation: you read every word of it and nothing in it is delivered to you or counts as unread, though you are still a party to it. Observe takes it up again.",
+	reading: "A conversation of your agents. You read it and are no party to it; nothing in it is delivered to you. Writing here makes you observe it.",
+};
 
 /** Replaces a topic channel's scope, from its header. */
 function ScopeChange({ channel, scope }: { channel: string; scope: readonly string[] }) {

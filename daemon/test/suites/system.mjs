@@ -3,7 +3,7 @@
 // which of its notices wait for a person and which are only shown to them.
 // Run with `bun daemon/test/run.mjs system`.
 import { SQL } from "bun";
-import { check, connect, done, instances, refused, section, stopAll, until } from "../harness/lib.mjs";
+import { check, connect, done, instances, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
 
 const { list } = await instances(["acme"]);
 const [A] = list;
@@ -100,6 +100,50 @@ const aside = await api.req({ op: "channel.post", channel: between.name, body: "
 await until(async () => (await webapp.req({ op: "channel.history", channel: between.name })).find(message => message.id === aside.id));
 const alongside = await sam.req({ op: "inbox.list", state: "all" });
 check("makes nothing in the inbox of the person who reads along", alongside.every(entry => entry.channel !== between.name), alongside);
+check("and the person is no party to it", between.participants.every(party => party.kind === "agent"), between.participants);
+check("so it is between the two agents and nobody else", between.participants.length === 2, between.participants);
+const unheard = await sam.push(p => p.push === "notify" && p.notification.body.includes("renews"), 1200);
+check("nothing of it is pushed to them", unheard === null, sam.pushes);
+const readAlong = await sam.req({ op: "channel.history", channel: between.name });
+check("they can read it all the same", readAlong.some(message => message.id === aside.id), readAlong);
+const onlyRead = (await sam.req({ op: "channel.list", kind: "direct" })).find(channel => channel.name === between.name);
+check("it is listed for them", onlyRead !== undefined, (await sam.req({ op: "channel.list", kind: "direct" })).map(channel => channel.name));
+check("marked as one they do not take part in, and as delivering nothing", onlyRead?.joined === false && onlyRead.delivered === false && onlyRead.observing === undefined, onlyRead);
+check("and none of it is unread for them", onlyRead?.unread === 0, onlyRead);
+const heard = (await webapp.req({ op: "channel.list", kind: "direct" })).find(channel => channel.name === between.name);
+check("while it is unread for the agent it was addressed to", (heard?.unread ?? 0) > 0, heard);
+
+section("the person answers in it, and is observing from then on");
+await sam.req({ op: "channel.post", channel: between.name, body: "sam: whichever of you is free on Thursday." });
+const observed = (await sam.req({ op: "channel.list", kind: "direct" })).find(channel => channel.name === between.name);
+check("writing in it makes them observe it", observed?.observing === "on" && observed.delivered === true, observed);
+check("it is still the same conversation", observed?.name === between.name, { was: between.name, now: observed?.name });
+check("with the same two participants", observed?.participants.length === 2 && observed.participants.every(party => party.kind === "agent"), observed?.participants);
+const next = await api.req({ op: "channel.post", channel: between.name, body: "api: Thursday then, I will renew it." });
+const reached = await until(async () => (await sam.req({ op: "inbox.list", state: "all" })).find(entry => entry.channel === between.name) ?? null);
+check("the next message reaches them", reached?.last?.id === next.id, reached?.last);
+check("as something shown, not something that waits", reached?.asks === false, reached);
+const counted = (await sam.req({ op: "channel.list", kind: "direct" })).find(channel => channel.name === between.name);
+check("and it counts as unread for them", counted?.unread === 1, counted);
+
+section("they stop observing it");
+const stopped = await sam.req({ op: "channel.observe", channel: between.name, observing: false });
+check("the conversation says so: they decided to stop, and nothing in it is delivered", stopped.observing === "off" && stopped.delivered === false, stopped);
+check("its name is the one it always had", stopped.name === between.name, { was: between.name, now: stopped.name });
+check("and who takes part is untouched", stopped.participants.length === 2 && stopped.participants.every(party => party.kind === "agent"), stopped.participants);
+const after = await api.req({ op: "channel.post", channel: between.name, body: "api: renewed, and the key is rolled." });
+await until(async () => (await webapp.req({ op: "channel.history", channel: between.name })).find(message => message.id === after.id));
+const ignored = (await sam.req({ op: "inbox.list", state: "all" })).find(entry => entry.channel === between.name);
+check("the message after that does not reach them", ignored?.last?.id === next.id, ignored?.last);
+const uncounted = (await sam.req({ op: "channel.list", kind: "direct" })).find(channel => channel.name === between.name);
+check("nor is it counted as unread", uncounted?.unread === 0, uncounted);
+check("though they still read it", (await sam.req({ op: "channel.history", channel: between.name })).some(message => message.id === after.id));
+const inOne = await refused(api.req({ op: "channel.observe", channel: between.name, observing: false }));
+check("an agent cannot observe: it takes part or cannot read it", inOne !== null, inOne?.message);
+const ownAgent = await sam.req({ op: "channel.direct", with: ["api"] });
+const takesPart = await refused(sam.req({ op: "channel.observe", channel: ownAgent.name, observing: false }));
+check("nor is there anything to observe in a conversation one takes part in", takesPart !== null, takesPart?.message);
+check("which is the conversation between the person and their agent", ownAgent.participants.length === 2 && ownAgent.participants.some(party => party.id === sam.me.id), ownAgent.participants);
 
 section("what the item of a notice is called, and what can be done to it");
 const told = completed.notification;
@@ -183,6 +227,138 @@ check("the item of a task assigned to them still waits", decided.find(entry => e
 const written = await db`select id, asks from inbox_items where asks is null`;
 check("and what was decided is written down, so it is decided once", written.length === 0, written);
 
+section("a later notice in a conversation that waits");
+// Every notice to a person gathers in the one item, so a note on a task that is not theirs joins
+// the item a task assigned to them opened. What is pushed is decided for the message that
+// arrived and not for the conversation: the item goes on waiting, and the note is told in one
+// line rather than opening the choice again.
+const ownTask = await api.req({ op: "task.create", title: "decide what becomes of the old keys", description: "say whether they can go", assignee: sam.me.id });
+const waits = await until(async () => (await sam.req({ op: "inbox.list" })).find(entry => entry.last?.task === ownTask.id && entry.state === "new") ?? null);
+check("(setup) the task assigned to them opens an item that waits", waits?.asks === true, waits);
+const alsoTheirs = await sam.req({ op: "task.create", title: "renew the staging certificate again", description: "renew it and say so here", assignee: "api" });
+await api.req({ op: "task.note", id: alsoTheirs.id, body: "the staging box is out of disk" });
+const note = await sam.push(p => p.push === "notify" && p.notification.body.includes("out of disk"));
+check("the later notice joins the item that waits", note?.notification.id === waits?.id, { told: note?.notification.id, item: waits?.id });
+check("but is pushed as shown, not as asking", note?.notification.asks === false, note?.notification);
+check("so it offers nothing to answer", note?.notification.actions.length === 0, note?.notification.actions);
+check("while the item itself goes on waiting", (await sam.req({ op: "inbox.list" })).find(entry => entry.id === waits?.id)?.asks === true, waits?.id);
+
+section("a request to read something of theirs");
+// The one notice whose answer is given elsewhere — with know_access, in the web UI, by another
+// person of this instance — so nothing in the conversation ever closes its item: knowd does, with
+// the answer. The open items are set aside first, since every notice to them gathers in one.
+for (const open of await sam.req({ op: "inbox.list" })) await sam.req({ op: "inbox.dismiss", id: open.id });
+await sam.req({ op: "type.define", name: "fact", description: "something that is so", schema: { type: "object", properties: { statement: { type: "string" } }, required: ["statement"] } });
+const kept = await sam.req({ op: "entry.put", type: "fact", topic: "keys", title: "the deploy keys live in the vault", data: { statement: "the deploy keys live in the vault" }, scope: ["api/*"] });
+const wanted = await webapp.req({ op: "access.request", entry: kept.id, reason: "the webapp deploys with those keys and cannot find where they are kept." });
+const asked = await until(async () => (await sam.req({ op: "inbox.list" })).find(entry => entry.last?.request === wanted.id) ?? null);
+check("a request to read an entry of theirs waits for them", asked?.asks === true, asked);
+await sam.req({ op: "access.resolve", id: wanted.id, grant: true });
+const settled = await until(async () => {
+	const found = (await sam.req({ op: "inbox.list", state: "all" })).find(entry => entry.id === asked?.id);
+	return found === undefined || found.state === "new" ? null : found;
+});
+check("and stops waiting once the request is answered", settled?.state === "answered", settled);
+
+section("an item an older knowd left undecided that goes on gathering");
+const chore = await sam.req({ op: "task.create", title: "tidy the build cache", description: "clear it and say so here", assignee: "api" });
+await api.req({ op: "task.note", id: chore.id, body: "the cache is 40G" });
+const gathering = await until(async () => (await sam.req({ op: "inbox.list" })).find(entry => entry.last?.task === chore.id && entry.state === "new") ?? null);
+// As a knowd without the rule left it: nothing was decided about this one (migration 036).
+await db`update inbox_items set asks = null where id = ${gathering.id}::uuid`;
+// Nobody watches now, so nothing reads the item back: what stands in the row afterwards is what
+// the arriving message left there.
+sam.close();
+await until(async () => (await api.req({ op: "principal.list", text: "sam" })).every(principal => principal.sessions.length === 0));
+await api.req({ op: "task.note", id: chore.id, body: "the cache was cleared" });
+const gathered = await until(async () => (await db`select asks, messages from inbox_items where id = ${gathering.id}::uuid`).find(row => row.messages === 2) ?? null);
+check("a message that only shows something leaves it undecided", gathered?.asks === null, gathered);
+const back = await connect(A.port, { kind: "user", name: "sam" });
+const read = (await back.req({ op: "inbox.list", state: "all" })).find(entry => entry.id === gathering.id);
+check("and the rule decides it on the first read, where a default would have settled it", read?.asks === false, read);
+check("which is written down as before", (await db`select id from inbox_items where asks is null`).length === 0, await db`select id from inbox_items where asks is null`);
+
+section("a notice about a task already in their hands");
+await back.req({ op: "notify.watch" });
+const ownTaskAgain = await api.req({ op: "task.create", title: "decide which key stays, once and for all", description: "say which of the two keys is the live one", assignee: back.me.id });
+const put = await back.push(p => p.push === "notify" && p.notification.item?.last.task === ownTaskAgain.id, 2000);
+check("the notice that puts a task to them asks", put?.notification.asks === true, put?.notification.asks);
+await api.req({ op: "task.note", id: ownTaskAgain.id, body: "logs attached for context, nothing to decide in them" });
+const passive = await back.push(p => p.push === "notify" && p.notification.body.includes("logs attached"), 2000);
+check("a note on that same task is only shown", passive?.notification.asks === false, passive?.notification.asks);
+check("so it offers nothing to answer", passive?.notification.actions.length === 0, passive?.notification.actions.map(action => action.id));
+check("while the item it joined goes on waiting", (await back.req({ op: "inbox.list" })).find(entry => entry.last?.task === ownTaskAgain.id)?.asks === true, ownTaskAgain.id);
+
+section("an undecided item that still holds an unanswered question");
+const undecided = (await back.req({ op: "inbox.list" })).find(entry => entry.last?.task === ownTaskAgain.id);
+// As a knowd without the rule left it (migration 036), on a question nobody has answered.
+await db`update inbox_items set asks = null where id = ${undecided.id}::uuid`;
+const sweeping = await back.req({ op: "task.create", title: "tidy the build cache again", description: "clear it and say so here", assignee: "api" });
+await api.req({ op: "task.note", id: sweeping.id, body: "the cache is 60G" });
+await until(async () => ((await db`select messages from inbox_items where id = ${undecided.id}::uuid`)[0]?.messages > undecided.messages ? true : null));
+const survived = (await back.req({ op: "inbox.list" })).find(entry => entry.id === undecided.id);
+check("a later notice that only shows leaves the question standing", survived?.asks === true, survived?.last?.body);
+check("and leaves it undecided rather than answering for it", (await db`select asks from inbox_items where id = ${undecided.id}::uuid`)[0]?.asks === null, await db`select asks from inbox_items where id = ${undecided.id}::uuid`);
+await back.req({ op: "task.complete", id: ownTaskAgain.id, result: "the second key stays" });
+const settledItem = await until(async () => {
+	const found = (await back.req({ op: "inbox.list", state: "all" })).find(entry => entry.id === undecided.id);
+	return found?.asks === false ? found : null;
+});
+check("once nothing in it is open any more, a read decides it", settledItem?.asks === false, settledItem?.asks);
+
+section("one answer settles one question");
+for (const open of await back.req({ op: "inbox.list" })) await back.req({ op: "inbox.dismiss", id: open.id });
+const keys = [];
+for (const title of ["the first deploy key", "the second deploy key"]) {
+	keys.push(await back.req({ op: "entry.put", type: "fact", topic: "keys", title, data: { statement: title }, scope: ["api/*"] }));
+}
+const earlierRequest = await webapp.req({ op: "access.request", entry: keys[0].id, reason: "the webapp deploys with the first key and cannot find where it is kept." });
+const laterRequest = await webapp.req({ op: "access.request", entry: keys[1].id, reason: "and with the second one, which it cannot find either." });
+const gathered2 = await until(async () => (await back.req({ op: "inbox.list" })).find(entry => entry.last?.request === laterRequest.id) ?? null);
+check("two requests gather in the one item, which waits", gathered2?.messages === 2 && gathered2.asks === true, gathered2?.messages);
+await back.req({ op: "access.resolve", id: earlierRequest.id, grant: false });
+await sleep(300);
+const halfAnswered = (await back.req({ op: "inbox.list", state: "all" })).find(entry => entry.id === gathered2.id);
+check("answering the first leaves the second waiting", halfAnswered?.state === "new" && halfAnswered.asks === true, { state: halfAnswered?.state, last: halfAnswered?.last?.request });
+await back.req({ op: "access.resolve", id: laterRequest.id, grant: true });
+const answeredBoth = await until(async () => {
+	const found = (await back.req({ op: "inbox.list", state: "all" })).find(entry => entry.id === gathered2.id);
+	return found === undefined || found.state === "new" ? null : found;
+});
+check("and answering the second settles the item", answeredBoth?.state === "answered", answeredBoth?.state);
+
+section("an answer settles nothing a task left open");
+const lastRequest = await webapp.req({ op: "access.request", entry: keys[0].id, reason: "the first key is still needed, and the answer was no." });
+const asking2 = await until(async () => (await back.req({ op: "inbox.list" })).find(entry => entry.last?.request === lastRequest.id) ?? null);
+const alsoAssigned = await api.req({ op: "task.create", title: "decide what becomes of the first key", description: "say whether it is to be rolled", assignee: back.me.id });
+await until(async () => ((await back.req({ op: "inbox.list" })).find(entry => entry.id === asking2.id)?.last?.task === alsoAssigned.id ? true : null));
+await back.req({ op: "access.resolve", id: lastRequest.id, grant: true });
+await sleep(300);
+const stillOpen = (await back.req({ op: "inbox.list", state: "all" })).find(entry => entry.id === asking2.id);
+check("the task that joined the item keeps it open", stillOpen?.state === "new" && stillOpen.asks === true, { state: stillOpen?.state, last: stillOpen?.last?.body });
+
+section("a task that comes back asks again");
+// What a notice puts to a person is a question, not a task: the same task, released, set aside
+// and assigned to them again, asks them afresh. Keyed on the task having ever been noticed in
+// that conversation, a reassignment arrived as reading matter that waited for nobody.
+const returning = await api.req({ op: "task.create", title: "decide where the old keys are kept", description: "say where they are to be kept", assignee: back.me.id });
+const firstAsk = await until(async () => (await back.req({ op: "inbox.list" })).find(entry => entry.last?.task === returning.id && entry.state === "new") ?? null);
+check("(setup) the first assignment asks them", firstAsk?.asks === true, firstAsk?.asks);
+await back.req({ op: "task.release", id: returning.id });
+for (const open of await back.req({ op: "inbox.list" })) await back.req({ op: "inbox.dismiss", id: open.id });
+await api.req({ op: "task.assign", id: returning.id, assignee: back.me.id });
+// Both assignments are told in the same words, so the second is found by counting rather than by
+// matching: the push of the first is still in what this session was sent.
+const assignments = await until(async () => {
+	const told = back.pushes.filter(p => p.push === "notify" && p.notification.body.includes("assigned you task") && p.notification.item?.last.task === returning.id);
+	return told.length === 2 ? told : null;
+});
+check("the notice that assigns it again asks them", assignments[1]?.notification.asks === true, assignments.map(p => p.notification.asks));
+const asksAgain = await until(async () => (await back.req({ op: "inbox.list" })).find(entry => entry.last?.task === returning.id && entry.state === "new") ?? null);
+check("and the item it opens waits for them", asksAgain?.asks === true, asksAgain?.asks);
+await api.req({ op: "task.note", id: returning.id, body: "the cupboard key is with the second set" });
+const stillOnlyShown = await back.push(p => p.push === "notify" && p.notification.body.includes("cupboard key"), 3000);
+check("while a note on the task they now hold is only shown, as before", stillOnlyShown?.notification.asks === false, stillOnlyShown?.notification.asks);
 await db.close();
 
 await stopAll(list);

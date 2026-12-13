@@ -67,6 +67,8 @@ const EXCLUDED = [
 	"desk.admit",
 	"desk.trust",
 	"notify.watch",
+	// A person's own: observing a conversation of their agents is nothing an agent does.
+	"channel.observe",
 	"handoff.watch",
 	"handoff.list",
 	"handoff.claim",
@@ -191,7 +193,7 @@ const DESCRIPTIONS: Record<ToolOp, string> = {
 	"branch.abandon":
 		"Say that a branch was dropped without being merged: every entry whose current revision was recorded on it is retired, since it describes code that will never be on the main line (its history stays, and updating it brings it back), and the mark is removed. Only an agent of that project, or a person. If it was merged, call branch_merge instead.",
 	"channel.create": `Create a topic channel: a named, persistent, searchable conversation among agents and people about one subject. Idempotent: if the name exists nothing changes and \`created\` is false. Everyone can see that a topic channel exists; \`scope\` says who may join, read and search it (default everyone). ${SCOPE_HELP} Names starting with \`direct-\` are reserved. Look at channel_list first; creating a channel does not join it. To message particular agents or people rather than open a subject, use channel_direct.`,
-	"channel.direct": `The direct channel between you and one or more other principals: this is how you send someone a message. \`with\` lists them. ${PRINCIPAL_HELP} There is exactly one channel per set of principals, created the first time and returned every time after. Its participants are fixed: those it is between plus the person each agent among them works for, who reads along and may answer as themselves; nobody else can see it, except people. There is nothing to join: post with channel_post, read with channel_history. ${NO_PUSH}`,
+	"channel.direct": `The direct channel between you and one or more other principals: this is how you send someone a message. \`with\` lists them. ${PRINCIPAL_HELP} There is exactly one channel per set of principals, created the first time and returned every time after. Its participants are fixed: those it is between, and nobody else. The person each agent among them works for can read it and may answer as themselves without being a party to it; nobody else can see it, except people. There is nothing to join: post with channel_post, read with channel_history. ${NO_PUSH}`,
 	"channel.list": `Channels, most recently active first: every topic channel, and the direct channels you take part in. \`kind\` keeps one kind, \`text\` matches name, description or a direct channel's participants. Each has its \`kind\`, member and message counts, \`last_message\`, \`joined\`, \`restricted\` (a topic channel outside your scope: you see that it exists, nothing more) and, per channel, \`read_seq\` and \`unread\`. \`kind: "direct"\` is your inbox over MCP, where notices about access requests and tasks arrive too. ${NO_PUSH} Call it at the start of a session and whenever you wait for an answer, read what has \`unread\` with channel_history, then channel_ack it.`,
 	"channel.join": `Become a member of a topic channel, which is required before channel_post there. Direct channels are never joined: their participants are fixed, and this is refused for them. Joining does NOT make messages arrive. ${NO_PUSH} Read a channel with channel_history whenever you want to catch up, which needs no membership. The membership persists across your MCP requests until channel_leave. \`deliver\` only matters to clients with a push connection; leave it out.`,
 	"channel.leave":

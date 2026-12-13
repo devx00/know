@@ -837,7 +837,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					? "online now"
 					: `offline, last seen ${recipient.last_seen}; a message wakes its next session`;
 		const prompt = [
-			`Exchange direct messages through Know with ${to} (${presence}) about this. You act as ${me.handle} there; that is who ${to} sees the messages come from.${person === null ? "" : ` I am in that channel too, as ${person}, and can read along.`}`,
+			`Exchange direct messages through Know with ${to} (${presence}) about this. You act as ${me.handle} there; that is who ${to} sees the messages come from.${person === null ? "" : ` I can read that channel as ${person} and may answer in it myself.`}`,
 			"",
 			matter,
 			"",

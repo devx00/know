@@ -1,5 +1,5 @@
 /** How results read as text. `--json` bypasses all of it. */
-import { readsMessages, sessionRoleText } from "@know/protocol";
+import { type Delivery, deliveryOf, readsMessages, sessionRoleText } from "@know/protocol";
 import type {
 	AccessRequest,
 	Activity,
@@ -253,10 +253,24 @@ export function oneLine(text: string, max: number): string {
 	return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
+/** How a direct conversation is marked in a list, by what it delivers to the reader. */
+const ALONG: Record<Delivery, string | null> = {
+	party: null,
+	observing: "observing",
+	stopped: "stopped, nothing delivered to you",
+	reading: "your agents', read only",
+};
+
 /** A channel in a list: what it is, what is unread in it, and its latest message. */
 export function channelBlock(channel: ChannelSummary): string {
 	const direct = channel.kind === "direct";
 	const facts = direct ? ["direct"] : [`scope ${channel.scope.join(", ")}`, count(channel.members, "member")];
+	if (direct) {
+		// What is delivered, as the daemon works it out: a conversation stopped by a party to it is
+		// marked as stopped rather than passing for one that is simply theirs.
+		const along = ALONG[deliveryOf(channel)];
+		if (along !== null) facts.push(along);
+	}
 	facts.push(count(channel.messages, "message"));
 	if (channel.unread > 0) facts.push(bold(`${channel.unread} unread`));
 	if (channel.restricted) facts.push("restricted: not readable by you");
