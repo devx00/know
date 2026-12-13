@@ -1,4 +1,4 @@
-import type { Message, Principal, Request, Task, TaskDetail, TaskEvent, TaskLink, TaskStatus, TaskWait } from "@know/protocol";
+import { KNOWD_HANDLE, type Message, type Principal, type Request, type Task, type TaskDetail, type TaskEvent, type TaskLink, type TaskStatus, type TaskWait } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { sendDirect } from "./channels.ts";
@@ -33,6 +33,8 @@ export interface TaskChange {
 	 * open tasks ({@link wakeReady}).
 	 */
 	ready: Task[];
+	/** The change itself, for the work queues it frees other tasks for ({@link TaskCause}). */
+	cause: TaskCause;
 }
 
 /** How often a change is re-planned when the task changed underneath it before giving up. */
@@ -268,8 +270,8 @@ async function requireAssignable(sql: SQL, scope: string[], creator: string, ass
 }
 
 /**
- * A message owed for a change, posted in the caller's direct channel with each recipient, named
- * by id. Recipients may repeat or be absent; the sender is never told.
+ * A message owed for a change, posted in knowd's direct channel with each recipient, named by id.
+ * Recipients may repeat or be absent; whoever made the change is never told.
  */
 interface Notice {
 	to: (string | null | undefined)[];
@@ -282,14 +284,135 @@ interface Told {
 	posted: Posted;
 }
 
+/**
+ * The agent every event notice is posted as, split out of the handle the extension knows it by
+ * ({@link KNOWD_HANDLE}), and the session it holds so that it is not its own reader.
+ */
+const [KNOWD_PROJECT = "know", KNOWD_NAME = "knowd"] = KNOWD_HANDLE.split("/");
+const KNOWD_SESSION = "know-events";
+
+/**
+ * knowd itself, as the author of what knowd writes. A notice is generated from an event: posted
+ * as the agent that caused it, it lands in that agent's own direct channel, where a reader cannot
+ * tell it from a message that agent wrote. It names who acted in its text instead.
+ */
+export async function knowd(sql: SQL): Promise<Caller> {
+	// Nobody's agent: a notice is not a person's message, and an owner would put that person in
+	// every channel knowd writes in and make its notices theirs to answer. Migration 032 makes the
+	// row; this insert is what a notice falls back on.
+	const rows: PrincipalColumns[] = await sql`
+		insert into principals (kind, project, name, owner)
+		values ('agent', ${KNOWD_PROJECT}, ${KNOWD_NAME}, null)
+		on conflict (handle) do update set last_seen = now()
+		returning id as principal_id, handle as principal_handle, kind as principal_kind,
+			home as principal_home,
+			project as principal_project, name as principal_name, owner as principal_owner`;
+	const [self] = rows;
+	if (!self) throw new Error(`${KNOWD_HANDLE} was not read back`);
+	await sql`
+		insert into sessions (id, principal_id) values (${KNOWD_SESSION}, ${self.principal_id})
+		on conflict (id) do update set principal_id = excluded.principal_id, last_seen = now()`;
+	return { session: KNOWD_SESSION, principal: toPrincipal(self) };
+}
+
+/**
+ * How much of a body a pushed notice carries. The task holds all of it either way: a bound is
+ * what a session is given without asking for it.
+ */
+interface Bound {
+	/** Lines taken from the start of the body. */
+	lines: number;
+	/** Characters taken, counted so that none is cut in half. */
+	chars: number;
+}
+
+/** A result: what came of the work is in its first lines, and whoever wants the rest has the task. */
+export const BRIEF: Bound = { lines: 3, chars: 300 };
+
+/**
+ * A hand-over or a note: what is left to fix, or why the work was handed back, is the point of
+ * the message and is written after what was done, so a short bound takes away exactly the part
+ * the reader is owed.
+ */
+export const KEPT: Bound = { lines: 40, chars: 4000 };
+
+/** The fence marker a line opens or closes a code block with, or null when it is an ordinary line. */
+function fenceOf(line: string): string | null {
+	return /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1] ?? null;
+}
+
+/**
+ * `text` cut to at most `chars` characters, never through one: slicing by UTF-16 units splits a
+ * surrogate pair or a combining sequence, and what is left of the character is stored and read
+ * back as a replacement character.
+ */
+export function clip(text: string, chars: number): string {
+	if (text.length <= chars) return text;
+	let end = 0;
+	for (const { index, segment } of new Intl.Segmenter().segment(text)) {
+		if (index + segment.length > chars) break;
+		end = index + segment.length;
+	}
+	return text.slice(0, end).trimEnd();
+}
+
+/** The start of `body` within `bound`, ending on a line boundary and outside any code fence. */
+function shorten(body: string, bound: Bound): string {
+	const lines = body.split("\n");
+	const taken: string[] = [];
+	let length = 0;
+	let open: string | null = null;
+	let opened = 0;
+	for (const line of lines) {
+		if (taken.length === bound.lines) break;
+		const next = length + line.length + (taken.length === 0 ? 0 : 1);
+		if (next > bound.chars) break;
+		const mark = fenceOf(line);
+		if (mark !== null) {
+			if (open === null) {
+				open = mark;
+				opened = taken.length;
+			} else if (mark[0] === open[0] && mark.length >= open.length) {
+				open = null;
+			}
+		}
+		taken.push(line);
+		length = next;
+	}
+	if (taken.length === lines.length) return body;
+	// A cut inside a code fence puts the line that says where the rest is inside the fence, where
+	// it reads as code: leave the block out, or close it when leaving it out would leave nothing.
+	if (open !== null) {
+		if (opened > 0) taken.length = opened;
+		else taken.push(open);
+	}
+	if (taken.length > 0) return taken.join("\n").trimEnd();
+	// One line longer than the whole bound: there is no line boundary to cut on.
+	return `${clip(lines[0] ?? "", bound.chars)}…`;
+}
+
+/**
+ * What a pushed notice carries of a long body: a note, a result or a hand-over's instructions in
+ * full belong to the task, not to every session the event reaches. The pointer is read by agents
+ * and by people in the CLI and the web UI, so it names the task before any way of opening it.
+ */
+export function excerpt(body: string, task: string, bound: Bound = BRIEF): string {
+	const short = shorten(body, bound);
+	if (short === body) return body;
+	return `${short}\nThe rest is on task ${task}: know_task_get, or know tasks show.`;
+}
+
 async function announce(sql: SQL, caller: Caller, task: string, notices: Notice[]): Promise<Told[]> {
 	const sent: Told[] = [];
+	const anyone = notices.some(notice => notice.to.some(to => to !== null && to !== undefined && to !== caller.principal.id));
+	if (!anyone) return sent;
+	const from = await knowd(sql);
 	for (const notice of notices) {
 		const told = new Set<string>([caller.principal.id]);
 		for (const to of notice.to) {
 			if (to === null || to === undefined || told.has(to)) continue;
 			told.add(to);
-			sent.push({ to, posted: await sendDirect(sql, caller, to, notice.text, { task }) });
+			sent.push({ to, posted: await sendDirect(sql, from, to, notice.text, { task }) });
 		}
 	}
 	return sent;
@@ -435,6 +558,7 @@ async function change(
 				notices: told.map(notice => notice.posted),
 				relays: relaysOf(seen, task, event, told),
 				ready: await becameReady(sql, seen, task),
+				cause: causeOf(caller.principal, event.kind, id),
 			};
 		}
 	}
@@ -474,10 +598,66 @@ interface IdRow {
 	id: string;
 }
 
-/** What an assignee is told when a task becomes its own, here or (by its instance) elsewhere. */
-export function assignedNotice(by: Principal, task: { id: string; title: string; description: string }, created: boolean): string {
-	const what = `task ${task.id} "${task.title}"`;
-	return `${by.handle} ${created ? `created ${what} and assigned it` : `assigned ${what}`} to you.\n${task.description}`;
+/** A change, as the notice for a task it made ready names it. */
+export interface TaskCause {
+	/** The task the change was made to; a task is never said to have freed itself. */
+	task: string;
+	/** "infra/api completed task 7244ff27". */
+	text: string;
+}
+
+/**
+ * What a change says it was, for the notice that tells a work queue why a task is ready now: the
+ * reader did not make the change and is not told who to answer, only what happened.
+ */
+export function causeOf(by: Principal, kind: TaskEvent["kind"], task: string): TaskCause {
+	return { task, text: `${by.handle} ${did(kind, `task ${task}`)}` };
+}
+
+/** The verb of an event, over what it was done to. */
+function did(kind: TaskEvent["kind"], what: string): string {
+	switch (kind) {
+		case "created":
+			return `created ${what}`;
+		case "claimed":
+			return `claimed ${what}`;
+		case "released":
+			return `released ${what}`;
+		case "assigned":
+			return `assigned ${what}`;
+		case "handed":
+			return `handed ${what} on`;
+		case "note":
+			return `noted on ${what}`;
+		case "completed":
+			return `completed ${what}`;
+		case "cancelled":
+			return `cancelled ${what}`;
+		case "scope":
+			return `changed who sees ${what}`;
+		case "depends":
+			return `changed what ${what} waits for`;
+		case "area":
+			return `changed the areas of ${what}`;
+	}
+}
+
+/**
+ * What an assignee is told when a task becomes its own, here or (by its instance) elsewhere.
+ * `elsewhere` is for the copy an assignee's instance holds: there only notes and a result go
+ * back to the task's home, and releasing or reassigning it is refused.
+ */
+export function assignedNotice(
+	by: Principal,
+	task: { id: string; title: string; description: string },
+	created: boolean,
+	elsewhere = false,
+): string {
+	const what = `${created ? "created and assigned" : "assigned"} you task ${task.id} "${task.title}"`;
+	const how = elsewhere
+		? "know_task_get to read it, know_task_update to note/complete; it lives on the instance it was assigned from, which is where it can be released or reassigned."
+		: "know_task_get to read it, know_task_update to note/complete/release.";
+	return `${by.handle} ${what}. ${how}\n${task.description}`;
 }
 
 /** `id`: the id the task is to have, when the instance of a remote assignee was told of it first. */
@@ -544,7 +724,13 @@ export async function createTask(sql: SQL, caller: Caller, req: Req<"task.create
 	await decorate(sql, me.id, [task]);
 	const told = await announce(sql, caller, task.id, [{ to: [assignee?.id], text: assignedNotice(me, task, true) }]);
 	// Open and able to start: work for whoever takes open tasks off the board.
-	return { task, notices: told.map(notice => notice.posted), relays: [], ready: task.ready ? [task] : [] };
+	return {
+		task,
+		notices: told.map(notice => notice.posted),
+		relays: [],
+		ready: task.ready ? [task] : [],
+		cause: causeOf(me, "created", task.id),
+	};
 }
 
 /** A task by id, whatever its scope: for what another instance says about a task both hold. */
@@ -779,10 +965,7 @@ export async function releaseTask(sql: SQL, caller: Caller, id: string): Promise
 			assignee: null,
 			event: { kind: "released", body: null },
 			notices: [
-				{
-					to: [holder?.id],
-					text: `${me.handle} released ${label(task)}: it is no longer assigned to you and is open for anyone in its scope to claim.`,
-				},
+				{ to: [holder?.id], text: `${me.handle} released ${label(task)}: it is open again.` },
 			],
 		};
 	});
@@ -839,10 +1022,7 @@ export async function assignTask(sql: SQL, caller: Caller, req: Req<"task.assign
 			},
 			notices: [
 				{ to: [assignee.id], text: assignedNotice(me, task, false) },
-				{
-					to: [previous],
-					text: `${me.handle} reassigned ${label(task)} to ${assignee.handle}: it is no longer assigned to you.`,
-				},
+				{ to: [previous], text: `${me.handle} reassigned ${label(task)} to ${assignee.handle}.` },
 			],
 		};
 	});
@@ -897,7 +1077,7 @@ export async function handTask(sql: SQL, caller: Caller, req: Req<"task.hand">, 
 			notices: [
 				{
 					to: [to.id],
-					text: `${me.handle} handed you ${label(task)}, which stays claimed and is now yours:\n${req.body}\nNothing that waits for it has become ready and its areas are still held; complete it when the work is really done, or hand it back.`,
+					text: `${me.handle} handed you ${label(task)}; it stays claimed and its areas stay held.\n${excerpt(req.body, task.id, KEPT)}`,
 				},
 			],
 		};
@@ -917,7 +1097,7 @@ export async function noteTask(sql: SQL, caller: Caller, req: Req<"task.note">):
 			notices: [
 				{
 					to: [task.created_by.id, task.assignee?.id],
-					text: `${me.handle} added a note to ${label(task)}:\n${req.body}`,
+					text: `${me.handle} noted on ${label(task)}:\n${excerpt(req.body, task.id, KEPT)}`,
 				},
 			],
 		};
@@ -944,7 +1124,7 @@ export async function completeTask(sql: SQL, caller: Caller, req: Req<"task.comp
 			status: "done",
 			event: { kind: "completed", body: req.result },
 			notices: [
-				{ to: [task.created_by.id], text: `${me.handle} completed ${label(task)}.\nResult: ${req.result}` },
+				{ to: [task.created_by.id], text: `${me.handle} completed ${label(task)}.\nResult: ${excerpt(req.result, task.id)}` },
 			],
 		};
 	});
@@ -969,10 +1149,7 @@ export async function cancelTask(sql: SQL, caller: Caller, req: Req<"task.cancel
 			status: "cancelled",
 			event: { kind: "cancelled", body: req.reason },
 			notices: [
-				{
-					to: [task.assignee?.id],
-					text: `${me.handle} cancelled ${label(task)}: stop working on it.\nReason: ${req.reason}`,
-				},
+				{ to: [task.assignee?.id], text: `${me.handle} cancelled ${label(task)}: stop. Reason: ${req.reason}` },
 			],
 		};
 	});
@@ -1076,7 +1253,6 @@ function dependsBody(added: readonly TaskLink[], removed: readonly TaskLink[]): 
 }
 
 export async function dependTask(sql: SQL, caller: Caller, req: Req<"task.depend">): Promise<TaskChange> {
-	const me = caller.principal;
 	const add = [...new Set(req.add ?? [])];
 	const remove = [...new Set(req.remove ?? [])];
 	if (add.length === 0 && remove.length === 0) {
@@ -1108,7 +1284,7 @@ export async function dependTask(sql: SQL, caller: Caller, req: Req<"task.depend
 		return {
 			depend: { add: added.map(link => link.id), remove: removed.map(link => link.id) },
 			event: { kind: "depends", body },
-			notices: [{ to: [task.assignee?.id], text: `${me.handle} changed what ${label(task)} waits for: ${body}.` }],
+			notices: [{ to: [task.assignee?.id], text: `task ${task.id} now ${body}.` }],
 		};
 	});
 }
@@ -1176,28 +1352,41 @@ export async function becameReadyRemotely(sql: SQL, before: TaskStatus, after: T
 	return becameReady(sql, { ...after, status: before }, after);
 }
 
-/** What a work queue that takes open tasks is told when one of them becomes ready. */
-function readyNotice(task: Task): string {
-	const areas = task.areas.length === 0 ? "" : ` Its areas: ${task.areas.join(", ")}.`;
-	return `${label(task)} is ready: nothing it waits for is left and no claimed task holds its areas.${areas} It is open, in a scope your work queue takes. Claim it before you start (task.claim); if the claim is refused, someone else was first, so take the next ready task (task.list with status "ready").\n${task.description}`;
+/**
+ * What a work queue that takes open tasks is told when one of them becomes ready. The notice is
+ * knowd's own, so it names the change that freed the task: the reader never did it.
+ */
+function readyNotice(task: Task, cause: TaskCause): string {
+	const areas = task.areas.length === 0 ? "" : ` (areas: ${task.areas.join(", ")})`;
+	// Said of the task itself, "ready since it was released" adds nothing that its own line does not.
+	const why = cause.task === task.id ? "" : ` since ${cause.text}`;
+	return `${label(task)} is ready${why}${areas}. Claim it before starting.\n${task.description}`;
 }
 
 /**
  * Tells the work queues that take open tasks which tasks have just become ready. `workers` are the
  * principals of the sessions that run such a queue; each is told of a task whose scope admits it,
  * and whoever made the change is never told. Several workers may be told of one task: the claim
- * settles who gets it, and the rest take the next.
+ * settles who gets it, and the rest take the next. `cause` is the change that made them ready
+ * ({@link TaskChange.cause}).
  */
-export async function wakeReady(sql: SQL, caller: Caller, ready: readonly Task[], workers: readonly string[]): Promise<Posted[]> {
+export async function wakeReady(
+	sql: SQL,
+	caller: Caller,
+	ready: readonly Task[],
+	workers: readonly string[],
+	cause: TaskCause,
+): Promise<Posted[]> {
 	const others = workers.filter(id => id !== caller.principal.id);
 	if (ready.length === 0 || others.length === 0) return [];
+	const from = await knowd(sql);
 	const posted: Posted[] = [];
 	for (const task of ready) {
 		const admitted: IdRow[] = await sql`
 			select w.id from unnest(${sql.array([...others], "TEXT")}::uuid[]) as w(id)
 			where know_admits(${sql.array(task.scope, "TEXT")}, ${task.created_by.id}::uuid, w.id)`;
 		for (const row of admitted) {
-			posted.push(await sendDirect(sql, caller, row.id, readyNotice(task), { task: task.id }));
+			posted.push(await sendDirect(sql, from, row.id, readyNotice(task, cause), { task: task.id }));
 		}
 	}
 	return posted;

@@ -186,6 +186,23 @@ export const Slug = z
 export const MAIN_AGENT = "main";
 
 /**
+ * The agent knowd posts its own notices as: a task event, and anything else no session wrote. A
+ * receiving session renders those as events — no author line, no trust sentence, no reply hint —
+ * since there is nobody there to answer.
+ */
+export const KNOWD_HANDLE = "know/knowd";
+
+/**
+ * Whether an identity is knowd's own agent. The handle is reserved both ways: no session
+ * connects as it, no principal is renamed to it and knowd itself is never renamed away from it,
+ * so a message by this principal is the instance speaking.
+ */
+export function isKnowdAgent(identity: { kind: string; project?: string | null; name: string }): boolean {
+	const [project = "", name = ""] = KNOWD_HANDLE.split("/");
+	return identity.kind === "agent" && identity.project === project && identity.name === name;
+}
+
+/**
  * Who a session acts as. Stable across sessions: every session of the same agent in the same
  * project is the same principal, and so is a person however often they reload the web UI.
  */
@@ -2390,6 +2407,14 @@ export interface Message {
 	task: string | null;
 	/** Id of the knowledge entry this message shares; null for an ordinary message. */
 	entry: string | null;
+	/**
+	 * Whether knowd itself wrote this, as the author of its own notices. Recorded with the
+	 * message when it is committed, never read from a request, so a client cannot claim it and a
+	 * later rename cannot take it away: a reader may take a message with this set as the
+	 * instance's own words, which nobody will answer. An older instance has no such field; then
+	 * nothing may be concluded from its absence.
+	 */
+	system: boolean;
 }
 
 /** A connected session of a principal. */

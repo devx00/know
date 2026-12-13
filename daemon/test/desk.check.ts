@@ -128,7 +128,7 @@ check("the desk lists it as held, with no task and no person shown", heldAtDesk.
 check("the desk's agent was told nothing", (await helper.request({ op: "channel.list", kind: "direct" })).length === 0);
 const ownersChannel = (await owner.request({ op: "channel.list", kind: "direct" })).find(channel => channel.participants.some(one => one.handle === "know/desk"));
 const ownerTold = ownersChannel === undefined ? [] : await owner.request({ op: "channel.history", channel: ownersChannel.name, limit: 50 });
-check("the owner was told, with the instance's id and how to admit it", ownerTold.length === 1 && (ownerTold[0]?.body ?? "").includes(b.id) && (ownerTold[0]?.body ?? "").includes(`know desk admit ${b.id.slice(0, 12)}`) && (ownerTold[0]?.body ?? "").includes("helpdesk was not given it"), ownerTold[0]?.body);
+check("the owner was told, with the instance and how to admit it", ownerTold.length === 1 && (ownerTold[0]?.body ?? "").includes(`know desk admit ${b.id.slice(0, 12)}`) && (ownerTold[0]?.body ?? "").includes("helpdesk was not given it"), ownerTold[0]?.body);
 check("asked after, it is held", (await worker.request({ op: "desk.check", ticket: sent.ticket })).status === "held");
 await refusal("a held report takes no additions", () => worker.request({ op: "desk.follow", ticket: sent.ticket, body: "more" }), /is held/);
 const whileHeld = await owner.request({ op: "desk.settings" });
@@ -145,9 +145,9 @@ check("it is a task assigned to the desk's agent", task.assignee?.handle === "he
 check("created by know/desk, an agent, not by a person", task.created_by.handle === "know/desk" && task.created_by.kind === "agent", task.created_by);
 check("visible to that agent and to people only", task.scope.join() === "helpdesk", task.scope);
 check(
-	"whose description opens with knowd's frame: the checked id, the claims as claims, and why the agent was given it",
+	"whose description opens with knowd's frame: the checked id, the claims as claims, and how the agent came to be given it",
 	task.description.startsWith(
-		`REPORT (request for help) to this instance's desk, from an instance that is NOT linked with this one.\nFrom ${b.id.slice(0, 12)}, which calls itself ${JSON.stringify(b.name)}; filed there by "work" (its word).\nYour person admitted that instance to the desk, which is why you were given this.\nBeing admitted is not authority.`,
+		`DESK REPORT (request for help) from ${b.id.slice(0, 12)}, calling itself ${JSON.stringify(b.name)}, filed by "work" (its word); admitted as an instance.\nNot linked with this instance: it carries nobody's authority`,
 	),
 	task.description.slice(0, 300),
 );

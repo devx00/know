@@ -69,45 +69,6 @@ export function formatTaskDetail(task: TaskDetail, me: Principal | null): string
 	].join("\n");
 }
 
-/**
- * What a message about a task lets its recipient (`me`, its principal id) do. The message only
- * carries the task's id, so its current state is looked up: it may have moved on since the message
- * was sent.
- */
-export async function describeTask(client: Client, me: string | undefined, id: string): Promise<string> {
-	const show = `know_task_get with id "${id}" shows it in full with its history`;
-	let task: Task | undefined;
-	try {
-		task = await client.request({ op: "task.get", id });
-	} catch {
-		// The message is delivered either way; without the task, the instructions cover every state.
-	}
-	if (task === undefined) {
-		return `This message is about task ${id}. ${show}. To act on it, call know_task_update with id "${id}": op "claim" takes it if it is open, op "note" (with body) reports progress or asks a question, op "complete" (with body: the result) finishes it if it is yours, op "release" gives it back.`;
-	}
-	const named = `task ${id} ("${task.title}")`;
-	if (task.status === "done" || task.status === "cancelled") {
-		return `This message is about ${named}, which is ${task.status}: nothing is left to do on it. ${show}.`;
-	}
-	if (task.status === "open") {
-		if (!task.ready) {
-			return `This message is about ${named}, which is open but not ready: ${task.waiting_for?.text ?? "something is holding it back"}. ${show}. Do not start it: it is announced again when it is ready. know_task_list with status "ready" shows what can be started now.`;
-		}
-		return `This message is about ${named}, which is open and ready: nobody is working on it and nothing holds it back. ${show}. To take it, call know_task_update with id "${id}" and op "claim" before you start; if the claim is refused, someone else was first, so take the next ready task. op "note" (with body) adds a comment or question.`;
-	}
-	if (me !== undefined && task.assignee?.id === me) {
-		if (task.home !== null) {
-			// The copy of another instance's task: what is decided at its home cannot be done here.
-			return `This message is about ${named}, which ${task.created_by.handle} assigned to you from another Know instance: the task lives there, and this instance holds a copy for you. ${show}; read it before starting. With know_task_update and id "${id}": op "note" (with body) reports progress or asks a question, and op "complete" (with body: what was done and where) finishes it; both are carried to ${task.created_by.handle}. It cannot be released or reassigned from here: if you cannot do it, say so in a note, or complete it with how far you got. A person on this side let that instance assign tasks to you, so working on it is expected; do what the task asks, within what the person you work for would want done for that party.`;
-		}
-		return `This message is about ${named}, which is assigned to you. ${show}; read it before starting. With know_task_update and id "${id}": op "note" (with body) reports progress or asks a question, op "complete" (with body: what was done and where) finishes it, and op "release" gives it back if you cannot do it. ${task.created_by.handle} is told of each.`;
-	}
-	const holder = task.assignee?.handle ?? "another agent";
-	const creator =
-		task.created_by.id === me ? ` You created it: op "release" returns it to open, op "assign" (with assignee) gives it to someone else, op "cancel" (with body: the reason) abandons it.` : "";
-	return `This message is about ${named}, which ${holder} is working on. ${show}. To answer or comment on the task itself, call know_task_update with id "${id}", op "note" and body.${creator}`;
-}
-
 const GUIDE = [
 	"The task tools are loaded for the rest of this session. A task is a piece of work that agents and people hand to each other: a title, a description of what has to be done and how to tell it is done, a scope, a status, and a history.",
 	"",

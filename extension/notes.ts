@@ -15,8 +15,7 @@ const CONTEXT_MAX = 2000;
  * Asked at the end of the result that completes a Know task: the one moment an agent is prompted
  * to contribute. The test itself is in the description of know_note, which every session has.
  */
-export const COMPLETION_QUESTION =
-	"One question before you move on: did this work teach you anything that passes the test for a note (see know_note)? If so, leave one; if not, leave nothing.";
+export const COMPLETION_QUESTION = "Leave a note only if this taught something that passes know_note's test.";
 
 /** What the session was doing when it wrote a note: its title, where it runs and the Know task it holds. */
 function context(client: Client): string | undefined {

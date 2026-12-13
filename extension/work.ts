@@ -620,15 +620,22 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 				);
 			}
 			const assignee = task?.assignee ?? null;
+			// Who worked the task, read from the task: a notice is sent by knowd, which no delegation names.
+			const actors =
+				task === null
+					? []
+					: [
+							...(assignee === null ? [] : [assignee]),
+							...task.events.flatMap(event => (event.assignee === null ? [event.by] : [event.by, event.assignee])),
+						].filter(actor => actor.id !== me.id);
 			const delegation =
 				task !== null && task.created_by.id === me.id
-					? state.delegations.find(
-							candidate => (assignee !== null && goesTo(candidate, assignee)) || goesTo(candidate, message.created_by),
-						)
+					? state.delegations.find(candidate => actors.some(actor => goesTo(candidate, actor)))
 					: undefined;
 			if (delegation !== undefined) {
-				// Whoever holds or wrote about the task is the delegation's agent: its handle there is the current one.
-				const to = assignee !== null && goesTo(delegation, assignee) ? assignee.handle : message.created_by.handle;
+				// Whoever holds or acted on the task is the delegation's agent: its handle there is the current one.
+				const held = actors.find(actor => goesTo(delegation, actor));
+				const to = held === undefined ? delegation.handle : held.handle;
 				lines.push(
 					`This task is part of the work the user has you delegate to ${to}:\n${indent(delegation.what)}\nIf it was completed, check the result (know_task_get) and use it. If it was released or refused, reassign it or do it yourself. Keep delegating such work to ${to}.`,
 				);

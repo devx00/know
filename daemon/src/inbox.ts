@@ -41,7 +41,7 @@ const ITEM = `
 		jsonb_build_object('id', m.id, 'seq', m.seq, 'channel', m.channel, 'body', m.body, 'created_by', know_principal(a),
 			'session', m.session_id,
 			'created_at', to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-			'request', m.request, 'task', m.task, 'entry', m.entry) as last
+			'request', m.request, 'task', m.task, 'entry', m.entry, 'system', m.system) as last
 	from inbox_items i
 		join principals f on f.id = i.principal_id
 		join principals fr on fr.id = i.from_principal
@@ -130,6 +130,10 @@ interface PartyRow {
  * it. A message is FOR a person when someone else's principal wrote it in a conversation in
  * which no agent of theirs takes part, or when their own agent wrote to them alone; otherwise
  * they are reading along with their agent and nothing waits for them.
+ *
+ * A notice knowd wrote is no different: told to an agent, it is the agent's to act on and its
+ * person reads along; told to the person — of a task they created, of an entry of theirs
+ * somebody asks for — it is theirs, and waits for them like any other message.
  */
 export async function arrived(ctx: Peering, posted: Posted): Promise<void> {
 	const { sql } = ctx;
