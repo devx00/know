@@ -7,6 +7,7 @@ import type { ActivityPush, ChannelSummary, Message, NoteStatus, PeerInfo, Princ
 import type { ConnectOptions } from "../client.ts";
 import { Connection } from "./conn.ts";
 import { type Choice, Form, type FormSpec, type Host, type Modal, Picker, type PickerSpec, Reader } from "./forms.ts";
+import { writeRemembered } from "./remember.ts";
 import { type Res, Store } from "./store.ts";
 import type { InputEvent, KeyEvent } from "./term/input.ts";
 import { Canvas, Screen } from "./term/screen.ts";
@@ -50,6 +51,14 @@ export abstract class View {
 	removed(_message: Message): void {}
 	/** A connection was made: whatever was pushed before it was missed. */
 	fresh(): void {}
+	/**
+	 * What the view wants kept between runs (filters, the mode it was in), and taking it back on
+	 * the next run. A view that keeps nothing says nothing.
+	 */
+	remember(): unknown {
+		return undefined;
+	}
+	restore(_state: unknown): void {}
 	/** Escape: closes the innermost thing that is open. False when nothing was. */
 	back(): boolean {
 		return false;
@@ -73,6 +82,8 @@ export interface AppOptions {
 	connect: ConnectOptions;
 	views: readonly ViewDef[];
 	start: ViewId;
+	/** What the last run kept, per view id; see `remember.ts`. */
+	remembered?: Record<string, unknown>;
 	colors: boolean;
 	mouse: boolean;
 }
@@ -127,10 +138,13 @@ export class App implements Host {
 	/** Where the tabs were drawn, for the mouse. */
 	#tabs: { id: ViewId; from: number; to: number }[] = [];
 	#shown: Pane[] = [];
+	/** What the last run remembered, per view, until each view is first opened. */
+	readonly #kept: Record<string, unknown>;
 
 	constructor(options: AppOptions) {
 		this.#defs = options.views;
 		this.#current = options.start;
+		this.#kept = options.remembered ?? {};
 		this.#screen = new Screen(options.colors);
 		this.#term = new Terminal(options.mouse, {
 			input: event => this.#input(event),
@@ -173,11 +187,25 @@ export class App implements Host {
 	quit(): void {
 		if (this.#stopped) return;
 		this.#stopped = true;
+		this.#remember();
 		clearInterval(this.#clock);
 		this.store.stop();
 		this.conn.stop();
 		this.#term.stop();
 		this.#done.resolve();
+	}
+
+	/**
+	 * Keeps the page and what each view asked to keep. On quit only: a write per keystroke would
+	 * put the filters on disc as they are typed, and nothing here is worth a file write that often.
+	 */
+	#remember(): void {
+		const views: Record<string, unknown> = {};
+		for (const [id, view] of this.#views) {
+			const kept = view.remember();
+			if (kept !== undefined) views[id] = kept;
+		}
+		writeRemembered({ view: this.#current, views });
 	}
 
 	get me(): Principal | null {
@@ -269,6 +297,9 @@ export class App implements Host {
 			const def = this.#defs.find(candidate => candidate.id === this.#current) ?? this.#defs[0];
 			if (def === undefined) throw new Error("the TUI was started without a view");
 			view = def.make(this);
+			// What the last run left for it, if anything: a view takes it or ignores it.
+			const kept = this.#kept[def.id];
+			if (kept !== undefined) view.restore(kept);
 			this.#views.set(def.id, view);
 		}
 		return view;
