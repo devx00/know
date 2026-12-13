@@ -5,6 +5,8 @@
 import { createTheme, type MantineThemeOverride } from "@mantine/core";
 
 export const theme: MantineThemeOverride = createTheme({
+	// The page's root font is 14px; without this Mantine would render its whole scale at 87.5%.
+	scale: 16 / 14,
 	primaryColor: "indigo",
 	primaryShade: { light: 6, dark: 4 },
 	defaultRadius: "md",

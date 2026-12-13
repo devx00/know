@@ -55,6 +55,9 @@ import { Knowledge } from "./views/Knowledge.tsx";
 import { usePendingProposals } from "./views/proposals/queries.ts";
 import { Tasks } from "./views/Tasks.tsx";
 
+/** The header's height, which the page's own cell is the viewport minus. */
+const HEADER = 56;
+
 /** A navigation item: where it goes, and how to tell it is the page being shown. */
 interface Item {
 	label: string;
@@ -133,14 +136,16 @@ export function App() {
 		);
 	}
 	return (
-		<AppShell header={{ height: 56 }} navbar={{ width: 248, breakpoint: "sm", collapsed: { mobile: !opened } }} padding="md">
+		<AppShell header={{ height: HEADER }} navbar={{ width: 248, breakpoint: "sm", collapsed: { mobile: !opened } }} padding="md">
 			<AppShell.Header>
 				<Header name={name} opened={opened} onToggle={toggle} />
 			</AppShell.Header>
-			<AppShell.Navbar p="sm">
+			<AppShell.Navbar p="sm" component="nav" aria-label="Views">
 				<Navbar place={place} onGo={close} />
 			</AppShell.Navbar>
-			<AppShell.Main>
+			{/* One bounded cell: every page was built to scroll its own panes inside the frame, not to
+			    let the document scroll. The height is the viewport less the header and this cell's padding. */}
+			<AppShell.Main h={`calc(100dvh - ${HEADER}px)`} style={{ minHeight: 0 }}>
 				<CurrentView view={place.view} />
 			</AppShell.Main>
 			<Palette />
@@ -198,20 +203,26 @@ function current(item: Item, place: Place): boolean {
 
 function NavItem({ item, place, badges, onGo }: { item: Item; place: Place; badges: Badges; onGo(): void }) {
 	const under = item.under ?? [];
-	const here = current(item, place) || under.some(child => current(child, place));
+	const below = under.some(child => current(child, place));
+	// Open while the page is one of its own, but marked only when it is the page itself: otherwise
+	// Messaging and Conversations would both read as current.
+	const here = current(item, place) && !below;
+	const open = here || below;
 	const badge = item.badge === undefined ? undefined : badges[item.badge];
 	return (
 		<NavLink
 			component="a"
 			href={item.href}
 			active={here}
+			// Mantine marks `data-active`; a screen reader needs this.
+			aria-current={here ? "page" : undefined}
 			// An item with pages under it is open exactly while it is where the page is.
-			opened={under.length > 0 ? here : undefined}
+			opened={under.length > 0 ? open : undefined}
 			label={item.label}
 			leftSection={<item.icon size={18} stroke={1.6} />}
 			rightSection={
 				badge && badge.count > 0 ? (
-					<Badge size="sm" circle variant={here ? "filled" : "light"} title={badge.title}>
+					<Badge size="sm" circle variant={open ? "filled" : "light"} title={badge.title}>
 						{badge.count}
 					</Badge>
 				) : null
@@ -258,11 +269,19 @@ function Navbar({ place, onGo }: { place: Place; onGo(): void }) {
 function Header({ name, opened, onToggle }: { name: string; opened: boolean; onToggle(): void }) {
 	const { principal } = useConnectionState();
 	const instance = useInstance().data;
+	const badges = useBadges();
+	const waiting = badges.messaging.count + badges.settings.count;
 	const handle = principal?.handle ?? principalHandle({ kind: "user", name });
 	return (
 		<Group h="100%" px="md" justify="space-between" wrap="nowrap">
 			<Group gap="sm" wrap="nowrap">
-				<Burger opened={opened} onClick={onToggle} hiddenFrom="sm" size="sm" aria-label="Views" />
+				<Burger opened={opened} onClick={onToggle} hiddenFrom="sm" size="sm" aria-label="Views" aria-expanded={opened} />
+				{/* Folded away, the navigation's counts would be invisible until it is opened. */}
+				{waiting > 0 && (
+					<Badge size="sm" circle hiddenFrom="sm" title="Waiting for you across the pages">
+						{waiting}
+					</Badge>
+				)}
 				<Text component="a" href={placeHref("knowledge")} fw={700} size="lg" style={{ letterSpacing: "-0.02em", color: "inherit", textDecoration: "none" }}>
 					Know
 				</Text>
@@ -356,11 +375,14 @@ function Who({ name, handle }: { name: string; handle: string }) {
 }
 
 /** The command palette: the pages, and what the daemon finds for what is typed. */
+const LIMIT = 6;
+
 function Palette() {
 	const [query, setQuery] = useState("");
 	// The daemon is asked only for what the person stopped typing.
 	const [settled] = useDebouncedValue(query.trim(), 250);
 	const found = useSpotlightSearch(settled);
+	const offline = useConnectionState().status !== "online";
 	const pages = useMemo(
 		() => ({
 			group: "Pages",
@@ -378,17 +400,40 @@ function Palette() {
 		}),
 		[],
 	);
-	const groups: SpotlightActionGroupData[] = [pages, ...found];
+	// `limit` is a total across groups, so each group is cut itself: otherwise one letter fills it
+	// with pages and the entries and tasks knowd found never show.
+	const lowered = query.trim().toLowerCase();
+	const shownPages = { ...pages, actions: pages.actions.filter(action => lowered === "" || action.label.toLowerCase().includes(lowered)) };
+	const groups: SpotlightActionGroupData[] = [shownPages, ...found]
+		.map(group => ({ ...group, actions: group.actions.slice(0, LIMIT) }))
+		.filter(group => group.actions.length > 0);
 	return (
 		<Spotlight
 			actions={groups}
 			query={query}
 			onQueryChange={setQuery}
-			shortcut={["mod + K", "mod + P"]}
-			nothingFound="Nothing matches that."
+			shortcut="mod + K"
+			nothingFound={offline ? "knowd is unreachable; only the pages are listed." : "Nothing matches that."}
 			highlightQuery
-			limit={8}
-			searchProps={{ leftSection: <IconSearch size={18} />, placeholder: "Go to a page, an entry, a task, a channel or an agent…" }}
+			// What the daemon matched it matched on more than the label (a description, a body), so
+			// Spotlight must not filter those again; the pages are filtered here, by their names.
+			// Its own `limit` is a total across groups, which would fill with pages: each group is
+			// cut to `LIMIT` instead.
+			filter={(_query, actions) => actions}
+			searchProps={{
+				leftSection: <IconSearch size={18} />,
+				placeholder: "Go to a page, an entry, a task, a channel or an agent…",
+				// Spotlight highlights nothing until an arrow key is pressed, so Enter would do
+				// nothing on the results the daemon returned. It takes the first one, as a palette does.
+				onKeyDown: event => {
+					if (event.key !== "Enter" || event.defaultPrevented) return;
+					if (document.querySelector("[data-selected] button, button[data-selected]") !== null) return;
+					const first = document.querySelector<HTMLButtonElement>("button[class*='Spotlight-action']");
+					if (first === null) return;
+					event.preventDefault();
+					first.click();
+				},
+			}}
 		/>
 	);
 }
@@ -429,7 +474,10 @@ function useSpotlightSearch(text: string): SpotlightActionGroupData[] {
 					actions: tasks.map(task => ({ id: `task-${task.id}`, label: task.title, description: task.status, onClick: () => go(taskHref(task.id)) })),
 				},
 			]);
-		})();
+		})().catch(() => {
+			// A failed request is a lost connection or a refusal; the palette simply shows no results.
+			if (current) setFound([]);
+		});
 		return () => {
 			current = false;
 		};
@@ -453,7 +501,9 @@ function useSpotlightSearch(text: string): SpotlightActionGroupData[] {
 				id: `principal-${principal.id}`,
 				label: principal.handle,
 				description: principal.online ? "online" : "offline",
-				onClick: () => go(placeHref("agents", [], { agent: principal.id })),
+				// The directory has no page per principal: it is narrowed to them, by the filter that
+				// names a person (`owner`) or an agent (`agent`).
+				onClick: () => go(placeHref("agents", [], principal.kind === "user" ? { owner: principal.id } : { agent: principal.id })),
 			})),
 		},
 	];
@@ -471,30 +521,40 @@ function NameForm({
 	onSubmit(name: string): void;
 	onCancel?(): void;
 }) {
-	const [value, setValue] = useState(initial);
-	const problem = nameProblem(value);
+	const [name, setName] = useState(initial);
+	const problem = nameProblem(name);
 	return (
 		<form
 			className="name-form"
 			onSubmit={event => {
 				event.preventDefault();
-				if (problem === null) onSubmit(value.trim().toLowerCase());
+				if (problem === null) onSubmit(name);
 			}}
 		>
 			<label>
 				Name
 				<input
-					value={value}
-					onChange={event => setValue(event.target.value)}
+					value={name}
+					onChange={event => setName(event.target.value.toLowerCase())}
 					maxLength={SLUG_MAX}
 					placeholder="e.g. sam"
+					spellCheck={false}
+					autoCapitalize="off"
+					autoComplete="off"
 					autoFocus
-					aria-invalid={problem !== null}
 				/>
 			</label>
-			<p className="note">{problem ?? "Lowercase letters, digits, `-` and `_`."}</p>
-			<div className="row">
-				<button type="submit" className="primary" disabled={problem !== null}>
+			{name !== "" && problem !== null ? (
+				<p className="problem" role="alert">
+					{problem}
+				</p>
+			) : (
+				<p className="hint">
+					{name === "" ? "Lowercase letters, digits, `.`, `_` and `-`." : `You will act as ${principalHandle({ kind: "user", name })}.`}
+				</p>
+			)}
+			<div className="actions">
+				<button type="submit" disabled={problem !== null}>
 					{submit}
 				</button>
 				{onCancel && (

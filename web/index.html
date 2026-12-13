@@ -9,6 +9,19 @@
 			href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232f5fb3'/%3E%3Cpath d='M5 3.5v9M5 8.5l5.5-5M7 7l4 5.5' stroke='%23fff' stroke-width='1.8' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"
 		/>
 		<title>Know</title>
+		<!-- Mantine's colour-scheme script, inline so the chosen scheme is set before the first
+		     paint; inside the React root it would run only once the bundle had. -->
+		<script>
+			(() => {
+				try {
+					const chosen = localStorage.getItem("mantine-color-scheme-value");
+					const scheme = chosen === "light" || chosen === "dark" ? chosen : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+					document.documentElement.setAttribute("data-mantine-color-scheme", scheme);
+				} catch {
+					// A browser that refuses local storage simply follows the system.
+				}
+			})();
+		</script>
 	</head>
 	<body>
 		<div id="root"></div>

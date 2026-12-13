@@ -162,9 +162,21 @@ body {
 	height: 100dvh;
 }
 
-/* One bounded cell, so each view's panes scroll on their own instead of the page. Views fold by its width, not the window's. */
+/*
+ * One bounded cell, so each view's panes scroll on their own instead of the page, and views fold
+ * by its width rather than the window's. The shell renders `.legacy` directly inside
+ * `AppShell.Main`, which is the cell; `.app > main` is kept for anything still rendering the old
+ * frame.
+ */
+.legacy {
+	/* Mantine's body rule is 1.55; every legacy page was laid out at this. */
+	line-height: 1.45;
+}
+
+.legacy,
 :where(.legacy) .app > main {
 	display: grid;
+	height: 100%;
 	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 	/* Explicit: WebKit otherwise sizes a size-contained grid item by the window, 220px past its track. */
 	width: 100%;

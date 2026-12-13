@@ -1,5 +1,26 @@
-import { ColorSchemeScript, MantineProvider } from "@mantine/core";
-import "@mantine/core/styles.css";
+import { MantineProvider } from "@mantine/core";
+// Per component rather than the whole of `@mantine/core/styles.css`: the shell uses a dozen of
+// Mantine's components, and the rest of its stylesheet would be carried for nothing. A page
+// converted in step 2 adds what it uses here.
+import "@mantine/core/styles/global.css";
+import "@mantine/core/styles/ActionIcon.css";
+import "@mantine/core/styles/AppShell.css";
+import "@mantine/core/styles/Badge.css";
+import "@mantine/core/styles/Burger.css";
+import "@mantine/core/styles/Divider.css";
+import "@mantine/core/styles/Group.css";
+import "@mantine/core/styles/Input.css";
+import "@mantine/core/styles/Kbd.css";
+import "@mantine/core/styles/Modal.css";
+import "@mantine/core/styles/ModalBase.css";
+import "@mantine/core/styles/NavLink.css";
+import "@mantine/core/styles/Overlay.css";
+import "@mantine/core/styles/Paper.css";
+import "@mantine/core/styles/Popover.css";
+import "@mantine/core/styles/ScrollArea.css";
+import "@mantine/core/styles/Text.css";
+import "@mantine/core/styles/Tooltip.css";
+import "@mantine/core/styles/UnstyledButton.css";
 import "@mantine/spotlight/styles.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
@@ -49,8 +70,7 @@ createRoot(root).render(
 	<StrictMode>
 		{/* Without this a render that throws anywhere leaves an empty window, and a reload finds the same text again. */}
 		<Boundary fallback={<Lost />}>
-		{/* `auto` follows the system; the script writes the scheme before the first paint, so it does not flash. */}
-		<ColorSchemeScript defaultColorScheme="auto" />
+		{/* The scheme is set in index.html, before the bundle runs, so switching it does not flash. */}
 		<MantineProvider theme={theme} defaultColorScheme="auto">
 			<QueryClientProvider client={queryClient}>
 				<KnowdContext value={knowd}>
