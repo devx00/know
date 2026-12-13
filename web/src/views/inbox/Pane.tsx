@@ -4,7 +4,7 @@
  * for an answer. Mantine throughout, so it wears no `.legacy` wrapper and needs no stylesheet of
  * its own.
  */
-import { type Handoff, type InboxItem, isKnowdPrincipal, noticeTitle, type RequestInput } from "@know/protocol";
+import { asksPerson, type Handoff, type InboxItem, isKnowdPrincipal, noticeTitle, type RequestInput } from "@know/protocol";
 import {
 	Anchor,
 	Badge,
@@ -60,7 +60,9 @@ const STATE_COLOURS: Record<InboxItem["state"], string> = { new: "yellow", answe
 export function InboxPane({ place, waiting }: { place: ChannelsPlace; waiting: number }) {
 	const all = place.inboxAll;
 	const inbox = useInbox(all ? "all" : "open");
-	const items = inbox.data ?? [];
+	// Under "Waiting" only what asks: a shown item is open, but it waits for nobody, and the count
+	// beside the page is taken the same way.
+	const items = (inbox.data ?? []).filter(item => all || asksPerson(item));
 	const handoffs = useHandoffs(items.some(item => item.handoff !== null));
 	return (
 		<Stack h="100%" gap={0} style={{ minHeight: 0 }}>
@@ -124,7 +126,9 @@ function ItemCard({ item, handoff }: { item: InboxItem; handoff: Handoff | undef
 	// A notice is this instance speaking: nothing reads an answer to it, there is no sender to
 	// block, and handing it on would ask an agent to answer knowd.
 	const notice = isKnowdPrincipal(from);
-	const waiting = item.state === "new";
+	// Open items the rule only shows are acted on here like any other; what they do not do is wait.
+	const open = item.state === "new";
+	const waiting = open && asksPerson(item);
 	const toggle = (next: Act) => setAct(current => (current === next ? null : next));
 	return (
 		<Card component="article">
@@ -156,8 +160,8 @@ function ItemCard({ item, handoff }: { item: InboxItem; handoff: Handoff | undef
 						{count(item.messages, "message")}
 					</Text>
 					<Time at={item.updated_at} />
-					<Badge size="sm" variant="light" color={STATE_COLOURS[item.state]} tt="none" ml="auto">
-						{STATE_LABELS[item.state]}
+					<Badge size="sm" variant="light" color={waiting ? STATE_COLOURS.new : open ? "gray" : STATE_COLOURS[item.state]} tt="none" ml="auto">
+						{waiting ? STATE_LABELS.new : open ? "shown, not waiting" : STATE_LABELS[item.state]}
 					</Badge>
 				</Group>
 				<Box style={{ overflowWrap: "anywhere" }}>
@@ -176,7 +180,7 @@ function ItemCard({ item, handoff }: { item: InboxItem; handoff: Handoff | undef
 				</Box>
 				{item.state === "handed" && <Handed item={item} handoff={handoff} />}
 				<Group gap="sm" align="center" wrap="wrap">
-					{waiting &&
+					{open &&
 						(notice ? (
 							<Button
 								size="compact-sm"
@@ -220,9 +224,9 @@ function ItemCard({ item, handoff }: { item: InboxItem; handoff: Handoff | undef
 					</Anchor>
 				</Group>
 				<Fault error={dismiss.error} />
-				{waiting && act === "respond" && <RespondForm item={item} onDone={() => setAct(null)} />}
-				{waiting && act === "hand" && <HandForm item={item} onDone={() => setAct(null)} />}
-				{waiting && act === "block" && <BlockForm item={item} onDone={() => setAct(null)} />}
+				{open && act === "respond" && <RespondForm item={item} onDone={() => setAct(null)} />}
+				{open && act === "hand" && <HandForm item={item} onDone={() => setAct(null)} />}
+				{open && act === "block" && <BlockForm item={item} onDone={() => setAct(null)} />}
 			</Stack>
 		</Card>
 	);

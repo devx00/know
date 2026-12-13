@@ -110,6 +110,8 @@ function NewInvite({ onCreated }: { onCreated(invite: Created): void }) {
 	const [handover, setHandover] = useState("");
 	const [draft, setDraft] = useState({ ...NO_POLICY, contact: true });
 	const [perPrincipal, setPerPrincipal] = useState(false);
+	/** Whether the invite also gets a pairing code, short enough to read out, and a link carrying it. */
+	const [withCode, setWithCode] = useState(false);
 	const [uses, setUses] = useState("1");
 	const agents = (usePrincipals("").data ?? [])
 		.filter(principal => principal.home === null && principal.kind === "agent")
@@ -135,6 +137,7 @@ function NewInvite({ onCreated }: { onCreated(invite: Created): void }) {
 							valid_for: validFor === "" ? null : Number(validFor),
 						};
 			if (kind === "peer" && handover !== "") req.principal = handover;
+			if (withCode) req.short = true;
 			if (note.trim() !== "") req.note = note.trim();
 			return connection.request(req);
 		},
@@ -142,6 +145,7 @@ function NewInvite({ onCreated }: { onCreated(invite: Created): void }) {
 			changed();
 			onCreated({ id: invite.id, url, codeUrl: code_url, code: invite.code });
 			setKind(null);
+			setWithCode(false);
 			setNote("");
 		},
 	});
@@ -221,6 +225,10 @@ function NewInvite({ onCreated }: { onCreated(invite: Created): void }) {
 							))}
 							{kind === "peer" && <option value="">Until revoked</option>}
 						</select>
+					</label>
+					<label className="choice">
+						<input type="checkbox" checked={withCode} onChange={event => setWithCode(event.target.checked)} />
+						Also give it a pairing code, short enough to read out (good for ten minutes)
 					</label>
 					<label>
 						Note: what it is for, shown in the list below (optional)

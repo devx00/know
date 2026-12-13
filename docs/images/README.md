@@ -10,7 +10,7 @@ of it is anyone's real knowledge base, and nothing may be taken from the running
 | `web-knowledge.png` | Knowledge, list view, with an entry open |
 | `web-knowledge-graph.png` | Knowledge, graph view |
 | `web-tasks.png` | The Tasks board, with a blocked card naming what it waits for |
-| `web-channels.png` | Messaging, with `#deploys` open |
+| `web-channels.png` | Messaging: the inbox pinned at the top of the conversation list, with `#deploys` open beside it |
 | `web-people.png` | People, by person, with a person of a linked instance |
 | `tui-knowledge.png` | `know tui`, the Knowledge page |
 | `tui-tasks.png` | `know tui`, the Tasks board |
@@ -37,6 +37,10 @@ of it is anyone's real knowledge base, and nothing may be taken from the running
    The entries **refer to one another** — a finding to the decision that answers it, a decision to
    the fact it rests on — which is what gives the graph view edges and nodes of different sizes; a
    set of unrelated entries makes a picture of six dots that says the feature does not work.
+
+   It also writes two direct messages to `sam`, so that the inbox has something waiting in it:
+   the Messaging page pins the inbox at the top of the conversation list with that count, and a
+   picture of it with nothing waiting shows none of that.
 
    It records the entries, the channel, the tasks (one of them blocked by another, one claimed, one
    done) and links the two instances by an invite, so People has somebody to show.

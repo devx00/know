@@ -1,14 +1,24 @@
-/** The entries the filters match as a node-link diagram: nodes are entries, edges the references between them. */
+/**
+ * The entries the filters match as a node-link diagram: nodes are entries, edges the references
+ * between them. The drawing itself is the canvas of `scene.ts`, which is kept as it is: only the
+ * frame around it, the legend and the panel beside it are Mantine.
+ */
 import type { EntryGraph, EntryResult } from "@know/protocol";
+import { ActionIcon, Anchor, Box, Group, Paper, Stack, Text, Title, UnstyledButton } from "@mantine/core";
+import { IconMinus, IconPlus } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { count } from "../../format.ts";
 import { go } from "../../route.ts";
-import { QueryNote } from "../../ui.tsx";
-import { EntryPane } from "./entry.tsx";
+import { QueryState } from "../tasks/parts.tsx";
+import { EntryDrawer } from "./parts.tsx";
 import { type Grouping, useNav } from "./place.ts";
 import { entryLabel, useGraph, weight } from "./queries.ts";
 import { Scene, type SceneData } from "./scene.ts";
 
+/** How wide the panel beside the graph is. */
+const PANEL = 320;
+/** How tall the canvas is at the least: below that a graph says nothing. */
+const GRAPH_MIN = 420;
 /** How many of the most connected entries the overview lists. */
 const HUBS = 8;
 const ZOOM_STEP = 1.4;
@@ -108,50 +118,53 @@ export function GraphMode() {
 	const nodes = graph.data?.nodes.length ?? 0;
 	const edges = graph.data?.edges.length ?? 0;
 	return (
-		<div className={spot.entry === null ? "knowledge-body knowledge-graph" : "knowledge-body knowledge-graph knowledge-selected"}>
-			<section className="knowledge-pane knowledge-stage" aria-label="Graph">
-				<QueryNote query={graph} />
-				{graph.data && (
-					<p className="knowledge-graph-note">
-						<span>
-							{count(nodes, "entry", "entries")}, {count(edges, "reference")}
-						</span>
-						{graph.data.truncated && (
-							<span>
-								Only the newest {nodes} of the matching entries are shown. Narrow the filters
-								{spot.nodes < 500 && " or raise the number of nodes"} to see the rest.
-							</span>
-						)}
-						{nodes > 0 && edges === 0 && (
-							<span>None of these entries refers to another one shown, so they are only gathered by {spot.group}.</span>
-						)}
-					</p>
-				)}
-				{model && nodes === 0 && <p className="empty">No entries match.</p>}
-				{model && nodes > 0 && (
-					<GraphCanvas
-						data={model.scene}
-						selected={spot.entry}
-						focus={focus < 0 ? null : focus}
-						label={`Graph of ${count(nodes, "entry", "entries")} and ${count(edges, "reference")}. The panel beside it lists the groups and the most connected entries.`}
-						onSelect={id => go(nav.to({ entry: id, revision: null }))}
-					/>
-				)}
-			</section>
-			<aside className="knowledge-pane knowledge-detail knowledge-graph-panel" aria-label={spot.entry === null ? "About the graph" : "Entry"}>
-				{spot.entry === null ? (
-					model && nodes > 0 && <Overview model={model} focused={focus < 0 ? null : focused} onFocus={setFocused} />
-				) : (
-					<>
-						<a className="knowledge-close" href={nav.to({ entry: null, revision: null })}>
-							Close
-						</a>
-						{graph.data && model && spot.at === null && <Connections graph={graph.data} model={model} id={spot.entry} />}
-						<EntryPane key={`${spot.at ?? ""} ${spot.entry}`} id={spot.entry} revision={spot.revision} at={spot.at} />
-					</>
-				)}
-			</aside>
-		</div>
+		<>
+			<Group align="stretch" gap="lg" wrap="nowrap" h="100%" style={{ minHeight: 0 }}>
+				<Stack flex={1} miw={0} gap="xs" aria-label="Graph">
+					<QueryState query={graph} />
+					{graph.data && (
+						<Group gap="md" wrap="wrap" align="baseline">
+							<Text size="xs" c="dimmed">
+								{count(nodes, "entry", "entries")}, {count(edges, "reference")}
+							</Text>
+							{graph.data.truncated && (
+								<Text size="xs" c="dimmed">
+									Only the newest {nodes} of the matching entries are shown. Narrow the filters
+									{spot.nodes < 500 && " or raise the number of nodes"} to see the rest.
+								</Text>
+							)}
+							{nodes > 0 && edges === 0 && (
+								<Text size="xs" c="dimmed">
+									None of these entries refers to another one shown, so they are only gathered by {spot.group}.
+								</Text>
+							)}
+						</Group>
+					)}
+					{model && nodes === 0 && (
+						<Text size="sm" c="dimmed">
+							No entries match.
+						</Text>
+					)}
+					{model && nodes > 0 && (
+						<Paper withBorder flex={1} mih={GRAPH_MIN} style={{ overflow: "hidden" }}>
+							<GraphCanvas
+								data={model.scene}
+								selected={spot.entry}
+								focus={focus < 0 ? null : focus}
+								label={`Graph of ${count(nodes, "entry", "entries")} and ${count(edges, "reference")}. The panel beside it lists the groups and the most connected entries.`}
+								onSelect={id => go(nav.to({ entry: id, revision: null }))}
+							/>
+						</Paper>
+					)}
+				</Stack>
+				<Box w={PANEL} visibleFrom="md" style={{ flexShrink: 0 }} aria-label="About the graph">
+					{model && nodes > 0 && <Overview model={model} focused={focus < 0 ? null : focused} onFocus={setFocused} />}
+				</Box>
+			</Group>
+			<EntryDrawer
+				extra={graph.data && model && spot.at === null && spot.entry !== null ? <Connections graph={graph.data} model={model} id={spot.entry} /> : undefined}
+			/>
+		</>
 	);
 }
 
@@ -187,19 +200,21 @@ function GraphCanvas({
 	useEffect(() => scene.current?.setData(data), [data]);
 	useEffect(() => scene.current?.setSelection(selected, focus), [selected, focus]);
 	return (
+		// `.knowledge-canvas` is what is left of the view's stylesheet: the canvas is taken out of
+		// the flow so that it takes its size from the pane and never the other way round.
 		<div className="knowledge-canvas">
 			<canvas ref={canvas} tabIndex={0} role="img" aria-label={label} />
-			<div className="knowledge-zoom">
-				<button type="button" title="Zoom in (+)" aria-label="Zoom in" onClick={() => scene.current?.zoomBy(ZOOM_STEP)}>
-					+
-				</button>
-				<button type="button" title="Zoom out (-)" aria-label="Zoom out" onClick={() => scene.current?.zoomBy(1 / ZOOM_STEP)}>
-					−
-				</button>
-				<button type="button" title="Show the whole graph (0)" onClick={() => scene.current?.fit()}>
-					Fit
-				</button>
-			</div>
+			<Group gap={4} style={{ position: "absolute", right: 10, bottom: 10 }}>
+				<ActionIcon variant="default" title="Zoom in (+)" aria-label="Zoom in" onClick={() => scene.current?.zoomBy(ZOOM_STEP)}>
+					<IconPlus size={16} />
+				</ActionIcon>
+				<ActionIcon variant="default" title="Zoom out (-)" aria-label="Zoom out" onClick={() => scene.current?.zoomBy(1 / ZOOM_STEP)}>
+					<IconMinus size={16} />
+				</ActionIcon>
+				<ActionIcon variant="default" w="auto" px="xs" title="Show the whole graph (0)" onClick={() => scene.current?.fit()}>
+					<Text size="xs">Fit</Text>
+				</ActionIcon>
+			</Group>
 		</div>
 	);
 }
@@ -215,50 +230,65 @@ function Overview({ model, focused, onFocus }: { model: Model; focused: string |
 			return entry ? [{ entry, references }] : [];
 		});
 	return (
-		<div className="knowledge-entry">
-			<h2>Graph</h2>
-			<p className="hint">
-				Each node is an entry: larger the more of the entries shown refer to it, and more solid the more it weighs (upvotes
-				and confidence together; an unchecked entry counts only by the confidence its writer stated). Each arrow points from
-				an entry to one it
-				refers to. A dashed outline is an entry outside your scope; a node struck through is retired. Drag the background to
-				pan, scroll to zoom, drag a node to move it, and select a node to read its entry and see what it is connected to.
-			</p>
-			<h3>Grouped by {nav.spot.group}</h3>
-			<ul className="knowledge-legend">
+		<Stack gap="md">
+			<Title order={4}>Graph</Title>
+			<Text size="xs" c="dimmed">
+				Each node is an entry: larger the more of the entries shown refer to it, and more solid the more it weighs (upvotes and
+				confidence together; an unchecked entry counts only by the confidence its writer stated). Each arrow points from an entry
+				to one it refers to. A dashed outline is an entry outside your scope; a node struck through is retired. Drag the
+				background to pan, scroll to zoom, drag a node to move it, and select a node to read its entry and see what it is
+				connected to.
+			</Text>
+			<Stack gap={4}>
+				<Text size="sm" fw={600}>
+					Grouped by {nav.spot.group}
+				</Text>
 				{model.groups.map(group => (
-					<li key={group.key}>
-						<button
-							type="button"
-							className="quiet"
-							aria-pressed={group.key === focused}
-							title={group.key === focused ? "Show every group again" : "Fade the other groups"}
-							onClick={() => onFocus(group.key === focused ? null : group.key)}
-						>
-							<span className="knowledge-swatch" style={{ background: group.color }} />
-							<span className="mono">{group.label}</span>
-							<span className="knowledge-count">{group.entries}</span>
-						</button>
-					</li>
+					<UnstyledButton
+						key={group.key}
+						aria-pressed={group.key === focused}
+						title={group.key === focused ? "Show every group again" : "Fade the other groups"}
+						onClick={() => onFocus(group.key === focused ? null : group.key)}
+						px={6}
+						py={2}
+						bg={group.key === focused ? "var(--mantine-color-default-hover)" : undefined}
+						style={{ borderRadius: "var(--mantine-radius-sm)" }}
+					>
+						<Group gap={6} wrap="nowrap" justify="space-between">
+							<Group gap={6} wrap="nowrap" miw={0}>
+								<Box w={10} h={10} style={{ background: group.color, borderRadius: 2, flexShrink: 0 }} />
+								<Text size="xs" ff="monospace" truncate>
+									{group.label}
+								</Text>
+							</Group>
+							<Text size="xs" c="dimmed">
+								{group.entries}
+							</Text>
+						</Group>
+					</UnstyledButton>
 				))}
-			</ul>
+			</Stack>
 			{hubs.length > 0 && (
-				<>
-					<h3>Most connected</h3>
-					<ul className="knowledge-pages">
-						{hubs.map(({ entry, references }) => (
-							<li key={entry.id}>
-								<span className="knowledge-page-link">
-									<a href={nav.entry(entry.id)}>{entryLabel(entry)}</a>
-									<span className="hint">{entry.type}</span>
-									<span className="hint">{count(references, "reference")}</span>
-								</span>
-							</li>
-						))}
-					</ul>
-				</>
+				<Stack gap={4}>
+					<Text size="sm" fw={600}>
+						Most connected
+					</Text>
+					{hubs.map(({ entry, references }) => (
+						<Group key={entry.id} gap={6} align="baseline" wrap="wrap">
+							<Anchor size="sm" href={nav.entry(entry.id)}>
+								{entryLabel(entry)}
+							</Anchor>
+							<Text size="xs" c="dimmed">
+								{entry.type}
+							</Text>
+							<Text size="xs" c="dimmed">
+								{count(references, "reference")}
+							</Text>
+						</Group>
+					))}
+				</Stack>
 			)}
-		</div>
+		</Stack>
 	);
 }
 
@@ -266,29 +296,53 @@ function Overview({ model, focused, onFocus }: { model: Model; focused: string |
 function Connections({ graph, model, id }: { graph: EntryGraph; model: Model; id: string }) {
 	const nav = useNav();
 	if (!model.entries.has(id)) {
-		return <p className="hint knowledge-connections">This entry is not among the entries the graph shows.</p>;
+		return (
+			<Text size="xs" c="dimmed">
+				This entry is not among the entries the graph shows.
+			</Text>
+		);
 	}
 	const out = graph.edges.filter(edge => edge.from === id);
 	const into = graph.edges.filter(edge => edge.to === id);
 	if (out.length + into.length === 0) {
-		return <p className="hint knowledge-connections">No reference connects this entry to another one shown.</p>;
+		return (
+			<Text size="xs" c="dimmed">
+				No reference connects this entry to another one shown.
+			</Text>
+		);
 	}
 	const name = (other: string) => {
 		const entry = model.entries.get(other);
-		return <a href={nav.entry(other)}>{entry ? entryLabel(entry) : other}</a>;
+		return (
+			<Anchor size="sm" href={nav.entry(other)}>
+				{entry ? entryLabel(entry) : other}
+			</Anchor>
+		);
 	};
 	return (
-		<ul className="knowledge-connections">
+		<Stack gap={4}>
 			{out.map(edge => (
-				<li key={`out ${edge.via} ${edge.to}`}>
-					<span className="mono">{edge.via}</span> <span className="hint">refers to</span> {name(edge.to)}
-				</li>
+				<Group key={`out ${edge.via} ${edge.to}`} gap={6} align="baseline" wrap="wrap">
+					<Text size="xs" ff="monospace">
+						{edge.via}
+					</Text>
+					<Text size="xs" c="dimmed">
+						refers to
+					</Text>
+					{name(edge.to)}
+				</Group>
 			))}
 			{into.map(edge => (
-				<li key={`in ${edge.via} ${edge.from}`}>
-					{name(edge.from)} <span className="hint">refers here through</span> <span className="mono">{edge.via}</span>
-				</li>
+				<Group key={`in ${edge.via} ${edge.from}`} gap={6} align="baseline" wrap="wrap">
+					{name(edge.from)}
+					<Text size="xs" c="dimmed">
+						refers here through
+					</Text>
+					<Text size="xs" ff="monospace">
+						{edge.via}
+					</Text>
+				</Group>
 			))}
-		</ul>
+		</Stack>
 	);
 }

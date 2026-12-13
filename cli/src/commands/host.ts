@@ -8,7 +8,7 @@ import { closeSync, mkdirSync, openSync, realpathSync, statSync, writeSync } fro
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { globalDir, type NotifyBackend, requireUser } from "@know/config";
-import { type Handoff, isKnowdPrincipal, type Notification, type PrincipalInfo } from "@know/protocol";
+import { asksPerson, type Handoff, isKnowdPrincipal, type Notification, type PrincipalInfo } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import { Client, type ServiceClient, Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
@@ -206,7 +206,9 @@ async function notify(ctx: Context, input: Input): Promise<void> {
 
 	if (input.on("waiting")) {
 		const knowd = await ctx.knowd();
-		const waiting = await knowd.request({ op: "notify.watch" });
+		// A notification is an interruption, so only what asks the person is delivered at all; what is
+		// only shown to them is in `know inbox` and in the web UI, where they come to it themselves.
+		const waiting = (await knowd.request({ op: "notify.watch" })).filter(asksPerson);
 		ctx.show(waiting, () =>
 			listing(
 				waiting.map(notification => `${bold(notification.title)}  ${notification.kind} · ${when(notification.at)}\n${indent(notification.body, "  ")}\n  ${dim(nextStep(notification))}`),
@@ -272,6 +274,7 @@ async function notify(ctx: Context, input: Input): Promise<void> {
 	const told = new Map<string, string>();
 	/** Whether `notification` is this process's to show; false for one shown before, here or by another presenter. */
 	const mine = (notification: Notification): boolean => {
+		if (!asksPerson(notification)) return false;
 		const text = `${notification.title}\n${notification.body}`;
 		if (told.get(notification.id) === text) return false;
 		told.set(notification.id, text);
@@ -294,7 +297,7 @@ async function notify(ctx: Context, input: Input): Promise<void> {
 		knowd.onNotify(notification => {
 			if (mine(notification)) queue(notification);
 		});
-		const all = await knowd.request({ op: "notify.watch" });
+		const all = (await knowd.request({ op: "notify.watch" })).filter(asksPerson);
 		const waiting = all.filter(mine);
 		ctx.print(
 			`${stamp()} watching for ${knowd.hello.principal.handle} at ${knowd.url} · ${means.length === 0 ? "showing nothing (notify.backend none)" : `telling by ${means.map(teller => tellerLabel(teller, command)).join(", then ")}`} · ${count(all.length, "thing")} waiting, ${waiting.length} not shown on this machine before`,

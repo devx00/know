@@ -159,6 +159,7 @@ function CreateCode() {
 		onSettled: () => changed(),
 	});
 	const made = create.data?.invite;
+	const codeUrl = create.data?.code_url;
 	const left = made?.code_until == null ? null : Math.max(0, Math.floor((Date.parse(made.code_until) - now) / 60_000));
 	return (
 		<section>
@@ -181,8 +182,24 @@ function CreateCode() {
 						{left === null ? "It can be used once." : left > 0 ? `It can be used once, for another ${count(left, "minute")}.` : "Its ten minutes are up: make a new one."}{" "}
 						A few wrong guesses end it.
 					</p>
+					{codeUrl !== undefined && (
+						<>
+							<p className="hint">
+								The same code as one link, for someone who can be sent one: it links at once, as an invite link does, and
+								runs out with the code. An instance older than this one reads it as a plain address and asks to be linked.
+							</p>
+							<input
+								className="instances-url"
+								readOnly
+								value={codeUrl}
+								aria-label="The link that carries the pairing code"
+								onFocus={event => event.target.select()}
+							/>
+						</>
+					)}
 					<div className="actions">
 						<CopyButton text={made.code} label="Copy code" />
+						{codeUrl !== undefined && <CopyButton text={codeUrl} label="Copy code link" />}
 						<button type="button" className="quiet" onClick={() => create.reset()}>
 							Dismiss
 						</button>

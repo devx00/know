@@ -1,10 +1,18 @@
-/** What the modes share: a result list, the entry beside it, and the topic tree. */
+/**
+ * What the modes share: a result list, the entry beside it, and the topic tree. Mantine
+ * throughout; the Tasks page's small pieces (errors, query state, scopes) are used as they are
+ * rather than built a second time.
+ */
 import type { EntryResult } from "@know/protocol";
+import { ActionIcon, Anchor, Badge, Box, Card, Drawer, Group, ScrollArea, Stack, Text } from "@mantine/core";
+import { IconChevronRight } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import { preview } from "../../boundary.tsx";
-import { isPublic, ScopeChips } from "../../scope.tsx";
-import { BranchMark, isNote, NoteMark, QueryNote, Score, Time } from "../../ui.tsx";
+import { go } from "../../route.ts";
+import { isPublic } from "../../scope.tsx";
+import { BranchMark, isNote, NoteMark, Score, Time } from "../../ui.tsx";
 import { instanceLabel, usePeers } from "../instances/queries.ts";
+import { QueryState, ScopeBadges } from "../tasks/parts.tsx";
 import { Answers } from "./elsewhere.tsx";
 import { EntryPane } from "./entry.tsx";
 import { MeaningFound, Similarity } from "./meaning.tsx";
@@ -14,46 +22,83 @@ import { isWithin, type TopicNode } from "./topics.ts";
 
 /** With this many top-level topics or fewer, they start out open. */
 const OPEN_ROOTS = 8;
+/** How much of its colour a list keeps while the answer on screen is the one before the filters changed. */
+const STALE = 0.55;
 
 /** `where`: the name of the linked instance the entry is kept on; null for an entry of this instance. */
 function EntryRow({ entry, selected, to, where }: { entry: EntryResult; selected: boolean; to: string; where: string | null }) {
 	return (
-		<a className={selected ? "row current" : "row"} href={to} aria-current={selected || undefined}>
-			<span className="row-head">
-				<span className="row-title">{entry.restricted ? "Restricted entry" : entry.title}</span>
-				<span className="knowledge-row-end">
-					{entry.similarity !== undefined && <Similarity value={entry.similarity} />}
-					<Time at={entry.revised_at} />
-				</span>
-			</span>
-			{entry.summary !== null && <span className="knowledge-excerpt">{preview(entry.summary)}</span>}
-			<span className="row-meta">
-				{where !== null && (
-					<span className="pill remote" title={`Kept on the linked instance ${where} and read there`}>
-						on {where}
-					</span>
+		<Card
+			component="a"
+			href={to}
+			withBorder
+			padding="sm"
+			aria-current={selected || undefined}
+			bg={selected ? "var(--mantine-primary-color-light)" : undefined}
+		>
+			<Stack gap={6}>
+				<Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
+					<Text fw={600} lh={1.35} style={{ overflowWrap: "anywhere" }}>
+						{entry.restricted ? "Restricted entry" : entry.title}
+					</Text>
+					<Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
+						{entry.similarity !== undefined && <Similarity value={entry.similarity} />}
+						<Time at={entry.revised_at} />
+					</Group>
+				</Group>
+				{entry.summary !== null && (
+					<Text size="sm" c="dimmed" lineClamp={2}>
+						{preview(entry.summary)}
+					</Text>
 				)}
-				{entry.imported !== null && <span title="A copy of an entry of a linked instance, imported here">imported</span>}
-				<span className="mono">{entry.topic}</span>
-				{isNote(entry) ? <NoteMark resolved={entry.retired} /> : <span>{entry.type}</span>}
-				{entry.revision > 1 && !isNote(entry) && (
-					<span title={`Last revised by ${entry.revised_by.handle}`}>revision {entry.revision}</span>
-				)}
-				{entry.retired && !isNote(entry) && <span className="knowledge-retired">retired</span>}
-				{entry.tags.map(tag => (
-					<span key={tag} className="tag">
-						{tag}
-					</span>
-				))}
-				{entry.branch !== null && <BranchMark branch={entry.branch} />}
-			</span>
-			<span className="row-meta">
-				<span className="who">{entry.created_by.handle}</span>
-				{!isPublic(entry.scope) && <ScopeChips scope={entry.scope} />}
-				{/* A note's confidence is nobody's judgement yet. */}
-				{!isNote(entry) && <Score score={entry} terse />}
-			</span>
-		</a>
+				<Group gap={6} wrap="wrap" align="baseline">
+					{where !== null && (
+						<Badge size="xs" variant="light" color="grape" title={`Kept on the linked instance ${where} and read there`}>
+							on {where}
+						</Badge>
+					)}
+					{entry.imported !== null && (
+						<Badge size="xs" variant="light" color="gray" title="A copy of an entry of a linked instance, imported here">
+							imported
+						</Badge>
+					)}
+					<Text size="xs" c="dimmed" ff="monospace">
+						{entry.topic}
+					</Text>
+					{isNote(entry) ? (
+						<NoteMark resolved={entry.retired} />
+					) : (
+						<Text size="xs" c="dimmed">
+							{entry.type}
+						</Text>
+					)}
+					{entry.revision > 1 && !isNote(entry) && (
+						<Text size="xs" c="dimmed" title={`Last revised by ${entry.revised_by.handle}`}>
+							revision {entry.revision}
+						</Text>
+					)}
+					{entry.retired && !isNote(entry) && (
+						<Badge size="xs" variant="light" color="orange">
+							retired
+						</Badge>
+					)}
+					{entry.tags.map(tag => (
+						<Badge key={tag} size="xs" variant="light" color="gray" tt="none">
+							{tag}
+						</Badge>
+					))}
+					{entry.branch !== null && <BranchMark branch={entry.branch} />}
+				</Group>
+				<Group gap="xs" wrap="wrap" align="baseline">
+					<Text size="xs" c="dimmed">
+						{entry.created_by.handle}
+					</Text>
+					{!isPublic(entry.scope) && <ScopeBadges scope={entry.scope} size="xs" />}
+					{/* A note's confidence is nobody's judgement yet. */}
+					{!isNote(entry) && <Score score={entry} terse />}
+				</Group>
+			</Stack>
+		</Card>
 	);
 }
 
@@ -72,46 +117,57 @@ export function Results({ find, federated = false }: { find: Find; federated?: b
 	const names = new Map(peers.map(peer => [peer.id, peer.name]));
 	const { spot } = nav;
 	return (
-		<>
+		<Stack gap="sm">
 			{where !== null && far.data && <Answers answers={far.data.instances} local={where.local} />}
 			{/* A search by meaning that finds nothing says so itself, with the ways out. */}
-			<QueryNote query={results} empty={entries.length === 0 && meaningText(find) === null && "No entries match."} />
+			<QueryState query={results} empty={entries.length === 0 && meaningText(find) === null && "No entries match."} />
 			<MeaningFound query={results} found={entries.length} />
-			<ul className={results.isPlaceholderData ? "rows knowledge-stale" : "rows"}>
+			<Stack gap="xs" opacity={results.isPlaceholderData ? STALE : 1}>
 				{entries.map(entry => {
 					const home = entry.home === null ? null : instanceLabel(entry.home, names);
 					// An imported copy has the id of its original, so the two can be in one list.
 					const at = entry.home === null ? null : (names.get(entry.home) ?? entry.home);
 					return (
-						<li key={`${entry.home ?? ""} ${entry.id}`}>
-							<EntryRow entry={entry} selected={entry.id === spot.entry && at === spot.at} to={nav.entry(entry.id, at)} where={home} />
-						</li>
+						<EntryRow
+							key={`${entry.home ?? ""} ${entry.id}`}
+							entry={entry}
+							selected={entry.id === spot.entry && at === spot.at}
+							to={nav.entry(entry.id, at)}
+							where={home}
+						/>
 					);
 				})}
-			</ul>
+			</Stack>
 			{entries.length >= find.limit && (
-				<p className="note">Showing the first {find.limit}. Narrow the filters or raise the limit to see more.</p>
+				<Text size="xs" c="dimmed">
+					Showing the first {find.limit}. Narrow the filters or raise the limit to see more.
+				</Text>
 			)}
-		</>
+		</Stack>
 	);
 }
 
-/** The selected entry, in the pane beside a list. */
-export function EntrySide() {
+/** The selected entry, in a drawer beside a list or the graph. `extra` goes above it, which the graph uses for what it is connected to. */
+export function EntryDrawer({ extra }: { extra?: ReactNode }) {
 	const { spot, to } = useNav();
+	const closed = to({ entry: null, revision: null });
 	return (
-		<section className="knowledge-pane knowledge-detail" aria-label="Entry">
-			{spot.entry === null ? (
-				<p className="empty">Select an entry to see its data and what others made of it.</p>
-			) : (
-				<>
-					<a className="knowledge-back" href={to({ entry: null, revision: null })}>
-						Back to the entries
-					</a>
+		<Drawer
+			opened={spot.entry !== null}
+			onClose={() => go(closed)}
+			position="right"
+			size="xl"
+			padding="lg"
+			title={<Text fw={700}>Entry</Text>}
+			scrollAreaComponent={ScrollArea.Autosize}
+		>
+			{spot.entry !== null && (
+				<Stack gap="md">
+					{extra}
 					<EntryPane key={`${spot.at ?? ""} ${spot.entry}`} id={spot.entry} revision={spot.revision} at={spot.at} />
-				</>
+				</Stack>
 			)}
-		</section>
+		</Drawer>
 	);
 }
 
@@ -137,51 +193,71 @@ export function TopicTree({
 	onToggle(next: TopicToggles): void;
 }) {
 	const total = roots.reduce((sum, node) => sum + node.total, 0);
-	const level = (nodes: readonly TopicNode[], depth: number): ReactNode => (
-		<ul>
-			{nodes.map(node => {
-				const open =
-					toggled.get(node.topic) ??
-					((selected !== "" && isWithin(selected, node.topic)) || (depth === 0 && roots.length <= OPEN_ROOTS));
-				return (
-					<li key={node.topic}>
-						<div className="knowledge-topic">
-							{node.children.length > 0 ? (
-								<button
-									type="button"
-									className="knowledge-twist"
-									aria-expanded={open}
-									aria-label={`${open ? "Close" : "Open"} ${node.topic}`}
-									onClick={() => onToggle(new Map(toggled).set(node.topic, !open))}
-								/>
-							) : (
-								<span className="knowledge-twist" aria-hidden="true" />
-							)}
-							<a
-								href={href(node.topic)}
-								aria-current={node.topic === selected ? "true" : undefined}
-								title={`${node.topic}: ${node.own} here, ${node.total - node.own} below`}
+	const level = (nodes: readonly TopicNode[], depth: number): ReactNode =>
+		nodes.map(node => {
+			const open =
+				toggled.get(node.topic) ?? ((selected !== "" && isWithin(selected, node.topic)) || (depth === 0 && roots.length <= OPEN_ROOTS));
+			return (
+				<Box key={node.topic}>
+					<Group gap={4} wrap="nowrap" pl={depth * 12}>
+						{node.children.length > 0 ? (
+							<ActionIcon
+								size="xs"
+								variant="subtle"
+								color="gray"
+								aria-expanded={open}
+								aria-label={`${open ? "Close" : "Open"} ${node.topic}`}
+								onClick={() => onToggle(new Map(toggled).set(node.topic, !open))}
 							>
-								<span className="knowledge-topic-name">{node.name}</span>
-								<span className="knowledge-count">{node.total}</span>
-							</a>
-						</div>
-						{open && node.children.length > 0 && level(node.children, depth + 1)}
-					</li>
-				);
-			})}
-		</ul>
-	);
+								<IconChevronRight size={14} style={{ transform: open ? "rotate(90deg)" : undefined }} />
+							</ActionIcon>
+						) : (
+							<Box w={22} />
+						)}
+						<Anchor
+							href={href(node.topic)}
+							aria-current={node.topic === selected ? "true" : undefined}
+							underline="never"
+							c={node.topic === selected ? undefined : "var(--mantine-color-text)"}
+							fw={node.topic === selected ? 600 : 400}
+							flex={1}
+							title={`${node.topic}: ${node.own} here, ${node.total - node.own} below`}
+						>
+							<Group gap={6} justify="space-between" wrap="nowrap">
+								<Text size="sm" truncate>
+									{node.name}
+								</Text>
+								<Text size="xs" c="dimmed">
+									{node.total}
+								</Text>
+							</Group>
+						</Anchor>
+					</Group>
+					{open && node.children.length > 0 && level(node.children, depth + 1)}
+				</Box>
+			);
+		});
 	return (
-		<div className="knowledge-tree">
-			<div className="knowledge-topic">
-				<span className="knowledge-twist" aria-hidden="true" />
-				<a href={href("")} aria-current={selected === "" ? "true" : undefined}>
-					<span className="knowledge-topic-name">All topics</span>
-					<span className="knowledge-count">{total}</span>
-				</a>
-			</div>
+		<Stack gap={2}>
+			<Group gap={4} wrap="nowrap">
+				<Box w={22} />
+				<Anchor
+					href={href("")}
+					aria-current={selected === "" ? "true" : undefined}
+					underline="never"
+					c={selected === "" ? undefined : "var(--mantine-color-text)"}
+					fw={selected === "" ? 600 : 400}
+					flex={1}
+				>
+					<Group gap={6} justify="space-between" wrap="nowrap">
+						<Text size="sm">All topics</Text>
+						<Text size="xs" c="dimmed">
+							{total}
+						</Text>
+					</Group>
+				</Anchor>
+			</Group>
 			{level(roots, 0)}
-		</div>
+		</Stack>
 	);
 }

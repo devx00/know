@@ -49,7 +49,11 @@ export function readPlace({ view, path, params }: Place): ChannelsPlace {
 export function channelsHref(place: ChannelsPlace): string {
 	// The inbox keeps the address it had as a page of its own, with the state it is shown in. A form
 	// or the search is shown in its place, so a link to one of those is a link to the conversations.
-	if (place.inbox && place.creating === null && !place.search) return placeHref("inbox", [], { state: place.inboxAll ? "all" : null });
+	// The kind rides along: the list beside the inbox is the same list, and narrowing it to topics
+	// or to direct conversations must not be undone by opening the inbox.
+	if (place.inbox && place.creating === null && !place.search) {
+		return placeHref("inbox", [], { state: place.inboxAll ? "all" : null, kind: place.kind === "all" ? null : place.kind });
+	}
 	return placeHref("channels", place.channel === null ? [] : [place.channel], {
 		kind: place.kind === "all" ? null : place.kind,
 		with: place.involving,

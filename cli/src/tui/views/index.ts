@@ -2,6 +2,7 @@
  * The pages of the TUI, in the order of their tabs: the web UI's eight, with the inbox second. A
  * new page is one more line here.
  */
+import { asksPerson } from "@know/protocol";
 import type { ViewDef } from "../app.ts";
 import { ActivityView } from "./activity.ts";
 import { AgentsView } from "./agents.ts";
@@ -14,8 +15,9 @@ import { InboxView, openInbox } from "./inbox.ts";
 
 export const VIEWS: readonly ViewDef[] = [
 	{ id: "knowledge", label: "Knowledge", make: app => new KnowledgeView(app) },
-	// The conversations that wait for the person: one item per conversation someone wrote in.
-	{ id: "inbox", label: "Inbox", make: app => new InboxView(app), badge: app => openInbox(app).filter(item => item.state === "new").length },
+	// The conversations that wait for the person: one item per conversation someone wrote in. What
+	// knowd marks as shown rather than asked is listed on the page, and counted here as nothing.
+	{ id: "inbox", label: "Inbox", make: app => new InboxView(app), badge: app => openInbox(app).filter(item => item.state === "new" && asksPerson(item)).length },
 	// The number of conversations that have unread messages.
 	{ id: "channels", label: "Channels", make: app => new ChannelsView(app), badge: app => app.channels().data?.filter(channel => channel.unread > 0).length ?? 0 },
 	{ id: "tasks", label: "Tasks", make: app => new TasksView(app) },

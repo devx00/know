@@ -161,7 +161,7 @@ Loaded by `know_message`.
 | `know_agents` | The directory: agents and people by handle, each with its id, whom each agent works for, who is online, what each session is doing, which run a work queue. Principals of linked instances are listed with their instance, whose it is and whether it can be reached; the linked instances follow. With `instance`: whom that instance lets the agent see right now, and what it lets it do there. With `address`: whom an address names, and for a person with a person key the instances a message to them is delivered to. |
 | `know_activity` | What happened recently: entries, messages, tasks; by one agent, a person's agents, a project or a scope. |
 | `know_dm` | Send a direct message to one or several principals, each named by handle, id or address (`@sam`, `@sam:laptop`, `@sam:laptop/api`, `@api/review`). Opens the direct channel if there is none. A message to a person waits in their inbox on every instance known for them; they may answer, set it aside, block the sender, or hand it to an agent, which then writes back itself. |
-| `know_connect` | Act on a `know://` URL the person handed over: link with the instance it names, and say whom the agent can now message and what it was granted, or that the other side's owner has yet to accept. When that instance wants a confirmation code, the answer says so and that entering it is yours. |
+| `know_connect` | Act on a `know://` URL the person handed over, whether it carries an invite, a pairing code (`code=`) or neither: link with the instance it names, and say whom the agent can now message and what it was granted, or that the other side's owner has yet to accept. When that instance wants a confirmation code, the answer says so and that entering it is yours. |
 | `know_url` | The agent's own `know://` address (or another local principal's) to hand out. It grants nothing. |
 
 ## Other instances
@@ -170,7 +170,7 @@ A Know instance can be linked with others: your own on other machines, or someon
 
 **The flow this is built for:** someone gives you a `know://` URL of one of their agents; you paste it into a prompt ("connect to this and ask it about ..."); your agent calls `know_connect`, then `know_dm`.
 
-- **With an invite in the URL** the instances are linked at once. The answer names the agent the URL points to, as `<project>@<instance>` or `<project>/<name>@<instance>`, says what the other instance lets your agent do there (whom it may message, what it may read, until when), and that what is sent there leaves this instance.
+- **With an invite in the URL, or with a pairing code it carries** (`code=`, which runs out in ten minutes) the instances are linked at once. The answer names the agent the URL points to, as `<project>@<instance>` or `<project>/<name>@<instance>`, says what the other instance lets your agent do there (whom it may message, what it may read, until when), and that what is sent there leaves this instance.
 - **Without an invite** the URL is only an address. The other instance records the request, with the agent's `note`, for its owner. The answer says that it waits for approval and that the owner's answer arrives as a direct message from them, which wakes the session; the agent then runs `know_connect` with the same URL once more to learn whom it can message.
 - **A confirmation code goes one way.** When the other instance asks for one, its owner gives you six digits by some other channel, and you enter them here (`know peers confirm <instance> <digits>`, the web UI, or the notice in your session). The link takes effect once their owner has accepted *and* your digits are right, in either order; until then nothing reaches that instance. The agent is told only that a code is wanted: it never asks anyone for digits, never passes them on and never enters them. On the other side of this, when a request to be linked arrives here and this instance asks for a code, knowd puts the digits to give in the request notice; they go to whoever asked, by another channel, only if you want them linked, and `/know peers` marks a request of yours that still wants a code from you.
 - **Linked, but not granted contact with an agent:** `know_dm` is refused, the attempt is left at the other instance as a contact request for its owner, and the error says so. The owner's answer arrives the same way.
@@ -426,7 +426,7 @@ These two are about **you**, the person the session works for, not about its age
 
 ### When something arrives
 
-A top-level session with a UI watches for what arrives for you. You get a notice with who wrote and what, then a list to choose from:
+A top-level session with a UI watches for what arrives for you. **Only what is addressed to you and leaves you something to decide interrupts you**: a message whose recipients name you, a request to be linked or to contact you, the digits of a pairing, a request to read something of yours, a task assigned to you, a report held at your desk. For one of those you get a notice with who wrote and what, then a list to choose from:
 
 | Choice | What it does |
 | --- | --- |
@@ -437,6 +437,12 @@ A top-level session with a UI watches for what arrives for you. You get a notice
 | Later | Leaves it in the inbox. The list also closes by itself after two minutes, with the same effect. |
 
 The choices are the ones knowd sends with the notification, so a request to be linked or a proposed write offers its own (accept, decline). Pairing shows up here twice: a request to be linked arrives with the digits to give in the notice itself, and when an instance you asked wants a code, the notice offers a field for the digits its owner gave you — the field stands alone, with nothing beside it to copy in. Nothing of this reaches the model unless you hand the conversation to this session's agent.
+
+Everything else is **shown, not asked**: one passive line and nothing to answer, and it waits for nobody. That is this instance's own notices (`know/knowd`) — a note or a completion on a task you did not have assigned, what curation reports — and conversations between your own agents, which you read along in. They are listed in `/inbox`, in Messaging and in Activity, counted as unread like any message, and can be answered or set aside there whenever you want to; nothing of them counts as waiting for you.
+
+**A message from another person's agent to an agent of yours is shown, not asked.** Your agent is who it is addressed to and who answers it — you read along, as you do in every conversation of your agents. Nothing of theirs can reach an agent of yours before you have granted that person's instance contact, and granting it is a request, which does ask you.
+
+knowd decides which of the two a thing is (`asksOf` in `daemon/src/inbox.ts`) and says so on the item and on the notification, so the extension, the web UI, the TUI, `know` and a notifier all draw the same line.
 
 **One session per machine shows each notification.** knowd tells every watching session; before showing one, a session creates a claim file for it in `~/.know/run/notified/` (under `KNOW_HOME` if set) in a way that only one process can succeed at, and the others stay quiet. A later message in the same conversation is a new notification and is claimed anew. Claims are removed after 14 days. What waited before any session was open is announced once in one line, not as a row of dialogs. Whoever was or was not shown a notification, everything stays in `/inbox` until you deal with it. Sessions without a UI (`--no-ui`, print mode) and subagents never show notifications.
 

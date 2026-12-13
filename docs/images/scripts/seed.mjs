@@ -117,5 +117,15 @@ const linked = await dana.req({ op: "peer.connect", url: invite.url });
 // The invite granted dana's instance what it may do here; this is the other direction.
 await dana.req({ op: "peer.grant", peer: linked.peer.id, contact: true, agents: "all" });
 
+// Messages addressed to sam, so that the inbox has something waiting in it: the Messaging page
+// pins the inbox at the top of the conversation list with that count.
+for (const [who, body] of [
+	[review, "The retry branch is pushed and green; it needs your eye on the migration before I merge it."],
+	[infra, "Staging is on 2.4.0 since 02:00 and the duplicate-write count is flat. Production tomorrow?"],
+]) {
+	const direct = await who.req({ op: "channel.direct", with: ["user/sam"] });
+	await who.req({ op: "channel.post", channel: direct.name, body });
+}
+
 console.log(JSON.stringify({ seeded: true, linked: linked.accepted }));
 for (const one of [sam, api, review, webapp, infra, dana, theirApi]) one.close();
