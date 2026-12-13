@@ -507,6 +507,20 @@ async function report(ctx: Peering, me: peers.Instance, from: string, req: PeerR
 	await dropStale(sql);
 	// Who it is, as far as that can be checked: the instance by the endpoint, its person by a certificate of their key.
 	const person = req.certificate === null ? null : await people.certifiedOwner(sql, req.certificate, from);
+	// A person blocked here is blocked at the desk too, whatever instance they report from: the
+	// certificate is what says who they are, so the block can only be checked once it is checked.
+	const barredPerson = person === null ? null : await inbox.blockOnPersonKey(sql, person.key);
+	if (barredPerson !== null) {
+		const when = barredPerson.until === null ? "" : ` until ${barredPerson.until.toISOString()}`;
+		return refuse(
+			sql,
+			from,
+			req.op,
+			"blocked",
+			`the person it shows a certificate of is blocked${when}`,
+			`${me.name}'s desk takes nothing from you: the person your instance shows a certificate of is blocked there${when}. Tell the person you work for; asking again will not change it`,
+		);
+	}
 	const admitted = await admission(sql, me, from, person);
 	// Held reports and open ones are counted apart: what nobody admitted must not close the desk to those who were.
 	const waiting: { open: number; held: number; held_of_it: number }[] = await sql`
@@ -532,8 +546,8 @@ async function report(ctx: Peering, me: peers.Instance, from: string, req: PeerR
 	if (admitted === null) {
 		// Kept and given to nobody: the agent sees nothing of an instance its person did not admit.
 		await sql`
-			insert into desk_reports (ticket, instance, name, filed_as, kind, subject, body, person_key, token_hash)
-			values (${req.ticket}::uuid, ${from}, ${req.name}, ${req.filed_as}, ${req.kind}, ${req.subject}, ${req.body}, ${person?.key ?? null}, ${hashOf(req.token)})`;
+			insert into desk_reports (ticket, instance, name, filed_as, kind, subject, body, person_key, person_name, token_hash)
+			values (${req.ticket}::uuid, ${from}, ${req.name}, ${req.filed_as}, ${req.kind}, ${req.subject}, ${req.body}, ${person?.key ?? null}, ${person?.name ?? null}, ${hashOf(req.token)})`;
 		await peers.logUse(sql, { peer: from, principal: null, op: req.op, detail: `ticket ${req.ticket}, held: not admitted`, allowed: true });
 		// One notice for an instance's first held report; the rest are in the list it points to.
 		if ((waiting[0]?.held_of_it ?? 0) === 0) await tellOwner(ctx, filed, person, agent);
@@ -541,8 +555,8 @@ async function report(ctx: Peering, me: peers.Instance, from: string, req: PeerR
 	}
 	const created = await take(ctx, filed, admitted, agent);
 	await sql`
-		insert into desk_reports (ticket, instance, name, filed_as, kind, subject, task, agent, person_key, token_hash)
-		values (${req.ticket}::uuid, ${from}, ${req.name}, ${req.filed_as}, ${req.kind}, ${req.subject}, ${created.task.id}::uuid, ${agent.id}::uuid, ${person?.key ?? null}, ${hashOf(req.token)})`;
+		insert into desk_reports (ticket, instance, name, filed_as, kind, subject, task, agent, person_key, person_name, token_hash)
+		values (${req.ticket}::uuid, ${from}, ${req.name}, ${req.filed_as}, ${req.kind}, ${req.subject}, ${created.task.id}::uuid, ${agent.id}::uuid, ${person?.key ?? null}, ${person?.name ?? null}, ${hashOf(req.token)})`;
 	await peers.logUse(sql, { peer: from, principal: null, op: req.op, detail: `ticket ${req.ticket}, task ${created.task.id}`, allowed: true });
 	settle(ctx, created);
 	return { ticket: req.ticket, desk, held: false, poll_s: POLL_S };
@@ -625,7 +639,7 @@ interface ReportListRow {
 export async function reports(sql: SQL, caller: Caller, req: Req<"desk.reports">): Promise<DeskReport[]> {
 	peers.requirePerson(caller, "see who reported to the desk");
 	const rows: ReportListRow[] = await sql`
-		select r.ticket, r.instance, r.name, r.filed_as, r.kind, r.subject, r.person_key, o.person_name, r.task,
+		select r.ticket, r.instance, r.name, r.filed_as, r.kind, r.subject, r.person_key, r.person_name, r.task,
 			coalesce(t.status, 'held') as status, r.created_at,
 			o.blocked_at is not null and (o.blocked_until is null or o.blocked_until > now()) as blocked
 		from desk_reports r left join tasks t on t.id = r.task join desk_reporters o on o.instance = r.instance
@@ -677,8 +691,8 @@ export async function admit(ctx: Peering, caller: Caller, req: Req<"desk.admit">
 	const [agent] = now.agent === null ? [] : await peers.principalsById(sql, [now.agent]);
 	if (agent) {
 		const held: (Held & { person_key: string | null; person_name: string | null })[] = await sql`
-			select r.ticket, r.instance, r.name, r.filed_as, r.kind, r.subject, r.body, r.person_key, o.person_name
-			from desk_reports r join desk_reporters o on o.instance = r.instance
+			select r.ticket, r.instance, r.name, r.filed_as, r.kind, r.subject, r.body, r.person_key, r.person_name
+			from desk_reports r
 			where r.task is null and (${kind} = 'instance' and r.instance = ${value} or ${kind} = 'person' and r.person_key = ${value})
 			order by r.created_at`;
 		for (const one of held) {

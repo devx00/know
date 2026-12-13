@@ -71,7 +71,9 @@ An instance whose desk is off and that never took a report answers all three ops
 
 The reporter reads only the notes of the agent the report was given to. The desk keeps who that was with the report, so what the owner wrote on the task stays here even if they later take the task over.
 
-Known and left as they are: a person blocked with `know block` whose key is admitted is still taken at the desk (the desk checks blocks by instance); the answer to a report names the desk agent's handle, also to a sender whose report is held; `know desk reports` shows the name from an instance's latest certificate beside each report's key; an instance that already had an agent called `know/desk` has it taken over by the desk.
+Closed since: a person blocked with `know block` is refused at the desk too, by the certificate their report carries, whatever instance it comes from; and each report keeps the person name its certificate carried, so a later certificate cannot rename a report that already arrived.
+
+Left as they are, because the desk is being redesigned (reports queued and acknowledged with a fixed sentence, drained on a schedule): the answer to a report names the desk agent's handle, also to a sender whose report is held, and an instance that already had an agent called `know/desk` has it taken over by the desk. Both are decided by that redesign — the first result loses its free text altogether, and whether that principal survives is part of it.
 
 ### What another instance may ask: three ops on `know/pair/1`
 

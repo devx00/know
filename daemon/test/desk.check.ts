@@ -10,6 +10,7 @@
  * statement given as its last argument on that database and prints the result unaligned). It
  * changes the databases it is given and expects them empty: never point it at an instance in use.
  */
+import { createHash } from "node:crypto";
 import { Client } from "../../cli/src/client.ts";
 import { lanString, readLan } from "../src/discovery.ts";
 
@@ -315,6 +316,43 @@ await refusal("an agent does not name a desk by a name", () => worker.request({ 
 check("a person may", (await reporter.request({ op: "desk.send", desk: "desk-a", kind: "issue", subject: "by name", body: "x", hints })).desk.id === a.id);
 await refusal("a subject is one line", () => reporter.request({ op: "desk.send", desk: a.id ?? "", kind: "issue", subject: "two\nlines", body: "x", hints }), /./);
 dee.close();
+
+// ── A blocked person, the name a report keeps, and a certificate that no longer holds ───────
+// These file several more reports from C, so the limits this check lowered are raised again.
+await owner.request({ op: "desk.configure", per_instance_hour: 1000, total_hour: 1000, open_max: 100, kinds: ["issue", "help"] });
+// A person blocked here is refused at the desk although their key is admitted: the certificate
+// their instance shows is what says who they are, and this instance may know them by nothing else.
+const blockedCat = await owner.request({ op: "block.create", person: cat.key, reason: "the check blocks cat" });
+check("a person is blocked by their key alone", blockedCat.what === "person" && blockedCat.person?.id === cat.key, blockedCat);
+const whileBlocked = await refusal("the desk refuses their report although the key is admitted", () => file(outsider, "while blocked"), /blocked/);
+check("nothing of it was recorded", (await sql(psqlA, "select count(*) from desk_reports where subject = 'while blocked'")) === "0", whileBlocked);
+await owner.request({ op: "block.lift", id: blockedCat.id });
+// C's person was taken out of the admitted list earlier, so what comes through now is held: the
+// point is that it comes through at all, where the block refused it outright.
+const afterLift = await file(outsider, "after the block was lifted");
+check("lifting it lets the next one through", afterLift.status === "held", afterLift);
+
+// The name a report carries is the one its certificate showed, not whatever its instance calls
+// its person later.
+await sql(psqlA, "update desk_reporters set person_name = 'renamed later' where person_key is not null");
+const named = (await owner.request({ op: "desk.reports", all: true, limit: 50 })).find(one => one.subject === "Mine");
+check("a report keeps the person name its certificate carried", named?.person?.name === "cat", named?.person);
+
+// A revocation that reached this instance: the certificate stops proving whose instance it is, so
+// its sender is a stranger again and the report is held. The person id is derived from the key the
+// way knowd derives it (daemon/src/people.ts, `personId`).
+const personIdOf = (key: string): string => {
+	const hash = createHash("sha256").update(`know-person-v1:${key}`).digest();
+	hash[6] = ((hash[6] ?? 0) & 0x0f) | 0x80;
+	hash[8] = ((hash[8] ?? 0) & 0x3f) | 0x80;
+	const hex = hash.subarray(0, 16).toString("hex");
+	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
+await sql(psqlA, `insert into persons (id, key, name) values ('${personIdOf(cat.key)}', '${cat.key}', 'cat') on conflict (id) do nothing`);
+await sql(psqlA, `insert into person_revocations (person, instance, statement, at) values ('${personIdOf(cat.key)}', '${c.id}', 'the check revoked it', now())`);
+const afterRevoke = await file(outsider, "after the certificate was revoked");
+check("a revoked certificate no longer speaks for its person", afterRevoke.status === "held", afterRevoke);
+check("and the desk records no person for that report", (await owner.request({ op: "desk.reports", all: true, limit: 50 })).find(one => one.subject === "after the certificate was revoked")?.person === null);
 
 // ── Off again ────────────────────────────────────────────────────────────────────────────────
 const fourth = await file(reporter, "filed before the desk closed");

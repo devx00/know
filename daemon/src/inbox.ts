@@ -405,7 +405,11 @@ export async function answerRead(ctx: Peering, peer: PeerRow, req: PeerReq<"peer
 
 const BLOCK = `
 	select b.id, case when p.id is not null then know_principal(p) end as principal,
-		case when s.id is not null then jsonb_build_object('id', s.id, 'name', s.name) end as person,
+		case
+			when s.id is not null then jsonb_build_object('id', s.id, 'name', s.name)
+			when b.person_key is not null then jsonb_build_object('id', b.person_key,
+				'name', coalesce((select r.person_name from desk_reporters r where r.person_key = b.person_key and r.person_name is not null limit 1), left(b.person_key, 16)))
+		end as person,
 		case when pe.id is not null then jsonb_build_object('id', pe.id, 'name', pe.name) end as instance,
 		b.reason, know_principal(c) as created_by, b.created_at, b.expires_at, b.lifted_at,
 		(b.lifted_at is null and (b.expires_at is null or b.expires_at > now())) as active, b.with_agents
@@ -453,12 +457,21 @@ export async function createBlock(sql: SQL, caller: Caller, req: Req<"block.crea
 	}
 	let principal: string | null = null;
 	let person: string | null = null;
+	let personKey: string | null = null;
 	let instance: string | null = null;
 	let withAgents = false;
 	if (req.principal !== undefined) {
 		const target = await resolvePrincipal(sql, req.principal);
 		if (target.id === caller.principal.id) throw new KnowError("that is you; nothing was blocked");
 		principal = target.id;
+	} else if (req.person !== undefined && /^[0-9a-f]{64}$/.test(req.person)) {
+		// A person key: whom a certificate proves, which is how a stranger's person is known at the
+		// desk. Nothing here has to be a principal of theirs.
+		personKey = req.person;
+		const own: unknown[] = await sql`
+			select 1 from persons s join principals p on p.person = s.id
+			where s.key = ${personKey} and p.id = ${caller.principal.id}::uuid`;
+		if (own.length > 0) throw new KnowError("that is your own person key; nothing was blocked");
 	} else if (req.person !== undefined) {
 		const target = await resolvePrincipal(sql, req.person);
 		const rows: { person: string | null; self: string | null }[] = await sql`
@@ -482,8 +495,8 @@ export async function createBlock(sql: SQL, caller: Caller, req: Req<"block.crea
 	}
 	const expires = req.for_seconds === undefined ? null : new Date(Date.now() + req.for_seconds * 1000);
 	const created: { id: string }[] = await sql`
-		insert into blocks (principal_id, person, instance, with_agents, reason, created_by, expires_at)
-		values (${principal}::uuid, ${person}::uuid, ${instance}, ${withAgents}, ${req.reason ?? null}, ${caller.principal.id}::uuid, ${expires})
+		insert into blocks (principal_id, person, person_key, instance, with_agents, reason, created_by, expires_at)
+		values (${principal}::uuid, ${person}::uuid, ${personKey}, ${instance}, ${withAgents}, ${req.reason ?? null}, ${caller.principal.id}::uuid, ${expires})
 		returning id`;
 	const rows: BlockRow[] = await sql`${sql.unsafe(BLOCK)} where b.id = ${created[0]?.id ?? null}::uuid`;
 	const [row] = rows;
@@ -514,6 +527,22 @@ export async function liftBlock(sql: SQL, caller: Caller, id: string): Promise<B
  * works for (`owner`: who it says it works for, when it is not known here), or (`from` given) on
  * the instance it comes from. Null when nothing blocks it.
  */
+/**
+ * The block on the person who holds `key`, if there is one. A person who is no principal here can
+ * still be blocked: the block names the person row their key makes, which is what a certificate
+ * proves at the desk.
+ */
+export async function blockOnPersonKey(sql: SQL, key: string): Promise<{ what: Block["what"]; until: Date | null } | null> {
+	const rows: { what: Block["what"]; until: Date | null }[] = await sql`
+		select 'person' as what, b.expires_at as until
+		from blocks b left join persons s on s.id = b.person
+		where b.lifted_at is null and (b.expires_at is null or b.expires_at > now())
+			and (s.key = ${key} or b.person_key = ${key})
+		order by b.expires_at desc nulls first
+		limit 1`;
+	return rows[0] ?? null;
+}
+
 export async function blockOn(sql: SQL, from: string | null, acting: string | null, owner: string | null): Promise<{ what: Block["what"]; until: Date | null } | null> {
 	const rows: { what: Block["what"]; until: Date | null }[] = await sql`
 		with them as (
