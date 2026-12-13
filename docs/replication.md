@@ -1,18 +1,17 @@
 # Replication between linked instances
 
-Design, not built. This page is for the owner to approve before any code is written; the build is a
-separate task made from it. Everything in [collaboration.md](collaboration.md) is built and is the
-ground this stands on: links, grants, federated search, import and proposals already exist, and
-replication is meant to be a loop around them, not a second mechanism beside them.
+Basic one-way replication subscriptions are implemented: they copy selected entries from linked
+instances and keep those copies updated. See the [CLI reference](cli.md) for available commands.
+This page also describes design requirements for stopped-state recovery and revocation cleanup;
+those sections are not guarantees of the current implementation.
 
 ## What it is for
 
-Today a linked instance answers questions and nothing is copied. `entry.search` asks each instance
-named in the query and merges the answers (`daemon/src/federation.ts:572`), and a copy exists only
-where someone ran `know import` (`entry.import`, `federation.ts:653`), which records the origin in
-`entry_origins` and keeps the original's id.
+Federated search asks linked instances for results without copying their entries. A manual
+`know import` makes a local copy and records its source in `entry_origins`. Replication
+subscriptions keep selected local copies updated automatically.
 
-That is enough for "ask the workstation what it knows" and not enough for:
+Subscriptions address needs that federated search and one-shot imports do not:
 
 - **A laptop that is away from the network.** Federated search returns nothing from an instance that
   cannot be dialled; what the workstation knows is simply absent until it is back.

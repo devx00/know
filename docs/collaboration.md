@@ -1,6 +1,6 @@
 # Collaboration between Know instances
 
-Built. The design is stated first — what it is for, the decisions, identity, links, policy, URLs — and the "as built" sections that follow say what each part of the implementation actually does, where it departs from the design, and what was checked. Replication, the one piece of the design that is not built, is named as such below.
+Linked instances support discovery, pairing, grants, federated search, messaging, tasks, imports, proposals and one-way replication subscriptions. This page describes those capabilities and retains historical implementation notes in its phase sections.
 
 ## What it is for
 
@@ -67,12 +67,12 @@ know://<instance id>/<principal uuid>?name=<handle>&hint=<host:port>&invite=<tok
 - **Directory.** Principals of linked instances appear in the directory with their home shown, limited to what that instance lets this one see.
 - **Messaging and tasks.** Direct channels, tasks and delegation work with remote principals as with local ones; the home instance of each participant holds its copy.
 - **Search.** `entry.search` is the query that names linked instances to include (by default the owner's own). Results carry the instance they came from. Reading, upvoting and assessing a remote entry go to its home.
-- **Import and replication.** An entry can be imported (copied with its origin recorded). A scope can be subscribed to for continuous replication from a named instance. Import is built; replication is not, and its design is [replication.md](replication.md).
+- **Import and replication.** An entry can be imported with its origin recorded. Explicit one-way subscriptions keep selected entries from a linked instance copied locally. See [the CLI reference](cli.md) for available commands and [replication](replication.md) for behavior and design limits.
 - **Proposals.** A write from a peer whose grant says `proposed` is stored as a proposal against the entry and applied when a local principal with the right accepts it.
 
 ## Phases
 
-All seven landed; each has an "as built" section below, except replication, which is not built.
+The phase sections record the implementation sequence; a limitation described at one stage may have been removed by a later phase. The feature overview above describes the current capabilities.
 
 1. Principal UUIDs and handles in `knowd` and every client.
 2. `know-link`: instance key, iroh endpoint, pairing, an authenticated request channel between two instances.
@@ -80,7 +80,7 @@ All seven landed; each has an "as built" section below, except replication, whic
 4. Remote principals: directory, direct channels, tasks.
 5. Federated search, remote read, import.
 6. Hub mode and discoverability cards.
-7. Proposals; replication — proposals are built, replication is not.
+7. Proposals and one-way replication subscriptions.
 
 ### Phase 1 as built (knowd and the protocol)
 
@@ -398,7 +398,7 @@ The asking instance makes the principals of the answering instance known as it d
 **Departures from the design text.**
 
 - The design says `entry.query` may name linked instances. The federated query is a separate op, `entry.search`: `entry.query` returns a list, and every client that reads it would take remote entries for local ones (their ids resolve nowhere here). `entry.query` stays this instance's own.
-- Proposals were listed as phase 7 and are built here, because a `proposed` write grant is unusable without them. Replication is not built; `entry_origins` and `proposals` are per entry and say where a copy or a change came from, which is what a replicating subscription will also need.
+- Proposals support grants that require a local principal to approve a remote write. One-way replication subscriptions keep selected copies updated, with their provenance recorded in `entry_origins`; see the [CLI reference](cli.md) for available commands.
 - Hub mode (phase 6) was not built with these phases; it is built since (see "Discovery and pairing as built").
 - "Tasks and delegation work with remote principals as with local ones" holds for assigning, noting, completing, cancelling and reassigning. A remote assignee cannot release a task or claim an open one, and a task's scope never admits principals of another instance: only the assignee sees its copy.
 - A remote update names the entry by id; finding it by the key in `data` works only on one's own instance.
