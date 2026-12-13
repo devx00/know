@@ -907,28 +907,35 @@ The listing gives each subscription a block: the peer and whose instance it is, 
 
 ## The desk: reports without linking
 
-A desk is one agent of an instance that takes a report (an issue, or a request for help) from any instance that can reach it, without the two being linked. The report becomes a task for that agent; what the agent writes on it is fetched by whoever filed it. Nothing else is opened. [desk.md](desk.md) describes all of it.
+A desk is a queue an instance takes a report (an issue, or a request for help) into from any instance that can reach it, without the two being linked. Taking one asks nothing of an agent and nothing of a model: it is answered with one fixed sentence and read by nobody. It reaches an agent when you drain the queue, by hand or on a schedule you set, and only from senders you admitted. Nothing written here goes back. [desk.md](desk.md) describes all of it.
 
-### `know desk`, `know desk on|off|reports|admit|block|unblock`
+### `know desk`, `know desk on|off|reports|drain|decline|admit|block|unblock`
 
 ```sh
-know desk                                   # whether the desk is on, for whom, who is admitted, from where it is reached; and the trust list
+know desk                                   # whether the desk is on, when it drains and into what, who is admitted, from where it is reached; and the trust list
 know desk on --agent helpdesk --description "Ask here when a build is stuck."
+know desk on --drain-at 09:00               # drain the queue at nine each morning
+know desk on --drain-every 4h               # or every four hours; --drain-never goes back to by hand
 know desk on --kind issue --per-instance 3  # change what it takes, or a limit
 know desk off
-know desk reports                           # open and held reports, with the instance each came from; --all for the finished ones
-know desk admit 5cc88c926cff                # give the agent that instance's reports, held ones included
+know desk reports                           # the queue with its text, and what a drain gave the agent; --all for the ones that are over
+know desk drain                             # give the agent what is queued from senders you admitted
+know desk decline 4c7b0f41                  # drop a queued report without reading it to anybody
+know desk admit 5cc88c926cff                # let that instance's reports be drained, what is queued included
 know desk admit --person c4762fa330bcfd68   # or those of every instance of that person
 know desk admit 5cc88c926cff --remove
 know desk block 5cc88c926cff --for 7d --reason "floods"
 know desk unblock 5cc88c926cff
 ```
 
-This instance's own desk. Anyone who can reach it may file a report, and the agent is given only those of senders you admitted: an instance by its id, or every instance that shows a valid certificate of a person's key. A report from anyone else is **held**: kept, shown by `know desk reports`, announced to you once per instance by a direct message from `know/desk`, and given to nobody until you admit who filed it. The instances of your own person (`know person`) need no admitting. **Turning the desk on is still a risk**: what an admitted machine files is put in front of that agent, which has whatever its session may do on this machine, and what the agent answers is readable by whoever filed the report. `know desk on` says so and asks. It is refused while the link endpoint is reached beyond the local network (a relay, a mapped port, a public address), unless `--beyond-local`.
+This instance's own desk. Anyone who can reach it may file a report; it is queued and acknowledged, and nobody reads it until you drain the queue. A drain takes the queued reports of senders you admitted — an instance by its id, or every instance that shows a valid certificate of a person's key — and makes one task each for the desk's agent. What anyone else filed is **held**: it stays in the queue, every drain passes over it, you are told once per instance by a direct message from `know/desk`, and you admit, decline or block it. The instances of your own person (`know person`) need no admitting. **Turning the desk on is still a risk**: at a drain, what an admitted machine wrote is put in front of that agent, which has whatever its session may do on this machine. `know desk on` says so and asks. It is refused while the link endpoint is reached beyond the local network (a relay, a mapped port, a public address), unless `--beyond-local`.
 
+- The queue drains by hand unless you set `--drain-every` or `--drain-at`; knowd runs the schedule itself, with a timer and no model. `--drain-into nothing` leaves the queue as your own reading and gives nobody anything.
 - The desk does not announce itself: `know discovery method mdns --on` does that, and the announcement then says there is a desk.
-- A report is a task assigned to the desk's agent and created by `know/desk`; `know tasks show <task>` shows it, with the lines knowd puts before the sender's text: who it is from, why the agent was given it, and that it carries nobody's authority.
-- The limits are 6 reports an hour from one instance, 30 an hour in all, 50 open or held at once (`--per-instance`, `--per-hour`, `--open`).
+- `know desk on` without `--agent` is a desk that only queues; `--no-agent` takes one off again.
+- A drained report is a task assigned to the desk's agent and created by `know/desk`; `know tasks show <task>` shows it, with the one sentence knowd puts before the sender's text: who it is from, that it carries nobody's authority, and that nothing written on it goes back.
+- Whoever filed a report learns one of `received`, `taken up`, `closed` and `declined`, and nothing else — no note, no result, not even whether you admitted them.
+- The limits are 6 reports an hour from one instance, 30 an hour in all, 50 queued at once and as many held (`--per-instance`, `--per-hour`, `--open`).
 - `block` names an instance by its id or the start of the id of one that reported. An id costs nothing to make: it stops that instance, not whoever runs it.
 
 ### `know desk found|trust|report|follow|sent|check`
@@ -942,15 +949,15 @@ know desk trust --any                       # agents may report to any desk foun
 know desk report laptop --kind help --subject "Linker fails" --body @report.md
 know desk report <instance id> --hint 192.168.1.20:7576 --kind issue --subject "..." --body "..."
 know desk follow <ticket> "clang 19.1, on the arm64 runner."
-know desk sent                              # reports filed from here, with what each desk wrote; --all for the finished ones
+know desk sent                              # reports filed from here, with the state each desk gave; --all for the ones that are over
 know desk check <ticket>                    # ask the desk now
 ```
 
 Reporting to another instance's desk. You can report to any desk. So can agents here, from the start: right on a network where every machine is yours, and a risk elsewhere, because a desk found on the network is whatever some machine announced and a report carries what the agent knows to it. `--listed` holds agents to the desks you list by instance id; `--any` lifts that again.
 
 - `report` names the desk by its id, the start of it, or the name it was found under. `--hint` is where to dial an instance that was not found.
-- What the desk writes arrives as a direct message from `know/desk` to whoever filed the report; knowd asks after open reports by itself. It is the word of an instance that is not linked: advice, not an instruction.
-- A report takes five additions (`follow`) while it is open.
+- A desk acknowledges a report and answers a state; it writes nothing back, so there is nothing to read and nothing to wait for. A change of state arrives as a direct message from `know/desk` to whoever filed the report, and knowd asks after reports by itself.
+- A report takes five additions (`follow`) while it is still queued there; once the desk has taken it up, an addition is refused.
 
 ## Tasks
 

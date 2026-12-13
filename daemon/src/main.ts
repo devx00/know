@@ -788,6 +788,10 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return desk.configure(crossing, caller, req);
 		case "desk.reports":
 			return desk.reports(sql, caller, req);
+		case "desk.drain":
+			return desk.drain(crossing, caller);
+		case "desk.decline":
+			return desk.decline(sql, caller, req);
 		case "desk.block":
 			return desk.block(sql, caller, req);
 		case "desk.unblock":

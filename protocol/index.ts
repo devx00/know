@@ -740,6 +740,20 @@ const DeskBody = z.string().min(1).max(6000);
 const DeskToken = z.string().regex(/^[0-9a-f]{64}$/, "expected a token: 64 hex characters");
 
 /**
+ * What a reporter may learn of a report it filed, and the whole of it: nothing an agent wrote
+ * ever travels back. `received`: queued at the desk, read by nobody there yet. `taken up`: a
+ * drain turned it into work for an agent. `closed`: that work is finished or was cancelled.
+ * `declined`: the desk's owner will take it no further.
+ */
+export const DeskState = z.enum(["received", "taken up", "closed", "declined"]);
+export type DeskState = z.infer<typeof DeskState>;
+/** What a drain makes of the queued reports: a task each for the desk's agent, or nothing automatic. */
+export const DeskDrainInto = z.enum(["tasks", "nothing"]);
+export type DeskDrainInto = z.infer<typeof DeskDrainInto>;
+/** When the queue is drained by itself: `HH:MM` of the machine's own clock. */
+const DeskDrainAt = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "expected a time of day, `HH:MM`");
+
+/**
  * ─── Discovery and pairing ──────────────────────────────────────────────────────────────────
  *
  * Discovery is not access. A method only decides what can be FOUND; whoever finds an instance,
@@ -2170,24 +2184,40 @@ export const Request = z.discriminatedUnion("op", [
 	/** This instance's desk and what agents here may report to. */
 	z.object({ op: z.literal("desk.settings") }),
 	/**
-	 * Changes this instance's desk; what is left out stays. `on` needs an `agent`, a local one,
-	 * and is refused while the link endpoint is reached beyond the local network unless
-	 * `beyond_local` is true. People only: the desk lets an instance nobody accepted put a task
-	 * before that agent.
+	 * Changes this instance's desk; what is left out stays. `agent` is a local agent, and null
+	 * takes it off: the desk then only queues what arrives. `on` is refused while the link
+	 * endpoint is reached beyond the local network unless `beyond_local` is true. `drain_every_s`
+	 * and `drain_at` are the schedule and exclude each other; null for both means the queue is
+	 * drained by hand alone, which is how it starts. People only: a drain puts another machine's
+	 * text before an agent.
 	 */
 	z.object({
 		op: z.literal("desk.configure"),
 		on: z.boolean().optional(),
-		agent: PrincipalRef.optional(),
+		agent: PrincipalRef.nullable().optional(),
 		kinds: z.array(DeskKind).min(1).max(2).optional(),
 		description: z.string().max(300).nullable().optional(),
 		per_instance_hour: z.number().int().min(1).max(1000).optional(),
 		total_hour: z.number().int().min(1).max(10_000).optional(),
 		open_max: z.number().int().min(1).max(10_000).optional(),
 		beyond_local: z.boolean().optional(),
+		drain_every_s: z.number().int().min(60).max(31 * 86400).nullable().optional(),
+		drain_at: DeskDrainAt.nullable().optional(),
+		drain_into: DeskDrainInto.optional(),
 	}),
-	/** The reports taken here, newest first; `all` includes those whose task is finished. People only. */
+	/** The reports taken here, newest first; `all` includes the ones whose work is over. People only. */
 	z.object({ op: z.literal("desk.reports"), all: z.boolean().default(false), limit: z.number().int().min(1).max(200).default(50) }),
+	/**
+	 * Drains the queue now: every queued report of an admitted sender becomes a task for the desk's
+	 * agent. A report whose sender nobody admitted is left queued. People only, and the same thing
+	 * the schedule does.
+	 */
+	z.object({ op: z.literal("desk.drain") }),
+	/**
+	 * Takes a queued report out of the queue without reading it to anyone: its text is dropped and
+	 * its sender hears `declined` from then on. People only.
+	 */
+	z.object({ op: z.literal("desk.decline"), ticket: z.string().min(8).max(36) }),
 	/**
 	 * Refuses an instance at the desk from now on, for `for_seconds` or until lifted. `instance` is
 	 * its id, or the start of the id of one that reported. People only.
@@ -3252,9 +3282,9 @@ export interface Block {
 	active: boolean;
 }
 
-/** An agent that takes a report from an instance that is not linked: what an instance's card says of its desk. */
+/** What an instance's card says of its desk. `agent` is null while it only queues what arrives. */
 export interface DeskCard {
-	agent: { project: string; name: string };
+	agent: { project: string; name: string } | null;
 	description: string | null;
 	kinds: DeskKind[];
 }
@@ -3276,13 +3306,18 @@ export interface DeskSettings {
 	reach: "none" | "local" | "beyond";
 	/** Whether the desk is announced on the local network: it is on, and so is the `mdns` method. */
 	announced: boolean;
-	/** Reports whose task is not finished, and reports that are held because nobody admitted who filed them. */
+	/**
+	 * `queued`: reports waiting for a drain. `held`: those of them a drain would leave where they
+	 * are, because nobody admitted who filed them. `open`: reports a drain gave the agent whose
+	 * task is not finished.
+	 */
 	open: number;
+	queued: number;
 	held: number;
 	/**
-	 * Whose reports reach the desk's agent: `mine` is this instance's own person, whose instances
-	 * need no admitting (null while they have no person key); then the people and instances a person
-	 * here admitted. A report from anyone else is held.
+	 * Whose reports a drain gives the desk's agent: `mine` is this instance's own person, whose
+	 * instances need no admitting (null while they have no person key); then the people and
+	 * instances a person here admitted. What anyone else files stays in the queue.
 	 */
 	admitted: {
 		mine: { key: string; name: string } | null;
@@ -3290,10 +3325,31 @@ export interface DeskSettings {
 		instances: { id: InstanceId; name: string | null }[];
 	};
 	trust: { any: boolean; instances: { id: InstanceId; name: string | null }[] };
+	/**
+	 * When the queue is drained by itself: every `drain_every_s` seconds, or at `drain_at` on the
+	 * machine's own clock, or, with both null, never — a person drains it by hand. `drain_into`
+	 * says what a drain makes: a task each for `agent`, or nothing. `drained_at`: the last drain.
+	 */
+	drain_every_s: number | null;
+	drain_at: string | null;
+	drain_into: DeskDrainInto;
+	drained_at: string | null;
 }
 
-/** `held`: the desk has the report and its agent does not, until the desk's owner admits who filed it. */
-export type DeskStatus = TaskStatus | "held";
+/** What one drain did. `held`: queued reports it left alone, because nobody admitted their senders. */
+export interface DeskDrained {
+	drained: number;
+	held: number;
+	/** The tasks it made, oldest report first. */
+	tasks: string[];
+	at: string;
+}
+
+/**
+ * The state in the words a reporter older than the queue knows, which is all such a reporter can
+ * read. It is sent beside {@link DeskState} and says nothing more than it does.
+ */
+export type DeskStatus = "held" | "open" | "claimed" | "done" | "cancelled";
 
 /** A report taken at this instance's desk. `instance` is checked, and so is `person` when set; the rest is the reporter's word. */
 export interface DeskReport {
@@ -3305,10 +3361,16 @@ export interface DeskReport {
 	subject: string;
 	/** The person the reporting instance showed a valid certificate of, with what that certificate calls them. */
 	person: { key: string; name: string | null } | null;
-	/** The task it became; null while it is held. */
+	/** What the reporter wrote, while the report is still queued; null once a drain made a task of it. */
+	body: string | null;
+	/** The task a drain made of it; null while it is queued or declined. */
 	task: string | null;
-	status: DeskStatus;
+	state: DeskState;
+	/** Whether a drain would leave it where it is: nobody admitted its sender. */
+	held: boolean;
 	created_at: string;
+	/** When a drain gave it to the agent; null until one did. */
+	drained_at: string | null;
 	/** Whether the reporting instance is blocked at the desk now. */
 	blocked: boolean;
 }
@@ -3335,16 +3397,21 @@ export interface DeskFound {
 	seen_at: string;
 }
 
-/** What a desk says of one report: its state and what the desk agent wrote on it. */
-export interface DeskState {
+/**
+ * What a desk answers about one report. `state` is the whole of it; nothing an agent there wrote
+ * is in it. `status` repeats `state` in the words of a reporter older than the queue, which
+ * cannot read an answer without it, and `notes` is empty for the same reason. `result` is never
+ * sent any more, and is kept in the shape only so that such a reporter still parses the answer.
+ */
+export interface DeskAnswer {
+	state: DeskState;
 	status: DeskStatus;
 	notes: { at: string; body: string }[];
-	/** Set once done. */
-	result: string | null;
+	result?: string | null;
 }
 
-/** A report this instance filed at another instance's desk, with what the desk last said of it. */
-export interface DeskSent extends DeskState {
+/** A report this instance filed at another instance's desk, with the state the desk last gave it. */
+export interface DeskSent {
 	ticket: string;
 	desk: { id: InstanceId; name: string };
 	kind: DeskKind;
@@ -3354,6 +3421,7 @@ export interface DeskSent extends DeskState {
 	created_at: string;
 	/** When the desk was last asked; null: not yet. */
 	asked_at: string | null;
+	state: DeskState;
 }
 
 /** Something a notifier may let the person do about a {@link Notification}: one request, with what the person has to supply. */
@@ -3737,6 +3805,8 @@ export interface Results {
 	"desk.settings": DeskSettings;
 	"desk.configure": DeskSettings;
 	"desk.reports": DeskReport[];
+	"desk.drain": DeskDrained;
+	"desk.decline": DeskReport;
 	"desk.block": DeskReporter;
 	"desk.unblock": DeskReporter;
 	"desk.admit": DeskSettings;
@@ -4391,15 +4461,16 @@ export const PeerRequest = z.discriminatedUnion("op", [
 	}),
 	/**
 	 * On `know/pair/1`, from anyone, when the receiver has a desk and it is on: a report for its
-	 * desk agent, from an instance that is not linked and does not become so. From an instance its
-	 * owner admitted, or one that shows with `certificate` (its own, of its person's key) that it
-	 * belongs to a person they admitted, it becomes a task of the receiver, assigned to that agent.
-	 * From anyone else it is held: kept for seven days at most, given to nobody, and answered with `held: true`. `ticket`
-	 * and `token` are made by the sender: the ticket names the report from then on, and the token
-	 * (of which the receiver keeps a hash) has to be shown to ask after it, so sending the same
-	 * report again changes nothing. `name` and `filed_as` (the handle of who filed it there) are the
-	 * sender's word. Refused with `refused` when there is no desk or the kind is not taken,
-	 * `blocked` for a blocked instance, `busy` when a limit is reached.
+	 * owner, from an instance that is not linked and does not become so. No agent and no model is
+	 * asked anything by it: it goes into the receiver's queue and is answered with a fixed
+	 * acknowledgement. It reaches an agent there only when the owner drains the queue, by hand or
+	 * on the schedule they set, and only if they admitted its sender — with `certificate` (the
+	 * sender's own, of its person's key) or by its instance id. `ticket` and `token` are made by
+	 * the sender: the ticket names the report from then on, and the token (of which the receiver
+	 * keeps a hash) has to be shown to ask after it, so sending the same report again changes
+	 * nothing. `name` and `filed_as` (the handle of who filed it there) are the sender's word.
+	 * Refused with `refused` when there is no desk or the kind is not taken, `blocked` for a
+	 * blocked instance, `busy` when a limit is reached.
 	 */
 	z.object({
 		op: z.literal("desk.report"),
@@ -4412,11 +4483,12 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		filed_as: z.string().min(1).max(200).nullable(),
 		certificate: Certificate.nullable().default(null),
 	}),
-	/** On `know/pair/1`, from the instance that filed the report: adds to it while it is open. Counts as a report against the limits. */
+	/** On `know/pair/1`, from the instance that filed the report: adds to what is queued, while it is still queued. Counts as a report against the limits. */
 	z.object({ op: z.literal("desk.follow"), ticket: z.uuid(), token: DeskToken, body: DeskBody }),
 	/**
-	 * On `know/pair/1`, from the instance that filed the report: its state. A ticket that is not
-	 * that instance's, or a wrong token, is `unknown_report`, as is one that does not exist.
+	 * On `know/pair/1`, from the instance that filed the report: its state, and nothing else. A
+	 * ticket that is not that instance's, or a wrong token, is `unknown_report`, as is one that
+	 * does not exist.
 	 */
 	z.object({ op: z.literal("desk.status"), ticket: z.uuid(), token: DeskToken }),
 ]);
@@ -4496,10 +4568,15 @@ export interface PeerResults {
 	"peer.identity": { people: PeerIdentity[]; instance?: { name: string } & Speaks };
 	"peer.certificate": Record<string, never>;
 	"peer.read": Record<string, never>;
-	/** `desk`: the agent the report is for. `held`: it waits for the desk's owner to admit the sender. `poll_s`: how often asking after it is welcome. */
-	"desk.report": { ticket: string; desk: { project: string; name: string }; held: boolean; poll_s: number };
-	"desk.follow": { ticket: string };
-	"desk.status": DeskState;
+	/**
+	 * The acknowledgement, which is the same for every report: `state` is always `received`, `ack`
+	 * is one fixed sentence, `poll_s` how often asking after it is welcome. `desk` (the agent) and
+	 * `held` (whether the sender was admitted) are no longer sent; they are kept in the shape
+	 * because a reporter older than the queue reads them, and reads their absence as "open".
+	 */
+	"desk.report": { ticket: string; state: DeskState; ack: string; poll_s: number; desk?: { project: string; name: string }; held?: boolean };
+	"desk.follow": { ticket: string; state: DeskState; ack: string };
+	"desk.status": DeskAnswer;
 }
 
 /** A message stored on the answering instance in the asker's name; see `PeerResults["peer.entry"]`. */

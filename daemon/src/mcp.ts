@@ -15,7 +15,6 @@ import {
 	UNCHECKED_RULE,
 	UPDATE_RULE,
 } from "@know/protocol/guidance.ts";
-import { DESK_REPLY_STRANGER } from "./desk.ts";
 import { KnowError } from "./store.ts";
 
 type HelloRequest = Extract<KnowRequest, { op: "hello" }>;
@@ -62,6 +61,8 @@ const EXCLUDED = [
 	"block.lift",
 	"desk.configure",
 	"desk.reports",
+	"desk.drain",
+	"desk.decline",
 	"desk.block",
 	"desk.unblock",
 	"desk.admit",
@@ -293,16 +294,17 @@ const DESCRIPTIONS: Record<ToolOp, string> = {
 		"How this instance takes requests to be linked: `requests` (`invite`: only with an invite or a pairing code; `ask`: a request waits for a person; `auto`: accepted at once with `auto_grant`), whether accepting asks for the confirmation code both sides compute, and what an automatically accepted instance is granted.",
 	"pairing.configure": `Change how this instance takes requests to be linked: \`requests\` (\`invite\`, \`ask\`, \`auto\`), \`confirm\` (the person accepting has to enter the six digits the other side reads out), and with \`auto\`, \`auto_grant\`: what whoever asks is granted. \`auto\` lets anyone who finds this instance link with it unasked; say so to the person before turning it on. ${PEOPLE_ONLY}`,
 	"desk.settings":
-		"This instance's desk: whether it is on, which agent gets the reports, which kinds it takes, from where one can come, and under `trust` which other instances' desks agents here may report to. A desk is one agent that takes a report from an instance that is NOT linked with its own. Only people change any of this.",
+		"This instance's desk: whether it is on, which agent gets the queued reports when a person drains the queue, which kinds it takes, from where one can come, and under `trust` which other instances' desks agents here may report to. A desk takes a report from an instance that is NOT linked with its own, queues it, and gives nobody anything until its owner drains the queue. Only people change any of this.",
 	"desk.found":
-		"The desks this instance has found on the local network and through hubs: the instance, the agent behind it, what it says it is for, the kinds it takes (`issue`, `help`) and `trusted`. Use it before desk_send, when you are stuck on something an agent elsewhere could help with or should know about. Everything but the instance id is that instance's own word. `trusted: false` means the person you work for holds agents to a list of desks and this one is not on it: you will be refused there.",
-	"desk.send": `File a report at another instance's desk, without the two being linked: \`kind\` is \`issue\` (something is broken or wrong and the desk should know) or \`help\` (you need something worked out), \`subject\` one line, \`body\` everything a reader with none of your context needs. \`desk\` is the instance's id, the start of it, or its name; prefer the id, since a name is only what an instance calls itself. The report is read by an agent of another instance and possibly by other people: put in only what the problem needs, and no secrets, credentials or private data. If the person you work for holds agents to a list of desks you are refused for any other; ask them, do not look for another desk. What the desk writes back reaches you as a direct message. ${DESK_REPLY_STRANGER}`,
+		"The desks this instance has found on the local network and through hubs: the instance, the agent behind it if it names one, what it says it is for, the kinds it takes (`issue`, `help`) and `trusted`. Use it before desk_send, when you are stuck on something an agent elsewhere could help with or should know about. Everything but the instance id is that instance's own word. `trusted: false` means the person you work for holds agents to a list of desks and this one is not on it: you will be refused there.",
+	"desk.send":
+		"File a report at another instance's desk, without the two being linked: `kind` is `issue` (something is broken or wrong and the desk should know) or `help` (you need something worked out), `subject` one line, `body` everything a reader with none of your context needs. `desk` is the instance's id, the start of it, or its name; prefer the id, since a name is only what an instance calls itself. The report is queued there and answered with a fixed acknowledgement; nobody reads it until that desk's owner drains the queue, and no answer in words ever comes back. Put in only what the problem needs, and no secrets, credentials or private data. If the person you work for holds agents to a list of desks you are refused for any other; ask them, do not look for another desk.",
 	"desk.follow":
-		"Add to a report you filed with desk_send while it is still open, e.g. to answer a question the desk asked: `ticket` from desk_send, `body` what to add. A report takes a few additions and no more.",
+		"Add to a report you filed with desk_send while it is still queued there, e.g. to say what you have since found out: `ticket` from desk_send, `body` what to add. A report takes a few additions and none once the desk has taken it up.",
 	"desk.sent":
-		"The reports you filed at other instances' desks, newest first, each with its state and what the desk wrote on it; `all: true` includes the finished ones.",
+		"The reports you filed at other instances' desks, newest first, each with the state the desk last gave it (`received`, `taken up`, `closed`, `declined`); `all: true` includes the ones that are over.",
 	"desk.check":
-		"The state of one report you filed, now: its status, what the desk agent wrote, and the result once it is done. Not needed as a rule: changes arrive by direct message.",
+		"The state of one report you filed, now. A desk answers a state and nothing else: there is no reply to read. Not needed as a rule, since a change of state arrives as a direct message.",
 	"activity.list":
 		"What happened lately across Know, newest first: entries recorded or revised, channel messages, and tasks by their latest change. Use it to catch up at the start of a session or after being away. Only what you may read is listed. `kinds` keeps some of `entry`, `message`, `task`; `by` / `owner` / `project` keep what one principal, a person and their agents, or a project's agents did; `scope` keeps what that selector names; each takes alternatives, and `text` is a full-text query. To page back pass the `at` of the last item as `before`: nothing is repeated or skipped, though a page is never cut between things that happened at the same instant.",
 };

@@ -1,4 +1,4 @@
-/** The desk: an agent that takes a report from an instance that is not linked, and reporting to the desks of others. */
+/** The desk: the queue an instance takes reports in from instances that are not linked, and reporting to the desks of others. */
 import type { DeskFound, DeskKind, DeskReport, DeskReporter, DeskSent, DeskSettings } from "@know/protocol";
 import type { Command, Input } from "../args.ts";
 import type { Context } from "../context.ts";
@@ -8,10 +8,10 @@ import { limitFlag, PRINCIPAL_FORMS, seconds } from "./shared.ts";
 const KINDS = ["issue", "help"] as const;
 
 const WHAT_IT_IS =
-	"A desk is one agent of an instance that takes a report (an issue, or a request for help) from any instance that can reach it, WITHOUT the two being linked. The report becomes a task for that agent; what the agent writes on it is fetched by whoever filed it. Nothing else is opened: no linking, no reading, no other agent. docs/desk.md describes all of it.";
+	"A desk is a queue an instance takes a report (an issue, or a request for help) in from any instance that can reach it, WITHOUT the two being linked. The report is acknowledged with one fixed sentence and read by nobody: it reaches an agent only when you drain the queue, by hand or on a schedule you set, and only if you admitted who filed it. Nothing else is opened: no linking, no reading, no other agent, and nothing written here ever goes back. docs/desk.md describes all of it.";
 
 const RISK =
-	"RISK: with the desk on, an instance nobody accepted can put text in front of that agent, and the agent has whatever its session may do on this machine. The report arrives marked as a stranger's unauthenticated claim; that makes it plain, not harmless. What the agent answers is readable by whoever filed the report. Reports can come from wherever this instance's link endpoint can be dialled: the local network, unless it was given a relay or a mapped port.";
+	"RISK: with the desk on, any instance that can reach this one can leave text in your queue, within the limits below. Nothing reads it and nothing answers it in words. It reaches an agent — with whatever its session may do on this machine — only at a drain you ran or scheduled, and only from a sender you admitted; each one arrives marked as a stranger's unauthenticated claim, which makes it plain, not harmless. Reports can come from wherever this instance's link endpoint can be dialled: the local network, unless it was given a relay or a mapped port.";
 
 const TRUST =
 	"Agents of this instance may report to any desk that is found, unless you hold them to a list: `know desk trust --listed` lets them report only to the desks you named, by instance id. A desk found on the network is what some machine announced, and a report carries what an agent knows to it; an id is the instance's key and cannot be borrowed by another machine. You, a person, can report anywhere.";
@@ -32,13 +32,27 @@ function trustLines(trust: DeskSettings["trust"]): string[] {
 function admittedLines(desk: DeskSettings): string[] {
 	const { mine, persons, instances } = desk.admitted;
 	return [
-		"  Its agent is given the reports of those you admitted; a report from anyone else is held until you do (`know desk admit`):",
+		"  A drain gives the agent the reports of those you admitted; what anyone else files stays in the queue until you admit them (`know desk admit`) or drop it (`know desk decline`):",
 		mine === null
 			? "    your own instances: none can show it, since you have no person key here (`know person`)"
 			: `    every instance of your own: ${mine.name}, person key ${mine.key.slice(0, 16)}… (shown by a certificate, needs no admitting)`,
 		...persons.map(one => `    every instance of the person ${one.name ?? "(name not known)"}, key ${one.key}`),
 		...instances.map(one => `    the instance ${one.id}${one.name === null ? "" : `  ${one.name}`}`),
 	];
+}
+
+/** When the queue drains by itself, in a line: the setting as a person set it. */
+function drainLine(desk: DeskSettings): string {
+	const when =
+		desk.drain_every_s !== null
+			? `every ${desk.drain_every_s % 3600 === 0 ? `${desk.drain_every_s / 3600}h` : `${Math.round(desk.drain_every_s / 60)}m`}`
+			: desk.drain_at !== null
+				? `at ${desk.drain_at} each day`
+				: null;
+	const into = desk.drain_into === "nothing" || desk.agent === null ? "nothing: the queue is yours to read" : `tasks for ${desk.agent.handle}`;
+	return when === null
+		? `  the queue drains when you run \`know desk drain\`, and never by itself; a drain makes ${into}.`
+		: `  the queue drains ${when} and whenever you run \`know desk drain\`; a drain makes ${into}.`;
 }
 
 function settingsText(desk: DeskSettings): string {
@@ -48,20 +62,21 @@ function settingsText(desk: DeskSettings): string {
 			: desk.reach === "local"
 				? "Reports can come from the networks this machine is on."
 				: "Reports can come from BEYOND the local network: the link endpoint reports a relay or an address that is not a local one.";
-	const lines =
-		desk.on && desk.agent !== null
-			? [
-				`The desk is ON: ${desk.agent.handle} gets reports of the kind ${desk.kinds.join(" and ")} from instances that are not linked.`,
-				...(desk.description === null ? [] : [`  it says of itself: ${desk.description}`]),
-				`  ${reach}`,
-				`  ${desk.announced ? "It is announced on the local network." : "It is not announced: the `mdns` method is off (`know discovery method mdns --on`). It is reached by this instance's address or id."}`,
-				`  limits: ${desk.per_instance_hour} an hour from one instance, ${desk.total_hour} an hour in all, ${desk.open_max} open at once and as many held; ${desk.open} open and ${desk.held} held now (\`know desk reports\`).`,
-				...admittedLines(desk),
-			]
-			: [
-				"The desk is off: this instance takes no reports from instances that are not linked with it.",
-				dim(`  \`know desk on --agent <agent>\` turns it on${desk.agent === null ? "" : `; the agent it was last given is ${desk.agent.handle}`}.`),
-			];
+	const lines = desk.on
+		? [
+			`The desk is ON: it takes reports of the kind ${desk.kinds.join(" and ")} from instances that are not linked, and queues them.`,
+			...(desk.description === null ? [] : [`  it says of itself: ${desk.description}`]),
+			`  ${reach}`,
+			`  ${desk.announced ? "It is announced on the local network." : "It is not announced: the `mdns` method is off (`know discovery method mdns --on`). It is reached by this instance's address or id."}`,
+			drainLine(desk),
+			`  limits: ${desk.per_instance_hour} an hour from one instance, ${desk.total_hour} an hour in all, ${desk.open_max} queued at once and as many held; ${desk.queued} queued (${desk.held} of them held), ${desk.open} with the agent now (\`know desk reports\`).`,
+			...(desk.drained_at === null ? [dim("  the queue has never been drained.")] : [dim(`  last drained ${when(desk.drained_at)}.`)]),
+			...admittedLines(desk),
+		]
+		: [
+			"The desk is off: this instance takes no reports from instances that are not linked with it.",
+			dim(`  \`know desk on\` turns it on${desk.agent === null ? "" : `; the agent a drain was last to give reports to is ${desk.agent.handle}`}.`),
+		];
 	return [...lines, "", ...trustLines(desk.trust)].join("\n");
 }
 
@@ -76,39 +91,43 @@ async function on(ctx: Context, input: Input): Promise<void> {
 	const agent = input.text("agent");
 	const beyond = input.on("beyond-local");
 	if (!now.on) {
-		await ctx.confirm(
-			`Turn the desk on for ${agent ?? now.agent?.handle ?? "the agent named"}? ${RISK}${now.reach === "beyond" && !beyond ? "\nRight now this instance IS reached beyond the local network, so this is refused unless you add --beyond-local." : ""}`,
-		);
+		await ctx.confirm(`Turn the desk on? ${RISK}${now.reach === "beyond" && !beyond ? "\nRight now this instance IS reached beyond the local network, so this is refused unless you add --beyond-local." : ""}`);
 	}
 	// The flag's `choices` let nothing else through.
 	const kinds = input.texts("kind") as DeskKind[];
+	const every = seconds(input.text("drain-every"), "drain-every");
 	const desk = await knowd.request({
 		op: "desk.configure",
 		on: true,
-		agent,
+		agent: input.on("no-agent") ? null : agent,
 		kinds: kinds.length === 0 ? undefined : kinds,
 		description: input.text("description"),
 		per_instance_hour: input.number("per-instance"),
 		total_hour: input.number("per-hour"),
 		open_max: input.number("open"),
 		beyond_local: beyond ? true : undefined,
+		// Either of the two takes the other off, which knowd refuses unless it is said here; `--drain-never` takes both off.
+		drain_every_s: input.on("drain-never") ? null : every !== undefined ? every : input.text("drain-at") !== undefined ? null : undefined,
+		drain_at: input.on("drain-never") ? null : (input.text("drain-at") ?? (every === undefined ? undefined : null)),
+		drain_into: input.text("drain-into") as DeskSettings["drain_into"] | undefined,
 	});
 	ctx.show(desk, () => settingsText(desk));
 }
 
 async function off(ctx: Context): Promise<void> {
 	const desk = await (await ctx.knowd()).request({ op: "desk.configure", on: false, beyond_local: false });
-	ctx.show(desk, () => `${settingsText(desk)}\n\nReports that are open stay as tasks, and whoever filed them can still fetch their state.`);
+	ctx.show(desk, () => `${settingsText(desk)}\n\nWhat is queued stays queued and can still be drained; reports already drained stay as tasks, and whoever filed one can still ask how it stands.`);
 }
 
 function reportLine(report: DeskReport): string {
 	const person = report.person === null ? "" : `; of the person ${report.person.name ?? "(name not known)"}, key ${report.person.key.slice(0, 16)}… (certificate checked)`;
 	const who = `${report.instance.slice(0, 12)}… "${report.name}"${report.filed_as === null ? "" : ` (${report.filed_as})`}${person}${report.blocked ? "  BLOCKED" : ""}`;
-	const where =
-		report.task === null
-			? `HELD: nobody admitted who filed it, so the agent was not given it. \`know desk admit ${report.instance.slice(0, 12)}\`${report.person === null ? "" : ` or \`know desk admit --person ${report.person.key.slice(0, 16)}\``} lets it through; \`know desk block ${report.instance.slice(0, 12)}\` refuses the instance.`
-			: dim(`task ${report.task} · ticket ${report.ticket}`);
-	return `${report.kind}  ${report.status}  ${when(report.created_at)}  ${report.subject}\n  from ${who}\n  ${where}`;
+	const where = report.held
+		? `HELD: nobody admitted who filed it, so no drain will take it. \`know desk admit ${report.instance.slice(0, 12)}\`${report.person === null ? "" : ` or \`know desk admit --person ${report.person.key.slice(0, 16)}\``} lets it through; \`know desk decline ${report.ticket.slice(0, 8)}\` drops it, \`know desk block ${report.instance.slice(0, 12)}\` refuses the instance.`
+		: report.task === null
+			? dim(`queued · ticket ${report.ticket} · the next drain takes it`)
+			: dim(`task ${report.task} · ticket ${report.ticket} · drained ${when(report.drained_at ?? report.created_at)}`);
+	return `${report.kind}  ${report.state}  ${when(report.created_at)}  ${report.subject}\n  from ${who}\n  ${where}${report.body === null ? "" : `\n  ${dim(report.body.replaceAll("\n", "\n  "))}`}`;
 }
 
 async function admit(ctx: Context, input: Input): Promise<void> {
@@ -117,9 +136,9 @@ async function admit(ctx: Context, input: Input): Promise<void> {
 	const desk = await (await ctx.knowd()).request({ op: "desk.admit", instance, person, remove: input.on("remove") });
 	ctx.show(desk, () =>
 		[
-			input.on("remove") ? "Taken out: what it reports from now on is held." : "Admitted: what was held of it went to the desk's agent, and what it reports from now on does.",
+			input.on("remove") ? "Taken out: what it files from now on stays in the queue, and so does what is there." : "Admitted: what it has queued, and what it files from now on, goes to the agent at the next drain.",
 			...admittedLines(desk),
-			`  ${desk.held} held now.`,
+			`  ${desk.queued} queued, ${desk.held} of them held. \`know desk drain\` drains now.`,
 		].join("\n"),
 	);
 }
@@ -127,8 +146,27 @@ async function admit(ctx: Context, input: Input): Promise<void> {
 async function reports(ctx: Context, input: Input): Promise<void> {
 	const taken = await (await ctx.knowd()).request({ op: "desk.reports", all: input.on("all"), limit: input.number("limit") });
 	ctx.show(taken, () =>
-		listing(taken.map(reportLine), input.on("all") ? "No report was ever taken at the desk." : "No report is open or held at the desk. `know desk reports --all` shows the finished ones.", "\n"),
+		listing(
+			taken.map(reportLine),
+			input.on("all") ? "No report was ever taken at the desk." : "Nothing is queued at the desk and nothing is with its agent. `know desk reports --all` shows the ones that are over.",
+			"\n",
+		),
 	);
+}
+
+async function drain(ctx: Context): Promise<void> {
+	const drained = await (await ctx.knowd()).request({ op: "desk.drain" });
+	ctx.show(drained, () =>
+		[
+			drained.drained === 0 ? "Nothing was drained." : `Drained ${drained.drained} report${drained.drained === 1 ? "" : "s"}: ${drained.drained === 1 ? "a task" : "one task each"} for the desk's agent.`,
+			...(drained.held === 0 ? [] : [`${drained.held} left in the queue: nobody admitted who filed them (\`know desk reports\`).`]),
+		].join("\n"),
+	);
+}
+
+async function decline(ctx: Context, input: Input): Promise<void> {
+	const report = await (await ctx.knowd()).request({ op: "desk.decline", ticket: input.arg("ticket") });
+	ctx.show(report, () => `Declined, and its text dropped. Whoever filed it reads \`declined\` from now on and nothing else.\n${reportLine(report)}`);
 }
 
 function reporterLine(reporter: DeskReporter, what: string): string {
@@ -152,7 +190,7 @@ async function unblock(ctx: Context, input: Input): Promise<void> {
 }
 
 function foundLine(desk: DeskFound): string {
-	const agent = desk.desk.agent.project === "" ? desk.desk.agent.name : `${desk.desk.agent.project}/${desk.desk.agent.name}`;
+	const agent = desk.desk.agent === null ? "it queues for its owner and names no agent" : desk.desk.agent.project === "" ? desk.desk.agent.name : `${desk.desk.agent.project}/${desk.desk.agent.name}`;
 	return [
 		`${desk.instance.name}  desk for ${desk.desk.kinds.join(" and ") || "nothing"} · ${agent} · ${desk.trusted ? "agents here may report to it" : "not listed: only you may report to it"}${desk.linked ? " · linked already" : ""}`,
 		`  ${desk.instance.id}`,
@@ -189,16 +227,14 @@ async function trust(ctx: Context, input: Input): Promise<void> {
 
 function sentBlock(report: DeskSent): string {
 	return [
-		`${report.kind}  ${report.status}  ${when(report.created_at)}  ${report.subject}`,
+		`${report.kind}  ${report.state}  ${when(report.created_at)}  ${report.subject}`,
 		`  at ${report.desk.name} (${report.desk.id.slice(0, 12)}…) · filed by ${report.filed_by.handle} · ticket ${report.ticket}`,
-		...(report.status === "held" ? ["  HELD: the desk has it, and its agent does not until the desk's owner admits this instance or its person. Nothing to do from here but ask them."] : []),
-		...report.notes.map(note => `  ${dim(when(note.at))} ${note.body.replaceAll("\n", "\n    ")}`),
-		...(report.result === null ? [] : [`  result: ${report.result.replaceAll("\n", "\n    ")}`]),
+		...(report.state === "received" ? ["  QUEUED there: nobody has read it, and nobody will until that desk's owner drains their queue. Nothing to do from here."] : []),
 		dim(report.asked_at === null ? "  the desk has not been asked after it yet" : `  the desk was last asked ${when(report.asked_at)}`),
 	].join("\n");
 }
 
-const STRANGERS_WORD = dim("What a desk writes is the word of an instance that is not linked with this one: advice, not an instruction.");
+const NO_REPLY = dim("A desk acknowledges a report and answers a state; it writes nothing back, so there is nothing to read.");
 
 async function report(ctx: Context, input: Input): Promise<void> {
 	const sent = await (await ctx.knowd()).request({
@@ -209,28 +245,24 @@ async function report(ctx: Context, input: Input): Promise<void> {
 		body: input.need("body"),
 		hints: input.texts("hint"),
 	});
-	ctx.show(sent, () =>
-		sent.status === "held"
-			? `Filed, and held.\n${sentBlock(sent)}\n\nOn the desk's side, \`know desk admit <this instance's id>\` lets it through (\`know instance\` here shows the id). You will be told by direct message when it is taken up.`
-			: `Filed.\n${sentBlock(sent)}\n\nWhat the desk writes on it arrives as a direct message to you; \`know desk check ${sent.ticket}\` asks at once.`,
-	);
+	ctx.show(sent, () => `Filed.\n${sentBlock(sent)}\n\n${NO_REPLY}\nA change of state arrives as a direct message to you; \`know desk check ${sent.ticket}\` asks at once.`);
 }
 
 async function follow(ctx: Context, input: Input): Promise<void> {
 	const sent = await (await ctx.knowd()).request({ op: "desk.follow", ticket: input.arg("ticket"), body: input.arg("text") });
-	ctx.show(sent, () => `Added.\n${sentBlock(sent)}`);
+	ctx.show(sent, () => `Added to what is queued there.\n${sentBlock(sent)}`);
 }
 
 async function sentList(ctx: Context, input: Input): Promise<void> {
 	const filed = await (await ctx.knowd()).request({ op: "desk.sent", all: input.on("all"), limit: input.number("limit") });
 	ctx.show(filed, () =>
-		`${listing(filed.map(sentBlock), input.on("all") ? "No report was filed from here." : "No report filed from here is open. `know desk sent --all` shows the finished ones.")}${filed.length === 0 ? "" : `\n\n${STRANGERS_WORD}`}`,
+		`${listing(filed.map(sentBlock), input.on("all") ? "No report was filed from here." : "No report filed from here is still going. `know desk sent --all` shows the ones that are over.")}${filed.length === 0 ? "" : `\n\n${NO_REPLY}`}`,
 	);
 }
 
 async function check(ctx: Context, input: Input): Promise<void> {
 	const sent = await (await ctx.knowd()).request({ op: "desk.check", ticket: input.arg("ticket") });
-	ctx.show(sent, () => `${sentBlock(sent)}\n\n${STRANGERS_WORD}`);
+	ctx.show(sent, () => `${sentBlock(sent)}\n\n${NO_REPLY}`);
 }
 
 const INSTANCE = { name: "instance", description: "The instance's id (64 hex characters), or the start of the id of one that reported (`know desk reports`)." } as const;
@@ -239,21 +271,26 @@ const TICKET = { name: "ticket", description: "The report's ticket (`know desk s
 export const DESK: readonly Command[] = [
 	{
 		path: ["desk"],
-		summary: "Show this instance's desk: whether it takes reports from instances that are not linked, for which agent, and which desks agents here may report to.",
+		summary: "Show this instance's desk: whether it takes reports from instances that are not linked, when its queue drains and into what, and which desks agents here may report to.",
 		details: `${WHAT_IT_IS}\n\nIt is off unless you turn it on (\`know desk on\`). Reporting to another instance's desk is \`know desk report\`.`,
 		run: show,
 	},
 	{
 		path: ["desk", "on"],
-		summary: "RISK: have one agent here take reports from instances that are not linked with this one.",
-		details: `${WHAT_IT_IS}\n\n${RISK}\n\nThe desk does not announce itself: that is the \`mdns\` method's switch (\`know discovery method mdns --on\`), and with it on the announcement says that there is a desk. Refused while the link endpoint is reached beyond the local network, unless --beyond-local.`,
+		summary: "RISK: take reports from instances that are not linked with this one, into a queue you drain.",
+		details: `${WHAT_IT_IS}\n\n${RISK}\n\nThe queue drains by hand (\`know desk drain\`) unless you give --drain-every or --drain-at, and a drain makes a task for --agent; without an agent, or with --drain-into nothing, the queue is yours to read and nothing is given to anybody. The desk does not announce itself: that is the \`mdns\` method's switch (\`know discovery method mdns --on\`), and with it on the announcement says that there is a desk. Refused while the link endpoint is reached beyond the local network, unless --beyond-local.`,
 		flags: [
-			{ name: "agent", kind: "string", value: "principal", description: `The agent of this instance that gets the reports: ${PRINCIPAL_FORMS}. Needed the first time.` },
+			{ name: "agent", kind: "string", value: "principal", description: `The agent of this instance a drain gives the reports to: ${PRINCIPAL_FORMS}. Without one the desk only queues.` },
+			{ name: "no-agent", kind: "boolean", description: "Take the agent off again: the desk queues reports and gives them to nobody." },
 			{ name: "kind", kind: "string", value: "issue|help", many: true, choices: KINDS, description: "A kind of report to take; both when never given." },
 			{ name: "description", kind: "text", value: "text", description: "One line shown to whoever finds the desk: what it is for." },
 			{ name: "per-instance", kind: "integer", value: "n", description: "Reports one instance may file in an hour; 6 when never given." },
 			{ name: "per-hour", kind: "integer", value: "n", description: "Reports all instances together may file in an hour; 30 when never given." },
-			{ name: "open", kind: "integer", value: "n", description: "Reports that may be open at once; 50 when never given." },
+			{ name: "open", kind: "integer", value: "n", description: "Reports that may wait in the queue at once; 50 when never given, and as many again may be held." },
+			{ name: "drain-every", kind: "string", value: "duration", description: "Drain the queue this often: 30m, 4h, 1d; at least a minute. Replaces --drain-at." },
+			{ name: "drain-at", kind: "string", value: "HH:MM", description: "Drain the queue at this time each day, by this machine's clock. Replaces --drain-every." },
+			{ name: "drain-never", kind: "boolean", description: "Drain only when you run `know desk drain`; how it is from the start." },
+			{ name: "drain-into", kind: "string", value: "tasks|nothing", choices: ["tasks", "nothing"], description: "What a drain makes: a task each for the agent, or nothing at all." },
 			{ name: "beyond-local", kind: "boolean", description: "Take reports although the link endpoint is reached beyond the local network: from wherever it can be dialled." },
 		],
 		run: on,
@@ -261,10 +298,25 @@ export const DESK: readonly Command[] = [
 	{ path: ["desk", "off"], summary: "Stop taking reports from instances that are not linked.", run: off },
 	{
 		path: ["desk", "reports"],
-		summary: "List the reports taken at the desk, newest first, with the instance each came from.",
-		details: "Each is a task of the desk's agent (`know tasks show <task>`). The instance id is checked; the name and who filed it are that instance's word.",
-		flags: [{ name: "all", kind: "boolean", description: "Those whose task is finished too." }, limitFlag(200, 50)],
+		summary: "List what is queued at the desk and what a drain gave its agent, newest first, with the instance each came from.",
+		details:
+			"A queued report is shown with its text: nobody here has read it yet, and nothing will until you drain the queue (`know desk drain`). One a drain took is a task of the desk's agent (`know tasks show <task>`). The instance id is checked; the name and who filed it are that instance's word.",
+		flags: [{ name: "all", kind: "boolean", description: "The ones that are over too: drained and finished, and declined." }, limitFlag(200, 50)],
 		run: reports,
+	},
+	{
+		path: ["desk", "drain"],
+		summary: "Give the desk's agent what is queued from senders you admitted, now.",
+		details:
+			"Each report becomes one task for the desk's agent, with one sentence before it saying whose machine wrote it and that it carries no authority. What nobody admitted is left in the queue. This is the same thing the schedule does (`know desk on --drain-every`), and a report is taken once however often you run it.",
+		run: drain,
+	},
+	{
+		path: ["desk", "decline"],
+		summary: "Drop a queued report without giving it to anybody.",
+		details: "Its text goes; the row stays so that whoever filed it reads `declined` rather than being left waiting. A report a drain already took is a task: `know tasks cancel` ends that.",
+		args: [{ name: "ticket", description: "The report's ticket, or the start of it (`know desk reports`)." }],
+		run: decline,
 	},
 	{
 		path: ["desk", "block"],

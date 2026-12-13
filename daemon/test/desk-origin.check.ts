@@ -16,6 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { SQL } from "bun";
 import { Client } from "../../cli/src/client.ts";
+import { DESK_ACK } from "../src/desk.ts";
 
 const env = (name: string): string => {
 	const value = process.env[name];
@@ -189,6 +190,33 @@ const beyond = await endpoint.carry(idOf("c2"), report("a machine behind a relay
 check("with beyond_local set, a relayed report is taken", ticketOf(beyond) !== null, beyond);
 const unknown = await endpoint.carry(idOf("e4"), report("an older endpoint"), undefined);
 check("and so is one whose connection the endpoint does not describe", ticketOf(unknown) !== null, unknown);
+
+// ── What a reporter is answered, in the shape it travels in ────────────────────────────────
+// The desk is open to anyone here, so these are about the answer itself: what a reporter learns
+// of a report, which is a state and the one acknowledgement, and never a word anybody wrote.
+const said = (answer: unknown): Record<string, unknown> => (typeof answer === "object" && answer !== null ? (answer as Record<string, unknown>) : {});
+const filed = said(await endpoint.carry(idOf("f5"), report("a reporter reading the answer"), { direct: true, local: true }));
+check("a report is acknowledged with the one fixed sentence and a state", filed.ack === DESK_ACK && filed.state === "received", filed);
+check("and the answer names no agent and does not say whether the sender was admitted", filed.desk === undefined && filed.held === undefined, filed);
+const asked = said(await endpoint.carry(idOf("f5"), { op: "desk.status", ticket: filed.ticket, token: idOf("9f") }, { direct: true, local: true }));
+check("asking after it answers a state", asked.state === "received", asked);
+check("with no note and no result in it: nothing written here travels back", Array.isArray(asked.notes) && asked.notes.length === 0 && asked.result === undefined, asked);
+check("and a reporter older than the queue can still read the answer, in the words it knows", asked.status === "open", asked.status);
+// Nothing has been drained, so the state is still `received`; after a drain it is `taken up`,
+// which such a reporter reads as `claimed`.
+await owner.request({ op: "desk.admit", instance: idOf("f5") });
+await owner.request({ op: "desk.drain" });
+const afterDrain = said(await endpoint.carry(idOf("f5"), { op: "desk.status", ticket: filed.ticket, token: idOf("9f") }, { direct: true, local: true }));
+check("once it is drained the state says so, in both vocabularies", afterDrain.state === "taken up" && afterDrain.status === "claimed", afterDrain);
+check("and still with nothing of what the agent may have written", Array.isArray(afterDrain.notes) && afterDrain.notes.length === 0 && afterDrain.result === undefined, afterDrain);
+
+// A desk with no agent at all takes reports just the same: the queue is what a desk is.
+await owner.request({ op: "desk.configure", agent: null });
+const queueOnly = said(await endpoint.carry(idOf("a7"), report("a machine reporting to a queue"), { direct: true, local: true }));
+check("a desk with no agent takes a report and acknowledges it", queueOnly.state === "received" && queueOnly.ack === DESK_ACK, queueOnly);
+const nothingDrained = await owner.request({ op: "desk.drain" });
+check("and a drain with no agent gives nobody anything", nothingDrained.drained === 0, nothingDrained);
+await owner.request({ op: "desk.configure", agent: "helpdesk" });
 
 // A desk that is off answers as it always did: it owes a stranger no other answer, and records
 // nothing of having been asked. Reports are on record by now, so the "never took a report" early
