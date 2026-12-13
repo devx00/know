@@ -1,14 +1,18 @@
 /** Notes in the Knowledge view: how many are hidden, a note's own page, the notes an entry came from, and leaving and resolving one. */
 import type { EntryDetail, Note, NoteResolution } from "@know/protocol";
+import { Alert, Anchor, Badge, Button, Card, Group, Modal, Radio, Stack, Text, Textarea } from "@mantine/core";
+import { IconInfoCircle, IconNote } from "@tabler/icons-react";
 import { useMutation } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { preview, Prose } from "../../boundary.tsx";
-import { useEntry, useEntryChanged, useEntryRescoped, useGroups } from "../../data.ts";
+import { useEntry, useEntryChanged, useGroups } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { useKnowd } from "../../knowd.tsx";
-import { ScopeChips, ScopeEditor, ScopeField, scopeProblem, splitLines } from "../../scope.tsx";
-import { Problem, QueryNote, Time } from "../../ui.tsx";
+import { scopeProblem, splitLines } from "../../scope.tsx";
+import { Time } from "../../ui.tsx";
 import { type Attached, EntryPicker } from "../channels/share.tsx";
+import { Fault, Field, QueryState, ScopeBadges, ScopeInput } from "../tasks/parts.tsx";
+import { ScopeChange } from "./rescope.tsx";
 import { useNav } from "./place.ts";
 import { entryLabel, useNote, useNoteStatus, useNotes, useNotesMatching, useOutLinks } from "./queries.ts";
 
@@ -35,54 +39,70 @@ function firstLine(text: string): string {
 	return preview(text.split("\n", 1)[0] ?? "") || "Empty note";
 }
 
+/** The page's one primary action: leaving a note, in a dialogue of its own. */
+export function LeaveNote() {
+	const [writing, setWriting] = useState(false);
+	return (
+		<>
+			<Button leftSection={<IconNote size={16} />} onClick={() => setWriting(true)}>
+				Leave a note
+			</Button>
+			<Modal opened={writing} onClose={() => setWriting(false)} title={<Text fw={700}>Leave a note</Text>} size="lg" padding="lg">
+				<NoteForm onDone={() => setWriting(false)} />
+			</Modal>
+		</>
+	);
+}
+
 /**
  * Under the filters: how many notes they also match while notes are hidden, with one click to
- * show them; what a note is while they are shown; and the way to leave one.
+ * show them, and what a note is while they are shown.
  */
 export function NotesLine() {
 	const { spot, narrowed } = useNav();
 	const { find } = spot;
 	const matching = useNotesMatching(find);
 	const status = useNoteStatus();
-	const [writing, setWriting] = useState(false);
 	const hidden = find.notes === "exclude" ? (matching.data?.count ?? 0) : 0;
 	const pending = status.data?.pending ?? 0;
+	if (find.notes === "exclude" && hidden === 0) return <Fault error={matching.error} />;
 	return (
-		<div className="knowledge-notes">
-			<p className="knowledge-notes-line" role="status">
+		<Stack gap="xs">
+			<Alert variant="light" color="gray" icon={<IconInfoCircle size={18} />} py="xs" role="status">
 				{find.notes === "exclude" ? (
-					hidden > 0 && (
-						<span>
-							<strong>
-								{count(hidden, "note")} not shown also {hidden === 1 ? "matches" : "match"}.
-							</strong>{" "}
-							<a href={narrowed({ notes: "include" })}>Show {hidden === 1 ? "it" : "them"}</a>
-							{" · "}
-							<a href={narrowed({ notes: "only" })}>Only notes</a>
-						</span>
-					)
+					<Group gap="xs" wrap="wrap">
+						<Text size="sm" fw={600}>
+							{count(hidden, "note")} not shown also {hidden === 1 ? "matches" : "match"}.
+						</Text>
+						<Anchor size="sm" href={narrowed({ notes: "include" })}>
+							Show {hidden === 1 ? "it" : "them"}
+						</Anchor>
+						<Anchor size="sm" href={narrowed({ notes: "only" })}>
+							Only notes
+						</Anchor>
+					</Group>
 				) : (
-					<span>
-						{find.notes === "only" ? "Only notes are listed." : "Notes are listed with the entries."} A note is what someone
-						thought worth knowing, in their own words: nobody has reviewed it.{" "}
-						{pending > 0 && status.data?.oldest
-							? `${count(pending, "note waits", "notes wait")} for review, the oldest since ${fullTime(status.data.oldest)}. `
-							: "None waits for review. "}
+					<Group gap="xs" wrap="wrap">
+						<Text size="sm">
+							{find.notes === "only" ? "Only notes are listed." : "Notes are listed with the entries."} A note is what someone
+							thought worth knowing, in their own words: nobody has reviewed it.{" "}
+							{pending > 0 && status.data?.oldest
+								? `${count(pending, "note waits", "notes wait")} for review, the oldest since ${fullTime(status.data.oldest)}.`
+								: "None waits for review."}
+						</Text>
 						{!find.retired && (
-							<>
-								Resolved notes are retired: <a href={narrowed({ retired: true })}>show those too</a>.{" "}
-							</>
+							<Anchor size="sm" href={narrowed({ retired: true })}>
+								Resolved notes are retired: show those too
+							</Anchor>
 						)}
-						<a href={narrowed({ notes: "exclude" })}>Hide notes</a>
-					</span>
+						<Anchor size="sm" href={narrowed({ notes: "exclude" })}>
+							Hide notes
+						</Anchor>
+					</Group>
 				)}
-				<button type="button" className="knowledge-link" aria-expanded={writing} onClick={() => setWriting(open => !open)}>
-					Leave a note
-				</button>
-			</p>
-			<Problem error={matching.error} />
-			{writing && <NoteForm onDone={() => setWriting(false)} />}
-		</div>
+			</Alert>
+			<Fault error={matching.error} />
+		</Stack>
 	);
 }
 
@@ -116,50 +136,53 @@ export function NoteForm({ about, context, onDone }: { about?: string; context?:
 	});
 	return (
 		<form
-			className="knowledge-form"
 			noValidate
 			onSubmit={event => {
 				event.preventDefault();
 				if (problem === null) add.mutate();
 			}}
 		>
-			<p className="hint">
-				A note is the quick way to add what you know: plain text, no type or topic. It stays out of searches unless they ask
-				for notes, until someone reviews it and turns it into an entry, merges it into one, or discards it. Worth a note:
-				what another agent would get wrong or lose real time over a month from now, and could not read off the code or the
-				docs.
-			</p>
-			<label>
-				Note
-				<textarea
+			<Stack gap="sm">
+				<Text size="xs" c="dimmed">
+					A note is the quick way to add what you know: plain text, no type or topic. It stays out of searches unless they ask for
+					notes, until someone reviews it and turns it into an entry, merges it into one, or discards it. Worth a note: what
+					another agent would get wrong or lose real time over a month from now, and could not read off the code or the docs.
+				</Text>
+				<Textarea
+					label="Note"
 					rows={4}
 					maxLength={TEXT_MAX}
 					value={text}
-					onChange={event => setText(event.target.value)}
+					onChange={event => setText(event.currentTarget.value)}
 					placeholder="What is worth knowing. The first line serves as its title."
 				/>
-			</label>
-			<details className="scope-edit">
-				<summary>Who may read it: {scope.join(", ") || "nobody"}</summary>
-				<ScopeField text={scopeText} onChange={setScopeText} groups={groups.data} />
-			</details>
-			<div className="actions">
-				<button type="submit" disabled={problem !== null || add.isPending}>
-					Leave note
-				</button>
-				{onDone && (
-					<button type="button" className="quiet" onClick={onDone}>
-						Close
-					</button>
-				)}
-				{add.data && (
-					<span className="hint">
-						Left. <a href={nav.entry(add.data.id)}>Open it</a>
-					</span>
-				)}
-			</div>
-			<Problem error={groups.error} />
-			<Problem error={add.error} />
+				<ScopeInput text={scopeText} onChange={setScopeText} groups={groups.data} label="Who may read it, one selector per line" />
+				<Group gap="sm">
+					<Button type="submit" disabled={problem !== null || add.isPending}>
+						Leave note
+					</Button>
+					{onDone && (
+						<Button variant="default" onClick={onDone}>
+							Close
+						</Button>
+					)}
+					{problem !== null && (
+						<Text size="xs" c="dimmed">
+							{problem}
+						</Text>
+					)}
+					{add.data && (
+						<Text size="xs" c="dimmed">
+							Left.{" "}
+							<Anchor size="xs" href={nav.entry(add.data.id)}>
+								Open it
+							</Anchor>
+						</Text>
+					)}
+				</Group>
+				<Fault error={groups.error} />
+				<Fault error={add.error} />
+			</Stack>
 		</form>
 	);
 }
@@ -168,20 +191,26 @@ export function NoteForm({ about, context, onDone }: { about?: string; context?:
 function NoteItem({ note }: { note: Note }) {
 	const nav = useNav();
 	return (
-		<li>
-			<div className="knowledge-byline">
-				<a href={nav.entry(note.id)}>{firstLine(note.text)}</a>
-				<span className="who">{note.created_by.handle}</span>
+		<Card withBorder padding="xs">
+			<Group gap="xs" wrap="wrap" align="baseline">
+				<Anchor size="sm" fw={500} href={nav.entry(note.id)}>
+					{firstLine(note.text)}
+				</Anchor>
+				<Text size="xs" c="dimmed">
+					{note.created_by.handle}
+				</Text>
 				<Time at={note.created_at} />
 				{note.resolution ? (
-					<span title={note.resolution.reason}>
+					<Text size="xs" c="dimmed" title={note.resolution.reason}>
 						{note.resolution.outcome} by {note.resolution.by.handle}
-					</span>
+					</Text>
 				) : (
-					<span className="note-mark">unreviewed</span>
+					<Badge size="xs" variant="light" color="gray">
+						unreviewed
+					</Badge>
 				)}
-			</div>
-		</li>
+			</Group>
+		</Card>
 	);
 }
 
@@ -189,43 +218,50 @@ function NoteItem({ note }: { note: Note }) {
 export function EntryNotes({ entry }: { entry: EntryDetail }) {
 	const sources = useNotes({ entry: entry.id, status: "resolved" });
 	const pending = useNotes({ about: entry.id, status: "pending" });
+	const [writing, setWriting] = useState(false);
 	const from = sources.data ?? [];
 	const about = pending.data ?? [];
 	return (
-		<>
-			<QueryNote query={sources} />
-			<Problem error={pending.error} />
+		<Stack gap="sm">
+			<QueryState query={sources} />
+			<Fault error={pending.error} />
 			{sources.data && pending.data && from.length === 0 && about.length === 0 && (
-				<p className="note">No note led to this entry, and none about it waits for review.</p>
+				<Text size="sm" c="dimmed">
+					No note led to this entry, and none about it waits for review.
+				</Text>
 			)}
 			{from.length > 0 && (
-				<>
-					<p className="hint">It came from {count(from.length, "note")}, promoted to it or merged into it:</p>
-					<ul className="knowledge-cards">
-						{from.map(note => (
-							<NoteItem key={note.id} note={note} />
-						))}
-					</ul>
-				</>
+				<Stack gap={6}>
+					<Text size="xs" c="dimmed">
+						It came from {count(from.length, "note")}, promoted to it or merged into it:
+					</Text>
+					{from.map(note => (
+						<NoteItem key={note.id} note={note} />
+					))}
+				</Stack>
 			)}
 			{about.length > 0 && (
-				<>
-					<p className="hint">
-						{count(about.length, "unreviewed note is", "unreviewed notes are")} about it. What they say is not part of the
-						entry:
-					</p>
-					<ul className="knowledge-cards">
-						{about.map(note => (
-							<NoteItem key={note.id} note={note} />
-						))}
-					</ul>
-				</>
+				<Stack gap={6}>
+					<Text size="xs" c="dimmed">
+						{count(about.length, "unreviewed note is", "unreviewed notes are")} about it. What they say is not part of the entry:
+					</Text>
+					{about.map(note => (
+						<NoteItem key={note.id} note={note} />
+					))}
+				</Stack>
 			)}
-			<details className="scope-edit">
-				<summary>Leave a note about this entry</summary>
-				<NoteForm about={entry.id} context={`Written by hand in the web UI, while reading "${entry.title}".`} />
-			</details>
-		</>
+			{writing ? (
+				<NoteForm
+					about={entry.id}
+					context={`Written by hand in the web UI, while reading "${entry.title}".`}
+					onDone={() => setWriting(false)}
+				/>
+			) : (
+				<Button variant="default" size="xs" w="fit-content" onClick={() => setWriting(true)}>
+					Leave a note about this entry
+				</Button>
+			)}
+		</Stack>
 	);
 }
 
@@ -233,13 +269,17 @@ export function EntryNotes({ entry }: { entry: EntryDetail }) {
 function EntryLinks({ ids, titles }: { ids: readonly string[]; titles: ReadonlyMap<string, string> }) {
 	const nav = useNav();
 	return (
-		<ul className="knowledge-note-entries">
+		<Stack gap={4}>
 			{ids.map(id => (
-				<li key={id}>
-					<a href={nav.entry(id)}>{titles.get(id) ?? <span className="mono">{id}</span>}</a>
-				</li>
+				<Anchor key={id} size="sm" href={nav.entry(id)}>
+					{titles.get(id) ?? (
+						<Text span ff="monospace" inherit>
+							{id}
+						</Text>
+					)}
+				</Anchor>
 			))}
-		</ul>
+		</Stack>
 	);
 }
 
@@ -247,26 +287,26 @@ function EntryLinks({ ids, titles }: { ids: readonly string[]; titles: ReadonlyM
 function Resolution({ entry }: { entry: EntryDetail }) {
 	const note = useNote(entry.id);
 	const resolution = note.data?.resolution ?? null;
-	if (resolution === null) return <QueryNote query={note} empty="This note is resolved." />;
+	if (resolution === null) return <QueryState query={note} empty="This note is resolved." />;
 	return (
-		<div className="knowledge-banner" role="status">
-			<p>
-				<strong>
-					{OUTCOME_WORDS[resolution.outcome]}
-					{resolution.entries.length > 0 && ` ${count(resolution.entries.length, "entry", "entries")}`}
-				</strong>{" "}
-				by {resolution.by.handle} on {fullTime(resolution.at)}. {resolution.reason}
-			</p>
-			{resolution.entries.length > 0 && (
-				<ul className="knowledge-note-entries">
-					{resolution.entries.map(id => (
-						<li key={id}>
-							<ResolvedEntry id={id} />
-						</li>
-					))}
-				</ul>
-			)}
-		</div>
+		<Alert variant="light" color="gray" role="status" py="xs">
+			<Stack gap="xs">
+				<Text size="sm">
+					<Text span fw={600} inherit>
+						{OUTCOME_WORDS[resolution.outcome]}
+						{resolution.entries.length > 0 && ` ${count(resolution.entries.length, "entry", "entries")}`}
+					</Text>{" "}
+					by {resolution.by.handle} on {fullTime(resolution.at)}. {resolution.reason}
+				</Text>
+				{resolution.entries.length > 0 && (
+					<Stack gap={4}>
+						{resolution.entries.map(id => (
+							<ResolvedEntry key={id} id={id} />
+						))}
+					</Stack>
+				)}
+			</Stack>
+		</Alert>
 	);
 }
 
@@ -275,7 +315,15 @@ function ResolvedEntry({ id }: { id: string }) {
 	const nav = useNav();
 	const entry = useEntry(id, null).data;
 	const label = entry === undefined ? null : entry.restricted ? (entry.summary ?? "Restricted entry") : entry.title;
-	return <a href={nav.entry(id)}>{label ?? <span className="mono">{id}</span>}</a>;
+	return (
+		<Anchor size="sm" href={nav.entry(id)}>
+			{label ?? (
+				<Text span ff="monospace" inherit>
+					{id}
+				</Text>
+			)}
+		</Anchor>
+	);
 }
 
 /**
@@ -284,55 +332,65 @@ function ResolvedEntry({ id }: { id: string }) {
  * and the wiki page.
  */
 export function NoteBody({ entry, heading }: { entry: EntryDetail; heading(title: string): ReactNode }) {
-	const { connection } = useKnowd();
-	const rescoped = useEntryRescoped();
 	const linked = useOutLinks(entry.id);
 	const { text, context } = entry.data;
 	const about = entry.links.filter(link => link.via === "about").map(link => link.id);
 	const titles = new Map<string, string>(linked.data?.map(({ entry: target }) => [target.id, entryLabel(target)]));
 	return (
-		<>
+		<Stack gap="md">
 			{heading(entry.title)}
 			{entry.retired ? (
 				<Resolution entry={entry} />
 			) : (
-				<p className="knowledge-banner" role="status">
-					<strong>A note, not reviewed.</strong> {entry.created_by.handle} thought this worth knowing and wrote it down as it
-					is. Nobody has checked it or turned it into an entry yet.
-				</p>
+				<Alert variant="light" color="gray" role="status" py="xs">
+					<Text size="sm">
+						<Text span fw={600} inherit>
+							A note, not reviewed.
+						</Text>{" "}
+						{entry.created_by.handle} thought this worth knowing and wrote it down as it is. Nobody has checked it or turned it
+						into an entry yet.
+					</Text>
+				</Alert>
 			)}
-			<Prose text={typeof text === "string" ? text : ""} className="knowledge-note-text" />
+			<Prose text={typeof text === "string" ? text : ""} />
 
-			<h3>About</h3>
-			{about.length === 0 ? <p className="note">It names no entry.</p> : <EntryLinks ids={about} titles={titles} />}
-			<Problem error={linked.error} />
+			<Stack gap={6}>
+				<Text fw={600}>About</Text>
+				{about.length === 0 ? (
+					<Text size="sm" c="dimmed">
+						It names no entry.
+					</Text>
+				) : (
+					<EntryLinks ids={about} titles={titles} />
+				)}
+				<Fault error={linked.error} />
+			</Stack>
 
-			<dl className="knowledge-facts">
-				<dt>Written by</dt>
-				<dd>{entry.created_by.handle}</dd>
-				<dt>Written</dt>
-				<dd>{fullTime(entry.created_at)}</dd>
-				<dt>While</dt>
-				<dd>{typeof context === "string" && context !== "" ? context : "not said"}</dd>
-				<dt>Topic</dt>
-				<dd className="mono">{entry.topic}</dd>
-				<dt>Scope</dt>
-				<dd>
-					<ScopeChips scope={entry.scope} />
-				</dd>
-				<dt>Id</dt>
-				<dd className="mono">{entry.id}</dd>
-			</dl>
+			<Group gap="xl" wrap="wrap" align="flex-start">
+				<Field label="Written by">{entry.created_by.handle}</Field>
+				<Field label="Written">{fullTime(entry.created_at)}</Field>
+				<Field label="While">{typeof context === "string" && context !== "" ? context : "not said"}</Field>
+				<Field label="Topic">
+					<Text size="sm" ff="monospace">
+						{entry.topic}
+					</Text>
+				</Field>
+				<Field label="Scope">
+					<ScopeBadges scope={entry.scope} />
+				</Field>
+				<Field label="Id">
+					<Text size="sm" ff="monospace">
+						{entry.id}
+					</Text>
+				</Field>
+			</Group>
 			{!entry.retired && (
 				<>
-					<ScopeEditor
-						scope={entry.scope}
-						save={async scope => rescoped(await connection.request({ op: "entry.scope", id: entry.id, scope }))}
-					/>
+					<ScopeChange id={entry.id} scope={entry.scope} />
 					<ResolveForm id={entry.id} />
 				</>
 			)}
-		</>
+		</Stack>
 	);
 }
 
@@ -349,81 +407,83 @@ function ResolveForm({ id }: { id: string }) {
 		(outcome !== "discarded" && named.length === 0 ? "Name at least one entry." : null) ??
 		(reason.trim().length < REASON_MIN ? "Give a reason." : null);
 	const resolve = useMutation({
-		mutationFn: () =>
-			connection.request({ op: "note.resolve", id, outcome, entries: named.map(entry => entry.id), reason: reason.trim() }),
+		mutationFn: () => connection.request({ op: "note.resolve", id, outcome, entries: named.map(entry => entry.id), reason: reason.trim() }),
 		onSuccess: () => changed(id),
 	});
 	return (
 		<form
-			className="knowledge-form"
 			noValidate
 			onSubmit={event => {
 				event.preventDefault();
 				if (problem === null) resolve.mutate();
 			}}
 		>
-			<h3>Resolve this note</h3>
-			<p className="hint">
-				Reviewing a note ends it: it is retired, with what became of it. That cannot be changed afterwards. The web UI does
-				not record entries, so to promote a note, record the entry first (an agent, or <code>know put</code>) and name it
-				here.
-			</p>
-			<fieldset>
-				<legend>What became of it</legend>
-				{OUTCOMES.map(option => (
-					<label key={option.outcome} className="choice" title={option.means}>
-						<input type="radio" name="outcome" checked={outcome === option.outcome} onChange={() => setOutcome(option.outcome)} />
-						{option.label}
-						<span className="hint">{option.means}</span>
-					</label>
-				))}
-			</fieldset>
-			{outcome !== "discarded" && (
-				<div className="knowledge-note-named">
-					{entries.length > 0 && (
-						<ul className="knowledge-note-entries">
-							{entries.map(entry => (
-								<li key={entry.id}>
-									{entry.label}{" "}
-									<button type="button" className="quiet" onClick={() => setEntries(entries.filter(other => other.id !== entry.id))}>
-										Remove
-									</button>
-								</li>
-							))}
-						</ul>
-					)}
-					{picking ? (
-						<EntryPicker
-							onPick={entry => {
-								setEntries(current => (current.some(other => other.id === entry.id) ? current : [...current, entry]));
-								setPicking(false);
-							}}
-							onCancel={() => setPicking(false)}
-						/>
-					) : (
-						<button type="button" disabled={entries.length >= ENTRIES_MAX} onClick={() => setPicking(true)}>
-							{entries.length === 0 ? "Name an entry" : "Name another entry"}
-						</button>
-					)}
-				</div>
-			)}
-			<label>
-				Reason
-				<textarea
+			<Stack gap="sm">
+				<Text fw={600}>Resolve this note</Text>
+				<Text size="xs" c="dimmed">
+					Reviewing a note ends it: it is retired, with what became of it. That cannot be changed afterwards. The web UI does not
+					record entries, so to promote a note, record the entry first (an agent, or{" "}
+					<Text span ff="monospace" inherit>
+						know put
+					</Text>
+					) and name it here.
+				</Text>
+				<Radio.Group value={outcome} onChange={value => setOutcome(value as Outcome)} label="What became of it">
+					<Stack gap={6} mt={8}>
+						{OUTCOMES.map(option => (
+							<Radio key={option.outcome} value={option.outcome} label={option.label} description={option.means} size="sm" />
+						))}
+					</Stack>
+				</Radio.Group>
+				{outcome !== "discarded" && (
+					<Stack gap={6}>
+						{entries.map(entry => (
+							<Group key={entry.id} gap="xs">
+								<Text size="sm">{entry.label}</Text>
+								<Button
+									size="compact-xs"
+									variant="subtle"
+									onClick={() => setEntries(entries.filter(other => other.id !== entry.id))}
+								>
+									Remove
+								</Button>
+							</Group>
+						))}
+						{picking ? (
+							<EntryPicker
+								onPick={entry => {
+									setEntries(current => (current.some(other => other.id === entry.id) ? current : [...current, entry]));
+									setPicking(false);
+								}}
+								onCancel={() => setPicking(false)}
+							/>
+						) : (
+							<Button variant="default" size="xs" w="fit-content" disabled={entries.length >= ENTRIES_MAX} onClick={() => setPicking(true)}>
+								{entries.length === 0 ? "Name an entry" : "Name another entry"}
+							</Button>
+						)}
+					</Stack>
+				)}
+				<Textarea
+					label="Reason"
 					rows={2}
 					maxLength={REASON_MAX}
 					value={reason}
-					onChange={event => setReason(event.target.value)}
+					onChange={event => setReason(event.currentTarget.value)}
 					placeholder={outcome === "discarded" ? "Why it is not worth keeping." : "What of it went where."}
 				/>
-			</label>
-			<div className="actions">
-				<button type="submit" disabled={problem !== null || resolve.isPending}>
-					{outcome === "discarded" ? "Discard note" : "Resolve note"}
-				</button>
-				{problem !== null && <span className="hint">{problem}</span>}
-			</div>
-			<Problem error={resolve.error} />
+				<Group gap="sm">
+					<Button type="submit" disabled={problem !== null || resolve.isPending}>
+						{outcome === "discarded" ? "Discard note" : "Resolve note"}
+					</Button>
+					{problem !== null && (
+						<Text size="xs" c="dimmed">
+							{problem}
+						</Text>
+					)}
+				</Group>
+				<Fault error={resolve.error} />
+			</Stack>
 		</form>
 	);
 }

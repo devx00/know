@@ -1,21 +1,23 @@
-/** The two modes that put a result list beside the selected entry: flat, or under a topic tree. */
+/** The two modes that list results: flat, or under the topic tree. The selected entry opens in the drawer beside them. */
+import { Box, Group, ScrollArea, Stack, Text, Title } from "@mantine/core";
 import { useMemo, useState } from "react";
 import { count } from "../../format.ts";
-import { QueryNote } from "../../ui.tsx";
-import { EntrySide, Results, type TopicToggles, TopicTree } from "./parts.tsx";
+import { QueryState } from "../tasks/parts.tsx";
+import { EntryDrawer, Results, type TopicToggles, TopicTree } from "./parts.tsx";
 import { useNav } from "./place.ts";
 import { useTopics } from "./queries.ts";
 import { findTopic, topicTree } from "./topics.ts";
 
+/** How wide the topic rail is: enough for a topic's last segment and its count. */
+const RAIL = 240;
+
 export function ListMode() {
 	const { spot } = useNav();
 	return (
-		<div className={spot.entry === null ? "knowledge-body knowledge-two" : "knowledge-body knowledge-two knowledge-selected"}>
-			<section className="knowledge-pane knowledge-side" aria-label="Entries">
-				<Results find={spot.find} federated />
-			</section>
-			<EntrySide />
-		</div>
+		<>
+			<Results find={spot.find} federated />
+			<EntryDrawer />
+		</>
 	);
 }
 
@@ -28,32 +30,32 @@ export function TreeMode() {
 	const node = topic === "" ? null : findTopic(roots, topic);
 	const total = topic === "" ? roots.reduce((sum, root) => sum + root.total, 0) : (node?.total ?? 0);
 	return (
-		<div className={spot.entry === null ? "knowledge-body knowledge-three" : "knowledge-body knowledge-three knowledge-selected"}>
-			<nav className="knowledge-pane knowledge-side knowledge-topics" aria-label="Topics">
-				<QueryNote query={topics} empty={roots.length === 0 && "No entries match, so there are no topics."} />
-				{roots.length > 0 && (
-					<TopicTree
-						roots={roots}
-						selected={topic}
-						href={next => narrowed({ topic: next })}
-						toggled={toggled}
-						onToggle={setToggled}
-					/>
-				)}
-			</nav>
-			<section className="knowledge-pane knowledge-side" aria-label="Entries of the topic">
-				<header className="knowledge-pane-head">
-					<h2 className={topic === "" ? undefined : "mono"}>{topic === "" ? "All topics" : topic}</h2>
-					{topics.data && (
-						<span className="hint">
-							{count(total, "entry", "entries")}
-							{node !== null && node.children.length > 0 && `, ${node.own} here and ${node.total - node.own} below`}
-						</span>
-					)}
-				</header>
-				<Results find={spot.find} />
-			</section>
-			<EntrySide />
-		</div>
+		<>
+			<Group align="flex-start" gap="lg" wrap="nowrap" style={{ minHeight: 0 }}>
+				<Box component="nav" w={RAIL} style={{ flexShrink: 0 }} aria-label="Topics">
+					<ScrollArea.Autosize mah="70vh" type="auto">
+						<QueryState query={topics} empty={roots.length === 0 && "No entries match, so there are no topics."} />
+						{roots.length > 0 && (
+							<TopicTree roots={roots} selected={topic} href={next => narrowed({ topic: next })} toggled={toggled} onToggle={setToggled} />
+						)}
+					</ScrollArea.Autosize>
+				</Box>
+				<Stack flex={1} miw={0} gap="sm" aria-label="Entries of the topic">
+					<Group gap="sm" align="baseline">
+						<Title order={3} ff={topic === "" ? undefined : "monospace"}>
+							{topic === "" ? "All topics" : topic}
+						</Title>
+						{topics.data && (
+							<Text size="sm" c="dimmed">
+								{count(total, "entry", "entries")}
+								{node !== null && node.children.length > 0 && `, ${node.own} here and ${node.total - node.own} below`}
+							</Text>
+						)}
+					</Group>
+					<Results find={spot.find} />
+				</Stack>
+			</Group>
+			<EntryDrawer />
+		</>
 	);
 }

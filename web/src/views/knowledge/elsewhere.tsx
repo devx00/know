@@ -1,14 +1,15 @@
 /** Entries of linked instances in the Knowledge view: what each instance answered to a search, where an entry is kept, and copying one here. */
 import type { EntryDetail, InstanceAnswer } from "@know/protocol";
+import { Alert, Anchor, Badge, Button, Group, Stack, Text } from "@mantine/core";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useEntry, useEntryChanged, useGroups } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { useKnowd } from "../../knowd.tsx";
 import { placeHref } from "../../route.ts";
-import { ScopeField, scopeProblem, splitLines } from "../../scope.tsx";
-import { Problem } from "../../ui.tsx";
+import { scopeProblem, splitLines } from "../../scope.tsx";
 import { instanceLabel, usePeerNames } from "../instances/queries.ts";
+import { Fault, ScopeInput } from "../tasks/parts.tsx";
 import { useNav } from "./place.ts";
 
 const ANSWER_WORDS: Record<Exclude<InstanceAnswer["status"], "answered">, string> = {
@@ -24,23 +25,41 @@ const ANSWER_WORDS: Record<Exclude<InstanceAnswer["status"], "answered">, string
  */
 export function Answers({ answers, local }: { answers: readonly InstanceAnswer[]; local: boolean }) {
 	return (
-		<p className="knowledge-answers" role="status">
-			<span>{local ? "This instance and" : "Not this instance, only"}</span>
-			{answers.length === 0 && <span>no other: none of the instances asked for is linked.</span>}
+		<Group gap="sm" wrap="wrap" align="baseline" role="status">
+			<Text size="xs" c="dimmed">
+				{local ? "This instance and" : "Not this instance, only"}
+			</Text>
+			{answers.length === 0 && (
+				<Text size="xs" c="dimmed">
+					no other: none of the instances asked for is linked.
+				</Text>
+			)}
 			{answers.map(answer =>
 				answer.status === "answered" ? (
-					<span key={answer.instance} title={`Answered in ${answer.ms} ms`}>
-						<span className="pill remote">{answer.name}</span> {count(answer.entries, "entry", "entries")}
-					</span>
+					<Group key={answer.instance} gap={4} align="baseline" title={`Answered in ${answer.ms} ms`}>
+						<Badge size="xs" variant="light" color="grape">
+							{answer.name}
+						</Badge>
+						<Text size="xs" c="dimmed">
+							{count(answer.entries, "entry", "entries")}
+						</Text>
+					</Group>
 				) : (
-					<span key={answer.instance} className="knowledge-unanswered" title={answer.error ?? undefined}>
-						<span className="pill remote">{answer.name}</span> {ANSWER_WORDS[answer.status]}
-						{answer.status === "refused" && answer.error !== null && `: ${answer.error}`}
-					</span>
+					<Group key={answer.instance} gap={4} align="baseline" title={answer.error ?? undefined}>
+						<Badge size="xs" variant="light" color="grape">
+							{answer.name}
+						</Badge>
+						<Text size="xs" c="orange">
+							{ANSWER_WORDS[answer.status]}
+							{answer.status === "refused" && answer.error !== null && `: ${answer.error}`}
+						</Text>
+					</Group>
 				),
 			)}
-			<a href={placeHref("config", ["instances"])}>Linked instances</a>
-		</p>
+			<Anchor size="xs" href={placeHref("config", ["instances"])}>
+				Linked instances
+			</Anchor>
+		</Group>
 	);
 }
 
@@ -63,32 +82,35 @@ function ImportForm({ id, instance, update }: { id: string; instance: string; up
 		onSuccess: () => changed(id),
 	});
 	return (
-		<div className="knowledge-import">
-			{!update && (
-				<details className="scope-edit">
-					<summary>Who may read the copy here: {scope.join(", ") || "nobody"}</summary>
-					<ScopeField text={scopeText} onChange={setScopeText} groups={groups.data} />
-				</details>
-			)}
-			<div className="actions">
-				<button type="button" disabled={problem !== null || copy.isPending} onClick={() => copy.mutate()}>
+		<Stack gap="xs">
+			{!update && <ScopeInput text={scopeText} onChange={setScopeText} groups={groups.data} label="Who may read the copy here" />}
+			<Group gap="sm" wrap="wrap">
+				<Button size="xs" variant="default" disabled={problem !== null || copy.isPending} onClick={() => copy.mutate()}>
 					{update ? "Update the copy from the original" : "Import a copy here"}
-				</button>
-				{problem !== null && <span className="problem">{problem}</span>}
+				</Button>
+				{problem !== null && (
+					<Text size="xs" c="red">
+						{problem}
+					</Text>
+				)}
 				{copy.data && (
-					<span className="hint">
+					<Text size="xs" c="dimmed">
 						{copy.data.outcome === "unchanged"
 							? "The original has not changed since the copy was taken."
 							: copy.data.outcome === "created"
 								? "Copied."
 								: `Brought up to date as revision ${copy.data.revision}.`}{" "}
 						{/* On the copy itself there is nowhere to go. */}
-						{nav.home !== null && <a href={nav.entry(id, null)}>Open the copy</a>}
-					</span>
+						{nav.home !== null && (
+							<Anchor size="xs" href={nav.entry(id, null)}>
+								Open the copy
+							</Anchor>
+						)}
+					</Text>
 				)}
-			</div>
-			<Problem error={copy.error} />
-		</div>
+			</Group>
+			<Fault error={copy.error} />
+		</Stack>
 	);
 }
 
@@ -101,25 +123,31 @@ export function HomeBanner({ entry, home }: { entry: EntryDetail; home: string }
 	const copy = useEntry(entry.id, null).data;
 	const imported = copy?.imported ?? null;
 	return (
-		<div className="knowledge-banner" role="status">
-			<p>
-				<strong>On {name}.</strong> This entry is kept on the linked instance {name} and is read there each time it is shown.
-				An upvote or an assessment made here is recorded there, under your name. Its scope and its history are that
-				instance's.
-			</p>
-			{copy !== undefined && (
-				<p>
-					{imported !== null
-						? `A copy is here, taken from revision ${imported.revision} on ${fullTime(imported.at)}`
-						: "An entry with the same id is here"}
-					{entry.revision === entry.latest_revision && imported !== null && imported.revision !== entry.latest_revision
-						? `; the original is at revision ${entry.latest_revision} now. `
-						: ". "}
-					<a href={nav.entry(entry.id, null)}>Open it</a>
-				</p>
-			)}
-			<ImportForm id={entry.id} instance={home} update={imported !== null} />
-		</div>
+		<Alert variant="light" color="grape" role="status" py="xs">
+			<Stack gap="xs">
+				<Text size="sm">
+					<Text span fw={600} inherit>
+						On {name}.
+					</Text>{" "}
+					This entry is kept on the linked instance {name} and is read there each time it is shown. An upvote or an assessment
+					made here is recorded there, under your name. Its scope and its history are that instance's.
+				</Text>
+				{copy !== undefined && (
+					<Text size="sm">
+						{imported !== null
+							? `A copy is here, taken from revision ${imported.revision} on ${fullTime(imported.at)}`
+							: "An entry with the same id is here"}
+						{entry.revision === entry.latest_revision && imported !== null && imported.revision !== entry.latest_revision
+							? `; the original is at revision ${entry.latest_revision} now. `
+							: ". "}
+						<Anchor size="sm" href={nav.entry(entry.id, null)}>
+							Open it
+						</Anchor>
+					</Text>
+				)}
+				<ImportForm id={entry.id} instance={home} update={imported !== null} />
+			</Stack>
+		</Alert>
 	);
 }
 
@@ -131,18 +159,25 @@ export function ImportedBanner({ entry }: { entry: EntryDetail }) {
 	if (imported === null) return null;
 	const linked = names.has(imported.instance);
 	return (
-		<div className="knowledge-banner" role="status">
-			<p>
-				<strong>A copy.</strong> Imported from the linked instance {instanceLabel(imported.instance, names)}, from revision{" "}
-				{imported.revision} of the original, on {fullTime(imported.at)}. Since then it is this instance's own: it has its own
-				scope, revisions and feedback, and does not follow the original.{" "}
-				{linked ? (
-					<a href={nav.entry(entry.id, names.get(imported.instance))}>Open the original</a>
-				) : (
-					"That instance is no longer linked."
-				)}
-			</p>
-			{linked && <ImportForm id={entry.id} instance={imported.instance} update />}
-		</div>
+		<Alert variant="light" color="gray" role="status" py="xs">
+			<Stack gap="xs">
+				<Text size="sm">
+					<Text span fw={600} inherit>
+						A copy.
+					</Text>{" "}
+					Imported from the linked instance {instanceLabel(imported.instance, names)}, from revision {imported.revision} of the
+					original, on {fullTime(imported.at)}. Since then it is this instance's own: it has its own scope, revisions and
+					feedback, and does not follow the original.{" "}
+					{linked ? (
+						<Anchor size="sm" href={nav.entry(entry.id, names.get(imported.instance))}>
+							Open the original
+						</Anchor>
+					) : (
+						"That instance is no longer linked."
+					)}
+				</Text>
+				{linked && <ImportForm id={entry.id} instance={imported.instance} update />}
+			</Stack>
+		</Alert>
 	);
 }

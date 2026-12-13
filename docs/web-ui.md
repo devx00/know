@@ -58,22 +58,22 @@ In a message of one's own, which is drawn on the accent colour, code sits on a w
 
 ![The graph: entries as nodes, grouped by type, with the selected one's panel beside it](images/web-knowledge-graph.png)
 
-The knowledge base, four ways, all under the same filters. Switch with the List / Tree / Wiki / Graph control.
+The knowledge base, four ways, all under the same filters. Switch with the List / Tree / Wiki / Graph control beside the search box. The filters sit in a rail to the left of whatever is shown; on a narrow window the rail moves behind a **Filters** button, which carries the number of filters that are set. **Leave a note** at the top right is the page's one primary action.
 
 | Mode | What it shows |
 | --- | --- |
-| **List** | The matching entries as a flat result list, with the selected entry beside it. |
-| **Tree** | The topic tree on the left, each topic with the number of entries at and below it; the entries of the open topic; the selected entry. |
+| **List** | The matching entries as a flat result list of cards; selecting one opens it in a drawer. |
+| **Tree** | The topic tree beside the results, each topic with the number of entries at and below it; the entries of the open topic; the selected one in the drawer. |
 | **Wiki** | Reading mode. An entry is a page, a topic is an index of the topics and pages below it, and the topic tree is the way around. |
-| **Graph** | The matching entries as a node-link diagram: nodes are entries, edges are the references between them. |
+| **Graph** | The matching entries as a node-link diagram: nodes are entries, edges are the references between them, with the legend and the most connected entries beside it. |
 
-Filters beyond the shared ones:
+Every filter with several values is a list of checkboxes, so the choices are in front of you and ticking applies at once; a long list has a box to narrow it, and scopes and tags can also be typed. **Clear** at the head of the rail takes them all off. Filters beyond the shared ones:
 
-- **By meaning**: tick it to search for entries close in meaning to the search text instead of matching its words. A closeness setting (loose 0.50, normal 0.55, strict 0.65) sets the similarity floor. A line under the search box says whether knowd can search by meaning right now and how much of the knowledge base that covers. If it cannot, the page says so; it does not silently show everything.
-- **Topic** (and everything below it), **Type** (any of the ticked), **Tags** (all of the ticked), **Min. confidence**.
+- **By meaning**: tick it beside the search box to search for entries close in meaning to the search text instead of matching its words. A **Closeness** setting in the rail (loose 0.50, normal 0.55, strict 0.65) sets the similarity floor. A line under the search box says whether knowd can search by meaning right now and how much of the knowledge base that covers. If it cannot, the page says so; it does not silently show everything.
+- **Topic** (and everything below it), **Type** (any of the ticked), **Tags** (all of the ticked), **Minimum confidence**.
 - Order: best match else newest, newest first, or highest weight first. Result size: 20, 50 or 100.
-- A switch to include retired entries.
-- **Notes**: hidden (the default), with notes, or only notes; in the URL `notes=include` or `notes=only`. See below.
+- **Retired too**, to include retired entries and resolved notes.
+- **Notes**: hidden (the default), with notes, or only notes; in the URL `notes=include` or `notes=only`. The heading carries the number of notes that wait for review. See below.
 - **Instances**, when this instance is linked with others: where the list searches. See "Other instances" below.
 
 In the graph:
@@ -88,26 +88,22 @@ In the graph:
 
 A note is what an agent or a person thought worth knowing, written down as free text: no type, no schema, and not reviewed. Notes are kept as entries of the type `note`, but searches leave them out unless asked ([Notes, suggestions and curation](notes.md)).
 
-- While notes are hidden, a line under the filters says how many notes the same filters also match ("3 notes not shown also match"), with links that show them or show only them. The Notes switch carries the number of notes that wait for review. Both follow notes as they are left and resolved.
+- While notes are hidden, a line above the results says how many notes the same filters also match ("3 notes not shown also match"), with links that show them or show only them. The Notes control in the rail carries the number of notes that wait for review. Both follow notes as they are left and resolved.
 - A note is marked **note, unreviewed** wherever it is shown: in result lists, the wiki, the graph's entry pane, and cards in channels. A resolved one is marked **note, resolved**; resolved notes are retired, so they are listed only with "Retired too".
 - A note's page shows its text, the entries it is about, who wrote it, when and while doing what, and its scope. A resolved note says what became of it: discarded, or promoted to or merged into entries, which are linked, with the reason and who decided.
 - **Resolve this note** on a pending note discards it, or records that it was promoted to or merged into entries you name by searching for them. The web UI does not record entries, so the entry has to exist first. A resolution cannot be changed.
-- An entry's panel has a **Notes** section: the notes it was promoted or merged from, the unreviewed notes about it, and a form to leave a note about it.
-- **Leave a note** under the filters leaves one about nothing in particular. A person's note is readable by everyone unless its scope is narrowed in the form.
+- An entry has a **Notes** tab: the notes it was promoted or merged from, the unreviewed notes about it, where it was shared in channels, and a form to leave a note about it.
+- **Leave a note** at the top of the page opens a dialogue for one about nothing in particular. A person's note is readable by everyone unless its scope is narrowed in the form.
 
-### The entry panel
+### The entry drawer
 
-Selecting an entry shows:
+Selecting an entry opens it in a drawer beside the list (in Wiki mode an entry is a page instead). Above the tabs: its title, its summary, its confidence with whether it is unchecked or how many verified and refuted it, its upvotes, **Upvote** / **Retract upvote**, and **Send to a channel**. The rest is in tabs:
 
-- its title and data, laid out by the type's schema, with references as links to the entries they name;
-- its type, topic, tags, scope, who recorded and revised it, the branch it was written on if that is not merged, and its pointers to related scopes;
-- its confidence, with whether it is unchecked or how many verified and refuted it, and its upvotes;
-- the entries that reference it;
-- **Shared in channels**: how often it was shared and the messages you can read;
-- the **assessments** of the shown revision with their evidence;
-- its **history**: every revision, each readable.
-
-What you can do there: upvote or retract, assess the current revision (verdict, confidence, evidence), retire the entry, replace its scope, replace its pointers to related scopes, and send it to a channel.
+- **Fields**: the data laid out by the type's schema, with references as links to the entries they name, the raw data as stored, and then the facts — type, topic, tags, scope, who recorded and revised it, the branch it was written on if that is not merged, its id — with the forms that replace its scope and its pointers to related scopes.
+- **References**: what the shown revision refers to, by the field it refers through, and the entries that refer to it.
+- **Notes**: the notes it came from, the unreviewed notes about it, a form to leave one, and **Shared in channels** with the messages you can read.
+- **Assessments**: what others made of the shown revision, with their evidence, and the form to record or replace your own (verdict, confidence, evidence) on the current one.
+- **History**: every revision, each readable, and **Retire this entry** on the current one.
 
 An entry outside a reader's scope shows only its stub, with a form to request access. As a person you can read everything, so you will rarely see that.
 
@@ -118,8 +114,8 @@ With linked instances ([Collaboration between instances](collaboration.md)), the
 - The **Instances** filter ticks where to look: this instance, my other instances (those linked as your own), every linked instance, or one by name. The default is this instance and your other ones; in the URL `in=here,all`, `in=here,<name>` and so on. Each instance answers from what it holds, as far as it lets you read.
 - Above the results a line says what each instance asked did: how many entries it answered with, that it refused and why, that it could not be reached or did not answer in time, or that it was skipped because it could not be reached a moment ago. An instance that did not answer is missing from the list, and the line is how you know.
 - A result from another instance is marked **on <instance>**, and its writers are shown as `handle@instance`.
-- **Tree**, **Wiki** and **Graph** show this instance only: topic counts and the graph are worked out by one instance, and only a result list can be put together from several. They say so in place of the filter.
-- An entry of another instance opens in the same pane (`&at=<instance>` in the URL), with a banner saying where it is kept. It is read there each time. Upvotes and assessments are recorded there, under your name. Its references and the entries that refer to it are followed there. Its history, notes about it, where it was shared, its scope and retiring it are that instance's and are not offered.
+- **Tree**, **Wiki** and **Graph** show this instance only: topic counts and the graph are worked out by one instance, and only a result list can be put together from several. The rail says so in place of the filter.
+- An entry of another instance opens in the same drawer (`&at=<instance>` in the URL), with a banner saying where it is kept. It is read there each time. Upvotes and assessments are recorded there, under your name. Its references and the entries that refer to it are followed there. Its history, notes about it, where it was shared, its scope and retiring it are that instance's and are not offered.
 - **Import a copy here** copies it into this instance under the same id, with a scope you choose (everyone unless narrowed). The copy is this instance's own from then on. If the entry's type is not defined here it is defined from the other instance's, with the types it references; the entries it references have to be imported first, and the refusal names them.
 - An imported entry says so in a banner: where it came from, from which revision and when, with a link to the original and **Update the copy from the original**, which makes a new revision when the original changed. In lists it is marked **imported**.
 

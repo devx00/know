@@ -5,11 +5,12 @@
  * the values alone decide.
  */
 import type { EntryDetail, EntryResult } from "@know/protocol";
+import { Anchor, Badge, Box, Group, Spoiler, Stack, Text, Title } from "@mantine/core";
 import { type ReactNode, useMemo } from "react";
 import { Prose } from "../../boundary.tsx";
 import { useType } from "../../data.ts";
 import { fullTime } from "../../format.ts";
-import { Problem } from "../../ui.tsx";
+import { Fault } from "../tasks/parts.tsx";
 import { useNav } from "./place.ts";
 import { entryLabel, useOutLinks } from "./queries.ts";
 
@@ -18,6 +19,8 @@ type Schema = Record<string, unknown>;
 /** Text longer than this gets lines of its own. */
 const LONG_TEXT = 90;
 const URL_ONLY = /^https?:\/\/\S+$/;
+/** How much of the stored data is shown before it has to be unfolded. */
+const RAW_SHOWN = 140;
 
 interface Field {
 	key: string;
@@ -80,67 +83,104 @@ function fieldsOf(data: Record<string, unknown>, schema: Schema | null, path: st
 	});
 }
 
+/** A value the entry does not carry, or carries empty. */
+function None({ what }: { what: string }) {
+	return (
+		<Text span size="sm" c="dimmed" fs="italic">
+			{what}
+		</Text>
+	);
+}
+
 function Value({ value, schema, path, refs }: { value: unknown; schema: Schema | null; path: string; refs: Refs }): ReactNode {
-	if (value === null || value === undefined) return <span className="knowledge-none">none</span>;
+	if (value === null || value === undefined) return <None what="none" />;
 	if (typeof value === "string") {
 		const id = value.toLowerCase();
 		const type = refs.types.get(`${path}\n${id}`);
 		if (type !== undefined) {
 			const target = refs.entries.get(id);
 			return (
-				<span className="knowledge-ref">
-					<a href={refs.href(id)}>{target ? entryLabel(target) : `${type} ${id.slice(0, 8)}`}</a>
-					{target && <span className="hint">{type}</span>}
-					{target?.retired && <span className="knowledge-retired">retired</span>}
-				</span>
+				<Group gap={6} align="baseline" wrap="wrap" display="inline-flex">
+					<Anchor size="sm" href={refs.href(id)}>
+						{target ? entryLabel(target) : `${type} ${id.slice(0, 8)}`}
+					</Anchor>
+					{target && (
+						<Text size="xs" c="dimmed">
+							{type}
+						</Text>
+					)}
+					{target?.retired && (
+						<Badge size="xs" variant="light" color="orange">
+							retired
+						</Badge>
+					)}
+				</Group>
 			);
 		}
 		if (URL_ONLY.test(value)) {
 			return (
-				<a href={value} target="_blank" rel="noreferrer">
+				<Anchor size="sm" href={value} target="_blank" rel="noreferrer">
 					{value}
-				</a>
+				</Anchor>
 			);
 		}
-		if (schema?.format === "date-time" && !Number.isNaN(Date.parse(value))) return <time dateTime={value}>{fullTime(value)}</time>;
+		if (schema?.format === "date-time" && !Number.isNaN(Date.parse(value))) {
+			return (
+				<Text size="sm" component="time" dateTime={value}>
+					{fullTime(value)}
+				</Text>
+			);
+		}
 		// A short field is a value, not prose: an underscore or a star in it is part of the value, so it is shown as written.
-		if (!isBlock(value)) return <>{value === "" ? <span className="knowledge-none">empty</span> : value}</>;
-		return <Prose text={value} className="knowledge-prose" />;
+		if (!isBlock(value)) return value === "" ? <None what="empty" /> : <Text size="sm">{value}</Text>;
+		return <Prose text={value} />;
 	}
-	if (typeof value === "boolean") return <>{value ? "yes" : "no"}</>;
+	if (typeof value === "boolean") return <Text size="sm">{value ? "yes" : "no"}</Text>;
 	if (Array.isArray(value)) {
-		if (value.length === 0) return <span className="knowledge-none">none</span>;
+		if (value.length === 0) return <None what="none" />;
 		const declared = schema?.items;
 		const items = isRecord(declared) ? declared : null;
 		return (
-			<ul className="knowledge-items">
+			<Stack gap={4} component="ul" style={{ listStyle: "disc", paddingLeft: "1.2em", margin: 0 }}>
 				{value.map((item: unknown, index) => (
-					<li key={index}>
+					// eslint-disable-next-line react/no-array-index-key -- a list's items have nothing else to be keyed by.
+					<Box component="li" key={index}>
 						<Value value={item} schema={items} path={path} refs={refs} />
-					</li>
+					</Box>
 				))}
-			</ul>
+			</Stack>
 		);
 	}
 	if (isRecord(value)) {
 		const fields = fieldsOf(value, schema, path);
-		return fields.length === 0 ? <span className="knowledge-none">none</span> : <Fields fields={fields} refs={refs} />;
+		return fields.length === 0 ? <None what="none" /> : <Fields fields={fields} refs={refs} />;
 	}
-	return <>{String(value)}</>;
+	return <Text size="sm">{String(value)}</Text>;
 }
 
 function Fields({ fields, refs }: { fields: readonly Field[]; refs: Refs }): ReactNode {
 	return (
-		<dl className="knowledge-fields">
-			{fields.map(field => (
-				<div key={field.key} className={isBlock(field.value) ? "knowledge-field knowledge-block" : "knowledge-field"}>
-					<dt title={field.hint ?? undefined}>{field.label}</dt>
-					<dd>
+		<Stack gap="xs">
+			{fields.map(field =>
+				isBlock(field.value) ? (
+					<Stack key={field.key} gap={4}>
+						<Text size="xs" c="dimmed" tt="uppercase" fw={600} lts={0.4} title={field.hint ?? undefined}>
+							{field.label}
+						</Text>
 						<Value value={field.value} schema={field.schema} path={field.path} refs={refs} />
-					</dd>
-				</div>
-			))}
-		</dl>
+					</Stack>
+				) : (
+					<Group key={field.key} gap="sm" align="baseline" wrap="nowrap">
+						<Text size="xs" c="dimmed" w={160} style={{ flexShrink: 0 }} title={field.hint ?? undefined}>
+							{field.label}
+						</Text>
+						<Box miw={0}>
+							<Value value={field.value} schema={field.schema} path={field.path} refs={refs} />
+						</Box>
+					</Group>
+				),
+			)}
+		</Stack>
 	);
 }
 
@@ -161,32 +201,50 @@ export function EntryData({ entry, layout }: { entry: EntryDetail; layout: "fact
 		[entry.links, linked.data, nav],
 	);
 	const fields = fieldsOf(entry.data, type.data?.schema ?? null, "");
-	if (fields.length === 0) return <p className="note">This entry holds no data besides its title.</p>;
+	if (fields.length === 0) {
+		return (
+			<Text size="sm" c="dimmed">
+				This entry holds no data besides its title.
+			</Text>
+		);
+	}
 	const sections = layout === "document" ? fields.filter(field => isBlock(field.value)) : [];
 	const facts = layout === "document" ? fields.filter(field => !isBlock(field.value)) : fields;
 	return (
-		<>
+		<Stack gap="md">
 			{facts.length > 0 && <Fields fields={facts} refs={refs} />}
 			{sections.map(field => (
-				<section key={field.key} className="knowledge-section">
-					<h2>{field.label}</h2>
-					{field.hint !== null && <p className="hint">{field.hint}</p>}
+				<Stack key={field.key} gap={6}>
+					<Title order={3}>{field.label}</Title>
+					{field.hint !== null && (
+						<Text size="xs" c="dimmed">
+							{field.hint}
+						</Text>
+					)}
 					<Value value={field.value} schema={field.schema} path={field.path} refs={refs} />
-				</section>
+				</Stack>
 			))}
 			{/* The data is still laid out, by its values alone; only the schema's titles and order are missing. An
 			    entry of a linked instance may be of a type this one does not have, which is nothing to report. */}
-			{entry.home === null && <Problem error={type.error} />}
-		</>
+			{entry.home === null && <Fault error={type.error} />}
+		</Stack>
 	);
 }
 
 /** The data exactly as it is stored. */
 export function RawData({ entry }: { entry: EntryDetail }) {
 	return (
-		<details className="knowledge-fold">
-			<summary>Raw data</summary>
-			<pre className="knowledge-json">{JSON.stringify(entry.data, null, 2)}</pre>
-		</details>
+		<Spoiler maxHeight={RAW_SHOWN} showLabel="Raw data" hideLabel="Hide the raw data">
+			<Text
+				component="pre"
+				size="xs"
+				ff="monospace"
+				p="xs"
+				bg="var(--mantine-color-default-hover)"
+				style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", borderRadius: "var(--mantine-radius-sm)" }}
+			>
+				{JSON.stringify(entry.data, null, 2)}
+			</Text>
+		</Spoiler>
 	);
 }
