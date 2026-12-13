@@ -109,7 +109,11 @@ export async function instanceInfo(sql: SQL, linked: boolean): Promise<InstanceI
 	const people = await localPeople(sql);
 	const settled = await instanceOwner(sql);
 	const owner = settled === null ? null : (people.find(person => person.id === settled.id) ?? null);
-	return { id, name, linked, hints, relays, owner, people };
+	// The people of this instance are the owner alone once there is one. A database from before
+	// migration 038 may still hold others, and they are not deleted — what they recorded and wrote
+	// stays theirs and `principal.list` still has them — but they are not people of this instance
+	// any more, and nothing here may connect as them.
+	return { id, name, linked, hints, relays, owner, people: owner === null ? people : [owner] };
 }
 
 /** Row shape of `peers`. */

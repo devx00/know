@@ -226,7 +226,7 @@ As the web UI, it does not record or revise entries, define types or edit config
 | The graph as a drawing: nodes and edges, pan, zoom, drag | **References** says the same in rows: incoming and outgoing counts, weight as a glyph, grouped by type or topic, each reference walkable. No picture. |
 | Dragging a task card between columns | `>`, `<` and `m` move it; with `--mouse` a card is selected by clicking, not dragged. |
 | A place in the URL: bookmarks, Back and Forward, pasting a link | Not addressable, but no longer forgotten: the page it was left on and the Knowledge filters (not the search text) come back on the next run, kept in `~/.know/tui.json`, readable by you only. |
-| Acting as another person by typing a name | Gone from the product, not missing from here: an instance belongs to one person, and the web UI is losing the same switch. It acts as `user.name`; rename yourself under Agents. |
+| Acting as another person by typing a name | Gone from the product, not missing from here: an instance belongs to one person, and the web UI has no such switch either — it connects as the owner knowd names (`GET /owner`). The TUI acts as `user.name`; rename yourself under Agents. |
 | Opening a link into the browser's own history | Lines marked `›` go where a link would, within the program. |
 | **Instances**: a `code=` invite URL | There: a short invite prints the code and a `know://…?code=` link, and Connect takes such a link like any other. A code may still be entered with the instance's id. |
 | Hub introductions (`hub.introduce`) | There: under *What it found*, an instance found through a hub takes `i`, which asks that hub to carry an introduction. Which instances are hubs is set under *How it is found*. |

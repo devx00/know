@@ -100,8 +100,10 @@ function ownerFindings(state: State): Finding[] {
 	// knowd refuses a `hello` under a name that is not the owner's, so a probe that failed is
 	// itself worth showing here: its message says whose instance this is.
 	if (instance === undefined) return state.config.user.name === null || state.daemon.down !== null ? [] : [info(`Whose instance this is could not be read: ${state.knowdWhy}.`)];
+	// The field came in with the rule; a daemon from before it reports nothing to check against.
+	if (instance.owner === undefined) return [info("Whose instance this is: this instance's daemon is older and does not report an owner. Update knowd and run this again.")];
 	if (instance.owner === null) {
-		const people = instance.people.map(person => person.handle).join(", ");
+		const people = (instance.people ?? []).map(person => person.handle).join(", ");
 		return [
 			problem(
 				`This instance has no person of its own: its database holds ${people || "nobody"}, from before an instance had one. Until one is chosen any of them can connect as themselves.`,

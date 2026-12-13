@@ -29,7 +29,7 @@ import { activityFeeds, channelFeed, channelKey, inboxFeed, subscriptionFeed, su
 import { Hub, type Posted, type Session, sessionClient, sessionState } from "./hub.ts";
 import { Link } from "./link.ts";
 import { handleMcp } from "./mcp.ts";
-import { refusedOrigin } from "./origin.ts";
+import { refusedOrigin, refusedPage } from "./origin.ts";
 import * as inbox from "./inbox.ts";
 import * as notes from "./notes.ts";
 import * as owner from "./owner.ts";
@@ -863,19 +863,23 @@ const server = Bun.serve<Conn>({
 	fetch(req, server) {
 		const { pathname } = new URL(req.url);
 		if (pathname === "/healthz") return new Response("ok");
+		// `/link` is know-link's and proves itself with the shared secret; everything a page could
+		// reach is checked. `/owner` is asked by this instance's own page only, and is held to its
+		// names by `Host` as well.
+		const refused = pathname === "/owner" ? refusedPage(req) : pathname === "/mcp" || pathname === "/ws" ? refusedOrigin(req) : null;
+		if (refused !== null) return refused;
 		// Whose instance this is, for a client that has to know before it can say hello: the web UI
 		// sends the owner's name as its identity rather than asking the person to type a name. Null
 		// means nobody has connected yet, or a database from before 038 where the owner has still to
-		// be chosen; the name is on the instance's discovery card too, so nothing is given away here.
+		// be chosen, and then `people` names those there are to choose between. The owner's name is
+		// on the instance's discovery card too, so nothing is given away to whoever may ask — and
+		// after the check above, that is whoever reaches knowd under one of its own names.
 		if (pathname === "/owner") {
-			return store.instanceOwner(sql).then(
-				found => Response.json({ owner: found?.name ?? null }, { headers: { "cache-control": "no-store" } }),
+			return owner.card(sql).then(
+				card => Response.json(card, { headers: { "cache-control": "no-store" } }),
 				() => new Response("the owner could not be read\n", { status: 500 }),
 			);
 		}
-		// `/link` is know-link's and proves itself with the shared secret; everything a page could reach is checked.
-		const refused = pathname === "/mcp" || pathname === "/ws" ? refusedOrigin(req) : null;
-		if (refused !== null) return refused;
 		if (pathname === "/mcp") return handleMcp(req, executeDetached);
 		if (pathname === "/ws" || pathname === "/link") {
 			const data: Conn = { session: null, queue: Promise.resolve(), endpoint: pathname === "/link", link: null };
@@ -917,6 +921,17 @@ const server = Bun.serve<Conn>({
 });
 
 console.log(`knowd listening on :${server.port}`);
+// Whose instance this is, said once at startup: while it is unchosen, every person this database
+// holds can still connect as themselves, and the log is where whoever runs knowd will see it.
+const whose = await store.instanceOwner(sql);
+if (whose === null) {
+	const people = await store.localPeople(sql);
+	console.log(
+		people.length === 0
+			? "knowd: this instance has no person yet; the first client to connect settles whose it is (`know setup` on this machine)."
+			: `knowd: this instance's person has still to be chosen between ${people.map(person => person.name).join(", ")}; until one is chosen any of them can connect as themselves. Run \`know owner <name>\` to say which of them this instance belongs to.`,
+	);
+}
 desk.start(crossing);
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
