@@ -52,6 +52,8 @@ const asBase = harness({ KNOW_TEST_DB_PREFIX: "know_t" }, "console.log(lib.DB_PR
 check("so is `know_t`, the base every run's databases are named under", asBase.status !== 0 && /KNOW_TEST_DB_PREFIX/.test(asBase.out), asBase.out.slice(0, 200));
 const asLive = harness({ KNOW_TEST_DB_PREFIX: LIVE_DB.slice(0, 4) }, "console.log(lib.DB_PREFIX);");
 check("so is a prefix the live database's name begins with", asLive.status !== 0 && new RegExp(LIVE_DB).test(asLive.out), asLive.out.slice(0, 200));
+const asPin = harness({ KNOW_TEST_DB_PREFIX: "know_t_pin" }, "console.log(lib.DB_PREFIX);");
+check("so is `know_t_pin`, the roof every pinned run sits under", asPin.status !== 0 && /KNOW_TEST_DB_PREFIX/.test(asPin.out), asPin.out.slice(0, 200));
 const asTest = harness({ KNOW_TEST_DB_PREFIX: "know_t_pinned_here" }, "console.log(lib.DB_PREFIX);");
 check("a prefix of this harness's own is taken", asTest.status === 0 && asTest.out === "know_t_pinned_here", asTest.out.slice(0, 200));
 

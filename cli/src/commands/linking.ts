@@ -597,7 +597,7 @@ async function invite(ctx: Context, input: Input): Promise<void> {
 									`As one link instead of digits: ${made.code_url}`,
 									"That URL carries the code rather than the token, so it runs out with the code. An instance older than this one reads it as a plain address and asks to be linked without an invite, which its owner then has to accept by hand.",
 								]),
-						`The code works ${issued.code_until === null ? "for ten minutes at most" : `until ${when(issued.code_until)}`}, whatever the URL allows, and a few wrong tries end the invite. Whoever has the code and can find this instance is in: say it only to whom it is for.`,
+						`The code works ${issued.code_until === null ? "for ten minutes at most" : `until ${when(issued.code_until)}`}, whatever the URL allows, and a few wrong tries end the code — the invite itself lives on, and another short invite (know invite --short) mints a fresh code. Whoever has the code and can find this instance is in: say it only to whom it is for.`,
 					]),
 		];
 		if (issued.tier === "mine") {

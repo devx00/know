@@ -47,6 +47,13 @@ const BODY_MAX = 8000;
 const PINNED_WITHIN_PX = 32;
 /** How close to the start of what is loaded asks for the messages before it. */
 const OLDER_WITHIN_PX = 120;
+/**
+ * How much of the message the top of the view cuts through has to be in view for that message to
+ * be the one being read, rather than the first one that begins below the edge. About a line and a
+ * half: less than that is the tail of a message already read, often a card that has just taken its
+ * height, and holding it would hold the growth in view instead of what is under it.
+ */
+const READING_WITHIN_PX = 48;
 /** Messages from one sender further apart than this are not shown as one run. */
 const RUN_GAP_MS = 10 * 60_000;
 const NO_HOMES: ReadonlyMap<string, string> = new Map();
@@ -319,29 +326,67 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 	/** The list ol, whose items are measured against the scroller. */
 	const list = useRef<HTMLOListElement>(null);
 	/**
-	 * The item at the top of the view when older messages were asked for, and how far below the top
-	 * of the view it was. Measuring the item itself rather than the height the chain grew by is what
-	 * keeps the message being read in place: the growth is known only after a layout the page may
-	 * already have taken (a shared entry's card, an image), and then the correction is wrong by it.
+	 * The message being read and where it sits in the list, as an offset within it rather than
+	 * within the view. Measuring the message itself rather than the height the chain grew by is what
+	 * keeps it in place: the growth is known only after a layout the page may already have taken (a
+	 * shared entry's card, an image), and then the correction is wrong by it. The offset is in the
+	 * list's own coordinates, so what the hold answers is how far the message moved, which leaves a
+	 * scroll of the user's own made in between untouched. It is kept after it has been applied, so
+	 * that height arriving later is answered too.
 	 */
-	const anchor = useRef<{ key: string; top: number } | null>(null);
+	const anchor = useRef<{ key: string; offsetTop: number } | null>(null);
 	/**
-	 * Remembers where the message being read sits, before older ones are loaded above it. The
-	 * anchor is a **message id**: an item's key is not one, since the day divider at the top is
-	 * keyed by the first loaded message of that day and a run by its first message, both of which
-	 * change the moment older messages arrive, leaving nothing to find afterwards.
+	 * Takes the hold: which message is being read, and where it is. The anchor is a **message id**:
+	 * an item's key is not one, since the day divider at the top is keyed by the first loaded
+	 * message of that day and a run by its first message, both of which change the moment older
+	 * messages arrive, leaving nothing to find afterwards.
 	 */
 	const holdPosition = () => {
 		const element = scroller.current;
 		if (!element || !list.current) return;
-		for (const bubble of list.current.querySelectorAll<HTMLElement>("[data-message]")) {
-			const id = bubble.dataset.message;
-			if (id !== undefined && bubble.offsetTop + bubble.offsetHeight > element.scrollTop) {
-				anchor.current = { key: id, top: bubble.offsetTop - element.scrollTop };
-				return;
-			}
+		const bubbles = list.current.querySelectorAll<HTMLElement>("[data-message]");
+		// Found by halving: the bubbles are in document order, so their tops rise along the list. The
+		// hold is taken again on every scroll, and walking a long chain would be that work per event.
+		let low = 0;
+		let high = bubbles.length - 1;
+		let below = -1;
+		while (low <= high) {
+			const middle = (low + high) >> 1;
+			const bubble = bubbles[middle];
+			if (!bubble) break;
+			if (bubble.offsetTop >= element.scrollTop) {
+				below = middle;
+				high = middle - 1;
+			} else low = middle + 1;
 		}
-		anchor.current = null;
+		// The one being read is the first message that begins in the view. The message the top edge
+		// cuts through is it only while enough of it is there to be read: a message whose card takes
+		// its height seconds later is often no more than a sliver at the edge, and holding that one
+		// holds its own growth in the view rather than the message under it, which is what is read.
+		const begins = below === -1 ? undefined : bubbles[below];
+		const index = below === -1 ? bubbles.length - 1 : below - 1;
+		const cut = index < 0 ? undefined : bubbles[index];
+		const reading = cut !== undefined && cut.offsetTop + cut.offsetHeight - element.scrollTop >= READING_WITHIN_PX ? cut : (begins ?? cut);
+		// Nothing begins in the view: one message is taller than it, and that one is being read.
+		const found = reading !== undefined && reading.offsetTop < element.scrollTop + element.clientHeight ? reading : (cut ?? begins);
+		const id = found?.dataset.message;
+		anchor.current = found !== undefined && id !== undefined ? { key: id, offsetTop: found.offsetTop } : null;
+	};
+	/**
+	 * Answers what the message being read has moved by, after something took or lost height. The
+	 * view moves by that much rather than being put back at an absolute place, so that a scroll the
+	 * user made between the hold and this keeps its effect; the hold is then taken again from where
+	 * the message now is, which makes applying it a second time do nothing.
+	 */
+	const applyHold = (element: HTMLElement) => {
+		const held = anchor.current;
+		const item = held === null ? null : list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(held.key)}"]`);
+		if (held === null || !item) return false;
+		const moved = item.offsetTop - held.offsetTop;
+		if (moved !== 0) element.scrollTop = Math.max(element.scrollTop + moved, 0);
+		anchor.current = { key: held.key, offsetTop: item.offsetTop };
+		shown.current.height = element.scrollHeight;
+		return true;
 	};
 	/** Messages by others that arrived below while the user was reading further up. */
 	const [unseen, setUnseen] = useState(0);
@@ -355,6 +400,8 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 				// Opens where the reading stopped: on the first unread message, or on the newest one.
 				element.scrollTop = divider.current ? Math.max(divider.current.offsetTop - 12, 0) : element.scrollHeight;
 				pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < PINNED_WITHIN_PX;
+				// Held from the start: the divider is placed before the cards above it have their height.
+				if (!pinned.current) holdPosition();
 			}
 		} else if (lastSeq > before.last && !pinned.current && last?.created_by.id !== me) {
 			const arrived = messages.filter(message => message.seq > before.last && message.created_by.id !== me).length;
@@ -365,11 +412,7 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 			pinned.current = true;
 		} else if (first?.id !== before.first) {
 			// Older messages were added above: keep the one being read where it is.
-			const held = anchor.current;
-			const item = held === null ? null : list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(held.key)}"]`);
-			if (held !== null && item) element.scrollTop = Math.max(item.offsetTop - held.top, 0);
-			else element.scrollTop += element.scrollHeight - before.height;
-			anchor.current = null;
+			if (!applyHold(element)) element.scrollTop += element.scrollHeight - before.height;
 		}
 		shown.current = { first: first?.id, last: lastSeq, height: element.scrollHeight, placed: before.placed || last !== undefined };
 	}, [messages, first, last, me]);
@@ -379,7 +422,10 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		const element = scroller.current;
 		if (!element || !list.current) return;
 		const observer = new ResizeObserver(() => {
+			// Re-applied, not only compensated once the page lands: a card above the message being
+			// read takes its height seconds later, and nothing else would bring the view back to it.
 			if (pinned.current) element.scrollTop = element.scrollHeight;
+			else applyHold(element);
 			shown.current.height = element.scrollHeight;
 		});
 		observer.observe(list.current);
@@ -411,13 +457,21 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 				style={{ minHeight: 0, overflow: "auto", overscrollBehavior: "contain", overflowAnchor: "none" }}
 				ref={scroller}
 				onScroll={event => {
-					const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+					const element = event.currentTarget;
+					const { scrollHeight, scrollTop, clientHeight } = element;
 					pinned.current = scrollHeight - scrollTop - clientHeight < PINNED_WITHIN_PX;
 					if (pinned.current) setUnseen(0);
-					if (scrollTop < OLDER_WITHIN_PX && shown.current.placed && hasNextPage && !isFetchingNextPage) {
+					else {
+						// Height that landed since the hold was taken is answered here first. A scroll
+						// during a card's arrival reaches this before the observer sees the taller list,
+						// and taking the hold on what the growth has already pushed down would lose the
+						// correction for good. The hold then follows the reading, so that whatever takes
+						// its height above the view moves nothing: it is the user's own scroll that
+						// decides where the view belongs.
+						applyHold(element);
 						holdPosition();
-						void fetchNextPage();
 					}
+					if (element.scrollTop < OLDER_WITHIN_PX && shown.current.placed && hasNextPage && !isFetchingNextPage) void fetchNextPage();
 				}}
 			>
 				{hasNextPage ? (

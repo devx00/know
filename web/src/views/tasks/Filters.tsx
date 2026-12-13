@@ -119,6 +119,8 @@ export function WhoFilters({ who, onWho }: { who: Who; onWho(next: Who): void })
  * One filter: every choice as a checkbox, with a box to narrow a long list and, where it is
  * allowed, to add a value by hand. Knowledge files its own filters the same way, and the
  * directory's (views/agents/Filters.tsx) tick with this control too, so the pages behave alike.
+ * `scroll`: false where the panel around it already scrolls, so a long list does not scroll
+ * inside a scroller.
  */
 export function FilterGroup({
 	label,
@@ -127,6 +129,7 @@ export function FilterGroup({
 	value,
 	onChange,
 	free,
+	scroll = true,
 }: {
 	label: string;
 	title: string;
@@ -135,6 +138,8 @@ export function FilterGroup({
 	onChange(next: string[]): void;
 	/** Given when a value outside the choices can be typed and added with Enter: why it cannot be one, or null. */
 	free?(typed: string): string | null;
+	/** Whether a long list scrolls in a box of its own. */
+	scroll?: boolean;
 }) {
 	const [typed, setTyped] = useState("");
 	const offered = new Set(choices.map(choice => choice.value));
@@ -161,6 +166,37 @@ export function FilterGroup({
 		add(meant);
 		setTyped("");
 	};
+
+	const list = (
+		<Checkbox.Group value={[...value]} onChange={onChange}>
+			<Stack gap={6} pr="xs">
+				{shown.map((choice, index) => (
+					<Stack key={choice.value} gap={6}>
+						{choice.group !== undefined && choice.group !== shown[index - 1]?.group && (
+							<Text size="xs" c="dimmed" tt="uppercase" fw={600} lts={0.4} mt={index === 0 ? 0 : 4}>
+								{choice.group}
+							</Text>
+						)}
+						<Checkbox
+							value={choice.value}
+							size="xs"
+							disabled={!value.includes(choice.value) && full}
+							label={
+								<Group gap={6} wrap="wrap" align="baseline">
+									<Text size="xs">{choice.label ?? choice.value}</Text>
+									{choice.hint !== undefined && (
+										<Text size="xs" c="dimmed">
+											{choice.hint}
+										</Text>
+									)}
+								</Group>
+							}
+						/>
+					</Stack>
+				))}
+			</Stack>
+		</Checkbox.Group>
+	);
 
 	return (
 		<Stack gap={6}>
@@ -199,38 +235,7 @@ export function FilterGroup({
 					{all.length === 0 ? "Nothing to choose from yet." : "Nothing matches."}
 				</Text>
 			)}
-			{shown.length > 0 && (
-				<ScrollArea.Autosize mah={LIST_MAX} type="auto">
-					<Checkbox.Group value={[...value]} onChange={onChange}>
-						<Stack gap={6} pr="xs">
-							{shown.map((choice, index) => (
-								<Stack key={choice.value} gap={6}>
-									{choice.group !== undefined && choice.group !== shown[index - 1]?.group && (
-										<Text size="xs" c="dimmed" tt="uppercase" fw={600} lts={0.4} mt={index === 0 ? 0 : 4}>
-											{choice.group}
-										</Text>
-									)}
-									<Checkbox
-										value={choice.value}
-										size="xs"
-										disabled={!value.includes(choice.value) && full}
-										label={
-											<Group gap={6} wrap="wrap" align="baseline">
-												<Text size="xs">{choice.label ?? choice.value}</Text>
-												{choice.hint !== undefined && (
-													<Text size="xs" c="dimmed">
-														{choice.hint}
-													</Text>
-												)}
-											</Group>
-										}
-									/>
-								</Stack>
-							))}
-						</Stack>
-					</Checkbox.Group>
-				</ScrollArea.Autosize>
-			)}
+			{shown.length > 0 && (scroll ? <ScrollArea.Autosize mah={LIST_MAX} type="auto">{list}</ScrollArea.Autosize> : list)}
 			{full && (
 				<Text size="xs" c="dimmed">
 					At most {CHOICES_MAX} at once.

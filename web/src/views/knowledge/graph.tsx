@@ -152,6 +152,7 @@ export function GraphMode() {
 								selected={spot.entry}
 								focus={focus < 0 ? null : focus}
 								label={`Graph of ${count(nodes, "entry", "entries")} and ${count(edges, "reference")}. The panel beside it lists the groups and the most connected entries.`}
+								refit={spot.group}
 								onSelect={id => go(nav.to({ entry: id, revision: null }))}
 							/>
 						</Paper>
@@ -173,12 +174,15 @@ function GraphCanvas({
 	selected,
 	focus,
 	label,
+	refit,
 	onSelect,
 }: {
 	data: SceneData;
 	selected: string | null;
 	focus: number | null;
 	label: string;
+	/** Whenever this changes the whole graph is brought back into view, as Fit does. */
+	refit: string;
 	onSelect(id: string | null): void;
 }) {
 	const canvas = useRef<HTMLCanvasElement>(null);
@@ -198,6 +202,8 @@ function GraphCanvas({
 	}, []);
 	// After the scene exists: effects run in the order they are written.
 	useEffect(() => scene.current?.setData(data), [data]);
+	// Gathering the nodes afresh rearranges them, so what was in view no longer is: show all of it again.
+	useEffect(() => scene.current?.fit(), [refit]);
 	useEffect(() => scene.current?.setSelection(selected, focus), [selected, focus]);
 	return (
 		// `.knowledge-canvas` is what is left of the view's stylesheet: the canvas is taken out of

@@ -4,13 +4,16 @@
 import { SQL } from "bun";
 import { REAL, check, connect, done, instances, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
 
-const { list } = await instances(["alpha", "charlie"]);
-const [A, C] = list;
+const { list } = await instances(["alpha", "charlie", "delta"]);
+const [A, C, D] = list;
 /** Charlie's own database, for planting what only a link made before any of this was recorded has. */
 const charlieDb = new SQL(C.database);
 const ann = await connect(A.port, { kind: "user", name: "ann" });
 const alice = await connect(A.port, { kind: "agent", project: "pa" }, { owner: "ann" });
 const cara = await connect(C.port, { kind: "user", name: "cara" });
+// A third instance with a request budget of its own: charlie takes only so many requests an hour
+// from one instance, and the cases below are each a fresh pairing.
+const dee = await connect(D.port, { kind: "user", name: "dee" });
 const asking = await connect(A.port, { kind: "user", name: "ann" });
 const granting = await connect(C.port, { kind: "user", name: "cara" });
 await asking.req({ op: "notify.watch" });
@@ -73,6 +76,10 @@ const accepted = await cara.req({ op: "contact.resolve", id: now.id, accept: tru
 check("accepting then links the two", accepted.status === "accepted" && accepted.confirmed === true, accepted);
 check("the asking side is linked", (await until(async () => (await ann.req({ op: "peer.list" })).find(p => p.id === C.id)?.status === "accepted")) === true);
 check("and can ask something of it", (await refused(ann.req({ op: "peer.directory", peer: C.id }))) === null);
+// Both halves happened, so the origin is the same as in the other order: what is true of the link
+// is that digits were asked for, not which half arrived first.
+const digitsFirst = (await cara.req({ op: "peer.list" })).find(p => p.id === A.id);
+check("the digits-first order records a person and the digits too", digitsFirst?.accepted_by === "person_digits", digitsFirst?.accepted_by);
 
 section("the person first, then the digits");
 const second = await askAgain();
@@ -197,12 +204,75 @@ if (REAL) {
 	check("and then alpha is answered", (await refused(ann.req({ op: "peer.directory", peer: C.id }))) === null);
 }
 
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("how a link came about, both mechanisms and both orderings");
+/**
+ * What `accepted_by` says is a claim about how the link was **proved**, so it has to be right in
+ * every path, not in the one that happened to be written first. Four cases: the person's half by
+ * `contact.resolve` and by `peer.accept`, each with the digits arriving before and after it.
+ */
+async function cameAbout({ digitsFirst, byAccept }) {
+	await cara.req({ op: "peer.remove", peer: D.id }).catch(() => {});
+	await dee.req({ op: "peer.remove", peer: C.id }).catch(() => {});
+	const url = (await cara.req({ op: "peer.url" })).url;
+	await dee.req({ op: "peer.connect", url, note: "delta here" });
+	const open0 = await until(async () => (await cara.req({ op: "contact.list" })).find(r => r.peer.id === D.id && r.status === "pending"), 10000);
+	const code = open0?.confirmation;
+	const enter = () => dee.req({ op: "peer.confirm", peer: C.id, code: code ?? "" });
+	const person = async () => {
+		if (byAccept) return cara.req({ op: "peer.accept", peer: D.id });
+		const open = (await cara.req({ op: "contact.list" })).find(r => r.peer.id === D.id && r.status === "pending");
+		return cara.req({ op: "contact.resolve", id: open.id, accept: true });
+	};
+	if (digitsFirst) {
+		await enter();
+		await person();
+	} else {
+		await person();
+		await enter();
+	}
+	await until(async () => (await cara.req({ op: "peer.list" })).find(p => p.id === D.id)?.status === "accepted", 10000);
+	return (await cara.req({ op: "peer.list" })).find(p => p.id === D.id)?.accepted_by;
+}
+for (const byAccept of [false, true]) {
+	for (const digitsFirst of [true, false]) {
+		const how = `${byAccept ? "peer.accept" : "contact.resolve"}, digits ${digitsFirst ? "first" : "second"}`;
+		const came = await cameAbout({ digitsFirst, byAccept });
+		check(`digits and a person are recorded as both, whichever came first: ${how}`, came === "person_digits", { how, got: came });
+	}
+}
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a link made again after it was removed");
+// What a removed link was proved by says nothing about the next one: the rows of a pairing that
+// is over must not be read as evidence about the one being made now.
+await cara.req({ op: "pairing.configure", confirm: false });
+await cara.req({ op: "peer.remove", peer: A.id }).catch(() => {});
+await ann.req({ op: "peer.remove", peer: C.id }).catch(() => {});
+for (const byAccept of [false, true]) {
+	await cara.req({ op: "peer.remove", peer: D.id }).catch(() => {});
+	await dee.req({ op: "peer.remove", peer: C.id }).catch(() => {});
+	const url = (await cara.req({ op: "peer.url" })).url;
+	await dee.req({ op: "peer.connect", url, note: "delta again" });
+	if (byAccept) {
+		await until(async () => (await cara.req({ op: "contact.list" })).find(r => r.peer.id === D.id && r.status === "pending"), 10000);
+		await cara.req({ op: "peer.accept", peer: D.id });
+	} else {
+		const open = await until(async () => (await cara.req({ op: "contact.list" })).find(r => r.peer.id === D.id && r.status === "pending"), 10000);
+		await cara.req({ op: "contact.resolve", id: open.id, accept: true });
+	}
+	await until(async () => (await cara.req({ op: "peer.list" })).find(p => p.id === D.id)?.status === "accepted", 10000);
+	const plain = (await cara.req({ op: "peer.list" })).find(p => p.id === D.id);
+	check(`a link made without digits says so, though an earlier one of the same peer had them: ${byAccept ? "peer.accept" : "contact.resolve"}`, plain?.accepted_by === "person", plain?.accepted_by);
+}
+await cara.req({ op: "pairing.configure", confirm: true });
+
 section("the digits never cross");
 const everything = seenByAsker();
 check("no digits of any request reached the asking instance", [digits, newDigits, lastDigits, standing, freshDigits, mutualDigits, owingDigits].every(code => code !== undefined && !everything.includes(code ?? "")), [digits, newDigits, lastDigits, standing, freshDigits, mutualDigits, owingDigits].map(code => everything.includes(code ?? "")));
 check("and no six-digit group reached it at all", !/"[^"]*\b\d{3} \d{3}\b[^"]*"/.test(everything), (everything.match(/\d{3} \d{3}/) ?? [])[0]);
 
-for (const client of [ann, alice, cara, asking, granting, chat]) client.close();
+for (const client of [ann, alice, cara, dee, asking, granting, chat]) client.close();
 await charlieDb.close();
 await stopAll(list);
 done();

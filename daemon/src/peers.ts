@@ -1027,8 +1027,18 @@ export async function acceptPeer(
 					givenName: known ? undefined : req.name,
 					unlinked: true,
 				})
-			: // A person here pressed Accept, which is how this link came about: unrecorded, the page reads "not recorded".
-				await recordPeer(tx, { id, status: "accepted", tier: req.tier, givenName: known ? undefined : req.name, acceptedBy: "person" });
+			: // A person here pressed Accept, which is how this link came about. Digits asked for of the
+				// request being answered are the other half of that same answer, and `coded` above has
+				// already looked for an open request that still owes them; this looks for one whose
+				// digits are in. Read before the requests below are resolved, since resolving is what
+				// takes them out of this question.
+				await recordPeer(tx, {
+					id,
+					status: "accepted",
+					tier: req.tier,
+					givenName: known ? undefined : req.name,
+					acceptedBy: await acceptedByPerson(tx, id),
+				});
 		if (req.tier === "peer" && peer.tier === "mine") peer = await retier(tx, peer, "peer");
 		if (req.name !== undefined && req.name !== peer.name) peer = await renamePeer(tx, peer, req.name);
 		// Its request to be accepted is hereby answered; requests to contact someone stay for their own answer.
@@ -1519,7 +1529,10 @@ export async function resolveContact(sql: SQL, caller: Caller, req: Req<"contact
 		const waiting = asked.confirmation !== null && !asked.confirmed;
 		// A person pressing Accept on a contact request of an instance that is a peer already is not
 		// how that link came about: only an acceptance that makes the link records how it was made.
-		const peer = waiting ? before : await recordPeer(tx, { id: asked.peer.id, status: "accepted", acceptedBy: before?.status === "accepted" ? undefined : "person" });
+		// Digits asked for and already entered: the link came about by a person and by digits, the
+		// same as when the digits arrive second (`confirmRequest`). The order is not what it records.
+		const byPerson = asked.confirmation !== null ? ("person_digits" as const) : ("person" as const);
+		const peer = waiting ? before : await recordPeer(tx, { id: asked.peer.id, status: "accepted", acceptedBy: before?.status === "accepted" ? undefined : byPerson });
 		if (!peer) throw new Error(`peer ${asked.peer.id} vanished while its request was answered`);
 		if (asked.to !== null) {
 			const expiresAt =
@@ -1560,6 +1573,26 @@ export async function countWrongCode(sql: SQL, request: string): Promise<number>
 		update contact_requests set status = 'denied', confirmation = null, resolved_at = coalesce(resolved_at, now())
 		where id = ${request}::uuid`;
 	return 0;
+}
+
+/**
+ * How a link that a person accepted came about: with confirmation digits or without.
+ *
+ * The two halves arrive in either order — a person accepts and the digits follow, or the digits
+ * arrive and a person accepts afterwards — and the order used to decide what was recorded, so the
+ * same pairing read as `person` one way and `person_digits` the other. What is true of it is that
+ * digits were asked for, which is the request's own `confirmation`, whenever it came.
+ *
+ * Only a request that is **still open** counts, which is the correlation that matters: a request
+ * of a link that is over stays in the table with `status: "accepted"`, and reading those made a
+ * plain pairing of the same peer claim digits it never had. A pairing being made now has exactly
+ * one open request, and it is the one being answered.
+ */
+export async function acceptedByPerson(sql: SQL, peer: string): Promise<"person" | "person_digits"> {
+	const rows: unknown[] = await sql`
+		select 1 from contact_requests
+		where peer = ${peer} and confirmation is not null and status = 'pending'`;
+	return rows.length > 0 ? "person_digits" : "person";
 }
 
 /**
