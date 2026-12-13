@@ -471,12 +471,19 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 	 */
 	const breaches = useRef(0);
 	/**
-	 * Movement the view took while the layout was between layouts the chain has accepted, and the
-	 * breach count it was collected under. The reading position is not moved by it there, because
-	 * what moved is not yet known to be a layout or a person; it is answered in the next layout the
-	 * chain accepts, and only if the range was held throughout, which is what the count checks.
+	 * The geometry the last reconcile saw. Two readings that agree are what "settled" means here: a
+	 * layout still moving says nothing, and movement taken from one of those passes was being
+	 * credited to the reader and moving the reading position with it.
 	 */
-	const drift = useRef({ px: 0, breaches: 0 });
+	const measured = useRef<Accepted | null>(null);
+	/**
+	 * How many movements the chain has put down to the reader. Published as `data-chain-reader`
+	 * beside the corrections it made (`data-chain-holds`), so that every scroll event a run observes
+	 * can be named from outside: the chain moved it, the reader moved it, or the layout did.
+	 */
+	const attributed = useRef(0);
+	/** How many times the chain has moved the view itself; published as `data-chain-holds`. */
+	const holds = useRef(0);
 	/** A reconcile asked for before the next frame. */
 	const pending = useRef(0);
 	/** Whether what moved the view last was focus landing in the chain rather than reading. */
@@ -498,7 +505,7 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		suspended.current = false;
 		reach.current = 0;
 		focused.current = false;
-		drift.current = { px: 0, breaches: breaches.current };
+		measured.current = null;
 		pinned.current = true;
 		shown.current = { first: undefined, last: -1, placed: false };
 		if (pending.current !== 0) {
@@ -584,6 +591,8 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		element.scrollTop = top;
 		const landed = element.scrollTop;
 		believed.current = landed;
+		holds.current += 1;
+		element.dataset.chainHolds = String(holds.current);
 		return landed;
 	};
 	/** Keeps the messages around the view as this layout rendered them. */
@@ -663,14 +672,20 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		// What the conversation needs, and whatever is exposed beyond it, is held first — before
 		// anything in this pass can take it away, and without consulting what it protects against.
 		holdRange(Math.max(contentRange(element), exposedRange(element)));
-		// What moved while the layout was between accepted ones is the reader's — the range was held
-		// throughout, so nothing could have been clamped — and it is answered here, in a layout the
-		// chain is about to accept, rather than against one nobody was reading. A breach says the
-		// range was not held after all, and then it is not theirs to keep.
-		const moved = drift.current;
-		drift.current = { px: 0, breaches: breaches.current };
-		const read = anchor.current;
-		if (moved.px !== 0 && read !== null && moved.breaches === breaches.current) anchor.current = { key: read.key, top: read.top - moved.px };
+		const geometry = geometryOf(element);
+		const seen = measured.current;
+		measured.current = geometry;
+		// Settled is two observations in a row that agree: the layout saying it has stopped moving,
+		// not a timer guessing when it has. Nothing is read off a layout that is still moving — not
+		// which message is being read, not how tall the view is, not whether the end has been
+		// reached. A resize passes through heights the viewport never had (594, 283, 535 for one
+		// viewport of 900), and a reading taken in one of those is a reading of nothing.
+		const settled =
+			seen !== null && seen.width === geometry.width && seen.clientHeight === geometry.clientHeight && seen.flowHeight === geometry.flowHeight;
+		const accept = () => {
+			accepted.current = geometryOf(element);
+			takeSnapshot(element);
+		};
 		const conversationEnd = Math.max(flowBottom() - element.clientHeight, 0);
 		if (pinned.current) {
 			// Following the end means the end of the conversation, never the end of a lease: the view
@@ -678,8 +693,8 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 			// no tail is left and nothing is clamped.
 			place(element, conversationEnd);
 			commitRange(element, conversationEnd);
-			accepted.current = geometryOf(element);
-			takeSnapshot(element);
+			if (settled) accept();
+			else scheduleReconcile();
 			owed.current = false;
 			tries.current = 0;
 			suspended.current = false;
@@ -688,28 +703,36 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		}
 		const hold = heldItem();
 		if (hold === null) {
-			accepted.current = geometryOf(element);
-			takeSnapshot(element);
+			if (settled) accept();
+			else scheduleReconcile();
 			showDebt(element);
 			return;
 		}
 		const target = Math.max(hold.item.offsetTop - hold.held.top, 0);
 		const landed = place(element, target);
-		accepted.current = geometryOf(element);
-		takeSnapshot(element);
 		if (Math.abs(landed - target) <= 1) {
 			owed.current = false;
 			tries.current = 0;
 			suspended.current = false;
-			// At rest with the reading position inside the conversation, the range the conversation
-			// does not need is committed away — the view is already inside what remains, so this
-			// moves nobody, and it is what leaves no tail under the last message.
-			if (landed <= conversationEnd) commitRange(element, conversationEnd);
+			if (settled) {
+				// At rest, the range the conversation does not need is given back; and when the view
+				// stands out in the range that is going, it is moved to the end of the conversation
+				// first and the range comes down after. Both are the chain's own moves, so neither is
+				// the reader arriving at the end, and neither clears what waits below. A move of its
+				// own changes what is in front of the reader, so the hold is taken again from there —
+				// otherwise the next pass would carry them back out into the empty range.
+				const moveBack = landed > conversationEnd;
+				if (moveBack) place(element, conversationEnd);
+				commitRange(element, conversationEnd);
+				accept();
+				if (moveBack) holdPosition(element);
+			} else scheduleReconcile();
 			showDebt(element);
 			return;
 		}
-		// The geometry is still what the reader is looking at, so it is accepted above; the position
-		// it will not give is debt, and the two are kept apart.
+		// The position the layout will not give is debt, kept apart from the geometry: one is what
+		// the reader is looking at, the other is where they were reading.
+		if (settled) accept();
 		owed.current = true;
 		tries.current += 1;
 		if (tries.current >= RECONCILE_TRIES) {
@@ -718,6 +741,7 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 			// the reader is left at the nearest legal place with nothing blank below it, and that
 			// place does not become what they are taken to be reading.
 			suspended.current = true;
+			if (element.scrollTop > conversationEnd) place(element, conversationEnd);
 			commitRange(element, conversationEnd);
 		} else scheduleReconcile();
 		showDebt(element);
@@ -807,6 +831,11 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 				// positions, none of which the chain put there.
 				style={{ minHeight: 0, overflow: "auto", overscrollBehavior: "contain", overflowAnchor: "none", scrollBehavior: "auto" }}
 				ref={scroller}
+				// Focusable, so that a reader on a keyboard can reach the conversation at all: without
+				// this nothing inside it takes focus until a message happens to hold a link, and Page
+				// keys, Home and End have nowhere to go. A click lands here too.
+				tabIndex={0}
+				aria-label="Conversation messages"
 				onScroll={event => {
 					const element = event.currentTarget;
 					const landed = element.scrollTop;
@@ -836,17 +865,20 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 					const geometry = geometryOf(element);
 					const was = accepted.current;
 					if (was === null || was.width !== geometry.width || was.clientHeight !== geometry.clientHeight || was.flowHeight !== geometry.flowHeight) {
-						// Whether the layout changed is decided before the reading position is touched,
-						// not after: a movement in a layout the chain has not accepted may be a person
-						// or may be the layout, and moving the hold by it here is how a clamp passes
-						// for reading. It is kept as drift and answered by the next accepted layout.
-						drift.current = { px: drift.current.px + moved, breaches: drift.current.breaches };
+						// Whether the layout changed is decided before the reading position is touched.
+						// A movement in a layout the chain has not accepted may be a person or may be
+						// the layout, and there is no way here to tell: so it moves nothing, and the
+						// correction that follows puts the reading position back where it was. The
+						// layouts a resize passes through are not layouts anybody reads in.
 						focused.current = false;
 						scheduleReconcile();
 						return;
 					}
-					// This layout is one the chain measured, corrected and accepted, so what moved in
-					// it is the reader: the message they are reading has not changed, it has moved.
+					// This layout is one the chain measured twice, corrected and accepted, so what
+					// moved in it is the reader: the message they are reading has not changed, it has
+					// moved. Counted, so that a run can name every event it sees from outside.
+					attributed.current += 1;
+					element.dataset.chainReader = String(attributed.current);
 					const held = anchor.current;
 					if (held !== null) anchor.current = { key: held.key, top: held.top - moved };
 					holdPosition(element);
@@ -883,12 +915,12 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 				    view, worked out in CSS so that it follows `clientHeight` during the layout that
 				    changes it — and what is inside is clipped to it. A minimum would only be a floor:
 				    content could grow the extent, and the scroller, past what is held, and the range
-				    beyond the hold is exactly what may be taken away under a reader. The clip has a
-				    margin for what paints outside the box — the control that removes a message hangs
-				    beside its bubble — and it starts off, so a chain whose range the controller has
-				    not stated yet scrolls over all of itself. Not positioned: the messages and the
-				    unread divider are measured against the scroller. */}
-				<div ref={extent} style={{ height: "calc(var(--chain-lease, 0px) + 100%)", overflow: "var(--chain-clip, visible)", overflowClipMargin: "120px" }}>
+				    beyond the hold is exactly what may be taken away under a reader. What keeps the
+				    control that removes a message whole is that nothing inside reaches past this box,
+				    which is checked rather than declared. The clipping starts off, so a chain whose
+				    range the controller has not stated yet scrolls over all of itself. Not positioned:
+				    the messages and the unread divider are measured against the scroller. */}
+				<div ref={extent} style={{ height: "calc(var(--chain-lease, 0px) + 100%)", overflow: "var(--chain-clip, visible)" }}>
 					{hasNextPage ? (
 						<Button
 							variant="subtle"
