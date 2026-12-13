@@ -8,7 +8,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { Block, ContactRequest, InstanceInfo, PeerInfo, PersonInfo, PrincipalInfo } from "@know/protocol";
-import { agentsOf, buildOverview, type PersonRow } from "../../web/src/views/people/model.ts";
+import { CAME_ABOUT as PAGE_WORDS, agentsOf, buildOverview, type PersonRow } from "../../web/src/views/people/model.ts";
+import { cameAbout } from "../src/commands/linking.ts";
+import { CAME_ABOUT as TUI_WORDS } from "../src/tui/views/instances.ts";
 import { agentsWorkingFor, personRows, theirPrincipalOn } from "../src/tui/views/people.ts";
 import { peopleOverview } from "../src/commands/people.ts";
 
@@ -172,5 +174,32 @@ describe("the instances", () => {
 		for (const one of page.instances) {
 			expect(one.agents.every(agent => agent.principal.kind === "agent")).toBe(true);
 		}
+	});
+});
+
+describe("how a link came about", () => {
+	// The three surfaces word the ways apart, so a way recorded by the daemon can be worded in one
+	// and left stale in another. Digits are the case that was: they are the second half of an
+	// answer a person gave, not a pairing code anyone holding it could have redeemed.
+	const digits = "a person accepted it, confirmed with digits";
+
+	test("the page, the TUI and `know peers` all say digits are digits", () => {
+		expect(PAGE_WORDS.person_digits).toBe(digits);
+		expect(TUI_WORDS.person_digits).toBe(digits);
+		expect(cameAbout({ ...peer, accepted_by: "person_digits" })).toBe(digits);
+	});
+
+	test("and none of them calls them a pairing code", () => {
+		for (const words of [PAGE_WORDS.person_digits, TUI_WORDS.person_digits, cameAbout({ ...peer, accepted_by: "person_digits" })]) {
+			expect(words).not.toContain("pairing code");
+		}
+		// A pairing code is still a pairing code: the two ways must not be worded as one.
+		expect(PAGE_WORDS.code).toContain("pairing code");
+		expect(PAGE_WORDS.code).not.toBe(PAGE_WORDS.person_digits);
+	});
+
+	test("a link with nothing recorded is not credited to anyone", () => {
+		expect(cameAbout({ ...peer, accepted_by: null })).toContain("not recorded");
+		expect(TUI_WORDS.unknown).toContain("not recorded");
 	});
 });

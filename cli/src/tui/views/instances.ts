@@ -4,7 +4,7 @@
  * themselves, and the people on them, are the People page (`people.ts`), which shares the words
  * for a policy and the terms a grant can last.
  */
-import type { DiscoveryCard, InviteInfo, PeerLogEntry, Policy, Principal, RequestInput } from "@know/protocol";
+import type { DiscoveryCard, InviteInfo, PeerInfo, PeerLogEntry, Policy, Principal, RequestInput } from "@know/protocol";
 import { count, when } from "../../format.ts";
 import { type App, scopeOf, scopeProblem, WAITING_POLL_MS } from "../app.ts";
 import { Feed } from "../feed.ts";
@@ -13,9 +13,10 @@ import { oneLine } from "../term/text.ts";
 import { type Action, seg, st } from "../ui.ts";
 import { listPanes, type Section } from "./section.ts";
 
-/** How a link came about, as the People page reads it out. */
-export const CAME_ABOUT: Record<string, string> = {
+/** How a link came about, as the People page reads it out; every way one can, so that none goes unworded. */
+export const CAME_ABOUT: Record<NonNullable<PeerInfo["accepted_by"]> | "unknown", string> = {
 	person: "a person accepted it",
+	person_digits: "a person accepted it, confirmed with digits",
 	invite: "it redeemed an invite",
 	code: "it redeemed a pairing code",
 	auto: "accepted automatically: this instance takes requests without asking (Pairing)",

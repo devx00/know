@@ -17,20 +17,12 @@ import { Agents } from "./agents.tsx";
 import { BlockControl } from "./blocks.tsx";
 import { Grants, GrantedThere } from "./grants.tsx";
 import { Log } from "./log.tsx";
-import { ASKS_TO_LINK, type AgentRow, type InstanceRow, WANTS_DIGITS } from "./model.ts";
+import { ASKS_TO_LINK, type AgentRow, CAME_ABOUT, type InstanceRow, WANTS_DIGITS } from "./model.ts";
 import { ConfirmButton, Elsewhere, Fact, Failure, MONO_INPUT, Presence, When } from "./parts.tsx";
 import { CodeClosed, ConfirmCode, Request } from "./requests.tsx";
 
 /** How often "3 minutes ago" is worked out again. */
 const CLOCK_MS = 30_000;
-
-const CAME_ABOUT: Record<NonNullable<PeerInfo["accepted_by"]>, string> = {
-	person: "a person accepted it",
-	invite: "it redeemed an invite",
-	code: "it redeemed a pairing code",
-	auto: "this instance accepts requests automatically",
-	auto_accept: "accepted automatically for an agent that takes contact unasked",
-};
 
 /** The badge for an instance that is not linked yet: what it is waiting on, in its own words. */
 function notLinkedYet(peer: PeerInfo): string {

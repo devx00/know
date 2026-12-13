@@ -39,9 +39,13 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
  * to tell a database of a run that is long over from one of a run going on now. `KNOW_TEST_RUN`
  * pins it where a run has to be found again (CI logs, a debugger); a pinned tag may be anything,
  * including something shaped like a generated one, so the databases of a pinned run are marked
- * (`know_t_pin_…`) and the sweep's pattern cannot reach them whatever the tag says.
+ * (`know_t_pin_…`) and the sweep's pattern cannot reach them whatever the tag says. It is folded
+ * as the prefix is folded, and for the same reason: `KNOW_TEST_RUN=CI7` created `know_t_pin_ci7_…`,
+ * since Postgres folds the unquoted identifier a database is created under, while the end of the
+ * run dropped `know_t_pin_CI7_%` and left the databases of a killed suite standing, where the
+ * sweep never comes for a pinned run.
  */
-const PINNED_RUN = process.env.KNOW_TEST_RUN;
+const PINNED_RUN = process.env.KNOW_TEST_RUN?.toLowerCase();
 export const RUN = PINNED_RUN ?? `${Date.now().toString(36)}${randomBytes(2).toString("hex")}`;
 
 /** A run of four instances plus their endpoints: a block that is free from end to end. */
@@ -105,6 +109,8 @@ const LINK_BIN = process.env.KNOW_TEST_LINK_BIN ?? join(ROOT, "link/target/relea
 const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://know:know@127.0.0.1:5432/postgres";
 /** The database `DATABASE_URL` names: this harness makes none that it could be read as part of. */
 const LIVE_DB = decodeURIComponent(new URL(DATABASE_URL).pathname.slice(1)) || "postgres";
+/** What every run of this harness names its databases under, this one and every other session's. */
+const HARNESS_BASE = "know_t";
 
 /**
  * Prefix of the databases a run creates, so that two runs on one Postgres do not share one. The
@@ -112,20 +118,27 @@ const LIVE_DB = decodeURIComponent(new URL(DATABASE_URL).pathname.slice(1)) || "
  * of a whole run as well as of a suite run on its own.
  *
  * A pinned prefix is checked, because the end of a run drops everything matching `<prefix>_%`:
- * `know` would take every `know_*` database on a shared Postgres with it, and so would any prefix
- * the live database's own name begins with. A mixed-case one is folded, since Postgres folds the
- * unquoted identifier a database is created under and the run would then look for names it never
- * made.
+ * `know` would take every `know_*` database on a shared Postgres with it, `know_t` every other
+ * session's harness databases, and so would any prefix the live database's own name begins with.
+ * A mixed-case one is folded, since Postgres folds the unquoted identifier a database is created
+ * under and the run would then look for names it never made.
  */
 function testPrefix(given) {
-	if (given === undefined) return `know_t_${PINNED_RUN === undefined ? RUN : `pin_${RUN}`}`;
+	if (given === undefined) return `${HARNESS_BASE}_${PINNED_RUN === undefined ? RUN : `pin_${RUN}`}`;
 	const prefix = given.toLowerCase();
 	if (!/^[a-z_][a-z0-9_]*$/.test(prefix)) {
 		throw new Error(`KNOW_TEST_DB_PREFIX has to read as a database name (letters, digits and underscores, not opening with a digit): ${given}`);
 	}
-	if (prefix === "know" || LIVE_DB.startsWith(prefix)) {
+	// Every run names its databases under `know_t_`, so a prefix that `know_t_` itself begins with
+	// — `know`, `know_t` — ends the run by dropping what other sessions are running on.
+	if (`${HARNESS_BASE}_`.startsWith(`${prefix}_`)) {
 		throw new Error(
-			`KNOW_TEST_DB_PREFIX ${prefix} is refused: a run ends by dropping every database matching ${prefix}_%, which would take live databases of this Postgres (${LIVE_DB}) with it. Pin something of this harness's own, such as know_t_${prefix}`,
+			`KNOW_TEST_DB_PREFIX ${prefix} is refused: a run ends by dropping every database matching ${prefix}_%, which would take every other run's databases (${HARNESS_BASE}_…) on this Postgres with it. Pin something below that base, such as ${HARNESS_BASE}_${prefix.replace(/_/g, "")}`,
+		);
+	}
+	if (LIVE_DB.startsWith(prefix)) {
+		throw new Error(
+			`KNOW_TEST_DB_PREFIX ${prefix} is refused: a run ends by dropping every database matching ${prefix}_%, which would take live databases of this Postgres (${LIVE_DB}) with it. Pin something of this harness's own, such as ${HARNESS_BASE}_${prefix}`,
 		);
 	}
 	return prefix;

@@ -1070,8 +1070,9 @@ export async function connect(ctx: Peering, caller: Caller, req: Req<"peer.conne
 		);
 		await peers.recordAsk(sql, { peer: asked.id, principal: caller.principal.id, target: url.principal });
 		await syncGate(ctx);
-		// Whether a code is wanted is the other instance's answer; whether anyone was watching is not part of it.
-		void inbox.notifyCode(ctx, asked.id);
+		// Only when the other side asked for digits: its people are told to find six digits nobody
+		// has when it is simply waiting for its own person. Whether anyone was watching is not part of it.
+		if (wantsCode) void inbox.notifyCode(ctx, asked.id);
 		return {
 			peer: await peers.peerInfo(sql, asked.id),
 			principal: null,
