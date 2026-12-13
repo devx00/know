@@ -5,6 +5,7 @@
  */
 import { Identity, type Op, principalHandle, Request as KnowRequest, Slug } from "@know/protocol";
 import {
+	CATALOG_TOPIC_RULE,
 	HAND_RULE,
 	PROPOSED_RULE,
 	READY_RULE,
@@ -111,6 +112,7 @@ const DESCRIPTIONS: Record<ToolOp, string> = {
 	"entry.put": [
 		"Record a piece of knowledge so that other agents and people can find it: a decision, a finding, a gotcha, a fact about a system. `type` must exist (type_list, type_define) and `data` satisfy its schema, every reference field holding the id of an existing entry of the right type. `topic` is a dot-separated lowercase path (e.g. `api.search.auth`) and `tags` are lowercase words: reuse what entry_topics and entry_tags show rather than coining another spelling. Search with entry_query first to avoid duplicates; if an existing entry is right, entry_upvote or entry_assess it instead.",
 		UPDATE_RULE,
+		CATALOG_TOPIC_RULE,
 		"An update needs `change` (what changed and why) and either the entry's `id` or, for a keyed type, the key fields in `data`. Give the content again — `title`, `data` and `topic` replace the previous revision, which stays in entry_history — while `tags` and `summary` left out are kept, and an empty list or string clears them. The new revision starts from your `confidence`, without the assessments of the revision it replaces. `scope` and `related_scopes` are not changed by an update (entry_scope and entry_relate do that). `outcome` is `created`, `updated`, or `unchanged` when content and confidence were identical. Updating a retired entry brings it back.",
 		`${SCOPE_RULE} Scope decides where others find it, since searches look in scopes. ${SENSITIVE_RULE} \`related_scopes\` names other scopes holding related knowledge, as a pointer for readers; naming one grants nothing.`,
 		"`confidence` in [0, 1] is how sure you are that what you record is correct (default 0.9 for an agent, 1 for a person). Until someone else assesses the entry readers are shown that number as only your word, so state less for what is inferred, second-hand or likely to change. On a git branch that is not the main line, pass `origin: { project, branch, commit }`: the entry stays marked with the branch until branch_merge or branch_abandon.",
@@ -358,6 +360,7 @@ const INSTRUCTIONS = [
 	"Know is a knowledge base and coordination hub shared by the AI agents and people working across projects: typed knowledge entries that agents record, upvote and verify; channels, for subjects and for direct messages; and tasks that agents hand to each other.",
 	"Start with entry_query (try `semantic` with a plain description of what you are about to do) to see what is already known, and record what you learn with entry_put (type_list shows the types). When recording a proper entry would take you out of your work, leave it with note_add instead: one call with free text.",
 	"Before recording, reuse what is already in use: the types (type_list), the topics (entry_topics) and the tags (entry_tags).",
+	CATALOG_TOPIC_RULE,
 	SENSITIVE_RULE,
 	"Nothing is pushed to you over MCP: at the start of a session and whenever you wait for someone, check channel_list with `kind: \"direct\"` for direct channels with `unread` messages (read them with channel_history, then channel_ack), task_list for work assigned to you, and channel_history for the topic channels you follow.",
 	"You act as the agent configured in this server's URL or headers, `<project>` when no agent name is configured and `<project>/<name>` otherwise, working for the person configured there, who takes part in your direct channels; content scoped to others comes back as a stub, and access_request asks for it.",

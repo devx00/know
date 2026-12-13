@@ -4,6 +4,7 @@
  * (`<root>/.know/ingest/curate.md`, else `~/.know/ingest/curate.md`), which then replaces it whole.
  */
 import { join } from "node:path";
+import { CATALOG_TOPIC_RULE } from "../protocol/guidance.ts";
 import { readText } from "./files.ts";
 import { ingestDir, readIngest } from "./ingest.ts";
 import type { ConfigPaths } from "./layers.ts";
@@ -45,7 +46,7 @@ For each note:
 
 - **Type.** Use the type whose description fits what the note states (\`know_types\` lists them; with a name it shows the fields, which of them identify an entry, and which are references). An observation about one particular thing is a \`finding\`; a choice and its reason is a \`decision\`; something that simply holds is a \`fact\`; a procedure is a \`how-to\`. Read the type's definition before you write an entry of it, and fill its fields with what they are for. Do not define types, and do not discard a note because no type fits it: leave it pending.
 - **Title.** For an entry about a named thing, the title is that name and nothing else. Only findings, decisions and the like have a sentence as their title: the statement itself, not "note about ...".
-- **Topic and tags.** File it where entries of its kind already are; a new topic only when nothing existing fits. Tags are for what cuts across topics. The topic a note was filed under (\`notes.<project>\`) is a holding place, not where its knowledge belongs.
+- **Topic and tags.** Reuse an appropriate topic; a new topic only when nothing existing fits. Tags are for what cuts across topics. The topic a note was filed under (\`notes.<project>\`) is a holding place, not where its promoted knowledge belongs. ${CATALOG_TOPIC_RULE}
 - **References.** A reference field holds the id of another entry. Fill them: the entries the note is about, and what your search found that the statement involves. Shared entries (an architecture, a protocol, a piece of software, a vendor) describe the thing in general and stay generic: what is particular to one device, project or occasion goes in an entry of its own that points at them, never into theirs.
 - **Scope follows the content.** State the scope of every entry you create: left out, it may be readable by everyone. Give it the scope of the note it comes from, and widen that to everyone (\`*\`) only when the knowledge is general and gives away nothing about a particular unit, account, secret or unpublished weakness. Whatever reveals one of those is recorded narrowed, from the first write, with a summary that gives nothing away: narrowing later does not help, because earlier revisions stay readable.
 - **Only what the note says.** Record its statement, and what the entries you read bear out. Do not fill a field with a cause, a version or a detail you inferred or know from elsewhere: leave the field out. An entry that says more than its source is wrong in a way nobody can see.

@@ -35,7 +35,7 @@ function know(args, port, user) {
 }
 
 const BASELINE = process.env.KNOW_TEST_BASELINE ?? "peer-protocol-1";
-const { list } = await instances(["alpha", "bravo", "charlie"], { sources: { charlie: baseline(BASELINE) } });
+const { list } = await instances(["alpha", "bravo", "charlie"], { sources: { charlie: baseline(BASELINE, process.env.KNOW_TEST_BASELINE_DIR) } });
 const [A, , C] = list; // A: the working tree. C: the baseline of the compatibility window.
 const a = await connect(A.port, { kind: "user", name: "mia" });
 const c = await connect(C.port, { kind: "user", name: "sam" });

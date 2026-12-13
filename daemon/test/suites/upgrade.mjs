@@ -22,7 +22,7 @@ import { ROOT, baseline, check, connect, done, instances, linkBy, refused, resta
 const BASELINE = process.env.KNOW_TEST_BASELINE ?? "peer-protocol-1";
 const PRE_040 = process.env.KNOW_TEST_PRE040 ?? "771305b";
 const { list } = await instances(["alpha", "bravo", "charlie"], {
-	sources: { alpha: baseline(BASELINE), charlie: baseline(PRE_040, process.env.KNOW_TEST_PRE040_DIR) },
+	sources: { alpha: baseline(BASELINE, process.env.KNOW_TEST_BASELINE_DIR), charlie: baseline(PRE_040, process.env.KNOW_TEST_PRE040_DIR) },
 });
 const [A, B, C] = list;
 const sam = await connect(A.port, { kind: "user", name: "sam" });
