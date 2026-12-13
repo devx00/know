@@ -715,9 +715,24 @@ export async function answerIntroduction(
 		throw new PeerError("bad_request", "`from` has to be the card of the instance being introduced, with its instance id");
 	}
 	const where = { hints: Array.isArray(card.hints) ? card.hints.slice(0, 16) : [], relays: Array.isArray(card.relays) ? card.relays.slice(0, 16) : [] };
-	const introduced = await sql.begin(tx => peers.recordPeer(tx, { id: card.id as string, givenName: typeof card.name === "string" ? card.name : undefined, status: "pending", where }));
+	// An introduction is a hub's word that someone wants to be linked, nothing more. While digits
+	// this instance asked of that instance are owed, `unlinked` keeps a standing request from being
+	// read as an acceptance.
+	const introduced = await sql.begin(async tx => {
+		const owed = await peers.codeOwed(tx, card.id as string);
+		return peers.recordPeer(tx, {
+			id: card.id as string,
+			givenName: typeof card.name === "string" ? card.name : undefined,
+			status: "pending",
+			unlinked: owed || undefined,
+			where,
+		});
+	});
 	const note = `introduced by ${peer.name}${req.note === undefined ? "" : `: ${req.note}`}`;
-	const request = await peers.recordContactRequest(sql, { peer: introduced.id, from: null, to: null, note });
+	// An introduction is a request like any other, so it is held to the same rule: with confirm on,
+	// digits are kept for it and the person hands them over, rather than the hub's word standing in.
+	const rule = await pairing(sql);
+	const request = await peers.recordContactRequest(sql, { peer: introduced.id, from: null, to: null, note, confirmation: rule.confirm ? peers.newDigits() : null });
 	await peers.logUse(sql, { peer: peer.id, principal: null, op: req.op, detail: `${introduced.name} asks to be linked`, allowed: true });
 	return { result: {}, request };
 }

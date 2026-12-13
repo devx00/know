@@ -1287,6 +1287,17 @@ interface ContactRow {
 }
 
 /** The requests of other instances that a person answers: one by id, or all, newest first. */
+/**
+ * Whether digits this instance asked of that one are still owed: a request it recorded whose code
+ * is open and unentered. While one is, nothing the other side says links the two — the digits are
+ * this instance's rule, and no word of theirs may stand in for them. The code the other side asked
+ * of this instance is their rule, which their own word cannot get past there, so it is not counted.
+ */
+export async function codeOwed(sql: SQL, peer: string): Promise<boolean> {
+	const requests = await contactRequests(sql, { pendingOnly: false });
+	return requests.some(request => request.peer.id === peer && request.confirmation !== null && !request.confirmed && request.status !== "denied");
+}
+
 export async function contactRequests(sql: SQL, q: { id?: string; pendingOnly: boolean }): Promise<ContactRequest[]> {
 	const id = q.id ?? null;
 	const rows: ContactRow[] = await sql`

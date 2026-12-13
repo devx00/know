@@ -123,7 +123,11 @@ const answer = holdAnswer(A.link, "peer.pair", async () => {
 });
 const again = await refused(danaToo.req({ op: "peer.connect", url: alphaUrl }));
 check("(setup) charlie asked once more and alpha's answer was held", again === null && answer.held === true, again?.message);
-console.log(`note: while the answer was held, alpha's peer.accepted was ${word?.ok ? "taken" : `refused (${word?.code})`} and charlie held alpha as ${midway?.status}`);
+check(
+	"while the answer was held, alpha's word left charlie holding it as requested",
+	midway?.status === "requested",
+	{ word: word?.ok === true ? "taken" : `refused (${word?.code})`, held: midway?.status },
+);
 const after = await alphaAtCharlie();
 check("charlie does not hold alpha linked: the digits are still owed", after?.status !== "accepted", brief(after));
 check("and alpha reaches nothing of charlie's", (await refused(sam.req({ op: "peer.directory", peer: C.id }))) !== null);

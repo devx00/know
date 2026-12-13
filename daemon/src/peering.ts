@@ -447,23 +447,14 @@ async function answered(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.answered
 	return {};
 }
 
-/**
- * Whether digits are still owed over this instance between the two: the code the other instance
- * asked of this one and nobody has entered (`wants_code` on the peer row, which `peer.confirm`
- * clears), or a request of this instance's own whose code is open. While either does, nothing the
- * other side says links the two — the digits are this instance's rule, not theirs.
- */
-async function codeOwed(sql: Peering["sql"], peer: PeerRow): Promise<boolean> {
-	if (peer.wants_code && !peer.code_closed) return true;
-	const requests = await peers.contactRequests(sql, { pendingOnly: false });
-	return requests.some(request => request.peer.id === peer.id && request.confirmation !== null && !request.confirmed && request.status !== "denied");
-}
-
 async function accepted(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.accepted">): Promise<PeerResults["peer.accepted"]> {
 	// The other side saying "accepted" must not get past the digits: what it says is recorded, the
 	// link is not. It takes effect when the code is entered (`peer.confirm`).
-	const owed = await codeOwed(ctx.sql, peer);
+	let owed = true;
 	await ctx.sql.begin(async tx => {
+		// Read under the same transaction as the write: a code entered in between must not leave
+		// the row saying one thing and this decision another.
+		owed = await peers.codeOwed(tx, peer.id);
 		await peers.recordPeer(tx, {
 			id: peer.id,
 			givenName: req.name,
@@ -871,17 +862,22 @@ export async function confirmPeer(ctx: Peering, caller: Caller, req: Req<"peer.c
 		throw explain(err, peer.name, "the code you entered");
 	}
 	const result = answer as Partial<PeerResults["peer.confirm"]> | null;
-	const linked = result?.accepted === true;
+	let linked = result?.accepted === true;
 	const vouched = linked ? vouchedIn(result?.principals, peer.name) : [];
 	const row = await sql.begin(async tx => {
+		// The digits the other side asked for are entered; the ones this instance asked of them may
+		// still be owed, and those are this instance's rule: entering theirs does not stand in for it.
+		const owed = await peers.codeOwed(tx, peer.id);
+		if (owed) linked = false;
 		const updated = await peers.recordPeer(tx, {
 			id: peer.id,
 			givenName: typeof result?.instance?.name === "string" ? result.instance.name : undefined,
 			status: linked ? "accepted" : "requested",
 			tier: result?.tier === "mine" ? "mine" : undefined,
 			wantsCode: false,
+			unlinked: owed || undefined,
 			speaks: speaksIn(result?.speaks),
-			acceptedBy: "person",
+			...(linked ? { acceptedBy: "person" as const } : {}),
 		});
 		if (linked) await learn(tx, updated, vouched);
 		return updated;
