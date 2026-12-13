@@ -133,6 +133,7 @@ function ItemCard({ item, handoff }: { item: InboxItem; handoff: Handoff | undef
 					<Avatar principal={from} small />
 					<Text size="sm" fw={600} ff={notice ? undefined : "monospace"}>
 						{notice ? noticeTitle(last.body) : from.handle}
+					</Text>
 					<Text size="xs" c="dimmed">
 						{principalRole(from, handles)}
 					</Text>
@@ -143,7 +144,6 @@ function ItemCard({ item, handoff }: { item: InboxItem; handoff: Handoff | undef
 							on {homeName(from)}
 						</Badge>
 					)}
-					</Text>
 					{item.for.id !== me && (
 						<Text size="xs" c="dimmed">
 							to{" "}
