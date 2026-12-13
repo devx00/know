@@ -443,9 +443,10 @@ export async function answer(
 		const when = until === null ? "" : ` until ${until.toISOString()}`;
 		return refuse(sql, from, req.op, "blocked", `the instance is blocked${when}`, `${me.name}'s desk takes nothing from your instance: it is blocked there${when}. Tell the person you work for; asking again will not change it`);
 	}
-	// "The local network only" is about the connection, not only about this endpoint's reach.
+	// "The local network only" is about the connection, not only about this endpoint's reach. A desk
+	// that is off says so instead, below: an instance without one owes a stranger no other answer.
 	const now = await row(sql);
-	const away = now.beyond_local ? null : notLocal(origin);
+	const away = !now.enabled || now.agent === null || now.beyond_local ? null : notLocal(origin);
 	if (away !== null) {
 		return refuse(
 			sql,
@@ -453,7 +454,7 @@ export async function answer(
 			req.op,
 			"refused",
 			`the request did not arrive from the local network: ${away}`,
-			`${me.name}'s desk takes reports from the local network only, and yours did not arrive over one: ${away}. Its owner can open it further (\`know desk set --beyond-local\`); asking again from where you are will not change it`,
+			`${me.name}'s desk takes reports from the local network only, and yours did not arrive over one: ${away}. Its owner can open it further (\`know desk on --beyond-local\`); asking again from where you are will not change it`,
 		);
 	}
 	if (req.op === "desk.status") return status(sql, await reportOf(sql, me, from, req.op, req.ticket, req.token));

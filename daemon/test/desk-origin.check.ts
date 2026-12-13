@@ -6,12 +6,15 @@
  * connection of any kind can be described to knowd.
  *
  *   KNOWD=ws://127.0.0.1:7701/ws KNOW_LINK_SECRET=<what that knowd was started with> \
- *     bun daemon/test/desk-origin.check.ts
+ *     DATABASE_URL=<that knowd's database> bun daemon/test/desk-origin.check.ts
+ *
+ * `DATABASE_URL` is optional: with it, what a refusal left in the peer log is checked as well.
  *
  * It changes the database it is given and expects nothing of its own there: never point it at an
  * instance in use. A `know-link` attached to the same knowd is replaced while this runs.
  */
 import { randomUUID } from "node:crypto";
+import { SQL } from "bun";
 import { Client } from "../../cli/src/client.ts";
 
 const env = (name: string): string => {
@@ -23,6 +26,8 @@ const env = (name: string): string => {
 const KNOWD = env("KNOWD");
 const SECRET = env("KNOW_LINK_SECRET");
 const LINK_URL = KNOWD.replace(/\/ws$/, "/link");
+/** The daemon's database, to read what a refusal left behind; the checks that need it are skipped without it. */
+const sql = process.env.DATABASE_URL === undefined || process.env.DATABASE_URL === "" ? null : new SQL(process.env.DATABASE_URL);
 /** An instance id is 64 hex characters. Nothing here verifies a key, so any 64 will do. */
 const idOf = (seed: string): string => seed.repeat(64).slice(0, 64);
 
@@ -185,6 +190,31 @@ check("with beyond_local set, a relayed report is taken", ticketOf(beyond) !== n
 const unknown = await endpoint.carry(idOf("e4"), report("an older endpoint"), undefined);
 check("and so is one whose connection the endpoint does not describe", ticketOf(unknown) !== null, unknown);
 
+// A desk that is off answers as it always did: it owes a stranger no other answer, and records
+// nothing of having been asked. Reports are on record by now, so the "never took a report" early
+// return is not what answers here.
+await owner.request({ op: "desk.configure", on: false, beyond_local: false });
+const logged = async (): Promise<number> => {
+	if (sql === null) return 0;
+	const rows = await sql`select count(*)::int as n from peer_log where op in ('desk.report', 'desk.follow', 'desk.status')`;
+	return rows[0]?.n ?? 0;
+};
+const before = await logged();
+const off = await refusal(
+	"with the desk off, a non-local report is refused as having no desk, not for where it came from",
+	() => endpoint.carry(idOf("c2"), report("a machine behind a relay"), { direct: false, local: false }),
+	/has no desk/,
+);
+check("and nothing of the local network is said", !/local network/.test(off), off);
+const afterReport = await logged();
+if (sql === null) console.log("ski  the peer log of a refusal is only read with DATABASE_URL set");
+else check("and no trace of having asked is written to the peer log", afterReport === before, { before, after: afterReport });
+await refusal(
+	"desk.status on an off desk is answered as before, by the report it names",
+	() => endpoint.carry(idOf("c2"), { op: "desk.status", ticket: randomUUID(), token: idOf("9f") }, { direct: false, local: false }),
+	/no report of your instance/,
+);
 endpoint.close();
+if (sql !== null) await sql.end();
 console.log(`\n${passed} passed, ${failed.length} failed${failed.length === 0 ? "" : `:\n  ${failed.join("\n  ")}`}`);
 process.exit(failed.length === 0 ? 0 : 1);
