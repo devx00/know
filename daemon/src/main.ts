@@ -70,6 +70,12 @@ hub.onDirect = posted => {
 	inbox.arrived(crossing, posted).catch(err => console.error("filing a message in the inbox failed:", err));
 };
 startEmbedding(sql);
+// Copies whose holders changed while the daemon was down — a stop, a resume or a removal it did
+// not finish — are brought into line here, at startup, and not when the link endpoint attaches:
+// putting a copy away asks nothing of the instance it came from, and a `hide` subscription that
+// stopped while the machine was shutting down would otherwise leave its copies readable by every
+// agent here until some peer happened to come back.
+replication.settleHeld(crossing).catch(err => console.error("bringing copies into line with the subscriptions holding them failed:", err));
 
 interface Conn {
 	/** Set by `hello`. */
@@ -435,7 +441,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "replica.set":
 			return replication.setReplica(crossing, caller, req);
 		case "replica.remove":
-			return replication.removeReplica(sql, caller, req);
+			return replication.removeReplica(crossing, caller, req);
 		case "proposal.list":
 			return federation.listProposals(sql, caller, req);
 		case "proposal.resolve":

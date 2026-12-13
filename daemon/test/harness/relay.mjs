@@ -10,6 +10,10 @@ export class FakeLink {
 	constructor(net, { url, secret, id, name, hints = [], relays = [] }) {
 		Object.assign(this, { net, url, secret, id, name, hints, relays });
 		this.gate = new Map(); // peer list knowd gave last
+		// Whether knowd has ever given one. An endpoint that is up without its knowd knows of
+		// nobody because nothing has told it, not because nobody is a peer, and it closes what
+		// reaches it with `not_ready` rather than `not_accepted` (`turn_away` in link/src/node.rs).
+		this.listed = false;
 		this.down = false; // unreachable from the network
 		this.slow = 0; // ms before it hands an inbound request to its knowd
 		this.next = 1;
@@ -34,8 +38,10 @@ export class FakeLink {
 	}
 
 	detach() { this.net.links.delete(this.id); this.ws.close(); }
+	setGate(peers) { this.gate = new Map(peers.map(p => [p.id, p])); this.listed = true; }
 
-	setGate(peers) { this.gate = new Map(peers.map(p => [p.id, p])); }
+	/** The endpoint is up with no knowd attached: it has a peer list no longer, or not yet. */
+	forget() { this.gate = new Map(); this.listed = false; }
 
 	request(req) {
 		const id = this.next++;
@@ -77,6 +83,7 @@ export class FakeLink {
 		const other = this.net.links.get(req.to);
 		if (req.alpn === "link" && !this.gate.has(req.to)) return fail("bad_request", "not in the peer list");
 		if (!other || other.down || this.down) return fail("unreachable", "no route to the instance");
+		if (req.alpn === "link" && !other.listed) return fail("not_ready", "closed with application code 5");
 		if (req.alpn === "link" && !other.gate.has(this.id)) return fail("not_accepted", "closed with application code 1");
 		if (other.slow > 0) await new Promise(r => setTimeout(r, other.slow));
 		const response = await other.inbound(this.id, req.alpn, req.req);

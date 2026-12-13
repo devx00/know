@@ -288,11 +288,14 @@ Build task 3 is built; two things it settled are worth having here rather than i
   and a closed socket is not an answer about the subscription, so the backoff keeps it. The
   `replication` capability is checked **before every feed request**, not only when the
   subscription was made.
-- **A source that keeps closing the link is read as an answer, after three passes.** One close is
-  not: an instance that has just started has not read its peer list yet, and one that restarts
-  mid-pass closes what it was holding. Three in a row (`replicas.refused_link`, reset by any pass
-  that reaches the source) is the source having dropped this instance, and the subscription stops
-  and says so rather than asking a question nobody is listening to every quarter of an hour.
+- **A source closing the link says which of two things it means.** An endpoint whose knowd has
+  listed its peers closes an instance that is not among them with `not_accepted`, which is that
+  instance's answer about the subscription: it stops, says so, and deals with the copies. An
+  endpoint that is up *without* its knowd has no list to answer from and closes with `not_ready`
+  (`link/src/node.rs`, `close::NOT_READY`), which says nothing about the peering and is a hiccup
+  like any other. Counting closes instead — three in a row were read as a revocation — made a
+  source's own start-up hide every copy of a subscription nobody had revoked, since a count is a
+  guess about time and the gate can simply say which case it is.
 - **Stopping fences a pass that is already going, writes and all.** Reading the state and then
   writing is not a fence: between the two the pass fetches what the entry points at, over the
   network, and no condition on the subscription's row reaches an entry write. So everything one
@@ -308,23 +311,43 @@ Build task 3 is built; two things it settled are worth having here rather than i
   answered long ago from putting back what another subscription has since brought.
 - **Which subscriptions hold a copy is a membership, `replica_holdings`.** A copy has one
   `entry_origins` row, because it has one source entry, so the subscription named there was
-  whichever wrote it last and could never say that two hold it. A copy another subscription still
-  keeps in step is not this one's to put away: it is here on that one's account too, and it is
-  dealt with when the last subscription holding it stops.
-- **Resuming asks for a link, and undoes what the stop did — keeping the place.** Without a link
-  there is no source to ask, so resuming is refused and says to link again. What the stop did is
-  recorded per copy as it does it (the scope the copy had before `hide` wrote the owner's handle
-  over it, and the revision its own retirement wrote), and the resume undoes exactly that: the
-  retirement while the copy is still at that revision, the scope while it still carries the handle
-  it was hidden under. A copy the owner re-scoped before the stop comes back under the owner's
-  scope, not under the subscription's. Nothing is asked of the source and the cursor is untouched,
-  which is the whole point of stopping rather than removing; what the source changed meanwhile
-  arrives by position, and what left the slice arrives as `withdrawn`.
-- **A stop that is interrupted is finished when the daemon starts again.** The state change and
-  the mark on every copy it will put away are one transaction; the putting away then follows, and
-  each copy's mark is cleared as it is dealt with. A daemon that goes down halfway through finds
-  the marks on attach and finishes them, rather than leaving copies live under a stopped `hide`
-  subscription.
+  whichever wrote it last and could never say that two hold it. The rule over that membership is
+  written out once, with the table of its cases, above `PROMISE` in `daemon/src/replication.ts`:
+  **a copy is live while any subscription holding it is running; it is put away when the last
+  running one leaves — by stopping or by being removed — under the strongest promise among the
+  holders that are stopped (`hide` over `retire` over `keep`), because each of them promised that
+  of the copies it brought; and only a running holder brings it back, whichever holder's stop had
+  put it away.** The promise travels with the copy's holders and not with whichever subscription
+  acted last: otherwise the same two stops in the other order would leave the copy in a different
+  state. Removing a subscription is not a stop — what it takes with it is its part in keeping the
+  copies in step, not the copies.
+  A database from before the table reconstructs the membership from what each subscription's slice
+  covers — its scopes against the scope the entry had at the source (`entry_origins.source_scope`),
+  its types against the copy's type — because the one column it has names the last writer, which
+  is the defect the table exists to fix (migration 046).
+- **What a put-away did is recorded against the copy, not against a holding.** A copy is either
+  put away or not: two subscriptions stopping one after the other put it away once between them,
+  and the record of what is in force has to outlive any one holding being removed. So
+  `entry_origins` carries the scope the copy had, the scope it was hidden under and the revision
+  its retirement wrote (migration 045), and a holding says only that a subscription holds the copy.
+- **Resuming asks for a link and for the capability, and undoes what the stop did — keeping the
+  place.** Both are weighed before anything is undone: a resume into a source that serves no feed
+  brought every copy back only to put them away again on the next pass and tell the owner a second
+  time. The bringing back undoes exactly what the record says: the retirement while the copy is
+  still at the revision it wrote, the scope while the copy still carries the handle it was hidden
+  under. A copy the owner re-scoped before the stop comes back under the owner's scope, not under
+  the subscription's. Nothing is asked of the source and the cursor is untouched, which is the
+  whole point of stopping rather than removing; what the source changed meanwhile arrives by
+  position, and what left the slice arrives as `withdrawn`.
+- **A stop that is interrupted is finished when the daemon starts again, with no endpoint to wait
+  for.** The state and the mark on every copy the subscription holds (`entry_origins.unsettled`)
+  are one transaction; bringing each copy into line then follows, and what a put-away does and the
+  record of what it did are one transaction of their own. A daemon that goes down halfway through
+  finds the marks at **startup** (`settleHeld` from `main.ts`, not only on attach) and carries them
+  out: the point of a stop is that the copies are put away whether or not the source can be
+  reached, so recovering one cannot wait for the transport. Writing the scope first and recording
+  it afterwards left a copy caught between the two hidden with nothing saying what to put it back
+  to.
 - **A copy says, in itself, that nothing is coming.** `entry_origins.stopped_reason` is carried in
   `EntryHead.imported.stopped`, so a reader of the entry — not only a reader of `know replicas` —
   can see that its origin has gone. It is written only for a copy no running subscription holds,

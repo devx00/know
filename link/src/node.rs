@@ -7,7 +7,7 @@ use std::{
 	collections::{HashMap, HashSet},
 	sync::{
 		Arc, Mutex, MutexGuard, PoisonError, RwLock,
-		atomic::{AtomicU64, Ordering},
+		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 	time::Duration,
 };
@@ -66,6 +66,8 @@ pub enum LinkError {
 	NotAPeer(String),
 	#[error("{peer} refused the connection: it does not have this instance as a peer (it may have removed it)")]
 	Refused { peer: String },
+	#[error("{peer}'s endpoint is up without its knowd, so it has no peer list to answer from yet")]
+	NotReady { peer: String },
 	#[error("could not reach {peer}: {reason}")]
 	Unreachable { peer: String, reason: String },
 	#[error("{peer} did not answer in time")]
@@ -85,11 +87,14 @@ pub enum LinkError {
 impl LinkError {
 	/// The code `knowd` and the control socket are answered with. Of a failed `link.send`:
 	/// `unreachable` when nothing was sent, `not_accepted` when the other instance turned this
-	/// one away, `timeout` and `lost` when the request went out and no response was read.
+	/// one away because this one is not its peer, `not_ready` when it turned this one away for
+	/// having no peer list yet — which says nothing about the peering — and `timeout` and `lost`
+	/// when the request went out and no response was read.
 	pub fn code(&self) -> &str {
 		match self {
 			Self::Unreachable { .. } => code::UNREACHABLE,
 			Self::Refused { .. } => code::NOT_ACCEPTED,
+			Self::NotReady { .. } => code::NOT_READY,
 			Self::Timeout { .. } => code::TIMEOUT,
 			Self::RemoteShutdown { .. } | Self::Transport { .. } => code::LOST,
 			Self::Remote { error, .. } => error.code.as_deref().unwrap_or("remote"),
@@ -187,6 +192,12 @@ struct Inner {
 	/// `conns` is held, so that a connection is never registered against a list that has just
 	/// dropped its peer.
 	gate: RwLock<HashMap<EndpointId, LinkPeer>>,
+	/// Whether `knowd` has ever listed its peers here. Until it has, the gate is empty because
+	/// nothing has filled it, not because nobody is a peer, and the two must be told apart: a
+	/// receiver reads a close as not a peer as the source's answer about its subscription. A
+	/// knowd that goes away afterwards leaves the list it gave in force (see `knowd.rs`), so this
+	/// is false only between this endpoint's start and the first list.
+	listed: AtomicBool,
 	conns: Mutex<Conns>,
 	/// One dial per peer at a time, so concurrent requests share its connection.
 	dials: Mutex<HashMap<EndpointId, Arc<tokio::sync::Mutex<()>>>>,
@@ -222,6 +233,7 @@ impl Link {
 			reached: state.reached(),
 			knowd,
 			gate: RwLock::default(),
+			listed: AtomicBool::new(false),
 			conns: Mutex::default(),
 			dials: Mutex::default(),
 			pairing: Semaphore::new(MAX_PAIRING),
@@ -319,7 +331,7 @@ impl Link {
 				Err(err) => {
 					let broken = matches!(
 						err,
-						LinkError::Refused { .. } | LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }
+						LinkError::Refused { .. } | LinkError::NotReady { .. } | LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }
 					);
 					if broken {
 						self.discard(&conn);
@@ -356,6 +368,22 @@ impl Link {
 
 	fn gate(&self) -> std::sync::RwLockReadGuard<'_, HashMap<EndpointId, LinkPeer>> {
 		self.0.gate.read().unwrap_or_else(PoisonError::into_inner)
+	}
+
+	/// Whether the gate is a list of peers at all, rather than the emptiness of a start-up.
+	fn ready(&self) -> bool {
+		self.0.listed.load(Ordering::Relaxed)
+	}
+
+	/// Closes a connection this endpoint will not serve, saying which of the two reasons it is:
+	/// not a peer, or no peer list here yet. The second is no answer about the other instance,
+	/// and a receiver that reads it as one stops a subscription nobody revoked.
+	fn turn_away(&self, conn: &Connection) {
+		if self.ready() {
+			conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
+		} else {
+			conn.close(VarInt::from_u32(close::NOT_READY), b"knowd has not listed its peers yet");
+		}
 	}
 
 	fn name(&self) -> InstanceName {
@@ -421,7 +449,7 @@ impl Link {
 				let outcome = self.exchange(&conn, &label, req, deadline).await;
 				match &outcome {
 					Ok(_) => self.answered(&conn),
-					Err(LinkError::Refused { .. } | LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }) => self.discard(&conn),
+					Err(LinkError::Refused { .. } | LinkError::NotReady { .. } | LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }) => self.discard(&conn),
 					Err(_) => {}
 				}
 				outcome?
@@ -617,7 +645,7 @@ impl Link {
 		let took = started.elapsed();
 		// `knowd` may have dropped the peer while the dial was under way.
 		if !self.register(&conn) {
-			conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
+			self.turn_away(&conn);
 			return Err(LinkError::NotAPeer(label));
 		}
 		debug!(peer = %peer.id.fmt_short(), ?took, "connected");
@@ -753,8 +781,8 @@ impl Link {
 			return self.serve_pair(conn).instrument(span).await;
 		}
 		if !self.register(&conn) {
-			warn!(remote = %remote, "refused a connection from an instance that is not a peer");
-			return conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
+			warn!(remote = %remote, ready = self.ready(), "turned away a connection from an instance that is not a peer");
+			return self.turn_away(&conn);
 		}
 		let span = info_span!("link", peer = %remote.fmt_short(), dialled = false);
 		self.serve_link(conn).instrument(span).await;
@@ -866,8 +894,8 @@ impl Link {
 		// Checked on every stream, not only when the connection is made: the list may have
 		// changed since.
 		let Ok(asker) = self.peer(remote) else {
-			warn!("the instance is no longer a peer; closing its connection");
-			return conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
+			warn!(ready = self.ready(), "the instance is not a peer; closing its connection");
+			return self.turn_away(&conn);
 		};
 		let (id, req) = match timeout(READ_TIMEOUT, read_frame(&mut recv, MAX_FRAME)).await {
 			Ok(Ok(Some(Frame::Request { id, req }))) => (id, req),
@@ -939,6 +967,8 @@ impl Handler for Link {
 				info!(peers = listed.len(), "knowd changed the peer list");
 			}
 			*gate = listed;
+			// From here the gate is an answer about who is a peer, empty or not: knowd has said.
+			self.0.listed.store(true, Ordering::Relaxed);
 			cut
 		};
 		for conn in cut {
@@ -1024,6 +1054,7 @@ fn explain(conn: &Connection, label: &str, err: anyhow::Error) -> LinkError {
 	match conn.close_reason() {
 		Some(ConnectionError::ApplicationClosed(closed)) => match u32::try_from(closed.error_code.into_inner()) {
 			Ok(close::NOT_ACCEPTED) => LinkError::Refused { peer },
+			Ok(close::NOT_READY) => LinkError::NotReady { peer },
 			Ok(close::SHUTDOWN) => LinkError::RemoteShutdown { peer },
 			_ => LinkError::Transport {
 				peer,

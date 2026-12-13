@@ -4016,8 +4016,11 @@ export interface LinkSent {
 /**
  * `code` of a failed response from `know-link` to `link.send`, and from knowd on the link socket.
  * `unreachable`: no connection could be made; nothing was sent. `not_accepted`: the instance
- * closed the connection because this one is not its peer. `timeout`, `lost`: the request went
- * out and no response was read, so it may or may not have been acted on.
+ * closed the connection because this one is not its peer, which is its answer about the peering.
+ * `not_ready`: it closed the connection because its own endpoint is up without its knowd and it
+ * has no peer list to answer from, which says nothing about the peering and is over when that
+ * instance finishes starting. `timeout`, `lost`: the request went out and no response was read,
+ * so it may or may not have been acted on.
  */
 export type LinkCode =
 	| "unauthorized"
@@ -4027,6 +4030,7 @@ export type LinkCode =
 	| "internal"
 	| "unreachable"
 	| "not_accepted"
+	| "not_ready"
 	| "timeout"
 	| "lost";
 

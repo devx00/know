@@ -1684,27 +1684,36 @@ export async function retireEntry(
 	bySubscription = false,
 ): Promise<{ entry: Entry; notify: boolean }> {
 	if (!bySubscription) await refuseWriteToCopy(sql, req.id, "retiring it");
-	const retired: Retirement = await sql.begin(async tx => {
-		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
-		const current = await currentRevision(tx, req.id, caller.principal);
-		if (!current.readable) {
-			throw new KnowError(
-				`entry ${req.id} is outside your scope, so you cannot retire it; request access to it and wait for the answer`,
-			);
-		}
-		if (current.type === NOTE_TYPE) throw notesHaveTheirOwnOps("retired");
-		if (current.retired) {
-			throw new KnowError(
-				`entry ${req.id} is already retired (revision ${current.revision}), so nothing changed; updating it would bring it back`,
-			);
-		}
-		const [row] = await retireRevisions(tx, caller, [{ id: req.id, revision: current.revision }], req.reason);
-		if (!row) throw new Error(`retiring entry ${req.id} inserted no revision`);
-		return row;
-	});
+	return sql.begin(tx => retireWithin(tx, caller, req));
+}
+
+/**
+ * The retirement itself, in a transaction the caller owns rather than in one of its own.
+ *
+ * Replication puts a copy away by retiring it and recording, against that copy, that the
+ * retirement was its doing and which revision it wrote — and the two have to be one step, or a
+ * daemon that goes down between them leaves a copy retired with nothing saying who retired it,
+ * which a resume can then neither undo nor safely leave alone.
+ */
+export async function retireWithin(tx: SQL, caller: Caller, req: Req<"entry.retire">): Promise<{ entry: Entry; notify: boolean }> {
+	await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
+	const current = await currentRevision(tx, req.id, caller.principal);
+	if (!current.readable) {
+		throw new KnowError(
+			`entry ${req.id} is outside your scope, so you cannot retire it; request access to it and wait for the answer`,
+		);
+	}
+	if (current.type === NOTE_TYPE) throw notesHaveTheirOwnOps("retired");
+	if (current.retired) {
+		throw new KnowError(
+			`entry ${req.id} is already retired (revision ${current.revision}), so nothing changed; updating it would bring it back`,
+		);
+	}
+	const [retired] = await retireRevisions(tx, caller, [{ id: req.id, revision: current.revision }], req.reason);
+	if (!retired) throw new Error(`retiring entry ${req.id} inserted no revision`);
 	// Without effect unless the retired revision inherited no embedding because none was computed yet.
 	nudgeEmbedding();
-	const [entry] = await readableRevisions(sql, caller.principal, [Number(retired.seq)]);
+	const [entry] = await readableRevisions(tx, caller.principal, [Number(retired.seq)]);
 	if (!entry) throw new Error(`retirement of entry ${req.id} was not read back`);
 	return { entry, notify: retired.notify };
 }
@@ -1830,12 +1839,19 @@ export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.sc
  * nobody but people, which is the safe reading and what the first write of a copy already does.
  */
 export async function setScopeRaw(sql: SQL, id: string, scope: readonly string[]): Promise<void> {
-	await sql.begin(async tx => {
-		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
-		await tx`
-			update entries set scope = ${sql.array([...scope], "TEXT")}, scope_seq = nextval('entry_revisions_seq_seq')
-			where id = ${id}::uuid`;
-	});
+	await sql.begin(tx => setScopeWithin(tx, id, scope));
+}
+
+/**
+ * The same write, in a transaction the caller owns: replication hides a copy and records the
+ * scope it is hiding in one step, so that an interrupted stop cannot leave the copy wearing the
+ * handle it was hidden under with nothing left to say what it wore before.
+ */
+export async function setScopeWithin(tx: SQL, id: string, scope: readonly string[]): Promise<void> {
+	await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
+	await tx`
+		update entries set scope = ${tx.array([...scope], "TEXT")}, scope_seq = nextval('entry_revisions_seq_seq')
+		where id = ${id}::uuid`;
 }
 
 /**

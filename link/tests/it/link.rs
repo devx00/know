@@ -1,13 +1,16 @@
 //! Two or three endpoints in one process, each with its own state directory and its own
 //! stand-in `knowd`, talking over loopback with no relay and no lookup service.
 
-use std::{net::UdpSocket, time::Instant};
+use std::{
+	net::{SocketAddr, UdpSocket},
+	time::Instant,
+};
 
 use iroh::SecretKey;
 use know_link::{
 	knowd::KnowdState,
 	lan::LocalDiscovery,
-	net::{Exposure, RelayUse},
+	net::{Bind, Exposure, NetConfig, RelayUse},
 	node::PathKind,
 	proto::Mdns,
 	state::StateDir,
@@ -252,6 +255,39 @@ async fn the_gate_follows_knowds_peer_list() {
 	assert_eq!(response(&b.send(&a, json!({ "op": "peer.message" })).await)["ok"], true);
 	a.knowd().wait("beta is back", connected(&b)).await;
 	b.knowd().wait("alpha is back", connected(&a)).await;
+}
+
+/// An endpoint that is up without its `knowd` has no peer list to answer from, and a receiver
+/// reads a close as "not a peer" as the source's answer about a subscription: it stopped one and
+/// put its copies away over a source that was merely starting. The two are therefore closed with
+/// different codes.
+#[tokio::test]
+async fn an_endpoint_whose_knowd_has_not_listed_its_peers_says_so_rather_than_turning_them_away() {
+	// A pinned port, so that the endpoint comes back where beta already knows it to be: what this
+	// is about is the gate, not an address beta would have to be told again.
+	let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+	let net = NetConfig {
+		bind: Bind::Exactly(vec![SocketAddr::from(([127, 0, 0, 1], port))]),
+		..NetConfig::loopback()
+	};
+	let mut alpha = Instance::start_with("alpha", net).await;
+	let beta = Instance::start("beta").await;
+	alpha.list(&[&beta]).await;
+	beta.list(&[&alpha]).await;
+	alpha.echo();
+	beta.echo();
+	assert_eq!(response(&beta.send(&alpha, json!({ "op": "peer.message" })).await)["ok"], true);
+
+	// Alpha's knowd goes away and its endpoint is started again while it is gone: it is listening,
+	// and knows of nobody.
+	let addr = alpha.stop_knowd().await;
+	alpha.stop_link().await;
+	alpha.start_link_alone(addr).await;
+	assert_eq!(failure(&beta.send(&alpha, json!({ "op": "peer.message" })).await), "not_ready");
+
+	// What happens once its knowd is back — the gate rebuilt and requests carried again — is
+	// `the_endpoint_reattaches_when_knowd_comes_back_and_rebuilds_its_gate`; waiting for it here
+	// would be waiting out the endpoint's reconnect backoff, which this has nothing to say about.
 }
 
 #[tokio::test]

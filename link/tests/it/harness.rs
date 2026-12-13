@@ -130,6 +130,14 @@ impl Instance {
 		self.link.take().expect("the endpoint is running").stop().await;
 	}
 
+	/// Starts the endpoint with its `knowd` away, which is the state every endpoint is in between
+	/// its own start and a `knowd` attaching: it has no peer list and knows of nobody. There is no
+	/// `link.hello` to wait for, so it waits for the endpoint to say that its knowd is not there.
+	pub async fn start_link_alone(&mut self, knowd: SocketAddr) {
+		self.link = Some(run_link(&self.state, format!("ws://{knowd}"), self.net.clone()));
+		knowd_state(&self.state, |now| matches!(now, KnowdState::Disconnected { .. })).await;
+	}
+
 	/// `knowd` goes away; returns where it listened.
 	pub async fn stop_knowd(&mut self) -> SocketAddr {
 		let knowd = self.knowd.take().expect("the stand-in knowd is up");
