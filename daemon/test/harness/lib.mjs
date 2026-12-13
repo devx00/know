@@ -505,11 +505,14 @@ export async function linkBy(inviter, joiner, gives = {}, tier = "peer") {
 /**
  * A working tree of `ref` (a tag or commit) beside this one: an older build has to run as it was,
  * with the dependencies it had. It is made with git and `bun install`; `prepared` names one made
- * already, for running a suite where git is not (a bun container, say), and defaults to
- * `KNOW_TEST_BASELINE_DIR`. A suite that needs a second, older side passes a directory of its
- * own rather than taking that one: two fixtures, two trees.
+ * already, for running a suite where git is not (a bun container, say).
+ *
+ * `prepared` has **no default**: each caller names the tree it wants, and a caller with none gets
+ * the ref it asked for archived, which fails plainly where git is not. A missing fixture must look
+ * like a missing fixture — a wrong tree answers every question convincingly and none of them
+ * truthfully.
  */
-export function baseline(ref, prepared = process.env.KNOW_TEST_BASELINE_DIR) {
+export function baseline(ref, prepared) {
 	if (prepared) return prepared;
 	const dir = join(tmpdir(), `know-baseline-${ref.replace(/[^\w.-]/g, "-")}`);
 	rmSync(dir, { recursive: true, force: true });

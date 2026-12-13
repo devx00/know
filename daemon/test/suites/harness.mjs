@@ -31,14 +31,49 @@ async function exists(name) {
 /** Imports the harness in a process of its own with `env` pinned, and runs `code` over it as `lib`. */
 function harness(env, code) {
 	const base = { ...process.env };
-	delete base.KNOW_TEST_RUN;
-	delete base.KNOW_TEST_DB_PREFIX;
+	// Every variable a case is about is taken out of the inherited environment first: a check whose
+	// result depends on what the shell happens to export is not a check, and these cases are about
+	// variables an agent running the compat set has exported anyway.
+	for (const name of ["KNOW_TEST_RUN", "KNOW_TEST_DB_PREFIX", "KNOW_TEST_BASELINE_DIR", "KNOW_TEST_PRE040_DIR"]) delete base[name];
 	const result = spawnSync(process.execPath, ["-e", `const lib = await import(${JSON.stringify(LIB)});\n${code}`], {
 		env: { ...base, ...env },
 		encoding: "utf8",
 	});
 	return { status: result.status, out: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
 }
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("one fixture is never served in another's place");
+// The fixture a caller gets is the one it named, and there is no ambient fallback: a caller whose
+// own variable is unset must fail, not be handed another fixture's tree. A missing fixture has to
+// look like a missing fixture — a wrong tree answers every question convincingly and none of them
+// truthfully.
+// Unrepresentable as a ref — it has spaces — rather than merely absent today: a name nothing
+// currently matches is a name waiting for something to match it, and a case that resolves one day
+// would archive whatever it found and pass for the wrong reason.
+const NO_SUCH_REF = "not a valid git ref";
+const served = harness(
+	{ KNOW_TEST_BASELINE_DIR: "/tmp/know-fixture-baseline" },
+	// What `upgrade` does for its second side: a ref of its own, its own variable unset.
+	`console.log(lib.baseline(${JSON.stringify(NO_SUCH_REF)}, process.env.KNOW_TEST_PRE040_DIR));`,
+);
+// Not merely "something other than the baseline": with no fixture of its own there is nothing to
+// answer with, so the caller has to **fail**. Any successful value here is a wrong one.
+check(
+	"a caller with no fixture of its own fails rather than being served another's",
+	served.status !== 0 && served.out.trim() !== "/tmp/know-fixture-baseline",
+	{ status: served.status, out: served.out.slice(0, 200) },
+);
+const own = harness(
+	{ KNOW_TEST_BASELINE_DIR: "/tmp/know-fixture-baseline", KNOW_TEST_PRE040_DIR: "/tmp/know-fixture-pre040" },
+	`console.log(lib.baseline(${JSON.stringify(NO_SUCH_REF)}, process.env.KNOW_TEST_PRE040_DIR));`,
+);
+check("and the tree prepared for it is", own.status === 0 && own.out.trim() === "/tmp/know-fixture-pre040", own.out.slice(0, 300));
+const first = harness(
+	{ KNOW_TEST_BASELINE_DIR: "/tmp/know-fixture-baseline" },
+	"console.log(lib.baseline('peer-protocol-1', process.env.KNOW_TEST_BASELINE_DIR));",
+);
+check("while a caller that asks for its own prepared tree still gets it", first.status === 0 && first.out.trim() === "/tmp/know-fixture-baseline", first.out.slice(0, 300));
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("a pinned prefix that would reach databases that are not this run's");
