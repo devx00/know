@@ -7,6 +7,7 @@ import {
 	bold,
 	confidenceText,
 	count,
+	curatedMark,
 	dim,
 	entryBlock,
 	entryDetail,
@@ -283,7 +284,7 @@ async function history(ctx: Context, input: Input): Promise<void> {
 		revisions
 			.map(revision => {
 				const lines = [
-					`${bold(`revision ${revision.revision}`)} · ${when(revision.revised_at)} · by ${revision.revised_by.handle} · ${score(revision)}${revision.retired ? " · RETIRED" : ""}`,
+					`${bold(`revision ${revision.revision}`)} · ${when(revision.revised_at)} · by ${revision.revised_by.handle} · ${score(revision)}${revision.retired ? " · RETIRED" : ""}${curatedMark(revision)}`,
 					`  ${revision.title ?? "(restricted: the title is not readable by you)"}`,
 				];
 				if (revision.change !== null) lines.push(`  change: ${revision.change}`);

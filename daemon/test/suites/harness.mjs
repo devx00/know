@@ -48,9 +48,10 @@ section("one fixture is never served in another's place");
 // own variable is unset must fail, not be handed another fixture's tree. A missing fixture has to
 // look like a missing fixture — a wrong tree answers every question convincingly and none of them
 // truthfully.
-// A ref no object can have, so the case cannot one day resolve against a real commit and pass
-// for the wrong reason.
-const NO_SUCH_REF = "no-such-ref/know-fixture-check";
+// Unrepresentable as a ref — it has spaces — rather than merely absent today: a name nothing
+// currently matches is a name waiting for something to match it, and a case that resolves one day
+// would archive whatever it found and pass for the wrong reason.
+const NO_SUCH_REF = "not a valid git ref";
 const served = harness(
 	{ KNOW_TEST_BASELINE_DIR: "/tmp/know-fixture-baseline" },
 	// What `upgrade` does for its second side: a ref of its own, its own variable unset.

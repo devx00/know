@@ -142,6 +142,16 @@ export type Instances = ReadonlyMap<string, string>;
 const NO_INSTANCES: Instances = new Map();
 
 /**
+ * Who turned a note into this revision, beside whose knowledge it is: a curated entry is the note
+ * writer's, and the curator is named so that the attribution can be followed back to the note.
+ * Empty for a revision nobody curated, and for one an older knowd answered with.
+ */
+export function curatedMark(revision: { curated_by?: Principal; note?: string }): string {
+	if (revision.curated_by === undefined || revision.note === undefined) return "";
+	return ` · curated by ${revision.curated_by.handle} from note ${revision.note}`;
+}
+
+/**
  * A search result or list row: enough to decide whether to `know get` it. An entry held by a
  * linked instance is marked with it, and its id is printed as `<id>@<instance>`, which is how the
  * commands that read it take it.
@@ -154,7 +164,7 @@ export function entryBlock(entry: EntryResult, instances: Instances = NO_INSTANC
 	const lines = [
 		bold(home === null ? title : `[on ${home}] ${title}`),
 		`  ${entry.id}${home === null ? "" : `@${home}`}  ${entry.type} · ${entry.topic}${entry.tags.length > 0 ? ` · #${entry.tags.join(" #")}` : ""}`,
-		`  ${entryMarks(entry)} · scope ${entry.scope.join(", ")}${home === null ? "" : " there"} · revision ${entry.revision} by ${entry.revised_by.handle}, ${when(entry.revised_at)}`,
+		`  ${entryMarks(entry)} · scope ${entry.scope.join(", ")}${home === null ? "" : " there"} · revision ${entry.revision} by ${entry.revised_by.handle}, ${when(entry.revised_at)}${curatedMark(entry)}`,
 	];
 	if (entry.branch !== null) {
 		lines.push(`  on branch ${entry.branch.branch} of ${entry.branch.project}, not merged: it may describe code the main line does not have`);

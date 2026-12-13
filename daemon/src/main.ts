@@ -364,13 +364,22 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		// A revision is an event like a new entry: it is published unless nothing changed or the
 		// type is quiet (`notify: false`), which the store reports.
 		case "entry.put": {
-			if (req.instance !== undefined) return federation.putEntry(crossing, caller, req.instance, req);
-			const { entry, outcome, notify, hints } = await store.putEntry(sql, caller, req);
+			if (req.instance !== undefined) {
+				// `from_note` names a note of this instance, and the other instance holds neither the
+				// note nor its writer: it would have to take the author on this one's word.
+				if (req.from_note !== undefined) {
+					throw new store.KnowError(
+						"`from_note` attributes an entry to the writer of a note this instance holds, and this write goes to another instance, which knows neither: record it here and let that instance pull it, or write there without `from_note`. Nothing was recorded",
+					);
+				}
+				return federation.putEntry(crossing, caller, req.instance, req);
+			}
+			const { entry, outcome, notify, hints, attributed } = await store.putEntry(sql, caller, req);
 			if (notify && outcome !== "unchanged") hub.publish({ kind: "entry", entry });
 			// Subscribers of other instances are told there is something after their cursor; it
 			// carries no content, and only those that may read this entry are told at all.
 			if (outcome !== "unchanged") replication.nudge(crossing, entry);
-			return { id: entry.id, seq: entry.seq, revision: entry.revision, outcome, hints };
+			return { id: entry.id, seq: entry.seq, revision: entry.revision, outcome, hints, ...(attributed === null ? {} : { attributed_to: attributed }) };
 		}
 		case "entry.bulk": {
 			const { result, published } = await store.putEntries(sql, caller, req);

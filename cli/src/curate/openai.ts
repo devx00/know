@@ -10,10 +10,10 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { isRecord, isStringList } from "@know/config";
+import { fromNoteRefusal, isRecord, isStringList, OLDER_KNOWD } from "@know/config";
 import type { Note } from "@know/protocol";
 import { Unreachable } from "../client.ts";
-import { noteBrief, type Pass, type Problem, type Provider, pause, stopped, took } from "./pass.ts";
+import { noteBrief, noticeOnce, type Pass, type Problem, type Provider, pause, stopped, took } from "./pass.ts";
 
 /** Model requests one note may take. Reading its entries, a few searches, a type, a write and the resolution fit several times over. */
 const STEPS_PER_NOTE = 30;
@@ -240,7 +240,7 @@ const TOOLS: readonly Tool[] = [
 	{
 		name: "know_put",
 		description:
-			"Record a new entry, or with `update` a new revision of an existing one. An update replaces the whole entry (title, data, topic, tags): give everything again, starting from what `know_get` shows, and say in `change` what changed. A new entry gets the scope of the note you are curating unless you state another.",
+			"Record a new entry, or with `update` a new revision of an existing one. An update replaces the whole entry (title, data, topic, tags): give everything again, starting from what `know_get` shows, and say in `change` what changed. A new entry gets the scope of the note you are curating unless you state another. What you record is attributed to the writer of the note it comes from, which `from_note` names.",
 		parameters: parameters(
 			{
 				type: string("The entry's type (`know_types`)."),
@@ -258,13 +258,20 @@ const TOOLS: readonly Tool[] = [
 				update: { type: "boolean", description: "Revise an existing entry instead of recording a new one." },
 				id: string("With `update`: the entry to revise."),
 				change: string("With `update`, required: what was added or corrected, and that it came from a note."),
+				from_note: string("The id of the note you are curating: what is recorded is its writer's knowledge, with you as its curator."),
 			},
-			["type", "topic", "title", "data"],
+			["type", "topic", "title", "data", "from_note"],
 		),
 		async run(args, { pass, note }) {
 			const update = args.update === true;
 			const data = object(args, "data");
 			if (data === undefined) throw new Refusal("`data` is required: the fields of the type's schema");
+			const from = text(args, "from_note");
+			// Everything a pass records comes of the note it is curating; recorded without it, the
+			// knowledge base would read as the curator's own work. The rule itself is `@know/config`'s,
+			// so that this provider and the extension the `omp` one records through refuse alike.
+			const refusal = fromNoteRefusal(from, [note.id]);
+			if (refusal !== null) throw new Refusal(refusal);
 			const written = await pass.curator.request({
 				op: "entry.put",
 				type: need(args, "type"),
@@ -279,9 +286,20 @@ const TOOLS: readonly Tool[] = [
 				update,
 				id: text(args, "id"),
 				change: text(args, "change"),
+				from_note: from,
 			});
+			// A knowd from before attribution drops the field and records the entry as the curator's.
+			// Nothing is wrong with the pass, and the person hears it once rather than per entry.
+			if (written.attributed_to === undefined) noticeOnce(pass, OLDER_KNOWD);
 			const hints = written.hints.map(hint => `New ${hint.kind} \`${hint.value}\`: did you mean ${hint.similar.join(" or ")}? If so, update the entry with the existing one.`);
-			return [`${written.outcome} ${written.id} (revision ${written.revision})`, ...hints].join("\n");
+			// `unchanged` recorded no revision, so nothing was attributed to anyone: the answer says
+			// whose the entry's current revision is, rather than letting the model read its write back
+			// out of an attribution that was never made.
+			const standing =
+				written.outcome === "unchanged"
+					? ` Nothing was recorded and nothing was attributed: that revision stays ${written.attributed_to?.handle ?? "its writer"}'s. The note is already in the knowledge base; resolve it as merged, naming this entry.`
+					: "";
+			return [`${written.outcome} ${written.id} (revision ${written.revision})${standing}`, ...hints].join("\n");
 		},
 	},
 	{
