@@ -1,6 +1,6 @@
 // Phases 4 and 5: what an instance is found by, cards, the local network, hubs, pairing codes,
 // confirmation codes, accepting without a person. Three instances: alpha, bravo, charlie.
-import { check, connect, done, instances, REAL, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
+import { check, connect, done, instances, REAL, refused, restart, section, sleep, stopAll, until } from "../harness/lib.mjs";
 
 const { list } = await instances(["alpha", "bravo", "charlie"]);
 const [A, B, C] = list;
@@ -185,12 +185,27 @@ err = await refused(ann.req({ op: "hub.introduce", hub: "bravo", instance: C.id 
 check("an instance that is no hub of this one is said so", err !== null && /hub/.test(err.message), err?.message);
 
 section("guessing a pairing code");
-// Guessing eight characters is not worth trying: five wrong codes from one instance end the invite.
+// Guessing eight characters is not worth trying: five wrong codes from one instance end the code.
 const guessed = await ann.req({ op: "invite.create", short: true, contact: true });
 for (let i = 0; i < 5; i++) await refused(cara.req({ op: "peer.connect", code: "ZZZZ-ZZZ2", instance: A.id, hints: A.hint ? [A.hint] : [] }));
 const spent = (await ann.req({ op: "invite.list" })).find(one => one.id === guessed.invite.id);
-check("five wrong codes end the invite", spent?.usable === false && spent.revoked_at !== null, spent);
-check("and its code with it", spent?.code_until === null, spent?.code_until);
+check("five wrong codes end the code", spent?.code_until === null && spent?.code === null, spent);
+// Only the code: a stranger who knows the instance id must not be able to end an invite whose
+// token link they have never seen.
+check("and leave the invite's token link working", spent?.usable === true && spent.revoked_at === null, { usable: spent?.usable, revoked: spent?.revoked_at });
+
+section("guessing from an instance that is not linked yet");
+// The wrong tries used to be counted inside the pairing transaction, which rolls back when the
+// code is refused: an instance with no link could guess for ever. Bravo is unlinked here.
+await ann.req({ op: "peer.remove", peer: B.id }).catch(() => {});
+await pat.req({ op: "peer.remove", peer: A.id }).catch(() => {});
+const unlinkedTries = await ann.req({ op: "invite.create", short: true, contact: true });
+const wrongUrl = unlinkedTries.url.replace(/invite=[^&]*/, "code=ZZZZ-ZZZ3");
+for (let i = 0; i < 3; i++) await refused(pat.req({ op: "peer.connect", code: "ZZZZ-ZZZ2", instance: A.id, hints: A.hint ? [A.hint] : [] }));
+for (let i = 0; i < 2; i++) await refused(pat.req({ op: "peer.connect", url: wrongUrl }));
+const burnt = (await ann.req({ op: "invite.list" })).find(one => one.id === unlinkedTries.invite.id);
+check("wrong codes from an unlinked instance are counted: five of them end the code", burnt?.code === null && burnt?.code_until === null, { code: burnt?.code, until: burnt?.code_until });
+check("and leave its token link working", burnt?.usable === true && burnt.revoked_at === null, { usable: burnt?.usable, revoked: burnt?.revoked_at });
 
 section("an introduction, while digits are owed here");
 // A hub's introduction is its word that someone wants to be linked. It must not complete a link
@@ -348,6 +363,22 @@ check("(setup) charlie asked back and alpha wants digits of its own", alphaOwed 
 const enteredTheirs = await ann.req({ op: "peer.confirm", peer: C.id, code: charlieDigits ?? "" });
 check("entering charlie's digits does not link while alpha's own are owed", enteredTheirs.linked === false, enteredTheirs);
 check("and alpha holds charlie unlinked", (await ann.req({ op: "peer.list" })).find(p => p.id === C.id)?.status !== "accepted");
+
+section("a wrong code on a daemon with one connection");
+// Counting a wrong try on a second connection while the pairing transaction still holds one puts
+// two of the pool into a single request, so a daemon answers nobody once as many wrong codes
+// arrive at once as it has connections. One connection is where that is plainest: a single wrong
+// code is enough, and nothing has to guess how many the endpoint carries at a time. Alpha is
+// restarted last, since its clients do not survive it.
+await restart(A, { KNOW_DB_POOL: "1" });
+await A.link.attach();
+const annAlone = await connect(A.port, { kind: "user", name: "ann" });
+await annAlone.req({ op: "invite.create", short: true, contact: true });
+// Bounded, because the defect's shape is no answer at all rather than a wrong one.
+const within = (promise, ms) => Promise.race([promise.then(() => true, () => true), new Promise(resolve => setTimeout(() => resolve(false), ms))]);
+const alone = await within(cara.req({ op: "peer.connect", code: "ZZZZ-ZZZ5", instance: A.id, hints: A.hint ? [A.hint] : [] }), 20_000);
+check("a wrong code is answered rather than holding both of the connections it would need", alone === true);
+check("and the daemon still answers its own person", (await within(annAlone.req({ op: "invite.list" }), 20_000)) === true);
 
 for (const client of [ann, alice, pat, bob, cara]) client.close();
 await stopAll(list);
