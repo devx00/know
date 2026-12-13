@@ -399,6 +399,7 @@ export async function rekeyDirect(tx: SQL, principals: string[]): Promise<void> 
 		await tx`
 			update inbox_items o
 			set first_seq = least(o.first_seq, g.first_seq), last_seq = greatest(o.last_seq, g.last_seq),
+				messages = o.messages + g.messages,
 				asks = case
 					when coalesce(o.asks, false) or coalesce(g.asks, false) then true
 					when o.asks is null or g.asks is null then null

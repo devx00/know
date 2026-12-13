@@ -181,6 +181,22 @@ async function merged(label, source, target) {
 	const two = await connect(A.port, { kind: "agent", project: `merge-${label}-two` }, { owner: "sam" });
 	const kept = await api.req({ op: "channel.direct", with: [one.me.handle] });
 	const going = await api.req({ op: "channel.direct", with: [two.me.handle] });
+	const [session] = await db`select id from sessions where principal_id = ${api.me.id}::uuid limit 1`;
+	const [first] = await db`
+		insert into messages (channel, body, created_by, session_id)
+		values (${kept.name}, 'kept conversation', ${api.me.id}::uuid, ${session.id}) returning seq`;
+	const [second] = await db`
+		insert into messages (channel, body, created_by, session_id)
+		values (${going.name}, 'earlier source message', ${api.me.id}::uuid, ${session.id}) returning seq`;
+	const [third] = await db`
+		insert into messages (channel, body, created_by, session_id)
+		values (${going.name}, 'later source message', ${api.me.id}::uuid, ${session.id}) returning seq`;
+	const [keptItem] = await db`
+		insert into inbox_items (principal_id, channel, from_principal, first_seq, last_seq, messages, asks)
+		values (${sam.me.id}::uuid, ${kept.name}, ${api.me.id}::uuid, ${first.seq}, ${first.seq}, 1, false) returning id`;
+	await db`
+		insert into inbox_items (principal_id, channel, from_principal, first_seq, last_seq, messages, asks)
+		values (${sam.me.id}::uuid, ${going.name}, ${api.me.id}::uuid, ${second.seq}, ${third.seq}, 2, false)`;
 	await db`update principals set person = ${personId}::uuid where id = any(array[${one.me.id}::uuid, ${two.me.id}::uuid])`;
 	// The name both pairs come to be addressed by, read before the first of them is re-keyed to it.
 	const [renamed] = await db`select know_direct_name(know_parties(array(
@@ -190,7 +206,13 @@ async function merged(label, source, target) {
 		await db`insert into channel_observers (channel, principal_id, observing) values (${renamed.name}, ${sam.me.id}::uuid, ${target})`;
 	}
 	await db`insert into channel_observers (channel, principal_id, observing) values (${going.name}, ${sam.me.id}::uuid, ${source})`;
-	await rekeyDirect(db, [two.me.id]);
+	await db.begin(tx => rekeyDirect(tx, [two.me.id]));
+	const combined = (await sam.req({ op: "inbox.list", state: "all" })).find(one => one.id === keptItem.id);
+	check(`${label}: the surviving inbox item counts both conversations`, combined?.messages === 3 && combined.last.seq === Number(third.seq), combined);
+	check(`${label}: merging shown items invents no ask or unread`, combined?.asks === false && (await summary(sam, renamed.name))?.unread === 0, combined?.asks);
+	await db.begin(tx => rekeyDirect(tx, [one.me.id, two.me.id]));
+	const retried = (await sam.req({ op: "inbox.list", state: "all" })).find(one => one.id === keptItem.id);
+	check(`${label}: repeating the rekey does not count the source twice`, retried?.messages === 3 && retried.state === "new", retried);
 	const rows = await db`select observing from channel_observers where channel = ${renamed.name} and principal_id = ${sam.me.id}::uuid`;
 	return rows[0]?.observing ?? null;
 }
