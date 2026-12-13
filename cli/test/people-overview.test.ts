@@ -9,7 +9,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Block, ContactRequest, InstanceInfo, PeerInfo, PersonInfo, PrincipalInfo } from "@know/protocol";
 import { agentsOf, buildOverview, type PersonRow } from "../../web/src/views/people/model.ts";
-import { agentsWorkingFor } from "../src/tui/views/people.ts";
+import { agentsWorkingFor, personRows, theirPrincipalOn } from "../src/tui/views/people.ts";
 import { peopleOverview } from "../src/commands/people.ts";
 
 const HERE = "0".repeat(64);
@@ -45,6 +45,9 @@ const principals: PrincipalInfo[] = [
 	principal({ id: "55555555-5555-4555-8555-555555555555", handle: "webapp@inst-q", kind: "agent", project: "webapp", name: "main", owner: SAM, home: THERE }),
 	principal({ id: "66666666-6666-4666-8666-666666666666", handle: "api@inst-q", kind: "agent", project: "api", name: "main", owner: SAM, home: THERE }),
 	principal({ id: "77777777-7777-4777-8777-777777777777", handle: "know/knowd@inst-q", kind: "agent", project: "know", name: "knowd", owner: null, home: THERE }),
+	// An agent of that instance that works for nobody this instance knows: not knowd, so the
+	// knowd filter does not hide it, and it must not be handed to a person who owns nothing there.
+	principal({ id: "88888888-8888-4888-8888-888888888888", handle: "ops@inst-q", kind: "agent", project: "ops", name: "main", owner: null, home: THERE }),
 ];
 const peer: PeerInfo = {
 	id: THERE,
@@ -132,6 +135,21 @@ describe("the TUI groups them the same way", () => {
 	test("and knowd is not among them, nor is she", () => {
 		const theirs = principals.filter(one => one.home === THERE);
 		expect(agentsWorkingFor(theirs, SAM).some(one => one.handle.startsWith("know/knowd") || one.kind === "user")).toBe(false);
+	});
+
+	test("the row the page's grouping builds for her points at her own principal", () => {
+		// The function's contract is not enough: what the view passes it is where the defect lived,
+		// so the check walks the rows the view builds and asks them.
+		const rows = personRows([], principals, [peer]);
+		const row = rows.find(one => one.name === "sam");
+		expect(row).toBeDefined();
+		const [where] = row?.instances ?? [];
+		expect(where).toBeDefined();
+		expect(theirPrincipalOn(row as never, where as never)).toBe(SAM);
+		expect(agentsWorkingFor(principals.filter(one => one.home === THERE), theirPrincipalOn(row as never, where as never)).map(one => one.handle).sort()).toEqual([
+			"api@inst-q",
+			"webapp@inst-q",
+		]);
 	});
 
 	test("the three clients name the same agents for her", () => {

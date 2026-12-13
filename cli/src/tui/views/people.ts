@@ -38,6 +38,54 @@ type Grouping = "person" | "instance";
  * principal is the instance speaking rather than anyone's agent. Exported so that the check can
  * compare this grouping with the page's and the CLI's.
  */
+
+/**
+ * Every person this instance knows as one row each, those with a key first. Pure, and exported, so
+ * that a check can compare this grouping with the page's and the CLI's: whom a row says its agents
+ * work for is where the three can quietly disagree.
+ */
+export function personRows(persons: readonly PersonInfo[], principals: readonly PrincipalInfo[], peers: readonly PeerInfo[]): PersonRow[] {
+	const rows: PersonRow[] = [];
+	const claimed = new Set<string>();
+	for (const person of persons) {
+		const local = person.local === null ? null : (principals.find(one => one.id === person.local?.id) ?? null);
+		if (local !== null) claimed.add(local.id);
+		for (const instance of person.instances) {
+			if (instance.principal !== null) claimed.add(instance.principal.id);
+		}
+		rows.push({
+			id: person.id,
+			name: person.name,
+			key: person,
+			local,
+			instances: person.instances
+				.filter(instance => instance.revoked === null)
+				.map(instance => ({ id: instance.here ? null : instance.instance, peer: peers.find(peer => peer.id === instance.instance) ?? null, certificate: instance })),
+		});
+	}
+	// A person without a key is still one person here: their principal stands for them.
+	for (const principal of principals) {
+		if (principal.kind !== "user" || claimed.has(principal.id)) continue;
+		rows.push({
+			id: principal.id,
+			// Their own name, not their handle: `dana`, whichever instance she is a person of.
+			name: principal.name,
+			key: null,
+			local: principal.home === null ? principal : null,
+			// Whose agents are theirs on that instance: their own principal, which a keyless
+			// person has instead of a certificate.
+			theirs: principal.id,
+			instances: [{ id: principal.home, peer: principal.home === null ? null : (peers.find(peer => peer.id === principal.home) ?? null), certificate: null }],
+		});
+	}
+	return rows.sort((a, b) => Number(b.key !== null) - Number(a.key !== null) || a.name.localeCompare(b.name));
+}
+
+/** Whose agents on `instance` are this person's: their certificate's principal, or their own. */
+export function theirPrincipalOn(person: PersonRow, instance: PersonRow["instances"][number]): string | undefined {
+	return instance.certificate?.principal?.id ?? person.theirs ?? (instance.id === null ? person.local?.id : undefined);
+}
+
 export function agentsWorkingFor(principals: readonly PrincipalInfo[], theirs: string | undefined): PrincipalInfo[] {
 	if (theirs === undefined) return [];
 	return principals.filter(principal => principal.kind === "agent" && !isKnowdAgent(principal) && principal.owner === theirs);
@@ -200,43 +248,7 @@ export class PeopleView extends View {
 
 	/** Every person this instance knows as one row each, those with a person key first. */
 	#peopleRows(): PersonRow[] {
-		const app = this.app;
-		const peers = app.peers();
-		const principals = app.people();
-		const rows: PersonRow[] = [];
-		const claimed = new Set<string>();
-		for (const person of this.#persons()) {
-			const local = person.local === null ? null : (principals.find(one => one.id === person.local?.id) ?? null);
-			if (local !== null) claimed.add(local.id);
-			for (const instance of person.instances) {
-				if (instance.principal !== null) claimed.add(instance.principal.id);
-			}
-			rows.push({
-				id: person.id,
-				name: person.name,
-				key: person,
-				local,
-				instances: person.instances
-					.filter(instance => instance.revoked === null)
-					.map(instance => ({ id: instance.here ? null : instance.instance, peer: peers.find(peer => peer.id === instance.instance) ?? null, certificate: instance })),
-			});
-		}
-		// A person without a key is still one person here: their principal stands for them.
-		for (const principal of principals) {
-			if (principal.kind !== "user" || claimed.has(principal.id)) continue;
-			rows.push({
-				id: principal.id,
-				// Their own name, not their handle: `dana`, whichever instance she is a person of.
-				name: principal.name,
-				key: null,
-				local: principal.home === null ? principal : null,
-				// Whose agents are theirs on that instance: their own principal, which a keyless
-				// person has instead of a certificate.
-				theirs: principal.id,
-				instances: [{ id: principal.home, peer: principal.home === null ? null : (peers.find(peer => peer.id === principal.home) ?? null), certificate: null }],
-			});
-		}
-		return rows.sort((a, b) => Number(b.key !== null) - Number(a.key !== null) || a.name.localeCompare(b.name));
+		return personRows(this.#persons(), this.app.people(), this.app.peers());
 	}
 
 	/** The principals of one instance; `null` is this instance. */
@@ -317,7 +329,7 @@ export class PeopleView extends View {
 				if (!this.#keepInstance(instance.peer === null && instance.id !== null ? null : instance.peer)) continue;
 				if (instance.id !== null && instance.peer === null) continue;
 				under.push({ kind: "instance", peer: instance.peer, depth: 1, owner: person });
-				const theirs = instance.certificate?.principal?.id ?? person.theirs ?? (instance.id === null ? person.local?.id : undefined);
+				const theirs = theirPrincipalOn(person, instance);
 				for (const principal of agentsWorkingFor(this.#principalsOf(instance.id), theirs)) {
 					if (!this.#keepPrincipal(principal)) continue;
 					under.push({ kind: "agent", principal, depth: 2 });
