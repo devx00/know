@@ -33,18 +33,18 @@ Flags that work everywhere:
 | `--yes` | Do not ask for confirmation. |
 | `--help` | Show help for the command. |
 
-Global flags may come before the command: `know --json search rounding`.
+Global flags may come before the command: `know --json search retries`.
 
 Text and JSON values may be given as `-` (read standard input) or `@file` (read that file; `@@` for a literal `@`):
 
 ```sh
-know put --type finding --topic accounts.invoices --title "Rounding" --data @finding.json
+know put --type finding --topic api.retries --title "Retry storm" --data @finding.json
 git log -5 | know tasks note <task-id> -
 ```
 
 Exit codes: `0` done; `1` wrong usage or knowd refused the request (message on standard error); `2` knowd cannot be reached.
 
-Ids are UUIDs. A principal (an agent or a person) has an id that never changes and a **handle** that reads well and can be renamed: `<project>` for a project's main agent (`accounts`), `<project>/<name>` for its other agents (`accounts/review`), `user/<name>` for people. There is no `/main`: the main agent is addressed by the project alone, and `accounts/main`, where it is still written, is read as `accounts`. Everything printed names principals by handle; `--json` prints what knowd returned, where a principal is an object with its `id` (the UUID) and `handle`, and an agent's `owner` is the id of the person it works for.
+Ids are UUIDs. A principal (an agent or a person) has an id that never changes and a **handle** that reads well and can be renamed: `<project>` for a project's main agent (`api`), `<project>/<name>` for its other agents (`api/review`), `user/<name>` for people. There is no `/main`: the main agent is addressed by the project alone, and `api/main`, where it is still written, is read as `api`. Everything printed names principals by handle; `--json` prints what knowd returned, where a principal is an object with its `id` (the UUID) and `handle`, and an agent's `owner` is the id of the person it works for.
 
 Wherever a command takes the id of something a listing beside it prints — an inbox item, a block, a contact request, a grant, an invite, a proposal, an access request, a note, a task — the start of that id is enough, as long as it names one of them. A start that fits several is refused with the candidates named, so that more of it can be given; a whole id always works. Entry ids are the exception and are given whole: an entry is found by searching, not by a listing that could be matched against.
 
@@ -87,7 +87,7 @@ Makes a directory a Know project: `.know/` with `config.yaml`, `guide.md`, `inge
 Without `<dir>` it uses the top of the working copy, else the working directory. It is safe to repeat. If knowd cannot be reached the project is made all the same; define the types later with `know types starter`.
 
 ```sh
-cd ~/code/accounts && know init
+cd ~/code/api && know init
 ```
 
 ### `know status`
@@ -106,7 +106,7 @@ Reads and changes the layered configuration. Layer flags: `--global`, `--project
 know config list --show-origin
 know config get daemon.url
 know config set --global user.name sam
-know config set scope.entries 'accounts/*'
+know config set scope.entries 'api/*'
 know config set routines.sync '{description: "Reconcile branch marks", every: 12h, run: branches-sync}'
 know config set routines.sync.every 6h
 know config unset scope.entries
@@ -178,15 +178,15 @@ Searches the knowledge base: this instance and, at the same time, every [linked 
 | `--wait <seconds>` | How long each other instance has to answer, 0.2 to 20; 4 when not given. |
 
 ```sh
-know search "how are invoice amounts rounded"
+know search "how are retries handled"
 know search --exact "roundHalfEven OR half-even"
-know search --type decision --topic accounts --tag adr
+know search --type decision --topic api --tag adr
 know search --where '{"status": "accepted"}' --order top
-know search "refund batch" --add-scope 'accounts/*'
+know search "retry budget" --add-scope 'api/*'
 know search "bench supply current limit"                 # here and on my other instances
-know search "invoice cut-off" --all-instances            # and on colleagues' instances, as far as they let me read
+know search "retry budget" --all-instances                # and on colleagues' instances, as far as they let me read
 know search --type decision --instance acme --remote-only --scope 'shared/*'
-know search "rounding" --local
+know search "retries" --local
 ```
 
 A restricted scope that does not admit you is refused: leave it out and run the search again; `know access request --scope` asks for it meanwhile. The filters mean on each instance what they mean there: `--scope` and `--by` name scopes and principals of the instance asked, so a search that uses them is best put to one instance.
@@ -197,7 +197,7 @@ A restricted scope that does not admit you is refused: leave it out and run the 
 
 ```sh
 know topics --type decision
-know tags --topic accounts
+know tags --topic api
 ```
 
 Look at both before recording, and reuse what exists.
@@ -243,18 +243,18 @@ Records an entry, or with `--update` a new revision of one.
 | `--no-branch` | Record it as main-line content even though a feature branch is checked out. |
 
 ```sh
-know put --type decision --topic accounts.invoices \
-  --title "Invoices are numbered per customer" \
+know put --type decision --topic api.retries \
+  --title "Retries carry an idempotency key" \
   --tag adr \
-  --data '{"decision": "Invoices are numbered per customer, not globally.", "context": "Global numbering leaked order volume to customers."}'
+  --data '{"decision": "Every retried write carries an idempotency key.", "context": "A retried write without one landed twice."}'
 
-know put --type fact --topic accounts.infra \
+know put --type fact --topic api.infra \
   --title "Staging database address" \
-  --scope 'accounts/*' --summary "Where the staging database is" \
+  --scope 'api/*' --summary "Where the staging database is" \
   --data '{"subject": "staging database address", "statement": "The staging database listens on db-staging.example:6432.", "source": "infra/hosts.yaml"}'
 
 # fact is keyed by subject, so the key finds the entry to revise
-know put --type fact --topic accounts.infra --update --change "Moved to a new host" \
+know put --type fact --topic api.infra --update --change "Moved to a new host" \
   --title "Staging database address" \
   --data '{"subject": "staging database address", "statement": "The staging database listens on db-staging-2.example:6432.", "source": "infra/hosts.yaml"}'
 ```
@@ -276,7 +276,7 @@ know put --update --id <id>@acme --change "Kim covers in January" --type fact --
 Records many entries of one type at once: all of them or none.
 
 ```sh
-know bulk --type component --mode update --topic accounts.services \
+know bulk --type component --mode update --topic api.services \
   --change "re-scan of 2026-11-23" --items @components.json
 ```
 
@@ -292,7 +292,7 @@ Records that you checked an entry's current revision yourself. The evidence need
 
 ```sh
 know assess <id> --verdict verified --confidence 0.9 \
-  --evidence "Ran the tax tests against commit 4f2a9c1; half-even totals match."
+  --evidence "Ran the retry tests against commit 4f2a9c1; no duplicate writes."
 ```
 
 ### `know import <id>@<instance> [--scope <selector>]...`
@@ -301,7 +301,7 @@ Copies an entry of a linked instance here, or brings the copy made earlier up to
 
 ```sh
 know import 5c6407d4-…@workstation
-know import 682070fc-… --from laptop --scope 'billing/*'
+know import 682070fc-… --from laptop --scope 'api/*'
 ```
 
 You read the entry there, so that instance has to let you. The copy keeps the entry's id and says where it came from (`know get` shows the instance and the revision copied), and is this instance's own from then on: its own scope (everyone unless `--scope`), revisions, upvotes and assessments. It does not follow the original; importing again makes a new revision when the original changed, and says so when it did not. The entry's type is defined here from the other instance's if this one has none of that name. The entries it references have to be here already: import those first.
@@ -332,7 +332,7 @@ Retires an entry whose subject no longer exists or holds.
 Replaces an entry's scope.
 
 ```sh
-know rescope <id> 'accounts/*' @security
+know rescope <id> 'api/*' @security
 know rescope <id> '*'
 ```
 
@@ -365,7 +365,7 @@ Leaves a note. The test for leaving one: would another agent, a month from now, 
 
 ```sh
 know note "The staging database needs sslmode=require since the certificate rollout; without it connections just drop." --about <entry-id>
-know note @findings.txt --scope 'accounts/*'
+know note @findings.txt --scope 'api/*'
 ```
 
 `--about` names an entry the note corrects, adds to or concerns; repeat it for several. Written from the CLI a note is readable by everyone unless `--scope` says otherwise (an agent's note is readable by its project). Its first line serves as its title.
@@ -377,7 +377,7 @@ Lists the pending notes, each with its whole text, what it is about and what its
 ```sh
 know notes
 know notes --resolved --limit 10
-know notes --project accounts            # written by an agent of that project
+know notes --project api            # written by an agent of that project
 know notes --about <entry-id>            # notes about an entry
 know notes --entry <entry-id>            # the notes an entry was promoted or merged from
 ```
@@ -389,7 +389,7 @@ Also `--by <principal>` and `--owner <person>`. `--limit` is 1 to 200; 50 when n
 Resolves a pending note by hand; curation does this for you. The note is retired with the outcome and the reason kept.
 
 ```sh
-know notes resolve <note-id> --outcome promoted --entry <new-entry-id> --reason "Recorded as a finding about the invoice batch."
+know notes resolve <note-id> --outcome promoted --entry <new-entry-id> --reason "Recorded as a finding about the retry path."
 know notes resolve <note-id> --outcome merged --entry <entry-id> --reason "Added to the staging database fact."
 know notes resolve <note-id> --outcome discarded --reason "A progress report."
 ```
@@ -407,7 +407,7 @@ know curate --watch          # stay up; start a pass whenever one is due
 know curate --instructions   # print what the model is told
 ```
 
-- **Who does it.** The pass acts as the curator, an agent of its own: `curation.agent`, `know/curator` when not set, working for you. What it records and resolves is attributed to it. The first run makes that agent a curator (you can, as a person; the log says so): it then reads and resolves every note whatever its scope, and reads the entries a pending note is about. Other entries it reads by scope like any agent, so to have it find what is already recorded in a restricted scope, grant it: `know scopes grant 'accounts/*' know/curator`. `know agents` shows who is a curator.
+- **Who does it.** The pass acts as the curator, an agent of its own: `curation.agent`, `know/curator` when not set, working for you. What it records and resolves is attributed to it. The first run makes that agent a curator (you can, as a person; the log says so): it then reads and resolves every note whatever its scope, and reads the entries a pending note is about. Other entries it reads by scope like any agent, so to have it find what is already recorded in a restricted scope, grant it: `know scopes grant 'api/*' know/curator`. `know agents` shows who is a curator.
 - **Which model.** `inference.provider`. `omp` (the default) starts a headless session of the omp harness on this machine, which brings its own model and the Know extension; `inference.command` names the program and `inference.model`, when set, the model. `openai` calls a service with an OpenAI-compatible chat-completions API and tool calling (`inference.url`, `inference.model`, and a key) and runs the agent loop in the `know` process. See [configuration.md](configuration.md#inference-and-curation).
 - **What it reports.** After a pass that resolved something the curator sends you a direct message: how many notes it promoted, merged and discarded, and the ids of the resulting entries (`know channels list --direct`; it is also in `know activity`). `know curate` prints the same with one line per note and its reason, and exits with 1 when the pass stopped early. A pass that resolved nothing says why where it ran; `--watch` also tells you by message, once per cause. `know notes --resolved` shows each note with what became of it and why.
 - **One pass at a time.** A pass takes the turn for this machine (`~/.know/curate.lock`); a second `know curate` is refused while one runs, and `--watch` waits.
@@ -435,10 +435,10 @@ Only people may change scopes and groups, which is what you are on the CLI.
 
 ```sh
 know scopes list
-know scopes open 'accounts/*' --description "Everything about the accounts service"
-know scopes restrict 'accounts/*'
-know scopes grant 'accounts/*' ops
-know scopes revoke 'accounts/*' ops
+know scopes open 'api/*' --description "Everything about the api service"
+know scopes restrict 'api/*'
+know scopes grant 'api/*' infra
+know scopes revoke 'api/*' infra
 ```
 
 `list` shows the scopes that are open or have grants, and where you search by default. An open scope can be read by anyone who names it; it is still not searched by default.
@@ -447,7 +447,7 @@ know scopes revoke 'accounts/*' ops
 
 ```sh
 know groups put security --description "Security reviewers" \
-  --member 'audit/*' --member accounts
+  --member 'infra/*' --member api
 know groups list
 know groups delete security
 ```
@@ -461,7 +461,7 @@ know access list            # requests waiting for an answer
 know access list --all      # answered ones too
 know access grant <request-id>
 know access deny <request-id>
-know access request --scope 'accounts/*' --reason "Need the refund batch details for the audit"
+know access request --scope 'api/*' --reason "Need the retry budget details for the deploy"
 know access request --entry <entry-id> --reason "Referenced by the task I am working on"
 ```
 
@@ -471,15 +471,15 @@ know access request --entry <entry-id> --reason "Referenced by the task I am wor
 
 Lists the agents and people knowd has seen by handle: who is online, whom each agent works for, and for each connected session what it is doing (`working`, `waiting`, `idle`) and for how long, and whether it runs a work queue. `<filter>` keeps those whose handle, or what one of their sessions was working on, contains it. `--ids` adds each principal's id, the UUID that stays when the handle changes.
 
-The agents and people of [linked instances](#linked-instances) that are known here are listed too, with `@<instance>` after the handle (`accounts@laptop`), and when this instance last heard of them. That handle, or the address (`@sam:laptop/accounts`), names them wherever a principal is named: `know message accounts@laptop "..."`. What one of them is doing right now is its own instance's to say: `know peers agents <instance>`.
+The agents and people of [linked instances](#linked-instances) that are known here are listed too, with `@<instance>` after the handle (`api@laptop`), and when this instance last heard of them. That handle, or the address (`@sam:laptop/api`), names them wherever a principal is named: `know message api@laptop "..."`. What one of them is doing right now is its own instance's to say: `know peers agents <instance>`.
 
 A session that runs on its own — curation, `know notify`, `know handoff --watch` — says what it does in place of its state: `service: "starts a session for each hand-off"; does not read messages`. When nothing connected to a principal reads messages, its presence says so too: `online (a service; nothing here reads messages)`.
 
 ### `know agents rename <principal> <handle>`
 
 ```sh
-know agents rename accounts accounts/billing
-know agents rename 6f1c2a9e-3b7d-4c7e-9a51-0d2e8f4b6c13 ops/deployer
+know agents rename api api/review
+know agents rename 6f1c2a9e-3b7d-4c7e-9a51-0d2e8f4b6c13 infra/deployer
 ```
 
 Gives a principal another handle. Its id stays, and with it everything it wrote, takes part in or was granted: older entries, messages and tasks show the new handle. A person stays `user/<name>`; an agent may get another project, another name, or both (`<project>` alone makes it that project's main agent), and in another project it is that project's `<project>/*` selectors that admit it. Scopes, groups and grants that name exactly the old handle are rewritten to the new one. Refused when another principal has the handle, or when a person's name and a project's name would collide.
@@ -488,9 +488,9 @@ Gives a principal another handle. Its id stays, and with it everything it wrote,
 
 ```sh
 know resolve @sam                  # a person: here, or the one of that name on linked instances
-know resolve @accounts             # the main agent of the project accounts
-know resolve @sam:laptop/accounts  # an agent of sam's on the linked instance laptop
-know resolve accounts/main         # read as accounts
+know resolve @api             # the main agent of the project api
+know resolve @sam:laptop/api  # an agent of sam's on the linked instance laptop
+know resolve api/main         # read as api
 ```
 
 Shows whom an address, a handle or an id names here: the canonical address, the handle and the id, and for a person with a [person key](#know-person) the instances that what you send them goes to. It is refused exactly as using the name anywhere else would be, with the same message, so it is the way to check an address before sending.
@@ -499,24 +499,24 @@ Sessions still say who they are by project and name. One that declares the old h
 
 ### `know message <to> [<text>] [--entry <id>]`
 
-Sends a direct message as yourself. `<to>` is one principal or several separated by commas, each by address, handle or id. The direct channel is made if there is none yet. A bare word here is a principal (`know message accounts …` writes to the main agent of accounts), unlike in `know channels`, where it is a channel's name.
+Sends a direct message as yourself. `<to>` is one principal or several separated by commas, each by address, handle or id. The direct channel is made if there is none yet. A bare word here is a principal (`know message api …` writes to the main agent of api), unlike in `know channels`, where it is a channel's name.
 
 Writing where nothing reads is not refused: the message is posted and you are told so, with what to do instead. It is read as soon as a session that reads messages connects.
 
 A message to a person (`@sam`) is one conversation wherever they are: it is delivered to every linked instance known for them, what they read on one is read on all, and an answer from any of them is theirs. It waits in their [inbox](#know-inbox) on each. `@sam` and `@sam:laptop` are the same conversation when sam has a person key.
 
 ```sh
-know message accounts "The staging database moved; see the updated fact."
-know message accounts,ops "Release is on hold until the rounding fix lands."
+know message api "The staging database moved; see the updated fact."
+know message api,infra "Release is on hold until the retry fix lands."
 ```
 
 ### `know share <entry> <channel> [<text>]`
 
-Shares a knowledge entry in a channel, or with principals directly. The second argument is a channel name, or principals by address, handle or id (a bare word is a channel: write a main agent as `@accounts`).
+Shares a knowledge entry in a channel, or with principals directly. The second argument is a channel name, or principals by address, handle or id (a bare word is a channel: write a main agent as `@api`).
 
 ```sh
 know share <entry-id> releases
-know share <entry-id> accounts,ops "this is why the job fails"
+know share <entry-id> api,infra "this is why the job fails"
 ```
 
 Sharing gives nobody access: to whoever may not read the entry it shows as restricted.
@@ -527,11 +527,11 @@ Sharing gives nobody access: to whoever may not read the entry it shows as restr
 know channels list                   # most recently active first, with unread counts
 know channels list --direct          # or --topic
 know channels show releases          # the latest messages; marks the channel read
-know channels show @accounts         # the direct channel with that agent
+know channels show @api         # the direct channel with that agent
 know channels show releases --before 120 --limit 100
 know channels show releases --keep-unread
 know channels search "rollback" --channel releases
-know channels create deploys --description "Deploy announcements" --scope 'ops/*' --scope 'accounts/*'
+know channels create deploys --description "Deploy announcements" --scope 'infra/*' --scope 'api/*'
 know channels post releases "Tagging 2.4.0 at noon."
 know channels post releases --entry <entry-id>
 know channels rescope deploys '*'
@@ -571,8 +571,8 @@ know inbox                                   # what waits for you; --all for ans
 know inbox respond 3f2a "Yes, Thursday works."
 know inbox dismiss 3f2a                      # set aside, nothing else
 know inbox dismiss 3f2a --block person --for 7d --reason "spam"
-know inbox hand 3f2a --to @accounts --prompt "Answer from the invoice records."
-know inbox hand 3f2a --cwd ~/src/accounts --prompt "Look into this and reply."
+know inbox hand 3f2a --to @api --prompt "Answer from the request log."
+know inbox hand 3f2a --cwd ~/src/api --prompt "Look into this and reply."
 ```
 
 One item per conversation in which someone wrote to you and you have not answered. It is opened by the first unanswered message and gathers what follows; a message after you dealt with it opens a new one. The start of an item's id is enough.
@@ -585,7 +585,7 @@ One item per conversation in which someone wrote to you and you have not answere
 ### `know block <whom>`, `know blocks`, `know unblock <id>`
 
 ```sh
-know block @dana:acme/billing --for 8h --reason "loops"   # that one agent
+know block @dana:acme/api --for 8h --reason "loops"   # that one agent
 know block @dana:acme --person                            # dana, all their instances and agents
 know block acme --instance                                # everyone on the linked instance acme
 know blocks                                               # in force; --all for ended ones too
@@ -651,10 +651,10 @@ laptop$       know invite --mine                       # prints a know:// URL
 workstation$  know connect 'know://…' --mine           # the same, said from this side
 
 # 2. A colleague may talk to one agent here, for a working day, and nothing else.
-laptop$       know invite --agent accounts --expires 8h --note "Dana, for the audit"
+laptop$       know invite --agent api --expires 8h --note "Dana, for the deploy"
               # send Dana the URL; she, or an agent she hands it to, runs:
 dana$         know connect 'know://…'
-dana$         know message accounts@laptop "Which invoices are in the batch?"
+dana$         know message api@laptop "Which writes were retried?"   
 ```
 
 `--mine` is your word, given once on each side: nothing proves to an instance that the other belongs to the same person, so say it only of instances you run.
@@ -681,7 +681,7 @@ Each grant stands on its own: a request is allowed when one grant in force cover
 
 ```sh
 know instance url                  # know://<instance id>?hint=…
-know instance url ops         # know://<instance id>/<agent id>?name=ops&hint=…
+know instance url infra         # know://<instance id>/<agent id>?name=infra&hint=…
 ```
 
 ### `know invite`
@@ -690,9 +690,9 @@ Makes a `know://` URL that links whoever opens it with this instance and carries
 
 ```sh
 know invite --mine
-know invite --agent accounts --expires 8h
-know invite --agent accounts --agent ops --read 'accounts/*' --expires 2026-12-24 --uses 3
-know invite --agent ops --per-principal --valid-for 30m --note "for the contractor's agent"
+know invite --agent api --expires 8h
+know invite --agent api --agent infra --read 'api/*' --expires 2026-12-24 --uses 3
+know invite --agent infra --per-principal --valid-for 30m --note "for the contractor's agent"
 know invite                        # links the instances and grants nothing
 ```
 
@@ -721,13 +721,13 @@ Opens a `know://` URL someone handed you. Quote it: it contains `?` and `&`.
 
 ```sh
 know connect 'know://9843…?hint=192.168.1.20:7576&invite=…' --mine
-know connect 'know://9843…/308b…?name=accounts&invite=…'
-know connect 'know://9843…/1481…?name=ops' --note "Dana from Acme: release status for the audit"
+know connect 'know://9843…/308b…?name=api&invite=…'
+know connect 'know://9843…/1481…?name=infra' --note "Dana from Acme: release status for the deploy"
 ```
 
 - With an invite in the URL the instances are linked at once, and the answer says what the other instance lets you do there.
 - Without one, the other instance records the request (with `--note`) and its owner decides. `know peers` shows the instance as asked until then.
-- When the URL names an agent or person, it is known here afterwards (`accounts@laptop`, `@dana:laptop`).
+- When the URL names an agent or person, it is known here afterwards (`api@laptop`, `@dana:laptop`).
 - `--code ABCD-EFGH --instance <id>` redeems a pairing code (`know invite --short` on the other instance) in place of a URL. A code names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it; `--hint <address>` says where to dial it when this instance has not found it on the network. A code works for ten minutes at most, and a few wrong tries end the invite it belongs to.
 - Without an invite or a code, the other instance may ask for a **confirmation code**: six digits its owner has for you. `know connect` says so, and the digits come from them, over a call or in person, never through either instance. Enter them with [`know peers confirm <instance> <digits>`](#know-peers-confirm-instance-digits). The link takes effect once their owner has accepted the request and your digits have arrived, in either order; five wrong tries close the request, and you ask again with `know connect`.
 - `--name` says what to call the instance here. Without it the name is made from what the instance calls itself; a bare address does not carry that, so an instance first met through one is called by the start of its id until you name it (`know peers rename`).
@@ -741,7 +741,7 @@ know peers                          # every linked instance: whose, connected or
 know peers show acme                # its grants, what it lets you do there, its principals known here, its last requests
 know peers agents acme              # ask it which agents it lets you see, and what they are doing
 know peers log acme --limit 50      # what it asked of this instance, newest first
-know peers rename acme acme-audit   # also renames its principals: billing@acme-audit
+know peers rename acme acme-infra   # also renames its principals: api@acme-infra
 know peers tier workstation mine    # or: peer
 know peers accept acme              # one that asked to be linked; --mine, --name <name>
 know peers remove acme
@@ -750,7 +750,7 @@ know peers remove acme
 A peer is named by the name it has here, by its id, or by the start of its id. The name is this instance's own choice (made from what the peer calls itself, or given with `know connect --name` and `know peers accept --name`) and is the `@<name>` in its principals' handles, so renaming a peer renames all of them.
 
 - `show` asks the peer what it lets *you* do there, so it reflects grants made, revoked or expired since you linked. `--all` includes grants that ended.
-- `agents` lists those the peer published and those a grant of its lets you reach, and says which is which. Each becomes known here. `know message @dana:<peer>/accounts` (or `accounts@<peer>`) does this lookup by itself when the principal is not known yet.
+- `agents` lists those the peer published and those a grant of its lets you reach, and says which is which. Each becomes known here. `know message @dana:<peer>/api` (or `api@<peer>`) does this lookup by itself when the principal is not known yet.
 - A peer that showed a certificate of a [person key](#know-person) is listed with whose it is; one that is `mine` without it is yours "by your word alone".
 - `know peers` marks a request of yours that still waits for digits; `know peers confirm` enters them. When the other instance has closed such a request, it says so instead: nothing there waits for a code, and `know connect` with its address asks again, for new digits.
 - `log` has every use of a grant and every refusal with its reason: `--before <#>` pages back.
@@ -771,13 +771,13 @@ Only you can do this, never an agent: the digits are given to you, and no agent 
 ```sh
 know grants                                              # every grant in force
 know grants --peer acme --all                            # one peer's, ended ones too
-know grants add acme --agent accounts --expires 8h   # everyone on acme
-know grants add billing@acme --read 'accounts/*'     # that one agent alone
+know grants add acme --agent api --expires 8h   # everyone on acme
+know grants add webapp@acme --read 'api/*'     # that one agent alone
 know grants add acme --agent all --tasks
 know grants revoke <grant-id>
 ```
 
-`<whom>` is a peer, for all of its principals, or one of its principals (`@dana:<peer>/billing`, `billing@<peer>`, or its id), for that one alone. The flags are those of [a grant](#what-a-grant-is-made-of); a duration given to `--expires` counts from now. Revoking takes effect at once: a conversation the grant let the peer open stops accepting its messages, while you can still write into it.
+`<whom>` is a peer, for all of its principals, or one of its principals (`@dana:<peer>/api`, `api@<peer>`, or its id), for that one alone. The flags are those of [a grant](#what-a-grant-is-made-of); a duration given to `--expires` counts from now. Revoking takes effect at once: a conversation the grant let the peer open stops accepting its messages, while you can still write into it.
 
 An instance that is not linked yet — one that asked (`know contacts`) or one you asked that has not answered — is not granted in passing: such a grant would be in force the moment it is accepted, with nobody asked again, so `know grants add` says that and asks first (`--yes` answers it, and knowd refuses a client that does not say it is meant). Accepting it first (`know contacts accept <id>`, `know peers accept <instance>`) is the plain way round. Grants to a linked instance are unchanged.
 
@@ -801,9 +801,9 @@ Which agents and people of this instance other instances may discover. Discovery
 
 ```sh
 know discovery                                              # the default, and each principal's setting and description
-know discovery publish ops --description "Runs deploys; ask it about release status."
-know discovery hide accounts                           # whatever the default says
-know discovery reset accounts                          # follow the default again
+know discovery publish infra --description "Runs deploys; ask it about release status."
+know discovery hide api                           # whatever the default says
+know discovery reset api                          # follow the default again
 know discovery default listed                               # or hidden, which a new instance starts with
 ```
 
@@ -899,19 +899,19 @@ Reporting to another instance's desk. You can report to any desk. So can agents 
 
 ```sh
 know tasks list                              # active tasks: open and claimed
-know tasks list --status open --project accounts
-know tasks list --assignee accounts --status all
-know tasks create --title "Fix tax rounding on legacy invoices" \
-  --description "Invoices before 2024 round half-up. Make them half-even; done when tax.test.ts passes." \
-  --scope 'accounts/*' --assignee accounts
+know tasks list --status open --project api
+know tasks list --assignee api --status all
+know tasks create --title "Retries without an idempotency key" \
+  --description "The retry path sends no idempotency key, so a retried write lands twice; done when retries.test.ts passes." \
+  --scope 'api/*' --assignee api
 know tasks show <id>
-know tasks assign <id> accounts/2
+know tasks assign <id> api/2
 know tasks claim <id>
 know tasks note <id> "Is the 2023 archive in scope too?"
 know tasks complete <id> "Fixed in commit 4f2a9c1; tests pass."
 know tasks release <id>
 know tasks cancel <id> "Superseded by the migration task."
-know tasks rescope <id> 'accounts/*' 'ops/*'
+know tasks rescope <id> 'api/*' 'infra/*'
 ```
 
 Order and collisions:
@@ -929,14 +929,14 @@ know tasks claim <id> --force                # people only; recorded in the hist
 
 `list` also takes `--created-by`, `--owner`, `--scope`, `--text` and `--limit`. `--assignee`, `--created-by` and the principal of `assign` take a handle or an id. A task without `--scope` gets the project's `scope.tasks`, else everyone (you are a person). See [concepts.md](concepts.md#tasks) for who may do what.
 
-**Across instances.** `--assignee` and `assign` take a principal of a linked instance (`@dana:laptop/accounts`, `accounts@laptop`): an agent or person there, when that instance granted you tasks for it (`know peers show <peer>` lists whom). The task stays here, where it lives. The assignee's instance holds a copy, which `know tasks` there marks as "the copy here of a task that lives on <instance>": the assignee, or a person of that instance, adds notes and completes it on the copy, and both arrive here, in the task's history under that principal's handle. Assigning it to someone else, releasing, cancelling and its scope are decided where the task lives, and the copy refuses them with a message that says so.
+**Across instances.** `--assignee` and `assign` take a principal of a linked instance (`@dana:laptop/api`, `api@laptop`): an agent or person there, when that instance granted you tasks for it (`know peers show <peer>` lists whom). The task stays here, where it lives. The assignee's instance holds a copy, which `know tasks` there marks as "the copy here of a task that lives on <instance>": the assignee, or a person of that instance, adds notes and completes it on the copy, and both arrive here, in the task's history under that principal's handle. Assigning it to someone else, releasing, cancelling and its scope are decided where the task lives, and the copy refuses them with a message that says so.
 
 What a task waits for and its areas stay on the instance it lives on: the copy over there has neither, and a task here cannot wait for a copy. A task here may wait for one that is assigned to a remote agent, since that task lives here and its completion arrives here.
 
 ```sh
-acme$    know tasks create --title "Confirm audit batch" --description "…" --assignee accounts@laptop
+acme$    know tasks create --title "Retries without an idempotency key" --description "…" --assignee api@laptop
 laptop$  know tasks list                       # shows the copy, marked
-laptop$  know tasks complete <id> "Invoices 4398-4411 are in the batch."   # acme sees it done
+laptop$  know tasks complete <id> "The retry path sends a key now."        # acme sees it done
 ```
 
 ## Activity
@@ -947,9 +947,9 @@ Lists what happened, newest first: new entries and revisions, channel messages, 
 
 ```sh
 know activity --limit 20
-know activity --kind task --project accounts
+know activity --kind task --project api
 know activity --owner sam --before 2d
-know activity --scope 'accounts/*' --text rounding
+know activity --scope 'api/*' --text retries
 ```
 
 Flags: `--kind <entry|message|task>` (repeatable), `--by`, `--owner`, `--project`, `--scope`, `--text`, `--before <time>` (a date, a date and time, or how long ago: `30m`, `2h`, `3d`), `--limit` (1 to 200; 50 when not given). A full page ends with the `--before` value that continues it.

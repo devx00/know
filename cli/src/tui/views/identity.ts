@@ -221,7 +221,7 @@ function blocksSection(app: App): Section {
 			fields: [
 				{ kind: "choice", id: "what", label: "Block", options: [{ value: "principal", label: "one principal" }, { value: "person", label: "a person and their agents" }, { value: "instance", label: "a whole instance" }] },
 				{ kind: "pick", id: "who", label: "Who", options: app.principalChoices(), when: values => values.text("what") !== "instance" && values.text("address") === "", hint: "A principal here or of a linked instance." },
-				{ kind: "text", id: "address", label: "Or address", when: values => values.text("what") !== "instance", hint: "A name knowd resolves: @pat, @pat:laptop, @pat:laptop/accounts, accounts/review." },
+				{ kind: "text", id: "address", label: "Or address", when: values => values.text("what") !== "instance", hint: "A name knowd resolves: @pat, @pat:laptop, @pat:laptop/api, api/review." },
 				{ kind: "pick", id: "instance", label: "Instance", options: app.peers().map(peer => ({ value: peer.id, label: peer.name })), when: values => values.text("what") === "instance" },
 				{ kind: "choice", id: "for", label: "For", options: FOR },
 				{ kind: "text", id: "reason", label: "Reason", hint: "Kept with the block; not told to the sender." },

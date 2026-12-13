@@ -22,7 +22,7 @@ import { formatTaskLine } from "./tasks.ts";
 import type { Work } from "./work.ts";
 
 const USAGE =
-	"/workers <count 1-16> [<scope>] [--model <model>] [--orchestrator-model <model>] | /workers status | /workers stop (scope: a task scope selector such as accounts/*, @group or * ; default this project)";
+	"/workers <count 1-16> [<scope>] [--model <model>] [--orchestrator-model <model>] | /workers status | /workers stop (scope: a task scope selector such as api/*, @group or * ; default this project)";
 
 /** Most sessions one pool may run; each is a model with a shell of its own. */
 const MAX_WORKERS = 16;

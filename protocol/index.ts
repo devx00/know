@@ -219,13 +219,13 @@ export function principalHandle(identity: Identity): string {
 }
 
 /**
- * A principal's handle on this instance as written by a client: `accounts` (the main agent of
- * the project), `accounts/review`, `user/sam`. `accounts/main` is read as `accounts`.
+ * A principal's handle on this instance as written by a client: `api` (the main agent of
+ * the project), `api/review`, `user/sam`. `api/main` is read as `api`.
  */
 export const PrincipalHandle = z
 	.string()
 	.max(170)
-	.regex(/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)?$/, "expected <project> or <project>/<name>, e.g. accounts or accounts/review");
+	.regex(/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)?$/, "expected <project> or <project>/<name>, e.g. api or api/review");
 
 const Uuid = z.uuid();
 
@@ -236,15 +236,15 @@ export function isUuid(value: string): boolean {
 
 /**
  * A principal of a linked instance as this instance calls it: its handle at home, `@`, and the
- * name this instance has for its home (`PeerInfo.name`), e.g. `accounts@laptop` or
- * `accounts/review@laptop`. This is what `Principal.handle` holds for a remote principal.
+ * name this instance has for its home (`PeerInfo.name`), e.g. `api@laptop` or
+ * `api/review@laptop`. This is what `Principal.handle` holds for a remote principal.
  */
 export const RemoteHandle = z
 	.string()
 	.max(260)
 	.regex(
 		/^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)?@[a-z0-9][a-z0-9._-]*$/,
-		"expected <project>[/<name>]@<instance>, e.g. accounts@laptop",
+		"expected <project>[/<name>]@<instance>, e.g. api@laptop",
 	);
 
 /**

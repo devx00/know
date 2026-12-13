@@ -482,7 +482,7 @@ export class ChannelsView extends View {
 			fields: [
 				{ kind: "choice", id: "kind", label: "Kind", options: [{ value: "direct", label: "direct: with principals you choose" }, { value: "topic", label: "topic channel: a name and a purpose" }] },
 				{ kind: "multi", id: "with", label: "With", options: app.principalChoices().filter(choice => choice.value !== app.me?.id), when: values => values.text("kind") === "direct", hint: "Up to 10. The person each agent works for takes part too. One of a linked instance is reached through that instance." },
-				{ kind: "text", id: "addresses", label: "Or addresses", when: values => values.text("kind") === "direct", hint: "Names knowd resolves, separated by spaces: @pat (a person or a project's main agent, wherever they are), @pat:laptop, @pat:laptop/accounts, accounts/review." },
+				{ kind: "text", id: "addresses", label: "Or addresses", when: values => values.text("kind") === "direct", hint: "Names knowd resolves, separated by spaces: @pat (a person or a project's main agent, wherever they are), @pat:laptop, @pat:laptop/api, api/review." },
 				{ kind: "text", id: "name", label: "Name", when: values => values.text("kind") === "topic", hint: "Lowercase letters, digits, `.`, `_` and `-`." },
 				{ kind: "area", id: "description", label: "Description", when: values => values.text("kind") === "topic", hint: "What the channel is for." },
 				{ kind: "text", id: "scope", label: "Scope", when: values => values.text("kind") === "topic", placeholder: "everyone", hint: `Who may join, read and search it. Empty: everyone. ${SCOPE_HINT}` },

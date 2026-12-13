@@ -42,10 +42,10 @@ A bad value never stops the configuration from loading. It is reported, left out
 ```sh
 know config list --show-origin          # the effective configuration, and which layer each value comes from
 know config get branches.mode
-know config set topics.root accounts    # in the project's config.yaml when inside a project, else the global file
+know config set topics.root api    # in the project's config.yaml when inside a project, else the global file
 know config set --global user.name sam
 know config set --local identity.name reviewer
-know config set scope.search 'accounts/*' @security # a list: one value per word, or comma-separated
+know config set scope.search 'api/*' @security # a list: one value per word, or comma-separated
 know config unset scope.search
 know config edit --global               # open the file in $VISUAL or $EDITOR, then check it
 know config path                        # where the files are
@@ -58,17 +58,17 @@ In the YAML files a key is nested: `daemon.url` is `url:` under `daemon:`.
 ```yaml
 # <root>/.know/config.yaml
 topics:
-  root: accounts
+  root: api
 types:
   use: [component, decision, finding, how-to, fact]
   map:
     - concept: adr
       type: decision
-      topic: accounts.architecture
+      topic: api.architecture
       tags: [adr]
       notes: One entry per ADR file in docs/adr; the ADR's status goes in `status`.
 scope:
-  entries: ["accounts/*"]
+  entries: ["api/*"]
 branches:
   mode: isolate
 routines:
@@ -184,7 +184,7 @@ How a concept of this project maps onto a knowledge-base type. A keyed map: one 
 In the file, `types.map` is a list of entries that each carry their `concept`. On the command line a whole entry is given as one YAML or JSON mapping, or one field at a time:
 
 ```sh
-know config set types.map.adr '{type: decision, topic: accounts.architecture, tags: [adr]}'
+know config set types.map.adr '{type: decision, topic: api.architecture, tags: [adr]}'
 know config set types.map.adr.notes "One entry per ADR file in docs/adr."
 ```
 
@@ -357,7 +357,7 @@ types: [decision]
 sources: ["docs/adr/*.md"]
 ---
 Read every file in docs/adr. Record one `decision` entry per file under the topic
-`accounts.architecture`, tagged `adr`. Search for the ADR's title first and update the
+`api.architecture`, tagged `adr`. Search for the ADR's title first and update the
 existing entry instead of recording it twice. Skip files marked "Draft".
 Report how many entries were created, updated and skipped.
 ```

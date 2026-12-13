@@ -35,7 +35,7 @@ const CLIP = 70;
 const WORKQUEUE_USAGE =
 	"/workqueue [--open] <how to handle the tasks> | /workqueue status | /workqueue stop (--open also takes the ready open tasks in this session's scope, not only what is assigned to it)";
 const DELEGATE_USAGE =
-	"/delegate <agent> <what to delegate> | /delegate list | /delegate stop <agent> (an agent by handle, e.g. accounts/review, by address, e.g. @accounts or @sam:laptop/accounts, or by id)";
+	"/delegate <agent> <what to delegate> | /delegate list | /delegate stop <agent> (an agent by handle, e.g. api/review, by address, e.g. @api or @sam:laptop/api, or by id)";
 
 interface Queue {
 	/** How to handle the tasks that arrive, and under which constraints; the person's words. */
@@ -394,7 +394,7 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 
 	/** Asks for whichever of the two parameters of `/delegate` is missing; undefined when the person cancelled. */
 	const askDelegation = async (ctx: ExtensionCommandContext, me: string, to: string, what: string): Promise<Asked | undefined> => {
-		const whatField = `<label>What to delegate <textarea name="what" required placeholder="A kind of work, e.g. every change to the accounts API and its tests">${Bun.escapeHTML(what)}</textarea></label>`;
+		const whatField = `<label>What to delegate <textarea name="what" required placeholder="A kind of work, e.g. every change to the retry path and its tests">${Bun.escapeHTML(what)}</textarea></label>`;
 		const data = await form(
 			ctx,
 			to === "" ? "name the agent to delegate to and what to delegate" : "say what to delegate",
@@ -554,8 +554,8 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 				if (first === "stop") return stopDelegation(ctx, rest);
 				const me = await client.identify();
 				// A first word shaped like a handle or an id names the agent; anything else is already the work.
-				// A project's main agent has a handle that reads like any word (`accounts`): it names the
-				// agent when the directory has it, and `@accounts` always does.
+				// A project's main agent has a handle that reads like any word (`api`): it names the
+				// agent when the directory has it, and `@api` always does.
 				const named =
 					first.includes("/") ||
 					first.startsWith("@") ||

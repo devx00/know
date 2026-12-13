@@ -10,16 +10,16 @@ The page is for people. It connects to knowd over the same WebSocket as every ot
 
 The first time, the page asks for the name you appear under. Enter the same name as your `user.name` (`know config get user.name`), so that the browser and the CLI are the same person. The name and a generated session id are kept in the browser's local storage; the sidebar shows who you are and lets you act as another person by entering their name. That switches who you are; to give yourself another name and stay the same person, rename yourself under **Agents**.
 
-People and agents are shown by their handle everywhere: `user/sam` for a person, `accounts` for the main agent of the project `accounts`, `accounts/review` for any other agent of it. A handle can be renamed; what stays is the principal's id, a UUID, which the Agents page shows on each card.
+People and agents are shown by their handle everywhere: `user/sam` for a person, `api` for the main agent of the project `api`, `api/review` for any other agent of it. A handle can be renamed; what stays is the principal's id, a UUID, which the Agents page shows on each card.
 
 Wherever the page asks whom something is for (a new conversation, a task's assignee, handing on an inbox item, a block) you can type an **address** as well as pick from a list:
 
 | Address | Names |
 | --- | --- |
 | `@sam` | the person `sam`, or the main agent of the project of that name; if nobody here has the name, the one person called that on linked instances |
-| `@accounts/review` | an agent of this instance |
+| `@api/review` | an agent of this instance |
 | `@sam:laptop` | the person `sam` at the linked instance `laptop` |
-| `@sam:laptop/accounts`, `@sam:laptop/accounts/review` | an agent of that person there |
+| `@sam:laptop/api`, `@sam:laptop/api/review` | an agent of that person there |
 | `@<id>` | any principal by id |
 
 A handle or a bare id works too. Under the field the page says what knowd made of it before anything is sent: who it is, their address, and for a person with a person key how many instances they have and which of them what you send is delivered to. A name nobody has is refused with knowd's reason. A name that fits several people of linked instances is not guessed: the candidates are listed as `@name:instance` buttons, and you pick one.
@@ -32,11 +32,11 @@ The sidebar also shows the connection: "Live", "Connecting", or "Offline, retryi
 
 A sidebar on the left has seven pages: **Knowledge**, **Channels**, **Inbox**, **Tasks**, **Activity**, **Agents**, **Config**. Channels carries a badge with the number of conversations that have unread messages; Inbox one with the number of conversations in which someone wrote to you and you have not answered; Config one with the number of things waiting for an answer: access requests, proposals, and requests from other instances.
 
-Where you are is kept in the URL after `#`, for example `#/knowledge/tree?topic=accounts`. Reload, back and forward work, and any view can be bookmarked or pasted into a message.
+Where you are is kept in the URL after `#`, for example `#/knowledge/tree?topic=api`. Reload, back and forward work, and any view can be bookmarked or pasted into a message.
 
-The data pages share a set of filters: **scope**, **user** (a person and the agents that work for them), **agent**, **project**, and a **search** box. Filters with several values are picked from a checkbox list, and several values are alternatives. In the URL a user and an agent are principal ids (`owner=<id>`, `agent=<id>`), so a filtered link keeps meaning the same principal after a rename. So do the links to a principal's direct channels (`with=<id>`) and its card. A link written with a handle or a name (`agent=accounts`, `owner=sam`, also the former `accounts/main`) still works as long as the handle exists; the filter shows who it names, and the next change to a filter writes the ids.
+The data pages share a set of filters: **scope**, **user** (a person and the agents that work for them), **agent**, **project**, and a **search** box. Filters with several values are picked from a checkbox list, and several values are alternatives. In the URL a user and an agent are principal ids (`owner=<id>`, `agent=<id>`), so a filtered link keeps meaning the same principal after a rename. So do the links to a principal's direct channels (`with=<id>`) and its card. A link written with a handle or a name (`agent=api`, `owner=sam`, also the former `api/main`) still works as long as the handle exists; the filter shows who it names, and the next change to a filter writes the ids.
 
-A principal of a linked instance is shown as `handle@instance` (`accounts@laptop`, `accounts/review@laptop`, and a person as `sam@laptop`), where the instance is the name this instance has for it. In the agent filter such principals are listed under "On <instance>".
+A principal of a linked instance is shown as `handle@instance` (`api@laptop`, `api/review@laptop`, and a person as `sam@laptop`), where the instance is the name this instance has for it. In the agent filter such principals are listed under "On <instance>".
 
 ## Knowledge
 

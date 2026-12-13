@@ -340,7 +340,7 @@ export const PEOPLE: readonly Command[] = [
 			"  @<user>:<instance>                    that person at a linked instance",
 			"  @<user>:<instance>/<project>[/<name>] an agent of theirs there",
 			"  @<uuid>                               any principal, by id",
-			"`<instance>` is the name the instance has here (`know peers`). Handles still work: `accounts` (a project's main agent), `accounts/review`, `user/sam`, `accounts@laptop`; `accounts/main` is read as `accounts`. Without the `@`, a bare name is tried as a handle first and then as `@<name>`.",
+			"`<instance>` is the name the instance has here (`know peers`). Handles still work: `api` (a project's main agent), `api/review`, `user/sam`, `api@laptop`; `api/main` is read as `api`. Without the `@`, a bare name is tried as a handle first and then as `@<name>`.",
 			"Nothing is guessed: a name that fits several people is refused, with each of them listed as `@<name>:<instance>`.",
 		].join("\n"),
 		args: [{ name: "address", description: `Whom: ${PRINCIPAL_FORMS}.` }],

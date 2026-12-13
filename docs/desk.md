@@ -85,7 +85,7 @@ Known and left as they are: a person blocked with `know block` whose key is admi
 	subject: string,            // 1 to 200 characters
 	body: string,               // 1 to 6000 characters
 	name: string,               // what the sending instance calls itself; a claim
-	filed_as: string | null,    // the handle of who filed it there, e.g. "accounts/review"; a claim
+	filed_as: string | null,    // the handle of who filed it there, e.g. "api/review"; a claim
 	certificate: string | null } // the sending instance's own, of its person's key; checked
 → { ticket, desk: { project, name }, held: boolean, poll_s: 60 }
 ```

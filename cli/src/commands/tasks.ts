@@ -32,7 +32,7 @@ const ORDERING =
 	"What a task waits for (`--after`, `know tasks depend`) says in which order tasks are done: a task is ready only once every task it waits for is done. Areas (`--area`, `know tasks area`) say what collides: two tasks that share an area are not worked on at the same time, so while one is claimed the other is not ready. Areas are flat labels, lower-case; `daemon` and `daemon/peers` are two unrelated labels, and there are no wildcards.";
 
 const ACROSS =
-	"A task can be assigned to an agent or person of a linked instance (`@dana:laptop/accounts`, `accounts@laptop`) when that instance granted you tasks for it. Its instance then holds a copy, marked as such there: the assignee, or a person of that instance, notes on it and completes it on the copy, and both arrive here. Everything else about the task (assigning it to someone else, cancelling, its scope) is done here, where it lives.";
+	"A task can be assigned to an agent or person of a linked instance (`@dana:laptop/api`, `api@laptop`) when that instance granted you tasks for it. Its instance then holds a copy, marked as such there: the assignee, or a person of that instance, notes on it and completes it on the copy, and both arrive here. Everything else about the task (assigning it to someone else, cancelling, its scope) is done here, where it lives.";
 
 /** Carries out one change to a task and shows the task as it is afterwards. */
 async function change(ctx: Context, what: string, run: (knowd: Client) => Promise<Task>): Promise<void> {

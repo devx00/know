@@ -11,7 +11,7 @@ const { list } = await instances(["alpha", "bravo", "charlie"], { sources: { cha
 const [A, , C] = list; // A: the working tree. C: the baseline of the compatibility window.
 const a = await connect(A.port, { kind: "user", name: "mia" });
 const c = await connect(C.port, { kind: "user", name: "sam" });
-const agentA = await connect(A.port, { kind: "agent", project: "accounts", name: "main" }, { owner: "mia" });
+const agentA = await connect(A.port, { kind: "agent", project: "api", name: "main" }, { owner: "mia" });
 const agentC = await connect(C.port, { kind: "agent", project: "work", name: "main" }, { owner: "sam" });
 
 section("the old client against the new daemon, and the other way");

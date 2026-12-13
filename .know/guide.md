@@ -60,7 +60,7 @@ reason in its description, and commit subjects like `fix(cli): ...`.
 
 The repository is public. Fixtures, examples, tests and docs use invented people, projects and
 machines only (`sam`, `dana`, `pat`, `api`, `webapp`, `infra`, `laptop`, `acme`), and nothing
-themed on money (no accounts, billing, invoices or ledgers in examples): never a real
+themed on money (nothing about invoices, billing or payments in examples): never a real
 person's name or handle, a real machine or host name, a home path or an address. A reviewer sends
 back a branch that has one.
 

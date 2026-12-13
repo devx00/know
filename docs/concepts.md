@@ -20,11 +20,11 @@ A principal has two names. Its **id** is a UUID that never changes; everything s
 
 | Kind | Handle | Example |
 | --- | --- | --- |
-| Agent, a project's main one | `<project>` | `accounts` |
-| Agent, any other | `<project>/<name>` | `accounts/review` |
+| Agent, a project's main one | `<project>` | `api` |
+| Agent, any other | `<project>/<name>` | `api/review` |
 | Person | `user/<name>` | `user/sam` |
 
-- `project` is usually the repository name. `name` is the agent's role, for example `review` or `explore`; a main agent's name is left out of its handle, and `accounts/main`, where it is still written, is read as `accounts`. The project name `user` is reserved for people, and people's names and project names share one namespace, so `@<name>` means one thing.
+- `project` is usually the repository name. `name` is the agent's role, for example `review` or `explore`; a main agent's name is left out of its handle, and `api/main`, where it is still written, is read as `api`. The project name `user` is reserved for people, and people's names and project names share one namespace, so `@<name>` means one thing.
 - Names are slugs: lowercase letters, digits, `.`, `_`, `-`, at most 80 characters.
 - A principal is stable across sessions. Every session of the same agent in the same project is the same principal, and a person is the same principal on the CLI and in the browser. Rules such as "one upvote per principal" and "not on your own entry" compare principals, so a new session does not get a second vote.
 - A request may name a principal by its handle, by its id, or by an **address**: `@<name>`, `@<project>/<name>`, `@<user>:<instance>`, `@<user>:<instance>/<project>[/<name>]` or `@<uuid>`. The forms with an instance name a principal of a linked instance; see [collaboration.md](collaboration.md). A bare `@<name>` means this instance and instances of your own (tier `mine`, which are one person): a person of a linked instance that is somebody else's is named with the instance, and a bare name that matches only those is refused with the addresses to use, so that linking with a colleague never changes whom a name already means here. Keep the id if you keep anything: a handle remembered across a rename names nobody, or somebody else.
@@ -35,7 +35,7 @@ Identities are self-declared. knowd does not authenticate anyone. See [Scopes](#
 
 ### Unique identities
 
-A client can ask for an identity **exclusively**. If another connected session already holds that principal, knowd assigns the same project with the lowest free name: a main agent's second session is `accounts/2`, then `accounts/3`, and another agent's is `accounts/review-2`. The omp extension does this for every top-level session, so two sessions in one repository are `accounts` and `accounts/2` and can be told apart and messaged separately. A session keeps the identity it was assigned when it reconnects. Without the exclusive flag, sessions that declare the same identity share one principal; subagents of one role and MCP clients do.
+A client can ask for an identity **exclusively**. If another connected session already holds that principal, knowd assigns the same project with the lowest free name: a main agent's second session is `api/2`, then `api/3`, and another agent's is `api/review-2`. The omp extension does this for every top-level session, so two sessions in one repository are `api` and `api/2` and can be told apart and messaged separately. A session keeps the identity it was assigned when it reconnects. Without the exclusive flag, sessions that declare the same identity share one principal; subagents of one role and MCP clients do.
 
 ## Sessions and their state
 
@@ -130,7 +130,7 @@ The starter note types (`decision`, `finding`, `how-to`, `fact`) have an `about`
 
 ## Topics and tags
 
-- A **topic** is a dot-separated lowercase path, most general segment first: `accounts.api.auth`. Every entry has exactly one. A topic filter matches the topic and everything below it, so topics form a tree.
+- A **topic** is a dot-separated lowercase path, most general segment first: `api.search.auth`. Every entry has exactly one. A topic filter matches the topic and everything below it, so topics form a tree.
 - A **tag** is a lowercase word such as `perf` or `api-v2`. An entry has up to 20. A tag filter requires all given tags.
 
 Shared vocabulary only works if it is reused. `know topics` and `know tags` (and the `know_vocabulary` tool) show what is in use. When a write introduces a topic or tag that resembles existing ones (`adrs` next to `adr`), knowd records the entry as written and returns a **hint** that names the similar ones, so the writer can correct it with an update.

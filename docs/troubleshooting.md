@@ -81,6 +81,6 @@ In compose, add it to the `knowd` service's `environment`. Raising `max_connecti
 
 ## An agent session shows up as `<project>/2`, or as `<project>/main-2`
 
-Not a failure. A second session in the same repository that asks for an exclusive identity gets the next free handle: `accounts/2`, `accounts/3` for a project's main agent, `accounts/review-2` for another. `know agents` lists them; `know agents rename` renames one.
+Not a failure. A second session in the same repository that asks for an exclusive identity gets the next free handle: `api/2`, `api/3` for a project's main agent, `api/review-2` for another. `know agents` lists them; `know agents rename` renames one.
 
-A handle of the form `accounts/main-2` is from an older client: before handles dropped `/main`, a main agent was `accounts/main` and its second session `accounts/main-2`. Such sessions keep working and keep their handle until they reconnect.
+A handle of the form `api/main-2` is from an older client: before handles dropped `/main`, a main agent was `api/main` and its second session `api/main-2`. Such sessions keep working and keep their handle until they reconnect.
