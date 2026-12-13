@@ -74,8 +74,9 @@ DATABASE_URL=postgres://know:know@127.0.0.1:5432/postgres bun daemon/test/run.mj
 | `decline` | 6 | a declined request told to an asker that was away |
 | `checks` | 76 | the single-daemon check scripts beside it: `tasks` (42), `workers` (26), `update` (8) |
 | `compat` | 22 | this working tree against the baseline tag `peer-protocol-1`, both ways |
+| `timing` | 14 | two writes decided before a round trip, landing after something newer: a removed peer whose identity answer arrives late, and another instance's acceptance timed into this one's own request while digits are owed |
 
-`bun daemon/test/run.mjs people finding` runs only those. `compat` is left out unless it is named or `KNOW_TEST_COMPAT=1` is set: it makes a working tree of the tag and installs its dependencies first. `daemon/test/desk.check.ts` (117 checks) is not in the runner and not in CI: it needs four daemons each with a real `know-link` endpoint on the local network; its head says how to run it.
+`bun daemon/test/run.mjs people finding` runs only those. `compat` is left out unless it is named or `KNOW_TEST_COMPAT=1` is set: it makes a working tree of the tag and installs its dependencies first. `timing` holds an answer at the stand-in endpoint rather than sleeping, so it passes nothing under `LINK=real` and says so. `daemon/test/desk.check.ts` (117 checks) is not in the runner and not in CI: it needs four daemons each with a real `know-link` endpoint on the local network; its head says how to run it.
 
 The web UI and the extension have no tests. They are checked by typechecking and by running the stack: bring knowd up, use the CLI or the web UI against it, and watch the logs. `know setup --check` reports the state of a machine without changing it.
 
