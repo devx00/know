@@ -241,7 +241,8 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 			return discovery.answerIntroduce(ctx, me, peer, req);
 		case "hub.introduction": {
 			const { result, request } = await discovery.answerIntroduction(ctx, me, peer, req);
-			await inbox.notifyRequest(ctx, request);
+			// Nothing to tell a person about when the instance was linked already.
+			if (request !== null) await inbox.notifyRequest(ctx, request);
 			return result;
 		}
 	}
@@ -448,13 +449,34 @@ async function answered(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.answered
 }
 
 async function accepted(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.accepted">): Promise<PeerResults["peer.accepted"]> {
+	// The other side saying "accepted" must not get past the digits: what it says is recorded, the
+	// link is not. It takes effect when the code is entered (`peer.confirm`).
+	let owed = true;
 	await ctx.sql.begin(async tx => {
-		await peers.recordPeer(tx, { id: peer.id, givenName: req.name, status: "accepted", speaks: req.speaks, acceptedBy: "person" });
-		await peers.logUse(tx, { peer: peer.id, principal: null, op: req.op, detail: null, allowed: true });
+		// The row lock first, then the rule: a code entered in between must not leave the row
+		// saying one thing and this decision another.
+		await peers.lockPeer(tx, peer.id);
+		owed = await peers.codeOwed(tx, peer.id);
+		await peers.recordPeer(tx, {
+			id: peer.id,
+			givenName: req.name,
+			status: owed ? "requested" : "accepted",
+			speaks: req.speaks,
+			...(owed ? {} : { acceptedBy: "person" as const }),
+		});
+		await peers.logUse(tx, {
+			peer: peer.id,
+			principal: null,
+			op: req.op,
+			detail: null,
+			allowed: !owed,
+			...(owed ? { reason: "a confirmation code this instance asked for has not been entered" } : {}),
+		});
 	});
 	await syncGate(ctx);
+	// Nothing of an instance that still owes its digits is in effect here, identities included.
 	// Not awaited: the peer waits for this answer, and asks the same of this instance by itself.
-	void people.exchangeIdentity(ctx, peer);
+	if (!owed) void people.exchangeIdentity(ctx, peer);
 	return {};
 }
 
@@ -842,17 +864,23 @@ export async function confirmPeer(ctx: Peering, caller: Caller, req: Req<"peer.c
 		throw explain(err, peer.name, "the code you entered");
 	}
 	const result = answer as Partial<PeerResults["peer.confirm"]> | null;
-	const linked = result?.accepted === true;
+	let linked = result?.accepted === true;
 	const vouched = linked ? vouchedIn(result?.principals, peer.name) : [];
 	const row = await sql.begin(async tx => {
+		// The digits the other side asked for are entered; the ones this instance asked of them may
+		// still be owed, and those are this instance's rule: entering theirs does not stand in for it.
+		await peers.lockPeer(tx, peer.id);
+		const owed = await peers.codeOwed(tx, peer.id);
+		if (owed) linked = false;
 		const updated = await peers.recordPeer(tx, {
 			id: peer.id,
 			givenName: typeof result?.instance?.name === "string" ? result.instance.name : undefined,
 			status: linked ? "accepted" : "requested",
 			tier: result?.tier === "mine" ? "mine" : undefined,
 			wantsCode: false,
+			unlinked: owed || undefined,
 			speaks: speaksIn(result?.speaks),
-			acceptedBy: "person",
+			...(linked ? { acceptedBy: "person" as const } : {}),
 		});
 		if (linked) await learn(tx, updated, vouched);
 		return updated;

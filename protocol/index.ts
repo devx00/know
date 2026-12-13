@@ -3333,7 +3333,8 @@ export interface Results {
 	"discovery.found": Found[];
 	"discovery.look": Found;
 	"hub.set": HubInfo[];
-	"hub.introduce": { asked: boolean };
+	/** `confirm`: that instance asks for digits, which its owner gives to a person here (peer.confirm). */
+	"hub.introduce": { asked: boolean; confirm: boolean };
 	"pairing.settings": PairingSettings;
 	"pairing.configure": PairingSettings;
 	"activity.list": Activity[];

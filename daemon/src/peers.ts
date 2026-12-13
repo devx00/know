@@ -330,16 +330,16 @@ interface Sighting {
 	details?: boolean;
 }
 
-/**
- * Records an instance or what changed about it. Two instances that each asked the other are
- * linked; a linked one stays linked whatever it asks. Call in a transaction.
- */
 /** The peer's row, locked for the rest of the transaction: what is decided from it cannot change under it. */
 export async function lockPeer(tx: SQL, id: string): Promise<PeerRow | undefined> {
 	const rows: PeerRow[] = await tx`select * from peers where id = ${id} for update`;
 	return rows[0];
 }
 
+/**
+ * Records an instance or what changed about it. Two instances that each asked the other are
+ * linked; a linked one stays linked whatever it asks. Call in a transaction.
+ */
 export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
 	const before: PeerRow[] = await tx`select * from peers where id = ${seen.id} for update`;
 	const [known] = before;
@@ -1287,6 +1287,17 @@ interface ContactRow {
 }
 
 /** The requests of other instances that a person answers: one by id, or all, newest first. */
+/**
+ * Whether digits this instance asked of that one are still owed: a request it recorded whose code
+ * is open and unentered. While one is, nothing the other side says links the two — the digits are
+ * this instance's rule, and no word of theirs may stand in for them. The code the other side asked
+ * of this instance is their rule, which their own word cannot get past there, so it is not counted.
+ */
+export async function codeOwed(sql: SQL, peer: string): Promise<boolean> {
+	const requests = await contactRequests(sql, { pendingOnly: false });
+	return requests.some(request => request.peer.id === peer && request.confirmation !== null && !request.confirmed && request.status !== "denied");
+}
+
 export async function contactRequests(sql: SQL, q: { id?: string; pendingOnly: boolean }): Promise<ContactRequest[]> {
 	const id = q.id ?? null;
 	const rows: ContactRow[] = await sql`
