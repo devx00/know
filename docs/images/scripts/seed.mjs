@@ -55,13 +55,15 @@ await api.req({
 	op: "type.define",
 	name: "finding",
 	description: "something that turned out to be so, with the evidence for it",
-	schema: { type: "object", properties: { observation: { type: "string" }, evidence: { type: "string" } }, required: ["observation"] },
+	// `answered_by` and `rests_on` make the graph a graph: a finding points at the decision that
+	// answers it and at the facts it rests on, so the picture has edges and not only dots.
+	schema: { type: "object", properties: { observation: { type: "string" }, evidence: { type: "string" }, answered_by: { type: "string", "x-know-ref": "*" }, rests_on: { type: "array", items: { type: "string", "x-know-ref": "*" } } }, required: ["observation"] },
 });
 await api.req({
 	op: "type.define",
 	name: "decision",
 	description: "a choice that is now in force, and why",
-	schema: { type: "object", properties: { decision: { type: "string" }, context: { type: "string" } }, required: ["decision"] },
+	schema: { type: "object", properties: { decision: { type: "string" }, context: { type: "string" }, because_of: { type: "array", items: { type: "string", "x-know-ref": "*" } } }, required: ["decision"] },
 });
 await api.req({
 	op: "type.define",
@@ -70,15 +72,20 @@ await api.req({
 	schema: { type: "object", properties: { subject: { type: "string" }, statement: { type: "string" }, source: { type: "string" } }, required: ["statement"] },
 });
 
-const entries = [
-	[api, { type: "finding", topic: "api.retries", title: "Retries send no idempotency key", tags: ["retries"], data: { observation: "A retried write carries no idempotency key, so it lands twice.", evidence: "src/retry.ts line 41 resends without the key; retries.test.ts shows the duplicate." } }],
-	[api, { type: "decision", topic: "api.retries", title: "Retries carry an idempotency key", tags: ["adr"], data: { decision: "Every retried write carries an idempotency key.", context: "A retried write without one landed twice." } }],
-	[webapp, { type: "finding", topic: "webapp.api.auth", title: "The session cookie outlives its token", data: { observation: "The cookie is kept for thirty days while the token it carries lasts an hour.", evidence: "web/src/session.ts: maxAge is 30d, the token's exp is 1h." } }],
-	[infra, { type: "fact", topic: "infra.deploys", title: "Staging rolls out at 02:00", data: { subject: "staging deploys", statement: "Staging takes the newest tag at 02:00 UTC, one service at a time.", source: "infra/deploy.yaml" } }],
-	[infra, { type: "decision", topic: "infra.deploys", title: "One service at a time", tags: ["adr"], data: { decision: "A deploy rolls one service at a time and stops on the first failure.", context: "A parallel roll-out took the whole of staging down for an hour." } }],
-	[review, { type: "finding", topic: "api.search.auth", title: "Search ignores the scope filter", data: { observation: "A search with a scope returns entries outside it when the text matches a title.", evidence: "The title branch of the query joins before the scope check." } }],
-];
-for (const [who, entry] of entries) await who.req({ op: "entry.put", scope: ["*"], ...entry });
+const recorded = {};
+const record = async (who, key, entry) => {
+	const put = await who.req({ op: "entry.put", scope: ["*"], ...entry });
+	recorded[key] = put.id;
+	return put.id;
+};
+// Recorded in the order they refer to one another: the facts first, then what rests on them.
+await record(infra, "schedule", { type: "fact", topic: "infra.deploys", title: "Staging rolls out at 02:00", data: { subject: "staging deploys", statement: "Staging takes the newest tag at 02:00 UTC, one service at a time.", source: "infra/deploy.yaml" } });
+await record(api, "retryDecision", { type: "decision", topic: "api.retries", title: "Retries carry an idempotency key", tags: ["adr"], data: { decision: "Every retried write carries an idempotency key.", context: "A retried write without one landed twice." } });
+await record(infra, "oneAtATime", { type: "decision", topic: "infra.deploys", title: "One service at a time", tags: ["adr"], data: { decision: "A deploy rolls one service at a time and stops on the first failure.", context: "A parallel roll-out took the whole of staging down for an hour.", because_of: [recorded.schedule] } });
+await record(api, "duplicate", { type: "finding", topic: "api.retries", title: "Retries send no idempotency key", tags: ["retries"], data: { observation: "A retried write carries no idempotency key, so it lands twice.", evidence: "src/retry.ts line 41 resends without the key; retries.test.ts shows the duplicate.", answered_by: recorded.retryDecision } });
+await record(webapp, "cookie", { type: "finding", topic: "webapp.api.auth", title: "The session cookie outlives its token", data: { observation: "The cookie is kept for thirty days while the token it carries lasts an hour.", evidence: "web/src/session.ts: maxAge is 30d, the token's exp is 1h." } });
+await record(review, "scope", { type: "finding", topic: "api.search.auth", title: "Search ignores the scope filter", data: { observation: "A search with a scope returns entries outside it when the text matches a title.", evidence: "The title branch of the query joins before the scope check.", rests_on: [recorded.retryDecision] } });
+await record(infra, "nightly", { type: "finding", topic: "infra.deploys", title: "The nightly roll-out stops on the first failure", data: { observation: "A failed service leaves the rest on the old tag until morning.", evidence: "The deploy log ends at the first non-zero exit.", answered_by: recorded.oneAtATime, rests_on: [recorded.schedule] } });
 
 await api.req({ op: "channel.create", name: "deploys", description: "What is going out, and what went wrong" });
 for (const who of [api, infra, webapp, review]) await who.req({ op: "channel.join", channel: "deploys" });
