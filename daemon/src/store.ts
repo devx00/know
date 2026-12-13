@@ -445,8 +445,12 @@ export interface PutAs {
  */
 export async function refuseWriteToCopy(sql: SQL, id: string | undefined, doing: string): Promise<void> {
 	if (id === undefined) return;
+	// Only while a subscription holds it. A copy made by hand (`entry.import`), or one whose
+	// subscription has been removed, is this instance's to do with as it likes: nothing is coming
+	// to overwrite it, and refusing would leave it impossible to retire here for ever.
 	const rows: { name: string }[] = await sql`
-		select pe.name from entry_origins o join peers pe on pe.id = o.instance where o.entry_id = ${id}::uuid`;
+		select pe.name from entry_origins o join peers pe on pe.id = o.instance
+		where o.entry_id = ${id}::uuid and o.replica is not null`;
 	const copy = rows[0];
 	if (copy === undefined) return;
 	throw new KnowError(
@@ -1657,6 +1661,22 @@ export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.sc
 			where id = ${req.id}`;
 	});
 	return readableEntry(sql, caller.principal, req.id);
+}
+
+/**
+ * Replaces a scope without normalising it and without asking who the caller is: for a copy
+ * following its source. A selector the source has and this instance does not — a project, a group
+ * — would make `normalizeScope` throw, and a copy that cannot follow its source is a copy left
+ * more readable than the entry it came from. Stored as given, a selector naming nobody here admits
+ * nobody but people, which is the safe reading and what the first write of a copy already does.
+ */
+export async function setScopeRaw(sql: SQL, id: string, scope: readonly string[]): Promise<void> {
+	await sql.begin(async tx => {
+		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
+		await tx`
+			update entries set scope = ${sql.array([...scope], "TEXT")}, scope_seq = nextval('entry_revisions_seq_seq')
+			where id = ${id}::uuid`;
+	});
 }
 
 /**

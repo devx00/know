@@ -196,6 +196,33 @@ await sam.req({ op: "replica.set", id: mine.id, run: true });
 await until(async () => (await sam.req({ op: "entry.get", id: narrowed.id })).revision >= 3, 25000);
 check("a copy re-scoped here keeps what a person gave it", JSON.stringify((await sam.req({ op: "entry.get", id: narrowed.id })).scope) === JSON.stringify(["*"]));
 
+// The rule, not the case: a copy must never be more readable here than its source is there, by
+// any path. Each of these narrows an entry at the source after it was copied, in a way that has
+// broken it once — a plain scope, a group this instance does not have (groups are not replicated,
+// so that is the ordinary case), and a retirement before the restriction.
+// The group exists on alpha and not on bravo, which is the ordinary case: groups are not
+// replicated, so a copy has to be able to follow a scope naming one it has never heard of.
+await dana.req({ op: "group.put", name: "team", description: "whoever is on it this week", members: ["api"] });
+for (const [what, scope, retireFirst] of [
+	["a plain scope", ["api/*"], false],
+	["a group this instance does not have", ["@team"], false],
+	["a scope narrowed after it was retired", ["api/*"], true],
+]) {
+	const one = await put(api, { type: "finding", topic: "api.rule", title: `Readable until it was not: ${what}`, data: { observation: "Public when it was copied." } });
+	await sam.req({ op: "replica.set", id: mine.id, run: true });
+	await copy(one.id);
+	if (retireFirst) await api.req({ op: "entry.retire", id: one.id, reason: "it no longer holds" });
+	await dana.req({ op: "entry.scope", id: one.id, scope });
+	await sam.req({ op: "replica.set", id: mine.id, run: true });
+	const narrowedHere = await until(async () => {
+		const got = await sam.req({ op: "entry.get", id: one.id }).catch(() => null);
+		return got !== null && got.restricted !== true && JSON.stringify(got.scope) === JSON.stringify(scope) ? got : null;
+	}, 25000);
+	check(`the copy follows a restriction by ${what}`, narrowedHere !== null, (await sam.req({ op: "entry.get", id: one.id }).catch(() => null))?.scope);
+	const asAgent = await web.req({ op: "entry.get", id: one.id }).catch(err => err);
+	check(`and an agent that cannot read it at the source cannot read the copy: ${what}`, asAgent instanceof Error || asAgent.restricted === true, asAgent?.scope ?? asAgent?.message);
+}
+
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("a copy is read-only here");
 err = await refused(sam.req({ op: "entry.put", update: true, id: narrowed.id, type: "finding", topic: "api.late", title: "Mine now", data: { observation: "Rewritten here." }, change: "rewriting the copy" }));
@@ -207,6 +234,18 @@ check("a copy cannot be retired here", err !== null && /copy of alpha/.test(err.
 err = await refused(web.req({ op: "entry.relate", id: narrowed.id, scopes: ["webapp/*"] }));
 check("nor related to other scopes here", err !== null, err?.message);
 check("and the subscription itself still retires its own copies", (await sam.req({ op: "entry.get", id: gone.id }))?.retired === true);
+
+// A keyed type finds its entry by key and a batch names nothing: a check on the request's id lets
+// both write to a copy, which is how this was got round.
+await api.req({ op: "type.define", name: "host", description: "a machine", key: ["name"], schema: { type: "object", properties: { name: { type: "string" }, note: { type: "string" } }, required: ["name"] } });
+const keyed = await api.req({ op: "entry.put", scope: ["*"], type: "host", topic: "infra.hosts", title: "build-1", data: { name: "build-1", note: "Builds the images." } });
+await sam.req({ op: "replica.set", id: mine.id, run: true });
+await copy(keyed.id);
+err = await refused(web.req({ op: "entry.put", update: true, type: "host", topic: "infra.hosts", title: "build-1", data: { name: "build-1", note: "Rewritten here." }, change: "by key, with no id" }));
+check("a copy cannot be revised by key either", err !== null && /copy of alpha/.test(err.message), err?.message);
+err = await refused(web.req({ op: "entry.bulk", type: "host", mode: "update", topic: "infra.hosts", change: "a batch", items: [{ title: "build-1", data: { name: "build-1", note: "Rewritten in a batch." } }] }));
+check("nor by a batch, and for that reason", err !== null && /copy of alpha/.test(err.message), err?.message);
+check("and the copy still says what the source says", (await sam.req({ op: "entry.get", id: keyed.id }))?.data?.note === "Builds the images.");
 err = await refused(sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["*"] }));
 check("a peer subscription may not scope its copies `*`", err !== null && /may not be/.test(err.message), err?.message);
 err = await refused(sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"] }));

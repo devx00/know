@@ -9,7 +9,7 @@ import type { Caller } from "./caller.ts";
 import { ENTRY_LOCK } from "./db.ts";
 import { nudgeEmbedding } from "./embed.ts";
 import { type DataLink, describeKey } from "./refs.ts";
-import { KnowError } from "./store.ts";
+import { KnowError, refuseWriteToCopy } from "./store.ts";
 
 export type Outcome = "created" | "updated" | "unchanged";
 
@@ -63,6 +63,8 @@ export interface Recording {
 	toUpdate: string;
 	/** The writer need not be able to read what it revises: someone who can accepted the write for it. */
 	trusted?: boolean;
+	/** The subscription writing its own copies, which is the only writer a copy accepts. */
+	ontoCopies?: boolean;
 	drafts: Draft[];
 }
 
@@ -282,6 +284,12 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 		const decided = drafts.map(draft => decide(rec, draft, named.get(draft.index), keyed.get(draft.index)));
 
 		const revised = decided.filter(d => d.outcome === "updated");
+		// Checked on what the drafts resolved to, not on what the request named: a keyed type finds
+		// its entry by key, and a batch names nothing at all, so a check on `req.id` lets both write
+		// to a copy. A copy is the source's and the next pull would overwrite whatever was written.
+		if (rec.ontoCopies !== true) {
+			for (const one of revised) await refuseWriteToCopy(tx, one.id, "revising it");
+		}
 		if (revised.length > 0) {
 			const ids = sql.array(revised.map(d => d.id), "TEXT");
 			// Only current revisions are embedded, so the superseded ones give theirs up.

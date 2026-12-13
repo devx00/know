@@ -527,6 +527,11 @@ async function write(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry
 		);
 	}
 	const update = here !== undefined;
+	// The scope first, before the content and before anything that can fail: a copy must never end
+	// up more readable than its source, at any moment in its life. Following it afterwards leaves
+	// new content under the old, wider scope for as long as anything in between throws — and the
+	// retirement branch below used to return before it ran at all.
+	if (update) await followScope(ctx, caller, row, entry, here);
 	// Written before its references are followed, so that a pair pointing at each other is stored
 	// rather than chased: the second of the two finds the first here already. Its own links are
 	// applied by `record` below, which is where a target that is still missing would be refused —
@@ -567,7 +572,9 @@ async function write(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry
 		origin: null,
 		// The original writer's word, not the subscription's: nobody here checked it.
 		confidence: entry.stated,
-		toUpdate: `the copy is brought up to date by the subscription itself`,
+		toUpdate: "the copy is brought up to date by the subscription itself",
+		// The one writer a copy accepts: this is where a copy is kept in step with its source.
+		ontoCopies: true,
 		drafts: [draft],
 	});
 	if (!written) throw new Error("recording one draft returned no result");
@@ -587,7 +594,10 @@ async function write(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry
 		if (retired.notify) hub.publish({ kind: "entry", entry: retired.entry });
 		return;
 	}
-	await followScope(ctx, caller, row, entry, here);
+	// A copy that has just been created records what the scope was at the source, so that the next
+	// pull can tell a restriction there from a re-scoping here. Without it the first restriction
+	// after a copy was taken is read as "someone here changed it" and never followed.
+	if (!update) await sql`update entry_origins set source_scope = ${sql.array(entry.scope, "TEXT")}::text[] where entry_id = ${entry.id}::uuid`;
 	if (type.notify && written.outcome !== "unchanged") {
 		const [fresh] = await store.readableRevisions(sql, caller.principal, [written.seq]);
 		if (fresh) hub.publish({ kind: "entry", entry: fresh });
@@ -624,7 +634,10 @@ async function followScope(
 			await sql`update entry_origins set source_scope = ${sql.array(entry.scope, "TEXT")}::text[] where entry_id = ${entry.id}::uuid`;
 			return;
 		}
-		await store.setEntryScope(sql, caller, { op: "entry.scope", id: entry.id, scope: entry.scope });
+		// Raw: `entry.scope` normalises, and a selector this instance does not have — a project, and
+		// above all an `@group`, which is never replicated — makes that throw. A copy that cannot
+		// follow its source because it cannot parse the source's words is a copy left readable.
+		await store.setScopeRaw(sql, entry.id, entry.scope);
 	}
 	await sql`update entry_origins set source_scope = ${sql.array(entry.scope, "TEXT")}::text[] where entry_id = ${entry.id}::uuid`;
 }
