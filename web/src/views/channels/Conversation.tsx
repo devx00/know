@@ -1,21 +1,39 @@
 /** The right pane with a conversation open: who it is with, its messages, and the box to post in it. */
 import { type ChannelSummary, type Message, parties, type Principal } from "@know/protocol";
+import {
+	Anchor,
+	Badge,
+	Box,
+	Button,
+	CloseButton,
+	Divider,
+	Group,
+	Paper,
+	Popover,
+	Stack,
+	Text,
+	Textarea,
+	Title,
+	Tooltip,
+	UnstyledButton,
+} from "@mantine/core";
+import { IconPaperclip, IconSearch } from "@tabler/icons-react";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Prose } from "../../boundary.tsx";
-import { conversation, useChannelChanged, useHistory, useMarkRead } from "../../data.ts";
+import { conversation, useChannelChanged, useGroups, useHistory, useMarkRead } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { useConnectionState, useKnowd, useLiveActivity } from "../../knowd.tsx";
 import { accessHref, placeHref, taskHref } from "../../route.ts";
-import { ScopeChips, ScopeEditor } from "../../scope.tsx";
-import { Problem, QueryNote } from "../../ui.tsx";
+import { scopeProblem, splitLines } from "../../scope.tsx";
+import { Fault, QueryState, ScopeBadges, ScopeInput } from "../tasks/parts.tsx";
 import {
 	Avatar,
 	ConversationAvatar,
 	conversationHomes,
 	conversationTitle,
 	principalLabel,
-	Role,
+	RoleText,
 	unknownTitle,
 	Who,
 } from "./people.tsx";
@@ -50,7 +68,9 @@ export function Conversation({
 			<Head name={name} summary={summary} me={me} place={place} />
 			{summary?.restricted ? (
 				// People are in every scope, so this shows only if the page is somehow not acting as one.
-				<p className="empty channels-empty">This channel is outside your scope: its messages cannot be read.</p>
+				<Text size="sm" c="dimmed" ta="center" m="auto" p="xl" maw={420}>
+					This channel is outside your scope: its messages cannot be read.
+				</Text>
 			) : (
 				<>
 					<Chain name={name} summary={summary} me={me} />
@@ -62,53 +82,133 @@ export function Conversation({
 }
 
 function Head({ name, summary, me, place }: { name: string; summary: ChannelSummary | undefined; me: string | null; place: ChannelsPlace }) {
-	const { connection } = useKnowd();
-	const changed = useChannelChanged();
 	const homes = summary ? [...conversationHomes(summary).values()] : [];
 	return (
-		<header className="channels-head">
-			<div className="channels-head-top">
+		<Stack
+			component="header"
+			gap={6}
+			px="md"
+			py="xs"
+			style={{ flex: "none", borderBottom: "1px solid var(--mantine-color-default-border)" }}
+		>
+			<Group gap="sm" wrap="nowrap">
 				{summary && <ConversationAvatar summary={summary} me={me} />}
-				<h2 className="channels-head-title">{summary ? conversationTitle(summary, me) : unknownTitle(name)}</h2>
-				<a className="channels-head-search" href={channelsHref({ ...place, creating: null, search: true, here: true })}>
+				<Title order={3} fz="md" flex={1} style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+					{summary ? conversationTitle(summary, me) : unknownTitle(name)}
+				</Title>
+				<Button
+					variant="subtle"
+					size="compact-sm"
+					leftSection={<IconSearch size={14} />}
+					component="a"
+					href={channelsHref({ ...place, creating: null, search: true, here: true })}
+				>
 					Search
-				</a>
-			</div>
+				</Button>
+			</Group>
 			{summary?.kind === "direct" && (
-				<p className="channels-head-line" title="Fixed when it was opened: the principals it was opened with and the person each agent among them works for. A person with a person key is one participant however many instances of theirs take part.">
-					<span className="channels-head-label">{count(parties(summary.participants).length, "participant")}</span>
+				<Group gap="md" align="baseline" wrap="wrap">
+					<Tooltip
+						withArrow
+						multiline
+						w={360}
+						label="Fixed when it was opened: the principals it was opened with and the person each agent among them works for. A person with a person key is one participant however many instances of theirs take part."
+					>
+						<Text size="xs" c="dimmed" tt="uppercase" lts={0.4}>
+							{count(parties(summary.participants).length, "participant")}
+						</Text>
+					</Tooltip>
 					{parties(summary.participants).map(party => (
 						<Who key={party.principal.id} party={party} me={me} />
 					))}
-				</p>
+				</Group>
 			)}
 			{homes.length > 0 && (
-				<p className="channels-head-line channels-head-remote">
-					<span className="pill remote">across instances</span>
-					<span>
-						Part of this conversation is on the linked instance {homes.join(", ")}: what is posted here is delivered there, and
-						what its participants post arrives here. <a href={placeHref("config", ["instances"])}>Linked instances</a>
-					</span>
-				</p>
+				<Group gap="xs" align="baseline" wrap="nowrap">
+					<Badge size="xs" variant="light" color="indigo" tt="none" style={{ flex: "none" }}>
+						across instances
+					</Badge>
+					<Text size="xs" c="dimmed">
+						Part of this conversation is on the linked instance {homes.join(", ")}: what is posted here is delivered there, and what
+						its participants post arrives here. <Anchor inherit href={placeHref("config", ["instances"])}>Linked instances</Anchor>
+					</Text>
+				</Group>
 			)}
 			{summary?.kind === "topic" && (
 				<>
-					<p className="channels-head-description">{summary.description}</p>
-					<div className="channels-head-line">
-						<span>{count(summary.members, "member")}</span>
-						<span>{count(summary.messages, "message")}</span>
-						<span>created by {principalLabel(summary.created_by)}</span>
-						<span className="channels-head-scope" title="Who may join, read and search it">
-							<span className="channels-head-label">scope</span> <ScopeChips scope={summary.scope} />
-						</span>
-						<ScopeEditor
-							scope={summary.scope}
-							save={async scope => changed(await connection.request({ op: "channel.scope", channel: name, scope }))}
-						/>
-					</div>
+					<Text size="sm" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+						{summary.description}
+					</Text>
+					<Group gap="md" align="center" wrap="wrap">
+						<Text size="xs" c="dimmed">
+							{count(summary.members, "member")}
+						</Text>
+						<Text size="xs" c="dimmed">
+							{count(summary.messages, "message")}
+						</Text>
+						<Text size="xs" c="dimmed">
+							created by {principalLabel(summary.created_by)}
+						</Text>
+						<Group gap={6} align="center" wrap="wrap">
+							<Text size="xs" c="dimmed" tt="uppercase" lts={0.4}>
+								scope
+							</Text>
+							<ScopeBadges scope={summary.scope} size="xs" />
+						</Group>
+						<ScopeChange channel={name} scope={summary.scope} />
+					</Group>
 				</>
 			)}
-		</header>
+		</Stack>
+	);
+}
+
+/** Replaces a topic channel's scope, from its header. */
+function ScopeChange({ channel, scope }: { channel: string; scope: readonly string[] }) {
+	const { connection } = useKnowd();
+	const changed = useChannelChanged();
+	const groups = useGroups();
+	const [open, setOpen] = useState(false);
+	// Keyed by the stored scope, so the form starts from it again once a change is saved.
+	const stored = scope.join("\n");
+	const [text, setText] = useState(stored);
+	const [seen, setSeen] = useState(stored);
+	if (seen !== stored) {
+		setSeen(stored);
+		setText(stored);
+	}
+	const selectors = splitLines(text);
+	const problem = scopeProblem(selectors, groups.data);
+	const differs = selectors.join("\n") !== stored;
+	const change = useMutation({
+		mutationFn: async () => changed(await connection.request({ op: "channel.scope", channel, scope: selectors })),
+		onSuccess: () => setOpen(false),
+	});
+	return (
+		<Popover opened={open} onChange={setOpen} position="bottom-start" withArrow width={420} trapFocus>
+			<Popover.Target>
+				<Button variant="default" size="compact-xs" aria-expanded={open} onClick={() => setOpen(!open)}>
+					Change scope
+				</Button>
+			</Popover.Target>
+			<Popover.Dropdown>
+				<Stack gap="xs">
+					<ScopeInput text={text} onChange={setText} groups={groups.data} label="Who may join, read and search it, one selector per line" />
+					<Group gap="sm" wrap="wrap">
+						<Button size="compact-sm" disabled={problem !== null || !differs || change.isPending} onClick={() => change.mutate()}>
+							Save scope
+						</Button>
+						{problem !== null && (
+							<Text size="xs" c="red">
+								{problem}
+							</Text>
+						)}
+					</Group>
+					<Fault error={groups.error} />
+					<Fault error={change.error} />
+				</Stack>
+			</Popover.Dropdown>
+		</Popover>
 	);
 }
 
@@ -265,9 +365,17 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 	};
 
 	return (
-		<div className="channels-chain">
-			<div
-				className="channels-chain-scroll"
+		<Box pos="relative" display="flex" style={{ flex: 1, minHeight: 0 }}>
+			{/* Not a `ScrollArea`: the chain reads and sets `scrollTop` on this element itself, to open at
+			    the read position and to hold the ones being read still while older ones load above them. */}
+			<Box
+				flex={1}
+				px="md"
+				pt="sm"
+				pb={6}
+				// Positioned, so that the read-position divider's `offsetTop` is measured against this scroller.
+				pos="relative"
+				style={{ minHeight: 0, overflow: "auto", overscrollBehavior: "contain" }}
 				ref={scroller}
 				onScroll={event => {
 					const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
@@ -277,44 +385,79 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 				}}
 			>
 				{hasNextPage ? (
-					<button type="button" className="quiet channels-older" disabled={isFetchingNextPage} onClick={() => void fetchNextPage()}>
+					<Button
+						variant="subtle"
+						size="compact-xs"
+						display="block"
+						mx="auto"
+						mb="xs"
+						disabled={isFetchingNextPage}
+						onClick={() => void fetchNextPage()}
+					>
 						{isFetchingNextPage ? "Loading older messages." : "Load older messages"}
-					</button>
+					</Button>
 				) : (
-					first !== undefined && <p className="channels-start">The conversation starts here.</p>
+					first !== undefined && (
+						<Text size="xs" c="dimmed" ta="center" mb="xs">
+							The conversation starts here.
+						</Text>
+					)
 				)}
-				<QueryNote query={history} empty={messages.length === 0 && "No messages here yet. Say something."} />
-				<ol className="channels-messages" ref={list}>
+				<Box ta="center" my="lg">
+					<QueryState query={history} empty={messages.length === 0 && "No messages here yet. Say something."} />
+				</Box>
+				{/* A plain list: `Stack` would own the ref, which the chain needs for its own measurements. */}
+				<ol
+					ref={list}
+					style={{ display: "flex", flexDirection: "column", gap: "var(--mantine-spacing-sm)", margin: 0, padding: 0, listStyle: "none" }}
+				>
 					{items.map(item => {
 						switch (item.kind) {
 							case "day":
 								return (
-									<li key={item.key} className="channels-day">
-										<span>{dayLabel(item.at)}</span>
+									<li key={item.key}>
+										<Divider label={dayLabel(item.at)} labelPosition="center" />
 									</li>
 								);
 							case "unread":
 								return (
-									<li key={item.key} className="channels-new" ref={divider}>
-										<span>New messages</span>
+									<li key={item.key} ref={divider}>
+										<Divider label="New messages" labelPosition="center" color="indigo" c="indigo" />
 									</li>
 								);
 							case "run":
 								return (
-									<li key={item.key} className={item.mine ? "channels-run channels-run-mine" : "channels-run"}>
+									<Group
+										key={item.key}
+										component="li"
+										gap="xs"
+										align="flex-start"
+										wrap="nowrap"
+										maw="min(78%, 640px)"
+										className={item.mine ? "channels-run-mine" : undefined}
+										style={{ alignSelf: item.mine ? "flex-end" : undefined }}
+									>
 										<Run by={item.by} mine={item.mine} at={item.at} messages={item.messages} me={me} />
-									</li>
+									</Group>
 								);
 						}
 					})}
 				</ol>
-			</div>
+			</Box>
 			{unseen > 0 && (
-				<button type="button" className="primary channels-jump" onClick={toLatest}>
+				<Button
+					size="compact-sm"
+					radius="xl"
+					pos="absolute"
+					bottom={10}
+					left="50%"
+					style={{ transform: "translateX(-50%)", boxShadow: "var(--mantine-shadow-md)" }}
+					onClick={toLatest}
+				>
 					{count(unseen, "new message")}
-				</button>
+				</Button>
 			)}
-		</div>
+		</Box>
 	);
 }
 
@@ -323,17 +466,25 @@ function Remove({ id }: { id: string }) {
 	const { connection } = useKnowd();
 	const remove = useMutation({ mutationFn: () => connection.request({ op: "message.remove", id }) });
 	return (
-		<button
-			type="button"
+		<UnstyledButton
 			className="channels-remove"
+			style={{ alignSelf: "flex-end", color: "inherit" }}
 			title="Remove this message on this instance: its text goes and who removed it is shown in its place. The other party is told and keeps its own copy until someone there removes it."
 			disabled={remove.isPending}
 			onClick={() => {
-				if (window.confirm("Remove this message here? Its text goes on this instance and cannot be brought back. The other party keeps its copy until someone there removes it.")) remove.mutate();
+				if (
+					window.confirm(
+						"Remove this message here? Its text goes on this instance and cannot be brought back. The other party keeps its copy until someone there removes it.",
+					)
+				) {
+					remove.mutate();
+				}
 			}}
 		>
-			Remove
-		</button>
+			<Text size="xs" inherit>
+				Remove
+			</Text>
+		</UnstyledButton>
 	);
 }
 
@@ -342,48 +493,79 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
 	return (
 		<>
 			{!mine && <Avatar principal={by} small />}
-			<div className="channels-run-body">
-				<div className="channels-run-by">
+			<Stack gap={3} align={mine ? "flex-end" : "flex-start"} style={{ minWidth: 0 }}>
+				<Group gap={6} align="baseline" wrap="wrap">
 					{mine ? (
-						<span className="channels-run-name">You</span>
+						<Text size="xs" c="dimmed">
+							You
+						</Text>
 					) : (
 						<>
-							<span className="channels-run-name">{principalLabel(by)}</span>
-							<span className={`channels-role channels-role-${by.kind}`}>
-								<Role principal={by} me={me} />
-							</span>
+							<Text size="xs" fw={600}>
+								{principalLabel(by)}
+							</Text>
+							<RoleText principal={by} me={me} />
 						</>
 					)}
-					<time className="time" dateTime={at} title={fullTime(at)}>
-						{clock(at)}
-					</time>
-				</div>
+					<Tooltip label={fullTime(at)} withArrow openDelay={400}>
+						<Text component="time" dateTime={at} size="xs" c="dimmed">
+							{clock(at)}
+						</Text>
+					</Tooltip>
+				</Group>
+				{/* The bubble of a message of one's own is drawn on the palette's own accent pair, not
+				    Mantine's: `markdown.css` and `channels.css` colour the Markdown inside it against that pair. */}
 				{messages.map(message => (
-					<div key={message.id} className="channels-bubble" title={fullTime(message.created_at)}>
+					<Paper
+						key={message.id}
+						className="channels-bubble"
+						withBorder
+						radius="lg"
+						px={11}
+						py={6}
+						maw="100%"
+						title={fullTime(message.created_at)}
+						bg={mine ? "var(--accent)" : "var(--mantine-color-body)"}
+						c={mine ? "var(--on-accent)" : undefined}
+						style={{
+							display: "flex",
+							flexDirection: "column",
+							alignItems: "flex-start",
+							gap: 3,
+							borderColor: mine ? "var(--accent)" : undefined,
+							// The corner nearest its sender is squared off.
+							borderTopLeftRadius: mine ? undefined : 5,
+							borderTopRightRadius: mine ? 5 : undefined,
+						}}
+					>
 						{message.removed != null ? (
-							<p className="channels-bubble-text channels-removed">Removed by {principalLabel(message.removed.by)}</p>
+							<Text size="sm" fs="italic" opacity={0.7}>
+								Removed by {principalLabel(message.removed.by)}
+							</Text>
 						) : (
 							message.body !== "" && <Prose text={message.body} className="channels-bubble-text" />
 						)}
 						{/* The other instance removed its copy; this one keeps the text and says so. */}
 						{message.removed_elsewhere != null && (
-							<p className="channels-removed">Removed on their instance by {principalLabel(message.removed_elsewhere.by)}</p>
+							<Text size="sm" fs="italic" opacity={0.7}>
+								Removed on their instance by {principalLabel(message.removed_elsewhere.by)}
+							</Text>
 						)}
 						{message.removed == null && <Remove id={message.id} />}
 						{message.entry !== null && <EntryCard id={message.entry} />}
 						{message.task !== null && (
-							<a className="channels-subject" href={taskHref(message.task)}>
+							<Anchor href={taskHref(message.task)} size="xs" fw={600} c={mine ? "inherit" : undefined} underline="always">
 								Open the task
-							</a>
+							</Anchor>
 						)}
 						{message.request !== null && (
-							<a className="channels-subject" href={accessHref(message.request)}>
+							<Anchor href={accessHref(message.request)} size="xs" fw={600} c={mine ? "inherit" : undefined} underline="always">
 								Open the access request
-							</a>
+							</Anchor>
 						)}
-					</div>
+					</Paper>
 				))}
-			</div>
+			</Stack>
 		</>
 	);
 }
@@ -414,62 +596,77 @@ function Compose({ channel, homes }: { channel: string; homes: ReadonlyMap<strin
 		if (ready && !post.isPending) post.mutate({ body, entry: attached?.id });
 	};
 	return (
-		<form
-			className="channels-compose"
-			onSubmit={event => {
+		<Stack
+			component="form"
+			gap="xs"
+			px="md"
+			pt="xs"
+			pb="sm"
+			style={{ flex: "none", borderTop: "1px solid var(--mantine-color-default-border)" }}
+			onSubmit={(event: React.FormEvent) => {
 				event.preventDefault();
 				send();
 			}}
 		>
-			<div className="channels-compose-attach">
-				{attached !== null ? (
-					<button type="button" className="share-chip" title="Remove the attached entry" onClick={() => setAttached(null)}>
-						Entry: {attached.label} <span aria-hidden="true">×</span>
-					</button>
-				) : picking ? (
-					<EntryPicker
-						onPick={entry => {
-							setAttached(entry);
-							setPicking(false);
-						}}
-						onCancel={() => setPicking(false)}
-					/>
-				) : (
-					<button type="button" className="quiet" onClick={() => setPicking(true)}>
-						Attach entry
-					</button>
-				)}
-			</div>
-			<textarea
-				rows={2}
-				value={text}
-				onChange={event => setText(event.target.value)}
-				onKeyDown={event => {
-					// Enter sends and Shift+Enter starts a new line; the Enter that confirms an input-method composition does neither.
-					if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-					event.preventDefault();
-					send();
-				}}
-				maxLength={BODY_MAX}
-				placeholder={`Message${name === undefined ? "" : ` as ${name}`}. Enter sends, Shift+Enter starts a new line.`}
-				aria-label="Message"
-			/>
-			<button type="submit" className="primary" disabled={!ready || post.isPending}>
-				{post.isPending ? "Sending" : "Send"}
-			</button>
-			<Problem error={post.error} />
+			{attached !== null ? (
+				<Badge
+					size="lg"
+					variant="light"
+					tt="none"
+					w="fit-content"
+					rightSection={<CloseButton size={14} aria-label="Remove the attached entry" onClick={() => setAttached(null)} />}
+				>
+					Entry: {attached.label}
+				</Badge>
+			) : picking ? (
+				<EntryPicker
+					onPick={entry => {
+						setAttached(entry);
+						setPicking(false);
+					}}
+					onCancel={() => setPicking(false)}
+				/>
+			) : (
+				<Button variant="subtle" size="compact-xs" w="fit-content" leftSection={<IconPaperclip size={14} />} onClick={() => setPicking(true)}>
+					Attach entry
+				</Button>
+			)}
+			<Group gap="xs" align="flex-end" wrap="nowrap">
+				<Textarea
+					flex={1}
+					autosize
+					minRows={2}
+					maxRows={12}
+					value={text}
+					onChange={event => setText(event.currentTarget.value)}
+					onKeyDown={event => {
+						// Enter sends and Shift+Enter starts a new line; the Enter that confirms an input-method composition does neither.
+						if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+						event.preventDefault();
+						send();
+					}}
+					maxLength={BODY_MAX}
+					placeholder={`Message${name === undefined ? "" : ` as ${name}`}. Enter sends, Shift+Enter starts a new line.`}
+					aria-label="Message"
+				/>
+				<Button type="submit" disabled={!ready || post.isPending}>
+					{post.isPending ? "Sending" : "Send"}
+				</Button>
+			</Group>
+			<Fault error={post.error} />
 			{/* What was posted is kept and read later: the warning says nobody is reading it now, not that it failed. */}
 			{post.data?.warning !== undefined && (
-				<p className="hint channels-compose-note" role="status">
+				<Text size="xs" c="dimmed" role="status">
 					{post.data.warning}
-				</p>
+				</Text>
 			)}
 			{post.data?.undelivered !== undefined && (
-				<p className="hint channels-compose-note" role="status">
-					Posted here, but {post.data.undelivered.map(id => homes.get(id) ?? "the other instance").join(", ")} could not be reached.
-					It is delivered, in order, once that instance is back.
-				</p>
+				<Text size="xs" c="dimmed" role="status">
+					Posted here, but {post.data.undelivered.map(id => homes.get(id) ?? "the other instance").join(", ")} could not be reached. It is
+					delivered, in order, once that instance is back.
+				</Text>
 			)}
-		</form>
+		</Stack>
 	);
 }
+

@@ -1,5 +1,6 @@
 /** How the principals of a conversation are named and told apart: people from agents, and whose each agent is. */
 import { type ChannelSummary, type Party, parties, partyLabel, type Principal } from "@know/protocol";
+import { Anchor, Avatar as Badge, Group, Text, Tooltip } from "@mantine/core";
 import { useHandles } from "../../data.ts";
 import { agentHref } from "../../route.ts";
 import { homeName, principalInitials } from "../../ui.tsx";
@@ -29,6 +30,15 @@ export function Role({ principal, me }: { principal: Principal; me: string | nul
 	if (owner === undefined) return `agent${where}`;
 	// A remote owner's handle names the instance already.
 	return `agent of ${owner.startsWith(USER_PREFIX) ? owner.slice(USER_PREFIX.length) : owner}`;
+}
+
+/** What a principal's role reads as, beside its name. */
+export function RoleText({ principal, me }: { principal: Principal; me: string | null }) {
+	return (
+		<Text component="span" size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>
+			<Role principal={principal} me={me} />
+		</Text>
+	);
 }
 
 /**
@@ -87,28 +97,41 @@ export function unknownTitle(name: string): string {
 /** A round badge for people, a squared one for agents. */
 export function Avatar({ principal, small = false }: { principal: Principal; small?: boolean }) {
 	return (
-		<span className={`avatar ${principal.kind} channels-avatar${small ? " channels-avatar-small" : ""}`} aria-hidden="true">
-			{principalInitials(principal, 2)}
-		</span>
+		<Badge
+			size={small ? 26 : 36}
+			// Agents are squared, so they are told from people at a glance.
+			radius={principal.kind === "agent" ? "sm" : "xl"}
+			color={principal.kind === "user" ? "indigo" : "gray"}
+			aria-hidden="true"
+		>
+			<Text fz={small ? 10 : 13} fw={600} lh={1}>
+				{principalInitials(principal, 2)}
+			</Text>
+		</Badge>
 	);
 }
 
 /** The badge of a whole conversation: its one counterpart, how many there are, or `#` for a topic channel. */
-export function ConversationAvatar({ summary, me }: { summary: ChannelSummary; me: string | null }) {
+export function ConversationAvatar({ summary, me, size = 36 }: { summary: ChannelSummary; me: string | null; size?: number }) {
+	const small = size < 36;
 	if (summary.kind === "topic") {
 		return (
-			<span className="avatar channels-avatar channels-avatar-topic" aria-hidden="true">
-				#
-			</span>
+			<Badge size={size} radius="sm" variant="outline" color="indigo" aria-hidden="true">
+				<Text fz={small ? 13 : 17} fw={600} lh={1}>
+					#
+				</Text>
+			</Badge>
 		);
 	}
 	const others = counterparts(summary, me);
 	const [only] = others;
-	if (others.length === 1 && only !== undefined) return <Avatar principal={only.principal} />;
+	if (others.length === 1 && only !== undefined) return <Avatar principal={only.principal} small={small} />;
 	return (
-		<span className="avatar channels-avatar channels-avatar-group" aria-hidden="true">
-			{others.length}
-		</span>
+		<Badge size={size} radius="xl" variant="outline" color="gray" aria-hidden="true">
+			<Text fz={small ? 10 : 13} fw={600} lh={1}>
+				{others.length}
+			</Text>
+		</Badge>
 	);
 }
 
@@ -118,20 +141,22 @@ export function Who({ party, me }: { party: Party; me: string | null }) {
 	const label = principalLabel(principal);
 	const instances = party.instances.length > 1 ? party.instances.map(one => one.handle).join(", ") : null;
 	return (
-		<span className="channels-who">
+		<Group gap={5} align="baseline" wrap="nowrap" display="inline-flex">
 			{principal.kind === "agent" ? (
-				<a className="channels-who-name" href={agentHref(principal.id)} title="Show in the agent directory">
-					{label}
-				</a>
+				<Tooltip label="Show in the agent directory" withArrow openDelay={400}>
+					<Anchor href={agentHref(principal.id)} size="sm" fw={600}>
+						{label}
+					</Anchor>
+				</Tooltip>
 			) : (
-				<span className="channels-who-name" title={instances === null ? undefined : `One person on several instances: ${instances}`}>
-					{label}
-					{instances !== null && ` (${party.instances.length} instances)`}
-				</span>
+				<Tooltip label={instances === null ? label : `One person on several instances: ${instances}`} withArrow openDelay={400}>
+					<Text size="sm" fw={600}>
+						{label}
+						{instances !== null && ` (${party.instances.length} instances)`}
+					</Text>
+				</Tooltip>
 			)}
-			<span className={`channels-role channels-role-${principal.kind}`}>
-				<Role principal={principal} me={me} />
-			</span>
-		</span>
+			<RoleText principal={principal} me={me} />
+		</Group>
 	);
 }

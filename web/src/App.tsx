@@ -1,8 +1,9 @@
 /**
  * The frame: Mantine's `AppShell` with the views grouped as the prototype the owner chose has
- * them, and the command palette. Each view's own content is still the hand-written one, wrapped in
- * `.legacy` so that this stylesheet's bare-element rules reach it and not Mantine's components
- * (web/src/styles.css says the same). A view converted to Mantine drops that wrapper.
+ * them, and the command palette. A view that has not been converted yet keeps its hand-written
+ * content, wrapped in `.legacy` so that this stylesheet's bare-element rules reach it and not
+ * Mantine's components (web/src/styles.css says the same). A view converted to Mantine drops that
+ * wrapper.
  */
 import {
 	ActionIcon,
@@ -161,10 +162,12 @@ function CurrentView({ view }: { view: View }) {
 	// rendered in it alone; one still hand-written also wears `.legacy`, which is what the old
 	// stylesheet's bare-element rules hang on. The two are separate classes because only the frame
 	// is a frame: `.legacy` is worn by anything that wants those rules.
-	if (view === "tasks") {
+	if (view === "tasks" || view === "channels" || view === "inbox") {
 		return (
 			<div className="page-frame">
-				<Tasks />
+				{view === "tasks" && <Tasks />}
+				{view === "channels" && <Channels />}
+				{view === "inbox" && <Inbox />}
 			</div>
 		);
 	}
@@ -179,9 +182,7 @@ function CurrentView({ view }: { view: View }) {
 	return (
 		<div className="legacy page-frame">
 			{view === "knowledge" && <Knowledge />}
-			{view === "channels" && <Channels />}
 			{view === "activity" && <Activity />}
-			{view === "inbox" && <Inbox />}
 			{view === "agents" && <Agents />}
 			{view === "config" && <Config />}
 		</div>

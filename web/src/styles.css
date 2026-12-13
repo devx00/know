@@ -1470,11 +1470,3 @@ body {
 	align-items: center;
 	gap: 6px;
 }
-
-/* In the new-conversation pane: what the typed address names, with the button that adds it. */
-.channels-addressed {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 6px 8px;
-}

@@ -1,5 +1,25 @@
-/** Knowledge entries in conversations: sending one, attaching one to a message, the card a message shows, and where an entry was shared. */
+/**
+ * Knowledge entries in conversations: sending one, attaching one to a message, the card a message
+ * shows, and where an entry was shared. Mantine throughout, so it carries no stylesheet of its own.
+ * The Knowledge view uses these too, and Mantine's components keep their own look inside `.legacy`.
+ */
 import type { EntryDetail, EntryResult, Message, RequestInput } from "@know/protocol";
+import {
+	Anchor,
+	Badge,
+	Box,
+	Button,
+	Checkbox,
+	CloseButton,
+	Group,
+	Paper,
+	ScrollArea,
+	Stack,
+	Text,
+	Textarea,
+	TextInput,
+	UnstyledButton,
+} from "@mantine/core";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { preview } from "../../boundary.tsx";
@@ -7,11 +27,12 @@ import { SHARED_LIMIT, useChannelChanged, useChannels, useEntry, useEntryShared,
 import { count } from "../../format.ts";
 import { useConnectionState, useKnowd } from "../../knowd.tsx";
 import { channelHref, entryHref } from "../../route.ts";
-import { isNote, NoteMark, Problem, QueryNote, Score, Time } from "../../ui.tsx";
+import { isNote, NoteMark, Score, Time } from "../../ui.tsx";
 import { CLOSENESS } from "../knowledge/place.ts";
 import { entryLabel } from "../knowledge/queries.ts";
-import { Avatar, ConversationAvatar, conversationMatches, conversationTitle, principalLabel, Role, unknownTitle } from "./people.tsx";
-import "./share.css";
+// The Mantine pieces step 2 built for the Tasks view; shared rather than written twice.
+import { Fault, QueryState } from "../tasks/parts.tsx";
+import { Avatar, ConversationAvatar, conversationMatches, conversationTitle, principalLabel, RoleText, unknownTitle } from "./people.tsx";
 
 type QueryRequest = Extract<RequestInput, { op: "entry.query" }>;
 
@@ -24,6 +45,8 @@ const SEMANTIC_MAX = 1000;
 const PICK_LIMIT = 8;
 /** How much of an entry's content a card shows when it has no summary. */
 const EXCERPT_MAX = 280;
+/** How tall a list of things to pick from grows before it scrolls. */
+const OPTIONS_MAX = 240;
 
 function useMe(): string | null {
 	return useConnectionState().principal?.id ?? null;
@@ -45,29 +68,61 @@ export function EntryCard({ id }: { id: string }) {
 	const entry = detail.data;
 	const text = entry === undefined ? null : entry.restricted ? entry.summary : excerpt(entry);
 	return (
-		<div className="channels-entry">
-			<QueryNote query={detail} />
-			{entry && (
-				<>
-					<span className="channels-entry-title">{entry.restricted ? "Restricted entry" : entry.title}</span>
-					<span className="channels-entry-meta">
-						{isNote(entry) ? <NoteMark resolved={entry.retired} /> : <span>{entry.type}</span>}
-						<span className="topic">{entry.topic}</span>
-						{entry.retired && !isNote(entry) && <span className="retired">retired</span>}
-						{entry.restricted && (
-							<span className="pill" title="Outside your scope: its title and data cannot be read. Access can be requested from the entry.">
-								restricted
-							</span>
+		<Paper
+			withBorder
+			p="xs"
+			mt={4}
+			bg="var(--mantine-color-body)"
+			c="var(--mantine-color-text)"
+			style={{
+				minWidth: "min(260px, 100%)",
+				maxWidth: 440,
+				borderLeft: "3px solid var(--mantine-primary-color-filled)",
+				overflowWrap: "anywhere",
+			}}
+		>
+			<Stack gap={3}>
+				<QueryState query={detail} />
+				{entry && (
+					<>
+						<Text size="sm" fw={600}>
+							{entry.restricted ? "Restricted entry" : entry.title}
+						</Text>
+						<Group gap={8} align="baseline" wrap="wrap">
+							{isNote(entry) ? <NoteMark resolved={entry.retired} /> : <Badge size="xs" variant="light" color="gray" tt="none">{entry.type}</Badge>}
+							<Badge size="xs" variant="light" color="indigo" tt="none">
+								{entry.topic}
+							</Badge>
+							{entry.retired && !isNote(entry) && (
+								<Badge size="xs" variant="outline" color="gray" tt="none">
+									retired
+								</Badge>
+							)}
+							{entry.restricted && (
+								<Badge
+									size="xs"
+									variant="outline"
+									color="gray"
+									tt="none"
+									title="Outside your scope: its title and data cannot be read. Access can be requested from the entry."
+								>
+									restricted
+								</Badge>
+							)}
+						</Group>
+						{text !== null && (
+							<Text size="sm" lineClamp={4}>
+								{text}
+							</Text>
 						)}
-					</span>
-					{text !== null && <span className="channels-entry-text">{text}</span>}
-					<Score score={entry} terse />
-				</>
-			)}
-			<a className="channels-subject" href={entryHref(id)}>
-				Open the entry
-			</a>
-		</div>
+						<Score score={entry} terse />
+					</>
+				)}
+				<Anchor href={entryHref(id)} size="xs" fw={600}>
+					Open the entry
+				</Anchor>
+			</Stack>
+		</Paper>
 	);
 }
 
@@ -83,24 +138,24 @@ interface Sent {
 	title: string;
 }
 
+/** A conversation to send an entry to, or a principal to open one with. */
 type Destination = { kind: "channel"; name: string; title: string } | { kind: "principal"; id: string; title: string };
 
-/** The control on an entry that posts it to a conversation, and says where it went. */
 export function SendToChannel({ entry }: { entry: string }) {
 	const [open, setOpen] = useState(false);
 	const [sent, setSent] = useState<Sent | null>(null);
 	return (
-		<div className="share">
-			<div className="actions">
-				<button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+		<Stack gap="xs" my="xs">
+			<Group gap="sm" wrap="wrap">
+				<Button variant="default" size="compact-sm" w="fit-content" aria-expanded={open} onClick={() => setOpen(!open)}>
 					{open ? "Cancel sending" : "Send to channel"}
-				</button>
+				</Button>
 				{sent !== null && !open && (
-					<span role="status">
-						Sent to <a href={channelHref(sent.name)}>{sent.title}</a>.
-					</span>
+					<Text size="sm" role="status">
+						Sent to <Anchor href={channelHref(sent.name)}>{sent.title}</Anchor>.
+					</Text>
 				)}
-			</div>
+			</Group>
 			{open && (
 				<SendForm
 					entry={entry}
@@ -110,7 +165,7 @@ export function SendToChannel({ entry }: { entry: string }) {
 					}}
 				/>
 			)}
-		</div>
+		</Stack>
 	);
 }
 
@@ -143,86 +198,159 @@ function SendForm({ entry, onSent }: { entry: string; onSent(where: Sent): void 
 		onSuccess: onSent,
 	});
 	return (
-		<form
-			className="share-form"
-			onSubmit={event => {
+		<Paper
+			component="form"
+			withBorder
+			p="sm"
+			maw={560}
+			onSubmit={(event: React.FormEvent) => {
 				event.preventDefault();
 				if (to !== null && !send.isPending) send.mutate(to);
 			}}
 		>
-			{to !== null ? (
-				<div className="share-chosen">
-					<span className="hint">To</span>
-					<button type="button" className="share-chip" title="Choose another" onClick={() => setTo(null)}>
-						{to.title} <span aria-hidden="true">×</span>
-					</button>
-					{to.kind === "principal" && <span className="hint">in your direct conversation, opened if there is none yet</span>}
-				</div>
-			) : (
-				<>
-					<input
-						type="search"
-						value={text}
-						onChange={event => setText(event.target.value)}
-						placeholder="Find a conversation, a person or an agent"
-						aria-label="Where to send it"
-						maxLength={200}
-						autoFocus
-					/>
-					<div className="share-options">
-						<QueryNote query={channels} />
-						{conversations.length > 0 && <p className="share-group">Conversations</p>}
-						<ul>
-							{conversations.map(summary => {
-								const title = conversationTitle(summary, me);
-								return (
-									<li key={summary.name}>
-										<button type="button" className="share-pick" onClick={() => setTo({ kind: "channel", name: summary.name, title })}>
-											<ConversationAvatar summary={summary} me={me} />
-											<span className="share-pick-name">{title}</span>
-											<span className="hint">{summary.kind === "topic" ? count(summary.members, "member") : "direct"}</span>
-										</button>
-									</li>
-								);
-							})}
-						</ul>
-						{principals.length > 0 && <p className="share-group">New direct conversation with</p>}
-						<ul>
-							{principals.map(principal => (
-								<li key={principal.id}>
-									<button
-										type="button"
-										className="share-pick"
+			<Stack gap="xs">
+				{to !== null ? (
+					<Group gap="xs" align="center" wrap="wrap">
+						<Text size="xs" c="dimmed">
+							To
+						</Text>
+						<Badge
+							size="lg"
+							variant="light"
+							tt="none"
+							rightSection={<CloseButton size={14} aria-label="Choose another" onClick={() => setTo(null)} />}
+						>
+							{to.title}
+						</Badge>
+						{to.kind === "principal" && (
+							<Text size="xs" c="dimmed">
+								in your direct conversation, opened if there is none yet
+							</Text>
+						)}
+					</Group>
+				) : (
+					<>
+						<TextInput
+							type="search"
+							value={text}
+							onChange={event => setText(event.currentTarget.value)}
+							placeholder="Find a conversation, a person or an agent"
+							aria-label="Where to send it"
+							maxLength={200}
+							autoFocus
+						/>
+						<Paper withBorder p={0}>
+							<ScrollArea.Autosize mah={OPTIONS_MAX}>
+								<Box p={channels.isPending || channels.error ? "xs" : 0}>
+									<QueryState query={channels} />
+								</Box>
+								{conversations.length > 0 && <OptionGroup label="Conversations" />}
+								{conversations.map(summary => {
+									const title = conversationTitle(summary, me);
+									return (
+										<Option key={summary.name} onClick={() => setTo({ kind: "channel", name: summary.name, title })}>
+											<ConversationAvatar summary={summary} me={me} size={26} />
+											<Text size="sm" fw={600} truncate="end" style={{ minWidth: 0 }}>
+												{title}
+											</Text>
+											<Text size="xs" c="dimmed">
+												{summary.kind === "topic" ? count(summary.members, "member") : "direct"}
+											</Text>
+										</Option>
+									);
+								})}
+								{principals.length > 0 && <OptionGroup label="New direct conversation with" />}
+								{principals.map(principal => (
+									<Option
+										key={principal.id}
 										onClick={() => setTo({ kind: "principal", id: principal.id, title: principalLabel(principal) })}
 									>
 										<Avatar principal={principal} small />
-										<span className="share-pick-name">{principalLabel(principal)}</span>
-										<span className="hint">
-											<Role principal={principal} me={me} />
-										</span>
-									</button>
-								</li>
-							))}
-						</ul>
-						{channels.data && directory.data && conversations.length === 0 && principals.length === 0 && (
-							<p className="note">No conversation or principal matches.</p>
-						)}
-						<Problem error={directory.error} />
-					</div>
-				</>
-			)}
-			<label>
-				Comment, optional
-				<textarea rows={2} value={comment} onChange={event => setComment(event.target.value)} maxLength={BODY_MAX} />
-			</label>
-			<div className="actions">
-				<button type="submit" className="primary" disabled={to === null || send.isPending}>
-					{send.isPending ? "Sending" : "Send"}
-				</button>
-				{to === null && <span className="hint">Pick where to send it.</span>}
-			</div>
-			<Problem error={send.error} />
-		</form>
+										<Text size="sm" fw={600} truncate="end" style={{ minWidth: 0 }}>
+											{principalLabel(principal)}
+										</Text>
+										<RoleText principal={principal} me={me} />
+									</Option>
+								))}
+								{channels.data && directory.data && conversations.length === 0 && principals.length === 0 && (
+									<Text size="sm" c="dimmed" p="xs">
+										No conversation or principal matches.
+									</Text>
+								)}
+								<Box p={directory.error ? "xs" : 0}>
+									<Fault error={directory.error} />
+								</Box>
+							</ScrollArea.Autosize>
+						</Paper>
+					</>
+				)}
+				<Textarea
+					label="Comment, optional"
+					autosize
+					minRows={2}
+					maxRows={8}
+					value={comment}
+					onChange={event => setComment(event.currentTarget.value)}
+					maxLength={BODY_MAX}
+				/>
+				<Group gap="sm" wrap="wrap">
+					<Button type="submit" disabled={to === null || send.isPending}>
+						{send.isPending ? "Sending" : "Send"}
+					</Button>
+					{to === null && (
+						<Text size="xs" c="dimmed">
+							Pick where to send it.
+						</Text>
+					)}
+				</Group>
+				<Fault error={send.error} />
+			</Stack>
+		</Paper>
+	);
+}
+
+/** The heading over a run of things to pick from. */
+function OptionGroup({ label }: { label: string }) {
+	return (
+		<Text size="xs" c="dimmed" fw={600} tt="uppercase" lts={0.4} px="xs" py={4} bg="var(--mantine-color-default-hover)">
+			{label}
+		</Text>
+	);
+}
+
+/** One thing to pick from a list of them. */
+function Option({
+	children,
+	onClick,
+	disabled = false,
+	active = false,
+	title,
+}: {
+	children: React.ReactNode;
+	onClick(): void;
+	disabled?: boolean;
+	active?: boolean;
+	title?: string;
+}) {
+	return (
+		<UnstyledButton
+			w="100%"
+			px="xs"
+			py={5}
+			disabled={disabled}
+			title={title}
+			onClick={onClick}
+			bg={active ? "var(--mantine-primary-color-light)" : undefined}
+			style={{
+				borderBottom: "1px solid var(--mantine-color-default-border)",
+				cursor: disabled ? "not-allowed" : "pointer",
+				opacity: disabled ? 0.6 : 1,
+			}}
+		>
+			<Group gap="xs" wrap="nowrap" align="center">
+				{children}
+			</Group>
+		</UnstyledButton>
 	);
 }
 
@@ -261,12 +389,13 @@ export function EntryPicker({ onPick, onCancel }: { onPick(entry: Attached): voi
 	const found = useEntrySearch(text, meaning);
 	const entries: EntryResult[] = found.data ?? [];
 	return (
-		<div className="share-picker">
-			<div className="share-picker-top">
-				<input
+		<Stack gap={6} w="100%">
+			<Group gap="xs" align="center" wrap="nowrap">
+				<TextInput
 					type="search"
+					flex={1}
 					value={text}
-					onChange={event => setText(event.target.value)}
+					onChange={event => setText(event.currentTarget.value)}
 					onKeyDown={event => {
 						if (event.key === "Enter") event.preventDefault();
 						if (event.key === "Escape") onCancel();
@@ -276,41 +405,58 @@ export function EntryPicker({ onPick, onCancel }: { onPick(entry: Attached): voi
 					maxLength={TEXT_MAX}
 					autoFocus
 				/>
-				<label className="share-meaning" title="Rank entries by how close their content is to the text, whatever words they use">
-					<input type="checkbox" checked={meaning} onChange={event => setMeaning(event.target.checked)} /> By meaning
-				</label>
-				<button type="button" className="quiet" onClick={onCancel}>
-					Cancel
-				</button>
-			</div>
-			<div className="share-options">
-				<QueryNote
-					query={found}
-					empty={
-						entries.length === 0 &&
-						(text.trim() === "" ? "No entries yet." : meaning ? "Nothing is close enough in meaning." : "No entry matches these words.")
-					}
+				<Checkbox
+					size="xs"
+					label="By meaning"
+					title="Rank entries by how close their content is to the text, whatever words they use"
+					checked={meaning}
+					onChange={event => setMeaning(event.currentTarget.checked)}
+					style={{ whiteSpace: "nowrap" }}
 				/>
-				<ul className={found.isPlaceholderData ? "share-stale" : undefined}>
-					{entries.map(entry => (
-						<li key={entry.id}>
-							<button
-								type="button"
-								className="share-pick"
+				<Button variant="subtle" size="compact-sm" onClick={onCancel}>
+					Cancel
+				</Button>
+			</Group>
+			<Paper withBorder p={0}>
+				<ScrollArea.Autosize mah={OPTIONS_MAX}>
+					<Box p={found.isPending || found.error || entries.length === 0 ? "xs" : 0}>
+						<QueryState
+							query={found}
+							empty={
+								entries.length === 0 &&
+								(text.trim() === "" ? "No entries yet." : meaning ? "Nothing is close enough in meaning." : "No entry matches these words.")
+							}
+						/>
+					</Box>
+					{/* What the last search found, while the next one is on its way. */}
+					<Box opacity={found.isPlaceholderData ? 0.55 : 1}>
+						{entries.map(entry => (
+							<Option
+								key={entry.id}
 								disabled={entry.restricted}
 								title={entry.restricted ? "Outside your scope: an entry you cannot read cannot be shared" : undefined}
 								onClick={() => onPick({ id: entry.id, label: entryLabel(entry) })}
 							>
-								<span className="share-pick-name">{entryLabel(entry)}</span>
-								<span className="hint">{entry.type}</span>
-								<span className="hint topic">{entry.topic}</span>
-								{entry.retired && <span className="retired">retired</span>}
-							</button>
-						</li>
-					))}
-				</ul>
-			</div>
-		</div>
+								<Text size="sm" fw={600} truncate="end" style={{ minWidth: 0 }}>
+									{entryLabel(entry)}
+								</Text>
+								<Text size="xs" c="dimmed">
+									{entry.type}
+								</Text>
+								<Badge size="xs" variant="light" color="indigo" tt="none">
+									{entry.topic}
+								</Badge>
+								{entry.retired && (
+									<Badge size="xs" variant="outline" color="gray" tt="none">
+										retired
+									</Badge>
+								)}
+							</Option>
+						))}
+					</Box>
+				</ScrollArea.Autosize>
+			</Paper>
+		</Stack>
 	);
 }
 
@@ -318,37 +464,45 @@ export function EntryPicker({ onPick, onCancel }: { onPick(entry: Attached): voi
 export function SharedIn({ id }: { id: string }) {
 	const me = useMe();
 	const shared = useEntryShared(id);
-	const channels = useChannels();
-	const byName = useMemo(() => new Map(channels.data?.map(summary => [summary.name, summary])), [channels.data]);
-	const messages: Message[] = shared.data?.messages ?? [];
+	const messages: Message[] = useMemo(() => shared.data?.messages ?? [], [shared.data]);
+	const channels = useChannels().data ?? [];
+	const byName = useMemo(() => new Map(channels.map(summary => [summary.name, summary])), [channels]);
 	const total = shared.data?.total ?? 0;
-	const hidden = total - messages.length;
 	return (
 		<>
-			<QueryNote query={shared} empty={total === 0 && "No message has shared this entry."} />
-			{shared.data && total > 0 && (
-				<p className="hint share-count">
-					Shared in {count(total, "message")}
-					{hidden > 0 && messages.length < SHARED_LIMIT && `, ${hidden} of them in channels you cannot read`}
-					{hidden > 0 && messages.length >= SHARED_LIMIT && `; the latest ${messages.length} you can read are shown`}.
-				</p>
+			<QueryState query={shared} empty={total === 0 && "No message has shared this entry."} />
+			{total > messages.length && (
+				<Text size="sm" c="dimmed" mb={6}>
+					{count(total, "message")} shared it; the {messages.length} you can read are below
+					{total > SHARED_LIMIT && `, of the ${SHARED_LIMIT} most recent`}.
+				</Text>
 			)}
-			<ul className="share-messages">
+			<Stack gap="xs">
 				{messages.map(message => {
 					const summary = byName.get(message.channel);
 					return (
-						<li key={message.id}>
-							<span className="share-message-head">
-								<span className="who">{message.created_by.id === me ? "You" : principalLabel(message.created_by)}</span>
-								<span className="hint">in</span>
-								<a href={channelHref(message.channel)}>{summary ? conversationTitle(summary, me) : unknownTitle(message.channel)}</a>
+						<Box
+							key={message.id}
+							pl="xs"
+							style={{ borderLeft: "2px solid var(--mantine-color-default-border)", overflowWrap: "anywhere" }}
+						>
+							<Group gap={6} align="baseline" wrap="wrap">
+								<Text size="sm" fw={600}>
+									{message.created_by.id === me ? "You" : principalLabel(message.created_by)}
+								</Text>
+								<Text size="xs" c="dimmed">
+									in
+								</Text>
+								<Anchor href={channelHref(message.channel)} size="sm">
+									{summary ? conversationTitle(summary, me) : unknownTitle(message.channel)}
+								</Anchor>
 								<Time at={message.created_at} />
-							</span>
-							{message.body !== "" && <span className="share-message-text">{preview(message.body)}</span>}
-						</li>
+							</Group>
+							{message.body !== "" && <Text size="sm">{preview(message.body)}</Text>}
+						</Box>
 					);
 				})}
-			</ul>
+			</Stack>
 		</>
 	);
 }
@@ -356,5 +510,9 @@ export function SharedIn({ id }: { id: string }) {
 /** How many messages shared an entry, for a heading; nothing until it is known. */
 export function SharedCount({ id }: { id: string }) {
 	const total = useEntryShared(id).data?.total;
-	return total === undefined ? null : <span className="share-total">{total}</span>;
+	return total === undefined ? null : (
+		<Badge ml={4} size="sm" variant="light" color="gray" tt="none">
+			{total}
+		</Badge>
+	);
 }
