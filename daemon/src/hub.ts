@@ -28,6 +28,12 @@ export interface Posted {
 	direct: boolean;
 	/** Ids of a direct channel's participants; empty for a topic channel. */
 	participants: string[];
+	/**
+	 * The instance wrote this on the person's behalf as part of another action — the brief that
+	 * goes to an agent when an item is handed to it. It is not the person answering the
+	 * conversation it lands in, so it closes nothing that waits there.
+	 */
+	machinery?: boolean;
 }
 
 /** Something that just committed and may belong to live feeds. */

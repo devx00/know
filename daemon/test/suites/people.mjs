@@ -239,9 +239,19 @@ await pushed(patB, more.id);
 const item = await until(async () => (await patB.req({ op: "inbox.list" })).find(i => i.channel === conv.name && i.state === "new"));
 err = await refused(patB.req({ op: "inbox.hand", id: item.id, to: "@pat" }));
 check("an item is not handed to a person", err !== null, err?.message);
+// bob has something of its own waiting for pat, in the channel the brief will land in.
+const asking = await bob.req({ op: "channel.post", channel: own.name, body: "bob asks pat something of its own" });
+await pushed(patB, asking.id);
+const bobItem = await until(async () => (await patB.req({ op: "inbox.list" })).find(i => i.channel === own.name && i.state === "new"));
+check("(setup) bob's own message waits for pat", bobItem !== undefined);
 const handed = await patB.req({ op: "inbox.hand", id: item.id, to: "pb", prompt: "answer politely" });
 check("inbox.hand to an agent", handed.state === "handed" && handed.handed_to?.id === bob.me.id && handed.prompt === "answer politely", handed);
 const brief = await bob.push(p => p.push === "message" && p.message.body.startsWith("[hand-off]"));
+// The brief lands in pat's conversation with bob, where bob's own message still waits: it is the
+// instance writing for pat, not pat answering bob, so what waits there is untouched.
+await sleep(400);
+const stillWaiting = (await patB.req({ op: "inbox.list", state: "all" })).find(i => i.id === bobItem.id);
+check("handing one item does not answer the conversation the brief lands in", stillWaiting?.state === "new", stillWaiting?.state ?? "gone");
 const lines = brief?.message.body.split("\n") ?? [];
 check("the agent gets the brief", lines[0] === "[hand-off] user/pat hands you a conversation with pa@alpha to deal with." && lines[1] === `item: ${item.id}` && lines[2] === `from: pa@alpha (${alice.me.id})` && lines[3] === `channel: ${conv.name}` && lines[4] === "instruction: answer politely", lines.slice(0, 6));
 check("the brief carries the conversation", lines.some(l => /^pa@alpha at .*: please look at the build$/.test(l)), lines);

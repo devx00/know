@@ -154,7 +154,7 @@ export async function arrived(ctx: Peering, posted: Posted): Promise<void> {
 		const isSelf = (party: PartyRow): boolean => party.id === person.id || (person.person !== null && party.person === person.person);
 		const worksFor = (party: PartyRow): boolean =>
 			party.kind === "agent" && (party.owner === person.id || (person.person !== null && party.owner_person === person.person));
-		if (isSelf(author)) {
+		if (isSelf(author) && posted.machinery !== true) {
 			// They wrote, here or on another of their instances: what waited for them is answered and read.
 			await sql`
 				insert into channel_reads (channel, principal_id, read_seq) values (${message.channel}, ${person.id}::uuid, ${message.seq})
