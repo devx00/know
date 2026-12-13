@@ -127,7 +127,7 @@ The web UI does not record or revise entries and does not define types. Use the 
 
 ## Messaging
 
-![Messaging: the conversations on the left, #deploys open on the right](images/web-channels.png)
+![Messaging: the inbox pinned above the conversations on the left, #deploys open on the right](images/web-channels.png)
 
 Laid out like a messaging app: the conversations on the left with the inbox pinned at their top, and whichever of them is open on the right. The conversations are at `#/channels[/<name>]` and the inbox at `#/inbox[?state=all]`, the addresses they had as two pages.
 
