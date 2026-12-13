@@ -82,11 +82,43 @@ interface Accepted {
 }
 
 /** A message as the last accepted layout rendered it: where it stood in the flow and how tall it was. */
-interface Rendered {
+export interface Rendered {
 	id: string;
 	offsetTop: number;
 	height: number;
 }
+/**
+ * Which message the top of the view is on, chosen from the rows of a render and the position the
+ * view is at. The one being read is the first that begins in the view; the message the top edge
+ * cuts through is it only while enough of it is there to be read, since a message whose card has
+ * just taken its height is often no more than a sliver at the edge. The answer is a **message id**:
+ * an item's key is not one, since the day divider at the top is keyed by the first loaded message
+ * of that day and a run by its first message, both of which change the moment older messages
+ * arrive. `rows` are in document order and their positions are those of the layout the caller
+ * measured them in.
+ */
+export const chooseHeld = (rows: readonly Rendered[], top: number, clientHeight: number): string | null => {
+	// Found by halving: the rows are in document order, so their tops rise along the snapshot.
+	let low = 0;
+	let high = rows.length - 1;
+	let below = -1;
+	while (low <= high) {
+		const middle = (low + high) >> 1;
+		const row = rows[middle];
+		if (!row) break;
+		if (row.offsetTop >= top) {
+			below = middle;
+			high = middle - 1;
+		} else low = middle + 1;
+	}
+	const begins = below === -1 ? undefined : rows[below];
+	const index = below === -1 ? rows.length - 1 : below - 1;
+	const cut = index < 0 ? undefined : rows[index];
+	const reading = cut !== undefined && cut.offsetTop + cut.height - top >= READING_WITHIN_PX ? cut : (begins ?? cut);
+	// Nothing begins in the view: one message is taller than it, and that one is being read.
+	const found = reading !== undefined && reading.offsetTop < top + clientHeight ? reading : (cut ?? begins);
+	return found?.id ?? null;
+};
 /** Messages from one sender further apart than this are not shown as one run. */
 const RUN_GAP_MS = 10 * 60_000;
 const NO_HOMES: ReadonlyMap<string, string> = new Map();
@@ -621,45 +653,16 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		snapshot.current = rows;
 	};
 	/**
-	 * Takes the hold from the snapshot: which message is being read, and where it sits. The one
-	 * being read is the first that begins in the view; the message the top edge cuts through is it
-	 * only while enough of it is there to be read, since a message whose card has just taken its
-	 * height is often no more than a sliver at the edge. The anchor is a **message id**: an item's
-	 * key is not one, since the day divider at the top is keyed by the first loaded message of that
-	 * day and a run by its first message, both of which change the moment older messages arrive.
+	 * Takes the hold from the snapshot: which message is being read, and where it sits. The choice
+	 * itself is {@link chooseHeld}; what is done here is the measuring it cannot do — reading the
+	 * live position of the message it names, so the offset within that message is an offset in the
+	 * layout in front of the reader rather than in one that has gone.
 	 */
 	const holdPosition = (element: HTMLElement) => {
-		const rows = snapshot.current;
 		const top = element.scrollTop;
-		// Found by halving: the rows are in document order, so their tops rise along the snapshot.
-		let low = 0;
-		let high = rows.length - 1;
-		let below = -1;
-		while (low <= high) {
-			const middle = (low + high) >> 1;
-			const row = rows[middle];
-			if (!row) break;
-			if (row.offsetTop >= top) {
-				below = middle;
-				high = middle - 1;
-			} else low = middle + 1;
-		}
-		const begins = below === -1 ? undefined : rows[below];
-		const index = below === -1 ? rows.length - 1 : below - 1;
-		const cut = index < 0 ? undefined : rows[index];
-		const reading = cut !== undefined && cut.offsetTop + cut.height - top >= READING_WITHIN_PX ? cut : (begins ?? cut);
-		// Nothing begins in the view: one message is taller than it, and that one is being read.
-		const found = reading !== undefined && reading.offsetTop < top + element.clientHeight ? reading : (cut ?? begins);
-		const id = found?.id;
-		// The snapshot says **which** message is being read. How far into it the top of the view sits
-		// is measured from the message itself, in the layout in front of the reader: an offset worked
-		// out from the snapshot's document positions is an offset in a layout that has gone, and the
-		// difference is everything the messages above re-wrapped by. Measured here (content width
-		// 371 → 389, no input), the messages above the held one lost 267px between them and the held
-		// message's own `offsetTop` fell by 269, while the view stayed where it was: the reader ended
-		// 245px further into the message they were reading.
-		const item = id === undefined ? null : (list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(id)}"]`) ?? null);
-		anchor.current = id === undefined || item === null ? null : { key: id, within: top - item.offsetTop };
+		const id = chooseHeld(snapshot.current, top, element.clientHeight);
+		const item = id === null ? null : (list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(id)}"]`) ?? null);
+		anchor.current = id === null || item === null ? null : { key: id, within: top - item.offsetTop };
 	};
 	/** Where the message being read stands now, while it is still in the list. */
 	const heldItem = () => {
