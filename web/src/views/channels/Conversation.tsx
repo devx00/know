@@ -463,6 +463,13 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 	 * the premise failing, counted where the falsification run can read it (`data-chain-breaches`).
 	 */
 	const breaches = useRef(0);
+	/**
+	 * Movement the view took while the layout was between layouts the chain has accepted, and the
+	 * breach count it was collected under. The reading position is not moved by it there, because
+	 * what moved is not yet known to be a layout or a person; it is answered in the next layout the
+	 * chain accepts, and only if the range was held throughout, which is what the count checks.
+	 */
+	const drift = useRef({ px: 0, breaches: 0 });
 	/** A reconcile asked for before the next frame. */
 	const pending = useRef(0);
 	/** Whether what moved the view last was focus landing in the chain rather than reading. */
@@ -484,6 +491,7 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		suspended.current = false;
 		reach.current = 0;
 		focused.current = false;
+		drift.current = { px: 0, breaches: breaches.current };
 		pinned.current = true;
 		shown.current = { first: undefined, last: -1, placed: false };
 		if (pending.current !== 0) {
@@ -504,28 +512,51 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		clientHeight: element.clientHeight,
 		flowHeight: list.current?.offsetHeight ?? 0,
 	});
-	/** Holds the range a position needs, before anything is asked to go there. */
-	const lease = (top: number) => {
-		if (top <= reach.current) return;
-		reach.current = top;
-		extent.current?.style.setProperty("--chain-lease", `${Math.ceil(top)}px`);
+	/** The range the scroller is exposing. Range is not height: this is what has to stay exposed. */
+	const exposedRange = (element: HTMLElement) => element.scrollHeight - element.clientHeight;
+	/**
+	 * Holds a range. The extent is this much plus the view's own height, worked out in CSS, so the
+	 * protection follows `clientHeight` during the layout that changes it. What is held is the range
+	 * the scroller has **exposed**, not the furthest the view has been: the compositor can carry a
+	 * reader into range the chain never wrote to, and range the chain does not hold is range the
+	 * layout can take away under them. It only ever grows here; the one way it comes down is a
+	 * commit, below.
+	 */
+	const holdRange = (range: number) => {
+		if (range <= reach.current) return;
+		reach.current = range;
+		extent.current?.style.setProperty("--chain-lease", `${Math.ceil(range)}px`);
 	};
-	/** Gives the range back, once the view stands inside the conversation and nothing is owed. */
-	const release = () => {
-		if (reach.current === 0) return;
-		reach.current = 0;
-		extent.current?.style.removeProperty("--chain-lease");
+	/**
+	 * Gives range back the only way it may be given back: the view is put inside the range that will
+	 * remain, and only then is the range lowered, so that the lowering clamps nothing. Both steps
+	 * are the chain's own and the position is read back after them — there is no moment at which the
+	 * layout decides where the reader is.
+	 */
+	const commitRange = (element: HTMLElement, range: number) => {
+		const limit = Math.max(range, 0);
+		if (limit >= reach.current) {
+			holdRange(limit);
+			return;
+		}
+		if (element.scrollTop > limit) element.scrollTop = limit;
+		reach.current = limit;
+		if (limit === 0) extent.current?.style.removeProperty("--chain-lease");
+		else extent.current?.style.setProperty("--chain-lease", `${Math.ceil(limit)}px`);
+		believed.current = element.scrollTop;
 	};
 	/**
 	 * The one place the chain moves the view: the first placing, pagination, a card's height, the
-	 * reader's own post, the newest message and the jump to it all come through here. The result is
-	 * read back, because a write the layout would not take is exactly what the debt is for.
+	 * reader's own post, the newest message and the jump to it all come through here. The range a
+	 * position needs is held before the position is asked for, and the result is read back, because
+	 * a write the layout would not take is exactly what the debt is for.
 	 */
 	const place = (element: HTMLElement, top: number) => {
-		lease(top);
+		holdRange(top);
 		element.scrollTop = top;
 		const landed = element.scrollTop;
 		believed.current = landed;
+		holdRange(exposedRange(element));
 		return landed;
 	};
 	/** Keeps the messages around the view as this layout rendered them. */
@@ -602,10 +633,24 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		pending.current = 0;
 		const element = scroller.current;
 		if (!element || !list.current) return;
+		// Whatever the scroller is exposing is held first, before anything in this pass can take it
+		// away: the range is protected without consulting what it is protecting against.
+		holdRange(exposedRange(element));
+		// What moved while the layout was between accepted ones is the reader's — the range was held
+		// throughout, so nothing could have been clamped — and it is answered here, in a layout the
+		// chain is about to accept, rather than against one nobody was reading. A breach says the
+		// range was not held after all, and then it is not theirs to keep.
+		const moved = drift.current;
+		drift.current = { px: 0, breaches: breaches.current };
+		const read = anchor.current;
+		if (moved.px !== 0 && read !== null && moved.breaches === breaches.current) anchor.current = { key: read.key, top: read.top - moved.px };
+		const conversationEnd = Math.max(flowBottom() - element.clientHeight, 0);
 		if (pinned.current) {
-			// Following the end means the end of the conversation, never the end of a lease.
-			release();
-			place(element, Math.max(flowBottom() - element.clientHeight, 0));
+			// Following the end means the end of the conversation, never the end of a lease: the view
+			// goes there first and the range comes down to it after, which is the only order in which
+			// no tail is left and nothing is clamped.
+			place(element, conversationEnd);
+			commitRange(element, conversationEnd);
 			accepted.current = geometryOf(element);
 			takeSnapshot(element);
 			owed.current = false;
@@ -629,7 +674,10 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 			owed.current = false;
 			tries.current = 0;
 			suspended.current = false;
-			if (landed + element.clientHeight <= flowBottom() + 1) release();
+			// At rest with the reading position inside the conversation, the range the conversation
+			// does not need is committed away — the view is already inside what remains, so this
+			// moves nobody, and it is what leaves no tail under the last message.
+			if (landed <= conversationEnd) commitRange(element, conversationEnd);
 			showDebt(element);
 			return;
 		}
@@ -638,11 +686,12 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		owed.current = true;
 		tries.current += 1;
 		if (tries.current >= RECONCILE_TRIES) {
-			// The position cannot be reached. The reading position and the debt stay as they are, the
-			// range goes back so that nothing settles blank, and the view is left at the nearest legal
-			// place — without that place becoming what the reader is taken to be reading.
+			// The position cannot be reached. The reading position and the debt stay as they are, and
+			// the range is committed down to the conversation — the view moved inside it first — so
+			// the reader is left at the nearest legal place with nothing blank below it, and that
+			// place does not become what they are taken to be reading.
 			suspended.current = true;
-			release();
+			commitRange(element, conversationEnd);
 		} else scheduleReconcile();
 		showDebt(element);
 	};
@@ -736,10 +785,13 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 					const landed = element.scrollTop;
 					const moved = believed.current === null ? 0 : landed - believed.current;
 					believed.current = landed;
-					// The lease is what makes a clamp impossible. A range below it is the premise
-					// failing, not something to explain the movement away with: it is counted for the
-					// run that has to falsify it, and the movement is still treated as the reader's.
-					if (reach.current > 0 && element.scrollHeight - element.clientHeight + 1 < reach.current) {
+					// Whatever is exposed is held, every time, before anything else is decided: the
+					// reader can be carried by the compositor into range the chain never wrote to, and
+					// range that is not held is range the next layout can take away under them.
+					holdRange(exposedRange(element));
+					// A range below what is held is the premise failing, not something to explain the
+					// movement away with: it is counted for the run that has to falsify it.
+					if (reach.current > 0 && exposedRange(element) + 1 < reach.current) {
 						breaches.current += 1;
 						element.dataset.chainBreaches = String(breaches.current);
 					}
@@ -747,13 +799,6 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 					// having moved nothing. Anything that did move is the reader, or focus landing
 					// somewhere, which is a person acting too.
 					if (moved === 0) return;
-					// The furthest the view has been is held from here on, before anything shrinks under
-					// it: a range protected only once a shrink has been measured is protected too late.
-					// While it is within the conversation this holds no range the flow does not already
-					// provide, so it costs the layout nothing to stand there.
-					lease(landed);
-					const held = anchor.current;
-					if (held !== null) anchor.current = { key: held.key, top: held.top - moved };
 					// Input starts the tries again: what could not be reached before may be now, and
 					// in any case the reader has just said where they are.
 					suspended.current = false;
@@ -761,21 +806,29 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 					const geometry = geometryOf(element);
 					const was = accepted.current;
 					if (was === null || was.width !== geometry.width || was.clientHeight !== geometry.clientHeight || was.flowHeight !== geometry.flowHeight) {
-						// A layout that has not been measured, corrected and accepted: it is answered,
-						// and no reading position is taken from it.
+						// Whether the layout changed is decided before the reading position is touched,
+						// not after: a movement in a layout the chain has not accepted may be a person
+						// or may be the layout, and moving the hold by it here is how a clamp passes
+						// for reading. It is kept as drift and answered by the next accepted layout.
+						drift.current = { px: drift.current.px + moved, breaches: drift.current.breaches };
 						focused.current = false;
 						scheduleReconcile();
 						return;
 					}
+					// This layout is one the chain measured, corrected and accepted, so what moved in
+					// it is the reader: the message they are reading has not changed, it has moved.
+					const held = anchor.current;
+					if (held !== null) anchor.current = { key: held.key, top: held.top - moved };
 					holdPosition(element);
 					takeSnapshot(element);
-					// `End` goes to the end of the scrollable area, which during a lease is past the
-					// conversation. Nothing of it is down there: the range goes back and the view with it.
-					if (landed + element.clientHeight > flowBottom() + 1) {
+					// `End` goes to the end of the scrollable area, which while range is held is past
+					// the conversation. Nothing of it is down there: the view goes to the end of the
+					// conversation and the range is committed down to it, in that order.
+					if (landed > Math.max(flowBottom() - element.clientHeight, 0) + 1) {
 						// The reader has said where they are, which settles any correction still owed.
 						owed.current = false;
-						release();
 						place(element, Math.max(flowBottom() - element.clientHeight, 0));
+						commitRange(element, Math.max(flowBottom() - element.clientHeight, 0));
 						takeSnapshot(element);
 						holdPosition(element);
 					}
@@ -795,80 +848,79 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 					focused.current = true;
 				}}
 			>
-				{/* The range the chain leases, which the conversation does not always provide: its own
-				    height is the lease plus the height of the view, worked out in CSS so that the range
-				    follows `clientHeight` during the layout that changes it. Out of flow and out of the
-				    way: it is measured by nobody, catches nothing, and adds no range while the lease is
-				    nothing, which is what `--chain-lease` is unset to mean. */}
-				<div
-					ref={extent}
-					aria-hidden
-					style={{ position: "absolute", top: 0, left: 0, width: 1, height: "calc(var(--chain-lease, 0px) + 100%)", pointerEvents: "none" }}
-				/>
-				{hasNextPage ? (
-					<Button
-						variant="subtle"
-						size="compact-xs"
-						display="block"
-						mx="auto"
-						mb="xs"
-						disabled={isFetchingNextPage}
-						onClick={() => {
-							const element = scroller.current;
-							if (element) holdPosition(element);
-							void fetchNextPage();
-						}}
+				{/* The extent: everything the chain shows is inside it, and it owns the whole scroll
+				    range. Its height is the range the chain holds plus the height of the view, worked
+				    out in CSS, so the range follows `clientHeight` during the layout that changes it
+				    rather than being installed from a callback after that layout has already clamped.
+				    `overflow: clip` so that nothing inside can expose range the chain does not hold,
+				    with a margin for what paints outside its box — the control that removes a message
+				    hangs beside its bubble. Not positioned: messages are measured against the scroller. */}
+				<div ref={extent} style={{ minHeight: "calc(var(--chain-lease, 0px) + 100%)", overflow: "clip", overflowClipMargin: "120px" }}>
+					{hasNextPage ? (
+						<Button
+							variant="subtle"
+							size="compact-xs"
+							display="block"
+							mx="auto"
+							mb="xs"
+							disabled={isFetchingNextPage}
+							onClick={() => {
+								const element = scroller.current;
+								if (element) holdPosition(element);
+								void fetchNextPage();
+							}}
+						>
+							{isFetchingNextPage ? "Loading older messages." : "Load older messages"}
+						</Button>
+					) : (
+						first !== undefined && (
+							<Text size="xs" c="dimmed" ta="center" mb="xs">
+								The conversation starts here.
+							</Text>
+						)
+					)}
+					<Box ta="center" my="lg">
+						<QueryState query={history} empty={messages.length === 0 && "No messages here yet. Say something."} />
+					</Box>
+					{/* A plain list: `Stack` would own the ref, which the chain needs for its own measurements. */}
+					<ol
+						ref={list}
+						style={{ display: "flex", flexDirection: "column", gap: "var(--mantine-spacing-sm)", margin: 0, padding: 0, listStyle: "none" }}
 					>
-						{isFetchingNextPage ? "Loading older messages." : "Load older messages"}
-					</Button>
-				) : (
-					first !== undefined && (
-						<Text size="xs" c="dimmed" ta="center" mb="xs">
-							The conversation starts here.
-						</Text>
-					)
-				)}
-				<Box ta="center" my="lg">
-					<QueryState query={history} empty={messages.length === 0 && "No messages here yet. Say something."} />
-				</Box>
-				{/* A plain list: `Stack` would own the ref, which the chain needs for its own measurements. */}
-				<ol
-					ref={list}
-					style={{ display: "flex", flexDirection: "column", gap: "var(--mantine-spacing-sm)", margin: 0, padding: 0, listStyle: "none" }}
-				>
-					{items.map(item => {
-						switch (item.kind) {
-							case "day":
-								return (
-									<li key={item.key} data-item={item.key}>
-										<Divider label={dayLabel(item.at)} labelPosition="center" />
-									</li>
-								);
-							case "unread":
-								return (
-									<li key={item.key} data-item={item.key} ref={divider}>
-										<Divider label="New messages" labelPosition="center" color="indigo" c="indigo" />
-									</li>
-								);
-							case "run":
-								return (
-									<Group
-										key={item.key}
-										data-item={item.key}
-										component="li"
-										gap="xs"
-										align="flex-start"
-										wrap="nowrap"
-										maw="min(78%, 640px)"
-										className={item.mine ? "channels-run-mine" : undefined}
-										style={{ alignSelf: item.mine ? "flex-end" : undefined }}
-									>
-										<Run by={item.by} mine={item.mine} at={item.at} messages={item.messages} me={me} />
-									</Group>
-								);
-						}
-					})}
-				</ol>
+						{items.map(item => {
+							switch (item.kind) {
+								case "day":
+									return (
+										<li key={item.key} data-item={item.key}>
+											<Divider label={dayLabel(item.at)} labelPosition="center" />
+										</li>
+									);
+								case "unread":
+									return (
+										<li key={item.key} data-item={item.key} ref={divider}>
+											<Divider label="New messages" labelPosition="center" color="indigo" c="indigo" />
+										</li>
+									);
+								case "run":
+									return (
+										<Group
+											key={item.key}
+											data-item={item.key}
+											component="li"
+											gap="xs"
+											align="flex-start"
+											wrap="nowrap"
+											maw="min(78%, 640px)"
+											className={item.mine ? "channels-run-mine" : undefined}
+											style={{ alignSelf: item.mine ? "flex-end" : undefined }}
+										>
+											<Run by={item.by} mine={item.mine} at={item.at} messages={item.messages} me={me} />
+										</Group>
+									);
+							}
+						})}
+					</ol>
+				</div>
 			</Box>
 			{unseen > 0 && (
 				<Button
