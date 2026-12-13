@@ -918,10 +918,6 @@ body {
 	list-style: none;
 }
 
-.rows.stale {
-	opacity: 0.55;
-}
-
 .row {
 	display: grid;
 	gap: 2px;
@@ -1388,25 +1384,6 @@ body {
 .agents-rename {
 	display: grid;
 	gap: 8px;
-}
-
-/* Activity */
-
-.activity-row {
-	grid-template-columns: auto minmax(0, 1fr) auto;
-	align-items: start;
-	gap: 10px;
-	max-width: 1100px;
-}
-
-.activity-body {
-	display: grid;
-	gap: 2px;
-	min-width: 0;
-}
-
-.activity-older {
-	margin: 10px 12px 16px;
 }
 
 /* Stands for an entry's type where the entry is a note: not established knowledge. */

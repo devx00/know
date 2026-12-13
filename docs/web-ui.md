@@ -166,9 +166,9 @@ A kanban board: one column per state — **Ready**, **Blocked**, **Claimed**, **
 
 ## Activity
 
-Everything committed, newest first: entries recorded, revised or retired, messages posted, and tasks by their latest change. New items appear at the top as they happen.
+Everything committed, newest first: entries recorded, revised or retired, messages posted, and tasks by their latest change. Each line is a card: who did it, what they did, when, and what it was called; the whole card is the link, to the entry's revision, to the channel the message is in, or to the task. New items appear at the top as they happen, and a **Live** mark beside the title says whether the daemon is connected to push them.
 
-Filters: the shared ones, plus which kinds to show (entries, messages, tasks). "Load older" at the bottom fetches the page before.
+Filters: the search box and which kinds to show (entries, messages, tasks) sit above the stream, the shared ones (scope, user, agent, project) in a **Filters** drawer whose badge counts how many narrow it, with **Clear** inside. No kind ticked is all three. **Load older** at the bottom fetches the page before.
 
 ## People
 

@@ -3,24 +3,20 @@
  * Mantine throughout, so it wears no `.legacy` wrapper and needs no stylesheet of its own.
  */
 import type { PrincipalInfo } from "@know/protocol";
-import { Anchor, Box, Button, Drawer, Group, Indicator, ScrollArea, Stack, Text, TextInput, Title } from "@mantine/core";
-import { IconFilter, IconPlus, IconSearch } from "@tabler/icons-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Anchor, Box, Button, Drawer, Group, Indicator, ScrollArea, Stack, Text, Title } from "@mantine/core";
+import { IconFilter, IconPlus } from "@tabler/icons-react";
+import { useMemo, useState } from "react";
 import { usePrincipals } from "../data.ts";
 import { idOf, NO_WHO, readWho, type Who } from "../filters.tsx";
 import { go, usePlace } from "../route.ts";
 import { Board } from "./tasks/Board.tsx";
 import { TaskPanel } from "./tasks/Detail.tsx";
-import { appliedCount, TaskFilters } from "./tasks/Filters.tsx";
+import { appliedCount, SearchBox, TaskFilters } from "./tasks/Filters.tsx";
 import { NewTask } from "./tasks/NewTask.tsx";
 import { Fault, QueryState } from "./tasks/parts.tsx";
 import { useNow } from "./tasks/people.tsx";
 import { BOARD, type Links, readAct, readReady, readRole, type Target, tasksHref } from "./tasks/place.ts";
 import { useBoard } from "./tasks/queries.ts";
-
-/** How long after the last keystroke what is typed in the search box is applied. */
-const COMMIT_AFTER_MS = 350;
-const SEARCH_MAX = 500;
 
 export function Tasks() {
 	const place = usePlace();
@@ -89,7 +85,7 @@ export function Tasks() {
 			</Group>
 
 			<Group gap="sm" wrap="nowrap" role="search">
-				<Search who={who} onChange={setWho} />
+				<SearchBox who={who} onChange={setWho} label="Search titles and descriptions" />
 				{/* At every width, not only below the breakpoint: a rail beside the board left two of
 				    the five columns off a 1400 window, and the board is what the page is for. */}
 				<Indicator label={applied} size={16} disabled={applied === 0}>
@@ -165,56 +161,5 @@ export function Tasks() {
 				{target.create && <NewTask directory={directory} onCreated={created => go(links.task(created.id))} />}
 			</Drawer>
 		</Stack>
-	);
-}
-
-/** The search box: what is typed is applied a moment after the typing stops, and at once on Enter. */
-function Search({ who, onChange }: { who: Who; onChange(next: Who): void }) {
-	const applied = who.q.trim();
-	const [draft, setDraft] = useState(who.q);
-	// The search text the draft was last reconciled with, and the last one this box asked for.
-	const [seen, setSeen] = useState(applied);
-	const [sent, setSent] = useState<string | null>(null);
-	if (seen !== applied) {
-		setSeen(applied);
-		// A text this box did not ask for (back/forward, a link) replaces what is typed; its own
-		// arriving late must not undo what was typed since.
-		if (sent !== applied) setDraft(who.q);
-		setSent(null);
-	}
-	const typed = draft.trim();
-	const problem = typed.length > SEARCH_MAX ? `Search for at most ${SEARCH_MAX} characters.` : null;
-	const latest = useRef({ who, onChange });
-	useEffect(() => {
-		latest.current = { who, onChange };
-	});
-	const apply = () => {
-		if (problem !== null || typed === latest.current.who.q.trim()) return;
-		setSent(typed);
-		latest.current.onChange({ ...latest.current.who, q: typed });
-	};
-	const pending = useRef(apply);
-	pending.current = apply;
-	useEffect(() => {
-		// Only typing restarts the pause; what runs then is the newest `apply`, which reads the rest as it is by then.
-		const timer = window.setTimeout(() => pending.current(), COMMIT_AFTER_MS);
-		return () => window.clearTimeout(timer);
-	}, [draft]);
-	return (
-		<TextInput
-			flex="1 1 240px"
-			placeholder="Search titles and descriptions"
-			aria-label="Search titles and descriptions"
-			leftSection={<IconSearch size={16} />}
-			value={draft}
-			onChange={event => setDraft(event.currentTarget.value)}
-			onKeyDown={event => {
-				if (event.key === "Enter" && !event.nativeEvent.isComposing) apply();
-			}}
-			error={problem}
-			spellCheck={false}
-			autoCapitalize="off"
-			autoComplete="off"
-		/>
 	);
 }
