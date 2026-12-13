@@ -65,6 +65,16 @@
  * variables too, so that a page still on the hand-written stylesheet follows the switch rather
  * than only the system's preference.
  */
+/* Mantine fills a destructive button with `red` at the primary shade and writes white on it: that
+   measured 3.28:1 in light and 2.32:1 in dark, below the 4.5:1 a label needs. A darker red carries
+   white in both schemes; the light variants (badges, alerts) are untouched. The scheme selectors
+   are Mantine's own, since its declarations would otherwise win on specificity. */
+:root:root[data-mantine-color-scheme="light"],
+:root:root[data-mantine-color-scheme="dark"] {
+	--mantine-color-red-filled: #b02525;
+	--mantine-color-red-filled-hover: #991f1f;
+}
+
 :root[data-mantine-color-scheme="dark"] {
 	/* Native controls and scrollbars follow `color-scheme`, not the palette: left at `light dark`
 	   they keep the system's, so on a dark machine a page switched to light drew black checkboxes. */
