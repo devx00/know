@@ -4,7 +4,7 @@
  * Mantine throughout, so it wears no `.legacy` wrapper and needs no stylesheet of its own.
  */
 import type { PrincipalInfo } from "@know/protocol";
-import { Button, Drawer, Group, Indicator, ScrollArea, SegmentedControl, SimpleGrid, Stack, Text, TextInput, Title } from "@mantine/core";
+import { Button, Chip, Drawer, Group, Indicator, ScrollArea, SimpleGrid, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { IconFilter, IconSearch } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
@@ -17,11 +17,9 @@ import { principalRole, refersTo, useNow, worksFor } from "../ui.tsx";
 import { PrincipalCard } from "./agents/Card.tsx";
 import { AgentFilters, appliedCount } from "./agents/Filters.tsx";
 import { Note } from "./agents/parts.tsx";
+import { hasStatus, matchesStatuses, readStatuses, STATUSES, statusParam, toggleStatus, type Status } from "./agents/status.ts";
 
-/** What a principal can be listed by: whether it is connected, or what one of its sessions is doing. */
-const STATUSES = ["all", "online", "working", "waiting", "idle", "offline"] as const;
-type Status = (typeof STATUSES)[number];
-const STATUS_LABELS: Record<Status, string> = {
+const STATUS_LABELS: Record<Status | "all", string> = {
 	all: "All",
 	online: "Online",
 	working: "Working",
@@ -33,19 +31,6 @@ const STATUS_LABELS: Record<Status, string> = {
 const CLOCK_MS = 15_000;
 /** How long after the last keystroke what is typed in the search box is applied. */
 const COMMIT_AFTER_MS = 350;
-
-function hasStatus(principal: PrincipalInfo, status: Status): boolean {
-	switch (status) {
-		case "all":
-			return true;
-		case "online":
-			return principal.online;
-		case "offline":
-			return !principal.online;
-		default:
-			return principal.sessions.some(session => session.state.status === status);
-	}
-}
 
 type Handles = Readonly<Record<string, string>>;
 
@@ -70,7 +55,7 @@ function matches(principal: PrincipalInfo, who: Who, handles: Handles): boolean 
 export function Agents() {
 	const { params } = usePlace();
 	const who = readWho(params);
-	const status = STATUSES.find(known => known === params.get("status")) ?? "all";
+	const statuses = readStatuses(params);
 	const principals = usePrincipals("");
 	const me = useConnectionState().principal?.id;
 	const handles = useHandles();
@@ -79,7 +64,7 @@ export function Agents() {
 	const all = principals.data ?? [];
 	const narrowed = all.filter(principal => matches(principal, who, handles));
 	const list = narrowed
-		.filter(principal => hasStatus(principal, status))
+		.filter(principal => matchesStatuses(principal, statuses))
 		// Connected principals first, then this instance's before those of linked ones; within each by
 		// handle, so a change of state does not reshuffle the page.
 		.sort(
@@ -94,10 +79,10 @@ export function Agents() {
 		agent: who.agent.map(ref => idOf(ref, all, false) ?? ref),
 		owner: who.owner.map(ref => idOf(ref, all, true) ?? ref),
 	};
-	const href = (next: Who, listed: Status) =>
+	const href = (next: Who, listed: readonly Status[]) =>
 		placeHref("agents", [], {
 			...whoParams({ ...NO_WHO, q: next.q, owner: next.owner, agent: next.agent, project: next.project }),
-			status: listed === "all" ? null : listed,
+			status: statusParam(listed),
 		});
 	const applied = appliedCount(shown);
 	return (
@@ -122,7 +107,7 @@ export function Agents() {
 			</Stack>
 
 			<Group gap="sm" wrap="wrap" role="search">
-				<Search text={who.q} onChange={next => go(href({ ...shown, q: next }, status), { replace: true })} />
+				<Search text={who.q} onChange={next => go(href({ ...shown, q: next }, statuses), { replace: true })} />
 				<Indicator label={applied} size={16} disabled={applied === 0}>
 					<Button variant="default" leftSection={<IconFilter size={16} />} onClick={() => setFiltersOpen(true)}>
 						Filters
@@ -132,16 +117,21 @@ export function Agents() {
 
 			{/* The page's own axis, so it stays in front of the reader rather than behind the button. */}
 			<ScrollArea type="auto" offsetScrollbars="x">
-				<SegmentedControl
-					size="xs"
-					value={status}
-					onChange={next => go(href(shown, next as Status))}
-					aria-label="Status"
-					data={STATUSES.map(known => ({
-						value: known,
-						label: `${STATUS_LABELS[known]} ${narrowed.filter(principal => hasStatus(principal, known)).length}`,
-					}))}
-				/>
+				<Group gap="xs" wrap="nowrap" role="group" aria-label="Status">
+					<Chip size="xs" checked={statuses.length === 0} onChange={() => go(href(shown, []))}>
+						{STATUS_LABELS.all} {narrowed.length}
+					</Chip>
+					{STATUSES.map(known => (
+						<Chip
+							key={known}
+							size="xs"
+							checked={statuses.includes(known)}
+							onChange={() => go(href(shown, toggleStatus(statuses, known)))}
+						>
+							{STATUS_LABELS[known]} {narrowed.filter(principal => hasStatus(principal, known)).length}
+						</Chip>
+					))}
+				</Group>
 			</ScrollArea>
 
 			<Note
@@ -166,8 +156,8 @@ export function Agents() {
 			<Drawer opened={filtersOpen} onClose={() => setFiltersOpen(false)} title="Filters" position="left" size={320} padding="lg">
 				<AgentFilters
 					who={shown}
-					onWho={next => go(href(next, status), { replace: true })}
-					onClear={() => go(href({ ...NO_WHO, q: shown.q }, status))}
+					onWho={next => go(href(next, statuses), { replace: true })}
+					onClear={() => go(href({ ...NO_WHO, q: shown.q }, statuses))}
 				/>
 			</Drawer>
 		</Stack>

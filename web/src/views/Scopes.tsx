@@ -1,11 +1,11 @@
-/** Which scopes are open, and who was granted access to one: `#/config/scopes`. */
-import { Anchor, Badge, Button, Card, Code, Group as Row, NativeSelect, Stack, Text, Textarea, TextInput } from "@mantine/core";
+/** Which scopes are open, and who was granted access: `#/config/scopes[/<selector>][?new]`. */
+import { Anchor, Badge, Button, Card, Code, Group as Row, NativeSelect, NavLink, SimpleGrid, Stack, Text, Textarea, TextInput } from "@mantine/core";
 import type { Group, Principal, PrincipalInfo, ScopeInfo } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useGroups, usePrincipals, useScopes, useScopesChanged } from "../data.ts";
 import { useKnowd } from "../knowd.tsx";
-import { placeHref } from "../route.ts";
+import { go, placeHref, usePlace } from "../route.ts";
 import { restrictableProblem } from "../scope.tsx";
 import { MONO, Part } from "./config/parts.tsx";
 import { Failure, MONO_INPUT } from "./people/parts.tsx";
@@ -15,10 +15,20 @@ const DESCRIPTION_MAX = 2000;
 const SELECTOR_MAX = 170;
 
 export function Scopes() {
+	const { path, params } = usePlace();
+	const selector = path[1] ?? null;
+	const create = selector === null && params.has("new");
+	const search = params.get("q") ?? "";
+	const needle = search.trim().toLowerCase();
 	const scopes = useScopes();
 	const principals = usePrincipals("");
 	const groups = useGroups();
 	const list = scopes.data ?? [];
+	const selected = list.find(scope => scope.selector === selector);
+	const filtered = needle === "" ? list : list.filter(scope =>
+		scope.selector.toLowerCase().includes(needle) || (scope.description ?? "").toLowerCase().includes(needle),
+	);
+	const allHref = placeHref("config", ["scopes"], { q: search });
 	// People read everything already, so only agents can gain anything from a grant; and a scope
 	// cannot be granted to a principal of a linked instance, whose access is that instance's grants.
 	const agents = principals.data?.filter(principal => principal.kind !== "user" && principal.home === null) ?? [];
@@ -37,21 +47,65 @@ export function Scopes() {
 				</>
 			}
 		>
-			<NewScope known={list} groups={groups.data} agents={agents} />
 			<Failure error={principals.error} />
 			<Failure error={groups.error} />
-			<QueryState query={scopes} empty={list.length === 0 && "No scope is open or has grants: every scope admits only the readers it names."} />
-			<Stack gap="sm">
-				{list.map(scope => (
-					// Keyed by what is stored, so the description starts from it again once a change is saved.
-					<ScopeCard key={`${scope.selector} ${scope.open} ${scope.description ?? ""}`} scope={scope} agents={agents} />
-				))}
-			</Stack>
+			<SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+				<Stack gap={2}>
+					<Button component="a" href={placeHref("config", ["scopes"], { new: true, q: search })} size="xs" w="fit-content" mb="xs">
+						New scope
+					</Button>
+					<TextInput
+						label="Filter scopes"
+						placeholder="Selector or description"
+						value={search}
+						mb="xs"
+						onChange={event => go(placeHref("config", selector === null ? ["scopes"] : ["scopes", selector], {
+							new: create,
+							q: event.currentTarget.value,
+						}), { replace: true })}
+					/>
+					<QueryState query={scopes} empty={list.length === 0 && "No scope is open or has grants: every scope admits only the readers it names."} />
+					{list.length > 0 && filtered.length === 0 && <Text size="sm" c="dimmed">No scopes match this filter.</Text>}
+					{filtered.map(scope => (
+						<NavLink
+							key={scope.selector}
+							component="a"
+							href={placeHref("config", ["scopes", scope.selector], { q: search })}
+							active={scope.selector === selector}
+							aria-current={scope.selector === selector || undefined}
+							label={
+								<Row gap="xs" justify="space-between">
+									<Text size="sm" fw={600} ff="monospace">{scope.selector}</Text>
+									<Badge size="sm" color={scope.open ? "green" : "gray"}>{scope.open ? "open" : "restricted"}</Badge>
+								</Row>
+							}
+							description={scope.description}
+						/>
+					))}
+				</Stack>
+				<Stack gap="sm">
+					{selector === null && !create ? (
+						<Text size="sm" c="dimmed">Select a scope to change it, or create one.</Text>
+					) : (
+						<>
+							<Anchor href={allHref} size="sm">All scopes</Anchor>
+							{create ? (
+								<NewScope known={list} groups={groups.data} agents={agents} />
+							) : selected ? (
+								// Reset the description after a saved change, or when switching scopes.
+								<ScopeCard key={`${selected.selector} ${selected.open} ${selected.description ?? ""}`} scope={selected} agents={agents} />
+							) : (
+								<QueryState query={scopes} empty={`Scope ${selector} is not listed: it is restricted and has no grants.`} />
+							)}
+						</>
+					)}
+				</Stack>
+			</SimpleGrid>
 		</Part>
 	);
 }
 
-/** Opens or grants a selector that is not listed yet. `known`: the listed ones, which are changed on their own cards. */
+/** Opens or grants a selector. Existing selectors can also be changed in their selected editor. */
 function NewScope({ known, groups, agents }: { known: readonly ScopeInfo[]; groups: Group[] | undefined; agents: readonly PrincipalInfo[] }) {
 	const { connection } = useKnowd();
 	const changed = useScopesChanged();
@@ -59,7 +113,7 @@ function NewScope({ known, groups, agents }: { known: readonly ScopeInfo[]; grou
 	const [description, setDescription] = useState("");
 	const name = selector.trim();
 	const listed = known.find(scope => scope.selector === name);
-	const problem = restrictableProblem(name, groups) ?? (listed?.open ? `${name} is already open. Change it on its card below.` : null);
+	const problem = restrictableProblem(name, groups) ?? (listed?.open ? `${name} is already open. Select it in the list to change it.` : null);
 	const open = useMutation({
 		mutationFn: () => {
 			const text = description.trim();
@@ -69,8 +123,7 @@ function NewScope({ known, groups, agents }: { known: readonly ScopeInfo[]; grou
 		},
 		onSuccess: () => {
 			changed();
-			setSelector("");
-			setDescription("");
+			go(placeHref("config", ["scopes", name]));
 		},
 	});
 	return (
@@ -113,7 +166,7 @@ function NewScope({ known, groups, agents }: { known: readonly ScopeInfo[]; grou
 						)}
 					</Row>
 					<Failure error={open.error} />
-					<GrantControl selector={name} problem={restrictableProblem(name, groups)} granted={listed?.grants ?? []} agents={agents} />
+					<GrantControl selector={name} problem={restrictableProblem(name, groups)} granted={listed?.grants ?? []} agents={agents} onGranted={() => go(placeHref("config", ["scopes", name]))} />
 				</Stack>
 			</form>
 		</Card>
@@ -127,11 +180,17 @@ function ScopeCard({ scope, agents }: { scope: ScopeInfo; agents: readonly Princ
 	const { selector } = scope;
 	const set = useMutation({
 		mutationFn: (open: boolean) => connection.request({ op: "scope.set", selector, open, description: description.trim() }),
-		onSuccess: changed,
+		onSuccess: (_, open) => {
+			changed();
+			if (!open && scope.grants.length === 0) go(placeHref("config", ["scopes"]));
+		},
 	});
 	const revoke = useMutation({
 		mutationFn: (principal: string) => connection.request({ op: "scope.revoke", selector, principal }),
-		onSuccess: changed,
+		onSuccess: () => {
+			changed();
+			if (!scope.open && scope.grants.length === 1) go(placeHref("config", ["scopes"]));
+		},
 	});
 	const unchanged = description.trim() === (scope.description ?? "");
 	return (
@@ -210,11 +269,13 @@ function GrantControl({
 	problem,
 	granted,
 	agents,
+	onGranted,
 }: {
 	selector: string;
 	problem: string | null;
 	granted: readonly Principal[];
 	agents: readonly PrincipalInfo[];
+	onGranted?: () => void;
 }) {
 	const { connection } = useKnowd();
 	const changed = useScopesChanged();
@@ -225,6 +286,7 @@ function GrantControl({
 		onSuccess: () => {
 			changed();
 			setPrincipal("");
+			onGranted?.();
 		},
 	});
 	const candidates = agents.filter(agent => !granted.some(holder => holder.id === agent.id));
