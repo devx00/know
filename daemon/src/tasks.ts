@@ -297,11 +297,12 @@ const KNOWD_SESSION = "know-events";
  * tell it from a message that agent wrote. It names who acted in its text instead.
  */
 export async function knowd(sql: SQL): Promise<Caller> {
-	// Owned by the first person here, as the desk is; null while nobody has connected as one yet.
+	// Nobody's agent: a notice is not a person's message, and an owner would put that person in
+	// every channel knowd writes in and make its notices theirs to answer. Migration 032 makes the
+	// row; this insert is what a notice falls back on.
 	const rows: PrincipalColumns[] = await sql`
 		insert into principals (kind, project, name, owner)
-		values ('agent', ${KNOWD_PROJECT}, ${KNOWD_NAME},
-			(select id from principals where home is null and kind = 'user' order by first_seen, name limit 1))
+		values ('agent', ${KNOWD_PROJECT}, ${KNOWD_NAME}, null)
 		on conflict (handle) do update set last_seen = now()
 		returning id as principal_id, handle as principal_handle, kind as principal_kind,
 			home as principal_home,
@@ -601,7 +602,7 @@ interface IdRow {
 export interface TaskCause {
 	/** The task the change was made to; a task is never said to have freed itself. */
 	task: string;
-	/** "know/orchestrator completed task 7244ff27". */
+	/** "infra/api completed task 7244ff27". */
 	text: string;
 }
 

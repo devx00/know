@@ -502,7 +502,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			// A notice channel has no reader on knowd's side, so what is posted there is warned
 			// about rather than refused: the person reading along still sees it, and refusing would
 			// throw away words meant for them.
-			const warning = (await channels.noticeChannel(sql, posted.direct ? posted.participants : []))
+			const warning = (await channels.noticeChannel(sql, posted.direct ? posted.message.channel : null))
 				? `${KNOWD_HANDLE} is knowd itself: this channel carries its notices and nothing there reads an answer. Your message is recorded for the person reading along; act on the task or the request the notice names instead.`
 				: unreadWarning(caller.principal.id, posted);
 			return {

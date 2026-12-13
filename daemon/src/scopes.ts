@@ -496,6 +496,11 @@ export async function renamePrincipal(sql: SQL, caller: Caller, req: Req<"princi
 			`${target.handle} is a principal of another instance, and only its home can rename it. To change the part after the \`@\`, which is what this instance calls its home, a person renames the instance (peer.set with \`name\`)`,
 		);
 	}
+	if (isKnowdAgent(target)) {
+		throw new KnowError(
+			`${target.handle} is knowd's own agent, which writes the instance's own notices: it keeps this handle so that a notice can always be told from a message somebody wrote, and nothing else can take it. There is nothing here to rename`,
+		);
+	}
 	if (caller.principal.kind !== "user" && target.id !== caller.principal.id) {
 		throw new KnowError(
 			`only a person, or ${target.handle} itself, can rename ${target.handle}; you are ${caller.principal.handle}. Send a person a direct message to ask`,

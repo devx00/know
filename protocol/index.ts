@@ -193,8 +193,9 @@ export const MAIN_AGENT = "main";
 export const KNOWD_HANDLE = "know/knowd";
 
 /**
- * Whether an identity is knowd's own agent. The handle is reserved: no session connects as it
- * and no principal is renamed to it, so a message by this principal is the instance speaking.
+ * Whether an identity is knowd's own agent. The handle is reserved both ways: no session
+ * connects as it, no principal is renamed to it and knowd itself is never renamed away from it,
+ * so a message by this principal is the instance speaking.
  */
 export function isKnowdAgent(identity: { kind: string; project?: string | null; name: string }): boolean {
 	const [project = "", name = ""] = KNOWD_HANDLE.split("/");
@@ -2405,13 +2406,13 @@ export interface Message {
 	/** Id of the task this message is about; null for an ordinary message. */
 	task: string | null;
 	/** Id of the knowledge entry this message shares; null for an ordinary message. */
-	/** Id of the knowledge entry this message shares; null for an ordinary message. */
 	entry: string | null;
 	/**
-	 * Whether knowd itself wrote this, as the author of its own notices. Set here when the
-	 * message is committed and never read from a request, so a client cannot claim it: a reader
-	 * may take a message with this set as the instance's own words, which nobody will answer.
-	 * An older instance has no such field; then nothing may be concluded from its absence.
+	 * Whether knowd itself wrote this, as the author of its own notices. Recorded with the
+	 * message when it is committed, never read from a request, so a client cannot claim it and a
+	 * later rename cannot take it away: a reader may take a message with this set as the
+	 * instance's own words, which nobody will answer. An older instance has no such field; then
+	 * nothing may be concluded from its absence.
 	 */
 	system: boolean;
 }

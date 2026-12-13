@@ -3,8 +3,8 @@
 ## Unreleased
 
 - Messages pushed into a session carry as much wrapper as the reader needs and no more: what the instance itself did (a task assigned, released, completed, an access request asked or answered) is one line posted by `know/knowd` with no author header and no reply hint; the owner's own messages are sender and body; anything the instance takes on another party's word keeps one sentence saying what it is worth. The reply hint is given once per channel instead of once per session.
-- `know/knowd` is reserved: `hello` and `principal.rename` refuse the handle, and the principal is created with no owner, so no client can speak in the instance's voice. A notice carries a server-set `system` flag that a client cannot set, which is what clients render on.
-- A reply to a notice is answered with a warning saying where to act instead, and notice channels stay out of a person's channel list, unread counts and inbox.
+- `know/knowd` is reserved: `hello` and `principal.rename` refuse the handle, the principal is created by migration with no owner and is never renamed away from it, so no client can speak in the instance's voice. A notice carries a `system` flag recorded with the message, which a client cannot set and a later rename cannot take away, and which is what clients render on.
+- A reply to a notice is answered with a warning saying where to act instead. A notice channel is one knowd opened, and `channel.direct` refuses to name `know/knowd`, so nobody else can make one. Your agents' notice channels, where you only read along, stay out of your channel list, unread counts and inbox; a notice addressed to you — of a task you created, of an entry of yours somebody asks for — reaches you as any other message does.
 
 ## 0.1.0 — 2026-12-11
 
