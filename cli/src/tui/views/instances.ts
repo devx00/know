@@ -1,20 +1,20 @@
 /**
- * The Instances sections of Config: linking this instance with others, and what each may do here.
- * The messaging plan's discovery methods, pairing requests and blocks belong here as further
- * sections of the same group.
+ * The Instances sections of Config: the invites this instance hands out, which of its agents
+ * other instances may see, and the log of what linked instances asked of it. The instances
+ * themselves, and the people on them, are the People page (`people.ts`), which shares the words
+ * for a policy and the terms a grant can last.
  */
-import type { ContactRequest, DiscoveryCard, Grant, Granted, InviteInfo, PeerInfo, PeerLogEntry, Policy, Principal, RequestInput } from "@know/protocol";
-import { count, elapsed, when } from "../../format.ts";
-import { type App, docFor, scopeOf, scopeProblem, WAITING_POLL_MS } from "../app.ts";
+import type { DiscoveryCard, InviteInfo, PeerLogEntry, Policy, Principal, RequestInput } from "@know/protocol";
+import { count, when } from "../../format.ts";
+import { type App, scopeOf, scopeProblem, WAITING_POLL_MS } from "../app.ts";
 import { Feed } from "../feed.ts";
 import type { Choice, Field, Values } from "../forms.ts";
-import type { Line } from "../term/text.ts";
 import { oneLine } from "../term/text.ts";
-import { type Action, type DocBuilder, seg, st } from "../ui.ts";
+import { type Action, seg, st } from "../ui.ts";
 import { listPanes, type Section } from "./section.ts";
 
-/** How a link came about, as the peer pane shows it. */
-const CAME_ABOUT: Record<string, string> = {
+/** How a link came about, as the People page reads it out. */
+export const CAME_ABOUT: Record<string, string> = {
 	person: "a person accepted it",
 	invite: "it redeemed an invite",
 	code: "it redeemed a pairing code",
@@ -27,14 +27,14 @@ type PolicyInput = Pick<Extract<RequestInput, { op: "peer.grant" }>, "contact" |
 
 const GROUP = "Instances";
 const LOG_PAGE = 100;
-const LASTS: readonly Choice[] = [
+/** How long a grant lasts, as every form that sets one offers it. */
+export const LASTS: readonly Choice[] = [
 	{ value: "", label: "for good" },
 	{ value: "3600", label: "1 hour" },
 	{ value: "86400", label: "1 day" },
 	{ value: "604800", label: "1 week" },
 	{ value: "2592000", label: "30 days" },
 ];
-const SLUG = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
 function durationWords(seconds: number): string {
 	if (seconds % 86400 === 0) return count(seconds / 86400, "day");
@@ -43,7 +43,7 @@ function durationWords(seconds: number): string {
 }
 
 /** A policy in words, one line per thing it decides. `subject`: who it is about. */
-function policyWords(policy: Policy, subject = "It"): string[] {
+export function policyWords(policy: Policy, subject = "It"): string[] {
 	const scopes = (list: "all" | string[], none: string): string => (list === "all" ? "everything" : list.length === 0 ? none : `the scopes ${list.join(", ")}`);
 	const agents = policy.agents === "all" ? "every agent" : policy.agents.length === 0 ? "no agent" : policy.agents.map(agent => agent.handle).join(", ");
 	return [
@@ -98,425 +98,6 @@ export function policyFrom(values: Values): PolicyInput {
 		tasks: values.on("tasks"),
 		...(lasts > 0 ? { expires_in: lasts } : {}),
 	};
-}
-
-export function pendingContacts(app: App): number {
-	return app.use("inst|contacts|pending", () => app.request({ op: "contact.list", status: "pending" }), WAITING_POLL_MS).data?.length ?? 0;
-}
-
-type LinkedRow = { heading: string } | { contact: ContactRequest } | { peer: PeerInfo };
-
-function linkedSection(app: App): Section {
-	/** The instances asked what this one may do there, and for their agents: both are asked only when the person says so. */
-	const askedGranted = new Set<string>();
-	const askedAgents = new Set<string>();
-	const changed = (said: string, handles = false): string => {
-		// A peer that was linked or renamed changes handles everywhere they are shown.
-		app.store.invalidate(handles ? "" : "inst|");
-		return said;
-	};
-
-	const connect = (): void =>
-		app.form({
-			title: "Connect to an instance",
-			intro: "A know:// address or invite link you were given, or a pairing code read out to you with the instance it is for. An invite or a code links the instances at once; an address asks, and that instance's owner decides.",
-			fields: [
-				{ kind: "choice", id: "by", label: "By", options: [{ value: "url", label: "an address or invite link" }, { value: "code", label: "a pairing code (ABCD-EFGH)" }] },
-				{ kind: "text", id: "url", label: "Address", placeholder: "know://…", when: values => values.text("by") === "url" },
-				{ kind: "text", id: "code", label: "Code", placeholder: "ABCD-EFGH", when: values => values.text("by") === "code" },
-				{ kind: "text", id: "instance", label: "Instance id", when: values => values.text("by") === "code", hint: "The id of the instance the code is for; a found instance's card has it." },
-				{ kind: "text", id: "hints", label: "Where to dial it", when: values => values.text("by") === "code", hint: "Optional, separated by spaces: host:port, as the other side reports it." },
-				{ kind: "choice", id: "tier", label: "It is", options: [{ value: "peer", label: "someone else's instance: it gets only what it is granted" }, { value: "mine", label: "one of my own: trusted with everything, for good" }] },
-				{ kind: "text", id: "note", label: "Note", hint: "Shown to the other instance's owner with the request, when there is no invite or code." },
-			],
-			submit: "Connect",
-			check: values =>
-				values.text("by") === "code"
-					? values.text("code").length < 8
-						? "Write the pairing code, as ABCD-EFGH."
-						: values.text("instance").length !== 64
-							? "The instance id is 64 hex characters; a code names no instance by itself."
-							: null
-					: values.text("url").length < 8
-						? "Paste the know:// address or invite link."
-						: null,
-			run: async values => {
-				const note = values.text("note");
-				const byCode = values.text("by") === "code";
-				const hints = values.text("hints").split(/[\s,]+/).filter(part => part !== "");
-				const linked = await app.request({
-					op: "peer.connect",
-					...(byCode ? { code: values.text("code"), instance: values.text("instance"), ...(hints.length > 0 ? { hints } : {}) } : { url: values.text("url") }),
-					tier: values.text("tier") === "mine" ? "mine" : "peer",
-					...(note === "" ? {} : { note }),
-				});
-				const wants = linked.confirm ? " It wants a confirmation code: ask its owner for the digits, then enter them here with K on its card." : "";
-				return changed(linked.accepted ? `Linked with ${linked.peer.name}.${wants}` : `${linked.peer.name} recorded the request; its owner has yet to accept it.${wants}`, true);
-			},
-		});
-
-	const grantForm = (peer: PeerInfo, old: Grant | null): void => {
-		// Not linked yet: the grant is recorded now and is in force the moment the instance is accepted.
-		const ahead = peer.status !== "accepted";
-		app.form({
-			title: old === null ? `Add a grant for ${peer.name}` : `Change a grant of ${peer.name}`,
-			intro: `What ${peer.name} may do here. One grant has to cover all of a request: grants do not add up within one.${old === null ? "" : " The new grant is set before the old one is revoked."}${ahead ? ` ${peer.name} is not linked yet, so this allows nothing until it is accepted, and all of it the moment it is.` : ""}`,
-			fields: [
-				{
-					kind: "pick",
-					id: "principal",
-					label: "For",
-					value: old?.principal?.id ?? "",
-					options: [{ value: "", label: `the whole instance ${peer.name}` }, ...app.people().filter(principal => principal.home === peer.id).map(principal => ({ value: principal.id, label: principal.handle, hint: "only this principal of it" }))],
-				},
-				...policyFields(app, old),
-				{ kind: "choice", id: "lasts", label: "Lasts", options: LASTS, hint: "From now. It can be revoked at any time." },
-			],
-			submit: ahead ? "Grant on those terms" : old === null ? "Grant" : "Replace the grant",
-			check: policyProblem,
-			run: async values => {
-				const principal = values.text("principal");
-				await app.request({ op: "peer.grant", peer: peer.id, when_accepted: ahead, ...(principal === "" ? {} : { principal }), ...policyFrom(values) });
-				if (old !== null) await app.request({ op: "peer.revoke", grant: old.id });
-				const said = old === null ? `${peer.name} has a new grant.` : `The grant of ${peer.name} is replaced.`;
-				return changed(ahead ? `${said} It is in force the moment ${peer.name} is accepted.` : said);
-			},
-		});
-	};
-
-	/** A grant for an instance that is not linked yet is asked about first: nothing else says what it means. */
-	const grantAsked = (peer: PeerInfo, old: Grant | null): void => {
-		if (peer.status === "accepted") {
-			grantForm(peer, old);
-			return;
-		}
-		const why =
-			peer.status === "pending"
-				? "it asked to be linked and nobody here has answered yet"
-				: "its owner has not answered this instance's request to be linked yet";
-		app.confirm(
-			`${peer.name} is not linked yet`,
-			`${peer.name}: ${why}. A grant recorded now is in force the moment that instance is accepted, with nobody asked again. Accepting it first is the plain way round.`,
-			"Set up the grant",
-			async () => {
-				grantForm(peer, old);
-				return undefined;
-			},
-		);
-	};
-
-	/** Lets the person say which of a peer's live grants is meant, when there are several. */
-	const chooseGrant = (peer: PeerInfo, title: string, then: (grant: Grant) => void): void => {
-		const live = peer.grants.filter(grant => grant.live);
-		const only = live[0];
-		if (only === undefined) app.say(`${peer.name} has no live grant. g adds one.`);
-		else if (live.length === 1) then(only);
-		else {
-			app.pick({
-				title,
-				multi: false,
-				chosen: [],
-				source: { options: live.map(grant => ({ value: grant.id, label: `${grant.principal === null ? "whole instance" : grant.principal.handle}: ${policyWords(grant).slice(1, 4).join(" ")}` })) },
-				done: ([id]) => {
-					const grant = live.find(candidate => candidate.id === id);
-					if (grant !== undefined) then(grant);
-				},
-			});
-		}
-	};
-
-	const answer = (request: ContactRequest, accept: boolean): void => {
-		const who = request.from?.handle ?? request.peer.name;
-		if (!accept) {
-			app.act(app.request({ op: "contact.resolve", id: request.id, accept: false }).then(() => changed(`${who} was declined.`)));
-			return;
-		}
-		const digits = request.confirmation;
-		app.form({
-			title: `Accept ${who}`,
-			intro: `Accepting accepts ${request.peer.name} as a linked instance if it was not one${request.from === null || request.to === null ? "" : `, and grants ${request.from.handle} contact with ${request.to.handle}`}.${digits === null ? "" : request.confirmed ? " The digits you gave them have arrived, so the link takes effect at once." : ` It takes effect once they have entered the digits you give them: ${digits}.`}`,
-			fields: [{ kind: "choice", id: "lasts", label: "For", options: LASTS, hint: "How long the contact is granted." }],
-			submit: "Accept",
-			run: async values => {
-				const lasts = Number(values.text("lasts"));
-				await app.request({ op: "contact.resolve", id: request.id, accept: true, ...(lasts > 0 ? { expires_in: lasts } : {}) });
-				return changed(digits === null || request.confirmed ? `${who} was accepted.` : `${who} was accepted, and waits for the digits you give them: ${digits}.`, true);
-			},
-		});
-	};
-
-	const grantedWords = (doc: DocBuilder, granted: Granted | null): void => {
-		if (granted === null) {
-			doc.note("It grants this instance nothing.");
-			return;
-		}
-		if (granted.tier === "mine") doc.text("It holds this instance as one of its owner's own: everything, for good.", st.good);
-		else for (const line of policyWords(granted, "You")) doc.text(line, st.plain, 2);
-	};
-
-	const { items, panes } = listPanes<LinkedRow>({
-		title: () => "Linked instances",
-		heading: row => "heading" in row,
-		load: () => {
-			const peers = app.use("inst|peers", () => app.request({ op: "peer.list" }), WAITING_POLL_MS);
-			const contacts = app.use("inst|contacts|pending", () => app.request({ op: "contact.list", status: "pending" }), WAITING_POLL_MS);
-			const rows: LinkedRow[] = [];
-			if ((contacts.data?.length ?? 0) > 0) rows.push({ heading: "Waiting for your answer" }, ...(contacts.data ?? []).map(contact => ({ contact })));
-			if ((peers.data?.length ?? 0) > 0) rows.push({ heading: "Linked instances" }, ...(peers.data ?? []).map(peer => ({ peer })));
-			return { data: peers.data === undefined ? undefined : rows, error: peers.error ?? contacts.error, loading: peers.loading };
-		},
-		key: row => ("heading" in row ? `#${row.heading}` : "contact" in row ? `c:${row.contact.id}` : `p:${row.peer.id}`),
-		header: width => {
-			const info = app.use("inst|instance", () => app.request({ op: "instance.get" }), WAITING_POLL_MS).data;
-			return docFor(width, doc => {
-				if (info === undefined) return;
-				if (info.id === null) {
-					doc.text("This instance has no link endpoint yet, so it has no id and cannot be linked with other instances. To enable it, run `know-link run` on the host and give knowd the secret it creates (KNOW_LINK_SECRET_FILE): docs/collaboration.md, “Running a linked instance”.", st.warn);
-					return;
-				}
-				doc.line([seg(info.name ?? "This instance", st.bold), seg(info.linked ? "  link endpoint attached" : "  link endpoint detached", info.linked ? st.good : st.warn)]);
-				doc.line([seg(`id ${info.id}`, st.dim)]);
-				doc.line([seg(`${info.hints.length > 0 ? `dialled at ${info.hints.join(", ")}` : "no direct address"} · ${info.relays.length > 0 ? `relays ${info.relays.join(", ")}` : "no relay"}`, st.dim)]);
-				if (!info.linked) doc.text("Nothing reaches or leaves this instance until the link endpoint is back (`know-link status` on the host says why).", st.warn);
-				doc.blank();
-			}).map(row => row.line);
-		},
-		row: (row): Line[] => {
-			if ("heading" in row) return [[seg(row.heading, st.accent | st.bold)], ""];
-			if ("contact" in row) {
-				const { contact } = row;
-				const waiting = contact.confirmation === null ? "" : contact.confirmed ? " · they entered your digits" : contact.status === "accepted" ? " · accepted, waiting for your digits" : ` · give them ${contact.confirmation}`;
-				return [
-					[seg(contact.from?.handle ?? contact.peer.name, st.who | st.bold), seg(contact.to === null ? " asks to be linked" : ` asks to contact ${contact.to.handle}`)],
-					[seg(`  ${elapsed(contact.created_at)} ago${contact.note === null ? "" : ` · ${oneLine(contact.note)}`}${waiting}${contact.wrong_tries > 0 ? ` · ${count(contact.wrong_tries, "wrong try", "wrong tries")}` : ""}`, st.warn)],
-				];
-			}
-			const { peer } = row;
-			const link =
-				peer.status !== "accepted"
-					? peer.status === "pending"
-						? "asked to be linked"
-						: peer.wants_code
-							? "asked; it wants your digits (K)"
-							: peer.code_closed
-								? "asked; it closed that request"
-								: "asked, awaiting its owner"
-					: peer.connected === true
-						? "connected"
-						: peer.connected === false
-							? "not connected"
-							: "linked";
-			return [
-				[seg(peer.name, st.bold), seg(`  ${peer.tier === "mine" ? "yours" : "a peer"}`, st.dim), seg(`  ${link}`, peer.connected === true ? st.good : st.warn)],
-				[seg(`  ${peer.last_seen === null ? "never heard from" : `heard from ${elapsed(peer.last_seen)} ago`}${peer.undelivered > 0 ? ` · ${count(peer.undelivered, "message")} waiting to be delivered` : ""}`, st.dim)],
-			];
-		},
-		empty: "No instance is linked. c connects to one from a know:// address or invite link; the Invites section makes links to hand out.",
-		detailTitle: "Instance",
-		detail: (doc, row) => {
-			if ("heading" in row) return;
-			if ("contact" in row) {
-				const { contact } = row;
-				doc.text(`${contact.from?.handle ?? contact.peer.name} ${contact.to === null ? "asks to be linked with this instance" : `asks to contact ${contact.to.handle}`}`, st.bold);
-				doc.field("Instance", `${contact.peer.name} (${contact.peer.status === "accepted" ? "linked" : "not linked yet"})`);
-				if (contact.note !== null) doc.field("Note", contact.note);
-				doc.field("Asked", when(contact.created_at));
-				if (contact.confirmation !== null) {
-					doc.blank();
-					doc.field("Digits to give", contact.confirmation, st.warn);
-					doc.text("Give these to the person asking, by some other channel, only if you want them linked. They are never sent to their instance; they enter them there, and the link takes effect once you have accepted and they have entered them, in either order.", st.dim, 2);
-					doc.field("Entered", contact.confirmed ? "yes: the right digits arrived" : "not yet");
-					if (contact.status === "accepted" && !contact.confirmed) doc.field("State", "accepted, and waiting for them to enter the digits", st.warn);
-					if (contact.status === "pending" && contact.confirmed) doc.field("State", "confirmed, and waiting for you: accepting links at once", st.good);
-					if (contact.wrong_tries > 0) doc.field("Wrong tries", `${contact.wrong_tries} of 5; at five the request is declined and they have to ask again`, st.bad);
-				}
-				doc.blank().note(contact.confirmation === null ? "a accepts, optionally for a limited time; d declines. Being discoverable granted it nothing: this is the decision." : "a accepts, optionally for a limited time; d declines. Accepting asks for no digits: give yours to the person asking, and they enter them there.");
-				return;
-			}
-			const { peer } = row;
-			doc.line([seg(peer.name, st.bold), seg(`  ${peer.tier === "mine" ? "one of your own instances" : "a peer"}`, st.dim)]);
-			doc.field("Calls itself", `${peer.given_name}${peer.given_name === peer.name ? "" : " — the name here is this instance's own and does not change because it renamed itself"}`);
-			doc.field("Id", peer.id, st.dim);
-			// A peer that no longer fits comes first: nothing passes between the two until one side is updated.
-			if (peer.outdated !== null) {
-				doc.field(
-					"Out of date",
-					`it speaks version ${peer.outdated.their_protocol} of the instance protocol and answers ${peer.outdated.their_min} and up; this instance speaks ${peer.outdated.our_protocol} and answers ${peer.outdated.our_min} and up. Requests between the two are refused until Know on ${peer.outdated.side === "them" ? peer.name : "this instance"} is updated; the link and its grants stand.`,
-					st.bad,
-				);
-			} else if (peer.missing.length > 0) {
-				doc.field("Older build", `it does not do ${peer.missing.join(", ")}${peer.speaks === null ? ", and reports nothing of what it can do" : ""}`, st.dim);
-			}
-			if (peer.status === "accepted") doc.field("How it came about", CAME_ABOUT[peer.accepted_by ?? "unknown"] ?? CAME_ABOUT.unknown ?? "", peer.accepted_by === "auto" || peer.accepted_by === "auto_accept" ? st.warn : st.plain);
-			doc.field("Link", `${peer.status}${peer.accepted_at === null ? "" : ` since ${when(peer.accepted_at)}`} · ${peer.connected === true ? "connected now" : peer.connected === false ? "not connected now" : "connection not known"}`);
-			if (peer.code_closed) {
-				doc.field(
-					"Digits",
-					`${peer.name} asked for digits and closed the request: too many wrong ones were entered, or it holds it no longer. Nothing there waits for a code — connect to it again (c) for a new request, and its owner gives you new digits.`,
-					st.bad,
-				);
-			}
-			doc.field("Heard from", peer.last_seen === null ? "never" : `${when(peer.last_seen)} (${elapsed(peer.last_seen)} ago)`);
-			if (peer.undelivered > 0) doc.field("Waiting", `${count(peer.undelivered, "message")} of this instance still to be delivered to it`, st.warn);
-			doc.heading("What it may do here");
-			const live = peer.grants.filter(grant => grant.live);
-			if (peer.tier === "mine") doc.note("One of your own instances needs no grant: it may do everything, for good.");
-			else if (live.length === 0) doc.note("Nothing: it has no live grant. g adds one.");
-			for (const grant of live) {
-				doc.line([seg(grant.principal === null ? "For the whole instance" : `For ${grant.principal.handle} only`, st.bold), seg(`  set by ${grant.created_by.handle}${grant.invite === null ? "" : ", from an invite"}`, st.dim)]);
-				for (const line of policyWords(grant)) doc.text(line, st.plain, 2);
-			}
-			const ended = peer.grants.length - live.length;
-			if (ended > 0) doc.note(`${count(ended, "ended grant")} not shown.`);
-			doc.heading("What this instance may do there");
-			if (!askedGranted.has(peer.id)) doc.link("Ask it now (w)", () => askedGranted.add(peer.id), "granted");
-			else {
-				const granted = app.use(`inst|granted|${peer.id}`, () => app.request({ op: "peer.granted", peer: peer.id }));
-				if (granted.data === undefined) doc.note(granted.error ?? "Asking…");
-				else grantedWords(doc, granted.data);
-			}
-			doc.heading("Its agents");
-			if (!askedAgents.has(peer.id)) doc.link("Ask it now (A)", () => askedAgents.add(peer.id), "agents");
-			else {
-				const cards = app.use(`inst|dir|${peer.id}`, () => app.request({ op: "peer.directory", peer: peer.id }));
-				if (cards.data === undefined) doc.note(cards.error ?? "Asking…");
-				else if (cards.data.length === 0) doc.note("It lists none, and its grants let you reach none.");
-				for (const card of cards.data ?? []) {
-					doc.link(
-						[seg(card.handle, st.who | st.link), seg(`  ${card.reachable ? "reachable" : "listed only: messaging it becomes a contact request"}${card.online ? ` · ${card.status ?? "online"}` : ""}`, st.dim), seg(card.description === null ? "" : `  ${oneLine(card.description)}`)],
-						() =>
-							app.act(
-								app.request({ op: "channel.direct", with: [card.id] }).then(channel => {
-									app.store.invalidate("ch|");
-									app.go({ view: "channels", channel: channel.name });
-									return undefined;
-								}),
-							),
-						`card:${card.id}`,
-					);
-				}
-				if ((cards.data?.length ?? 0) > 0) doc.note("Enter on an agent messages it.");
-			}
-		},
-		actions: row => {
-			const always: Action[] = [{ key: "c", label: "connect", help: "Connect to an instance from a know:// address or invite link.", run: connect }];
-			if (row === undefined || "heading" in row) return always;
-			if ("contact" in row) {
-				return [
-					{ key: "a", label: "accept", help: "Accept the request, optionally for a limited time.", run: () => answer(row.contact, true) },
-					{ key: "d", label: "decline", help: "Decline the request.", run: () => answer(row.contact, false) },
-					...always,
-				];
-			}
-			const { peer } = row;
-			const actions: Action[] = [];
-			if (peer.status === "pending") {
-				actions.push({
-					key: "a",
-					label: "accept",
-					help: "Accept the instance as a peer, granted nothing yet.",
-					run: () =>
-						app.confirm(`Accept ${peer.name}`, `${peer.name} becomes a peer, granted nothing until you grant it something.`, "Accept", async () => changed(`${(await app.request({ op: "peer.accept", peer: peer.id })).name} is linked.`, true)),
-				});
-			}
-			if (peer.status === "requested" && peer.wants_code) {
-				actions.push({
-					key: "K",
-					label: "enter their digits",
-					help: "That instance wants a confirmation code: its owner gives the digits to you, and you enter them here. Nothing is granted there until they arrive.",
-					run: () =>
-						app.form({
-							title: `Enter the digits ${peer.name} asks for`,
-							intro: `Whoever owns ${peer.name} gives you the digits by some other channel — never through an agent, and never over this link. Five wrong tries close the request and it has to be made again.`,
-							fields: [{ kind: "text", id: "code", label: "Their digits" }],
-							submit: "Send them",
-							check: values => (values.text("code").trim().length < 4 ? "Enter the digits you were given." : null),
-							run: async values => {
-								// A refused try may have been the last one, after which it waits for no code: the card is read anew.
-								const now = await app.request({ op: "peer.confirm", peer: peer.id, code: values.text("code").trim() }).catch((err: unknown) => {
-									changed("", true);
-									throw err;
-								});
-								changed("", true);
-								return now.linked ? `${now.peer.name} is linked.` : `The digits were right; ${now.peer.name} is linked once its owner accepts the request.`;
-							},
-						}),
-				});
-			}
-			actions.push(
-				{ key: "N", label: "add grant", help: "Grant the instance, or one of its principals, something it may do here.", run: () => grantAsked(peer, null) },
-				{ key: "e", label: "change grant", help: "Replace one of its grants: the new one is set before the old one is revoked.", run: () => chooseGrant(peer, "Which grant to change", grant => grantAsked(peer, grant)) },
-				{
-					key: "v",
-					label: "revoke grant",
-					help: "End one of its grants now.",
-					run: () => chooseGrant(peer, "Which grant to revoke", grant => app.confirm(`Revoke a grant of ${peer.name}`, `It ends now: ${policyWords(grant).slice(1, 5).join(" ")}`, "Revoke", async () => changed(`The grant ended ${when((await app.request({ op: "peer.revoke", grant: grant.id })).revoked_at ?? new Date().toISOString())}.`))),
-				},
-				{
-					key: "r",
-					label: "rename",
-					help: "Change the name this instance calls it by: the @name in its principals' handles.",
-					run: () =>
-						app.form({
-							title: `Rename ${peer.name}`,
-							intro: "The name this instance calls it by, and the @name of its principals' handles here.",
-							fields: [{ kind: "text", id: "name", label: "Name", value: peer.name }],
-							submit: "Rename",
-							check: values => (SLUG.test(values.text("name")) ? null : "Lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit."),
-							run: async values => changed(`It is now called ${(await app.request({ op: "peer.set", peer: peer.id, name: values.text("name") })).name}.`, true),
-						}),
-				},
-				{
-					key: "t",
-					label: peer.tier === "mine" ? "make it a peer" : "make it mine",
-					help: "Change its tier: one of your own instances is trusted with everything; a peer gets only what it is granted.",
-					run: () => {
-						const to = peer.tier === "mine" ? "peer" : "mine";
-						app.confirm(
-							to === "mine" ? `Hold ${peer.name} as one of your own` : `Hold ${peer.name} as a peer`,
-							to === "mine" ? `${peer.name} may then do everything here, for good, whatever its grants say: read and write by scopes like a local principal, contact and assign tasks to every agent.` : `${peer.name} then gets only what its grants say: ${count(peer.grants.filter(grant => grant.live).length, "live grant")} now.`,
-							"Change the tier",
-							async () => changed(`${(await app.request({ op: "peer.set", peer: peer.id, tier: to })).name} is now ${to === "mine" ? "one of your own" : "a peer"}.`),
-						);
-					},
-				},
-				{
-					key: "x",
-					label: "remove",
-					help: "End the link with the instance.",
-					run: () =>
-						app.confirm(`Remove ${peer.name}`, "Its grants are revoked, nothing it sends is acted on, and nothing is sent to it. Its principals and what they wrote here stay.", "Remove", async () => {
-							await app.request({ op: "peer.remove", peer: peer.id });
-							return changed(`${peer.name} is no longer linked.`, true);
-						}),
-				},
-				{
-					key: "w",
-					label: "may do there",
-					help: "Ask the instance what it lets this one do there right now.",
-					quiet: true,
-					run: () => {
-						askedGranted.add(peer.id);
-						app.store.invalidate(`inst|granted|${peer.id}`);
-					},
-				},
-				{
-					key: "A",
-					label: "its agents",
-					help: "Ask the instance for the agents it lists and those its grants let you reach.",
-					quiet: true,
-					run: () => {
-						askedAgents.add(peer.id);
-						app.store.invalidate(`inst|dir|${peer.id}`);
-					},
-				},
-				{ key: "y", label: "copy id", quiet: true, run: () => app.copy(peer.id, "the instance's id") },
-				...always,
-			);
-			return actions;
-		},
-	});
-	return { id: "linked", label: "Linked", group: GROUP, waiting: () => pendingContacts(app), panes: () => panes, select: id => (items.want = `p:${id}`) };
 }
 
 function inviteWords(invite: InviteInfo): string[] {
@@ -763,5 +344,5 @@ function logSection(app: App): Section {
 
 /** The sections of the Instances group, in the order they are listed. */
 export function instanceSections(app: App): Section[] {
-	return [linkedSection(app), invitesSection(app), discoverySection(app), logSection(app)];
+	return [invitesSection(app), discoverySection(app), logSection(app)];
 }

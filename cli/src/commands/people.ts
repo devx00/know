@@ -4,11 +4,26 @@
  */
 import { chmod } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
-import { type Block, type InboxItem, isUuid, type PersonInfo, type PersonInstance, type PersonStatus, type ResolvedAddress } from "@know/protocol";
+import {
+	type Block,
+	type ContactRequest,
+	type Found,
+	type InboxItem,
+	type InstanceId,
+	type InstanceInfo,
+	isUuid,
+	type PeerInfo,
+	type PersonInfo,
+	type PersonInstance,
+	type PersonStatus,
+	type Principal,
+	type PrincipalInfo,
+	type ResolvedAddress,
+} from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
-import { bold, count, dim, indent, listing, oneLine, when } from "../format.ts";
+import { bold, count, dim, indent, instanceDetail, listing, oneLine, PEOPLE_ACTIONS, peopleText, personDetail, shortInstance, when } from "../format.ts";
 import { choice, INSTANCE_FORMS, limitFlag, PRINCIPAL_FORMS, seconds, seeing } from "./shared.ts";
 
 const BLOCK_KINDS = ["principal", "person", "instance"] as const;
@@ -336,11 +351,372 @@ async function blockLift(ctx: Context, input: Input): Promise<void> {
 	ctx.show(block, () => `Lifted: they can write to this instance again, as far as grants let them.\n${blockBlock(block)}`);
 }
 
+/* `know people`: everyone and every instance this instance knows, from the ops that already exist. */
+
+/** One instance under a person: what it is to this one, and what of theirs runs on it. */
+export interface PeoplePersonInstance {
+	id: InstanceId;
+	/** What this instance calls it; the start of its id when it has no name here. */
+	name: string;
+	/** It is this very instance. */
+	here: boolean;
+	/** The link, for one this instance is linked with; null for one it only heard of. */
+	peer: PeerInfo | null;
+	/** The certificate of their person key that names it; null for a person who has none. */
+	certificate: { issued: string; expires: string | null; revoked: string | null } | null;
+	/** Their own principal there, once this instance has seen it. */
+	principal: Principal | null;
+	/** The agents that work for them there, as this instance knows them. */
+	agents: PrincipalInfo[];
+}
+
+/** One person, however many instances hold their key: see `person.list`. */
+export interface PeoplePerson {
+	/** Their person id, or the id of their principal when they have no person key. */
+	id: string;
+	name: string;
+	/** Null for someone known only as a principal of one instance. */
+	key: string | null;
+	/** The caller. */
+	you: boolean;
+	/** This instance holds their secret key, so it can certify and revoke instances of theirs. */
+	holds_key: boolean;
+	/** Their principal here; null for a person of other instances only. */
+	local: Principal | null;
+	instances: PeoplePersonInstance[];
+	/** Blocks in force that name them or one of their principals. */
+	blocks: Block[];
+	/** Requests of theirs that wait for an answer. */
+	requests: ContactRequest[];
+}
+
+/** One instance with its people and its agents; this instance is the first. */
+export interface PeopleInstanceRow {
+	/** Null for this instance before a link endpoint has ever attached: it has no id yet. */
+	id: InstanceId | null;
+	name: string;
+	here: boolean;
+	peer: PeerInfo | null;
+	people: PrincipalInfo[];
+	agents: PrincipalInfo[];
+	/** Blocks in force on the whole instance. */
+	blocks: Block[];
+	requests: ContactRequest[];
+}
+
+/** What `know people` shows: the same people and instances, by person and by instance. */
+export interface PeopleOverview {
+	instance: InstanceInfo;
+	people: PeoplePerson[];
+	instances: PeopleInstanceRow[];
+	/** Found on the network or through a hub, and not linked: nothing is known of them but their card. */
+	found: Found[];
+}
+
+function instanceName(info: InstanceInfo): string {
+	return info.name ?? "this instance";
+}
+
+/** The agents of `home` (null: this instance) that work for the principal `owner`. */
+function agentsFor(principals: readonly PrincipalInfo[], home: InstanceId | null, owner: Principal | null): PrincipalInfo[] {
+	if (owner === null) return [];
+	return principals.filter(principal => principal.kind === "agent" && principal.home === home && principal.owner === owner.id);
+}
+
+/** A person first, by how much is to be decided about them: yourself, then those waiting, then by name. */
+function personOrder(a: PeoplePerson, b: PeoplePerson): number {
+	if (a.you !== b.you) return a.you ? -1 : 1;
+	const waiting = (person: PeoplePerson): number => (person.requests.length > 0 ? 0 : 1);
+	if (waiting(a) !== waiting(b)) return waiting(a) - waiting(b);
+	return a.name.localeCompare(b.name);
+}
+
+/** This instance is already first; of the rest, those that wait for an answer, then yours, then by name. */
+function instanceOrder(a: PeopleInstanceRow, b: PeopleInstanceRow): number {
+	const waiting = (row: PeopleInstanceRow): number => (row.requests.length > 0 || (row.peer !== null && row.peer.status !== "accepted") ? 0 : 1);
+	if (waiting(a) !== waiting(b)) return waiting(a) - waiting(b);
+	const mine = (row: PeopleInstanceRow): number => (row.peer?.tier === "mine" ? 0 : 1);
+	if (mine(a) !== mine(b)) return mine(a) - mine(b);
+	return a.name.localeCompare(b.name);
+}
+
+/**
+ * The overview out of what the ops returned. Exported because the terminal UI shows the same
+ * thing: the grouping is the contract, not the text that `format.ts` makes of it.
+ */
+export function peopleOverview(parts: {
+	instance: InstanceInfo;
+	peers: readonly PeerInfo[];
+	principals: readonly PrincipalInfo[];
+	persons: readonly PersonInfo[];
+	requests: readonly ContactRequest[];
+	blocks: readonly Block[];
+	found: readonly Found[];
+	/** The caller's principal, so that one person is marked as yourself. */
+	me: string;
+}): PeopleOverview {
+	const { instance, peers, principals, persons, requests, blocks, found, me } = parts;
+	const peerById = new Map(peers.map(peer => [peer.id, peer]));
+	// Every principal a keyed person accounts for; what is left over is a person without a key.
+	const claimed = new Set<string>();
+
+	const people: PeoplePerson[] = persons.map(person => {
+		// Their principals and the agents that work for them: a request or a block on any of these is theirs.
+		const theirs = new Set<string>();
+		const own = new Set<string>();
+		const instances = person.instances.map((at): PeoplePersonInstance => {
+			const principal = at.here ? person.local : at.principal;
+			if (principal !== null) {
+				theirs.add(principal.id);
+				own.add(principal.id);
+			}
+			const peer = peerById.get(at.instance) ?? null;
+			const agents = agentsFor(principals, at.here ? null : at.instance, principal);
+			for (const agent of agents) theirs.add(agent.id);
+			return {
+				id: at.instance,
+				name: at.here ? instanceName(instance) : (at.name ?? peer?.name ?? shortInstance(at.instance)),
+				here: at.here,
+				peer,
+				certificate: { issued: at.issued, expires: at.expires, revoked: at.revoked },
+				principal,
+				agents,
+			};
+		});
+		if (person.local !== null) {
+			theirs.add(person.local.id);
+			own.add(person.local.id);
+		}
+		for (const id of own) claimed.add(id);
+		return {
+			id: person.id,
+			name: person.name,
+			key: person.key,
+			you: person.local?.id === me,
+			holds_key: person.holds_key,
+			local: person.local,
+			instances,
+			blocks: blocks.filter(
+				block =>
+					(block.person !== null && (block.person.id === person.id || block.person.id === person.key)) ||
+					(block.principal !== null && theirs.has(block.principal.id)),
+			),
+			requests: requests.filter(request => request.from !== null && theirs.has(request.from.id)),
+		};
+	});
+
+	for (const principal of principals) {
+		if (principal.kind !== "user" || claimed.has(principal.id)) continue;
+		const peer = principal.home === null ? null : (peerById.get(principal.home) ?? null);
+		people.push({
+			id: principal.id,
+			name: principal.name,
+			key: null,
+			you: principal.id === me,
+			holds_key: false,
+			local: principal.home === null ? principal : null,
+			instances: [
+				{
+					id: principal.home ?? instance.id ?? principal.id,
+					name: principal.home === null ? instanceName(instance) : (peer?.name ?? shortInstance(principal.home)),
+					here: principal.home === null,
+					peer,
+					certificate: null,
+					principal,
+					agents: agentsFor(principals, principal.home, principal),
+				},
+			],
+			blocks: blocks.filter(block => block.principal?.id === principal.id),
+			requests: requests.filter(request => request.from?.id === principal.id),
+		});
+	}
+	people.sort(personOrder);
+
+	const here: PeopleInstanceRow = {
+		id: instance.id,
+		name: instanceName(instance),
+		here: true,
+		peer: null,
+		people: principals.filter(principal => principal.home === null && principal.kind === "user"),
+		agents: principals.filter(principal => principal.home === null && principal.kind === "agent"),
+		blocks: [],
+		requests: [],
+	};
+	const others = peers
+		.map((peer): PeopleInstanceRow => {
+			const theirs = principals.filter(principal => principal.home === peer.id);
+			return {
+				id: peer.id,
+				name: peer.name,
+				here: false,
+				peer,
+				people: theirs.filter(principal => principal.kind === "user"),
+				agents: theirs.filter(principal => principal.kind === "agent"),
+				blocks: blocks.filter(block => block.instance?.id === peer.id),
+				requests: requests.filter(request => request.peer.id === peer.id),
+			};
+		})
+		.sort(instanceOrder);
+	return { instance, people, instances: [here, ...others], found: found.filter(card => !card.linked) };
+}
+
+interface Narrowing {
+	reachable: boolean;
+	mine: boolean;
+	others: boolean;
+	blocked: boolean;
+	waiting: boolean;
+	outdated: boolean;
+	text: string | null;
+}
+
+function narrowingOf(input: Input): Narrowing {
+	const text = input.optionalArg("whom");
+	return {
+		reachable: input.on("reachable"),
+		mine: input.on("mine"),
+		others: input.on("others"),
+		blocked: input.on("blocked"),
+		waiting: input.on("waiting"),
+		outdated: input.on("outdated"),
+		text: text === undefined ? null : text.toLowerCase(),
+	};
+}
+
+/** An instance is out of date when the two no longer fit, or when it is an older build than this one. */
+function linkOutdated(peer: PeerInfo | null): boolean {
+	return peer !== null && (peer.outdated !== null || peer.missing.length > 0);
+}
+
+function linkWaiting(peer: PeerInfo | null): boolean {
+	return peer !== null && (peer.status !== "accepted" || peer.wants_code);
+}
+
+/** Every name and handle a search word may match on a row of the by-instance view. */
+function instanceWords(row: PeopleInstanceRow): string[] {
+	const words = [row.name, row.id ?? "", row.peer?.given_name ?? "", row.peer?.person?.name ?? ""];
+	for (const principal of [...row.people, ...row.agents]) words.push(principal.handle, principal.name);
+	return words;
+}
+
+function personWords(person: PeoplePerson): string[] {
+	const words = [person.name, person.id, person.key ?? "", person.local?.handle ?? ""];
+	for (const at of person.instances) {
+		words.push(at.name, at.id, at.principal?.handle ?? "");
+		for (const agent of at.agents) words.push(agent.handle, agent.name);
+	}
+	return words;
+}
+
+function matches(words: readonly string[], text: string): boolean {
+	return words.some(word => word.toLowerCase().includes(text));
+}
+
+function keepInstance(row: PeopleInstanceRow, narrowing: Narrowing): boolean {
+	if (narrowing.reachable && !(row.here || row.peer?.connected === true)) return false;
+	if (narrowing.mine && !(row.here || row.peer?.tier === "mine")) return false;
+	if (narrowing.others && (row.here || row.peer?.tier !== "peer")) return false;
+	if (narrowing.blocked && row.blocks.length === 0) return false;
+	if (narrowing.waiting && row.requests.length === 0 && !linkWaiting(row.peer)) return false;
+	if (narrowing.outdated && !linkOutdated(row.peer)) return false;
+	return narrowing.text === null || matches(instanceWords(row), narrowing.text);
+}
+
+function keepPerson(person: PeoplePerson, narrowing: Narrowing): boolean {
+	const at = person.instances;
+	if (narrowing.reachable && !at.some(one => one.here || one.peer?.connected === true)) return false;
+	if (narrowing.mine && !(person.you || at.some(one => one.here || one.peer?.tier === "mine"))) return false;
+	if (narrowing.others && (person.you || !at.some(one => !one.here && one.peer?.tier !== "mine"))) return false;
+	if (narrowing.blocked && person.blocks.length === 0) return false;
+	if (narrowing.waiting && person.requests.length === 0 && !at.some(one => linkWaiting(one.peer))) return false;
+	if (narrowing.outdated && !at.some(one => linkOutdated(one.peer))) return false;
+	return narrowing.text === null || matches(personWords(person), narrowing.text);
+}
+
+/** What an argument names exactly: one person, or one instance. Nothing: it is a word to search for. */
+function named(overview: PeopleOverview, ref: string): PeoplePerson | PeopleInstanceRow | null {
+	const wanted = ref.startsWith("@") ? ref.slice(1) : ref;
+	const person = overview.people.find(
+		one => one.name === wanted || one.id === wanted || one.key === wanted || one.local?.handle === ref || one.local?.handle === `user/${wanted}`,
+	);
+	if (person !== undefined) return person;
+	const row = overview.instances.find(one => one.name === ref || one.id === ref);
+	if (row !== undefined) return row;
+	const started = overview.instances.filter(one => one.id !== null && one.id.startsWith(ref.toLowerCase()));
+	const [only] = started;
+	return only !== undefined && started.length === 1 ? only : null;
+}
+
+async function gather(ctx: Context): Promise<PeopleOverview> {
+	const knowd = await ctx.knowd();
+	const [instance, peers, principals, persons, requests, blocks] = await Promise.all([
+		knowd.request({ op: "instance.get" }),
+		knowd.request({ op: "peer.list" }),
+		knowd.request({ op: "principal.list" }),
+		knowd.request({ op: "person.list" }),
+		knowd.request({ op: "contact.list", status: "pending" }),
+		knowd.request({ op: "block.list", all: false }),
+	]);
+	// Discovery is the one part that needs the link endpoint; without it the rest is still the overview.
+	const found = await knowd.request({ op: "discovery.found" }).catch(() => []);
+	return peopleOverview({ instance, peers, principals, persons, requests, blocks, found, me: knowd.hello.principal.id });
+}
+
+async function people(ctx: Context, input: Input): Promise<void> {
+	const overview = await gather(ctx);
+	const ref = input.optionalArg("whom");
+	if (ref !== undefined) {
+		const one = named(overview, ref);
+		if (one !== null) {
+			ctx.show(one, () => ("instances" in one ? personDetail(one) : instanceDetail(one)));
+			return;
+		}
+	}
+	const narrowing = narrowingOf(input);
+	const only = narrowing.reachable || narrowing.mine || narrowing.blocked || narrowing.waiting || narrowing.outdated;
+	const shown: PeopleOverview = {
+		instance: overview.instance,
+		people: overview.people.filter(person => keepPerson(person, narrowing)),
+		instances: overview.instances.filter(row => keepInstance(row, narrowing)),
+		// Nothing is linked, reachable, blocked or out of date about what was merely found.
+		found: only ? [] : overview.found.filter(card => narrowing.text === null || matches([card.instance.name, card.instance.owner?.name ?? ""], narrowing.text)),
+	};
+	ctx.show(shown, () => peopleText(shown, only || narrowing.others || narrowing.text !== null));
+}
+
 const ITEM = { name: "id", description: "The item's id, or the start of it (`know inbox`)." } as const;
 const FOR = { name: "for", kind: "string", value: "duration", description: "How long the block lasts: 30m, 8h, 7d, 2w; at least a minute. Until you lift it when not given." } as const;
 const REASON = { name: "reason", kind: "text", value: "text", description: "Why; shown in `know blocks`." } as const;
 
 export const PEOPLE: readonly Command[] = [
+	{
+		path: ["people"],
+		summary: "Everyone and every instance this instance knows, reachable or not: people with their instances and agents, and instances with their people.",
+		details: [
+			"One person is one row however many instances hold their person key; someone without a key is listed as the principal of the one instance they are known on. The same people and instances are shown twice, by person and by instance, with this instance first, and what was found on the network or through a hub but is not linked comes last.",
+			"",
+			"`know people <person>` or `know people <instance>` shows one of them in full: every instance of a person with the agents that work for them there, or an instance with its people, its agents, what it may do here and what waits. A word that names neither narrows the listing instead, matching names and handles.",
+			"",
+			"It only shows. What acts:",
+			...PEOPLE_ACTIONS.map(([command, does]) => `  ${command.padEnd(36)} ${does}`),
+		].join("\n"),
+		args: [
+			{
+				name: "whom",
+				description: "A person (`@sam`, their name, their person key or id), a linked instance (the name it has here, its id or the start of it), or a word to narrow the listing by.",
+				optional: true,
+			},
+		],
+		flags: [
+			{ name: "reachable", kind: "boolean", description: "Only this instance and linked ones that are connected right now, and the people on them." },
+			{ name: "mine", kind: "boolean", description: "Only you and your own instances (tier `mine`)." },
+			{ name: "others", kind: "boolean", description: "Only other people and their instances (tier `peer`)." },
+			{ name: "blocked", kind: "boolean", description: "Only those a block in force refuses." },
+			{ name: "waiting", kind: "boolean", description: "Only what waits for an answer: requests to be linked or to reach someone, and links that want pairing digits." },
+			{ name: "outdated", kind: "boolean", description: "Only instances that no longer fit this one, or that run an older build and cannot do all of what it can." },
+		],
+		run: people,
+	},
 	{
 		path: ["resolve"],
 		summary: "Show whom an address, a handle or an id names here, and for a person the instances what you send them goes to.",

@@ -21,10 +21,10 @@ const SECTIONS = [
 	{ id: "groups", label: "Groups", title: "Named sets of readers that scopes refer to" },
 	{ id: "scopes", label: "Scopes", title: "Which scopes are open, and who was granted access to one" },
 	{ id: "identity", label: "Identity", title: "Your person key: what makes you one person on all your instances" },
-	{ id: "instances", label: "Instances", title: "The other Know instances this one is linked with, and what each may do here" },
+	{ id: "instances", label: "Instances", title: "This instance's id and address, its invites, and what linked instances have asked of it" },
 	{ id: "discovery", label: "Discovery", title: "How this instance can be found and what it shows. Being found grants nothing" },
 	{ id: "pairing", label: "Pairing", title: "How this instance takes requests to be linked, and linking by a short code" },
-	{ id: "blocks", label: "Blocks", title: "The senders this instance refuses" },
+	{ id: "blocks", label: "Blocks", title: "The senders this instance refuses, which are listed on People" },
 	{ id: "branches", label: "Branches", title: "Unmerged branches with knowledge written on them" },
 	{ id: "types", label: "Types", title: "The entry types and their schemas" },
 ] as const;

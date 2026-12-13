@@ -1,9 +1,9 @@
 /** Where the page is, kept in the URL hash so reload, back/forward and plain links all work. Each view reads its own part. */
 import { useMemo, useSyncExternalStore } from "react";
 
-export type View = "knowledge" | "channels" | "inbox" | "tasks" | "activity" | "agents" | "config";
+export type View = "knowledge" | "channels" | "inbox" | "tasks" | "activity" | "agents" | "people" | "config";
 
-const VIEWS: readonly View[] = ["knowledge", "channels", "inbox", "tasks", "activity", "agents", "config"];
+const VIEWS: readonly View[] = ["knowledge", "channels", "inbox", "tasks", "activity", "agents", "people", "config"];
 /** Views of their own before Config held them; their links are still about, in messages and bookmarks. */
 const FORMER_CONFIG_VIEWS: readonly string[] = ["access", "groups", "scopes", "branches", "types"];
 

@@ -16,7 +16,7 @@ recorded, posted or changed, and everyone who connects, appears without asking f
 ## The screen
 
 ```
- Know  1 Knowledge  2 Inbox ●1  3 Channels ●3  4 Tasks  5 Activity  6 Agents  7 Config ●2   ● live  user/sam
+ Know  1 Knowledge  2 Inbox ●1  3 Channels ●3  4 Tasks  5 Activity  6 Agents  7 People ●1  8 Config ●2   ● live  user/sam
   Entries                         │▶ Entry · fact
  11 entries, newest first         │ Retries carry an idempotency key now    
  ...                              │ ...
@@ -44,7 +44,7 @@ Keyboard first, and the same everywhere:
 
 | Key | What it does |
 | --- | --- |
-| `1` … `7` | Go to that page. |
+| `1` … `8` | Go to that page. |
 | `Tab`, `Shift-Tab` | The next pane, the previous one (`→`/`l` and `←`/`h` too). |
 | `↑` `↓` `j` `k` | Move by a line; `PgUp`/`PgDn`, `Space`, `Ctrl-F`/`Ctrl-B` by a screen; `g`/`G` to the start and the end. |
 | `Enter` | Open what is selected, or follow a line marked `›`. |
@@ -135,6 +135,45 @@ an agent a curator or ends that, `d`, `t` and `v` show its conversations, its ta
 activity. `/` narrows by handle, id, session title or state (`@<instance>` lists one linked
 instance's principals); `f` by user, project and status.
 
+### People
+
+Everyone and every instance this instance knows, reachable or not, in one place. The pane on the
+left is the two ways in, **By person** and **By instance**, with **Found** under them; the pane
+beside it is what is selected.
+
+- **By person** is one row per person, however many instances hold their person key; someone
+  without a key is listed as the principal of the one instance they are known on. Under a person
+  are their instances, and under each instance the agents that work for them there, with what each
+  session is doing. You come first, then whoever waits for an answer, then the rest by name.
+- **By instance** is one row per instance with its people and its agents. This instance is first,
+  then those that wait for an answer, then your own, then the rest by name. A row says whether the
+  instance is yours or someone else's, whether it is connected now or when it was last heard from,
+  whom it proved to be, what it may do here, what it does not speak that this instance does, how
+  many messages still wait for it, and any block in force. An instance that asked to be linked and
+  wants a confirmation code shows the six digits to give the person asking, and whether they have
+  arrived.
+- **Found** is what was found on the local network or through a hub and is not linked. Nothing of
+  such an instance is known but what its card says, and nothing on the card is proven.
+
+`s` switches the grouping between **By person** and **By instance**; `/` narrows by the names and
+handles of people, instances and agents, `f` filters by reachable, mine, others, blocked, waiting
+and outdated, and `X` clears both. The detail pane beside the rows shows what is selected in full —
+every instance of a person with the agents on each, or an instance with its grants in words, its
+people and its agents — and `Enter` follows a line of it that is marked.
+
+The keys act where the thing acted on is: `a` accepts an instance that asked or a request waiting
+and `d` declines it, `K` enters the digits an instance asked for, `N` adds a grant, `e` changes one
+and `v` revokes one, `r` renames an instance here and `T` changes its tier, `x` unlinks it, `b`
+blocks a sender and `u` lifts a block, `C` certifies an instance as yours and `R` revokes one, `L`
+looks an instance up again, `o` shows what it asked of this one, `w` asks it what this instance may
+do there, `A` asks it for its agents, `m` writes to a person or an agent, `y` copies an id, and `c`
+connects to an instance by address or invite link.
+
+The linked instances live here, having moved from Config, which keeps invites, the request log, how
+this instance is found, pairing, your person key, and Blocks — the People page shows the blocks in
+force on the person or instance they refuse, while Blocks lists the ended and lifted ones too and
+blocks an address that is on neither.
+
 ### Config
 
 Sections on the left, the section beside them:
@@ -145,8 +184,8 @@ Sections on the left, the section beside them:
 | **Proposals** | Writes from linked instances held for acceptance, field by field against the current entry; accept or reject with a reason. `t` switches received and sent. |
 | **Groups**, **Scopes** | The named sets scopes refer to, and which scopes are open, with who was granted access. |
 | **You** | Your person key: make one, certify another instance as yours, adopt a certificate offered to this one, revoke an instance, export or import the secret. With a key you are one person across your instances. |
-| **Blocks** | Who is refused at the door, why and until when; `n` blocks, `v` lifts. |
-| **Linked**, **Invites**, **Discoverable**, **Request log** | The other instances this one is linked with and what each may do here, the invite links (and pairing codes) to hand out, which agents linked instances may see, and everything they asked. A request to be linked that needs a confirmation code shows the six digits to give the person asking, by some other channel, and whether they have entered them; accepting asks you for nothing. On a request this instance made, `K` enters the digits that instance's owner gave you. |
+| **Blocks** | Beside **You**: every block this instance has made, the ended and lifted ones included, with why and until when; a block in force also shows on People, on whom it refuses. Blocks an address that is on neither page, and lifts one. |
+| **Invites**, **Discoverable**, **Request log** | The invite links (and pairing codes) to hand out, which agents linked instances may see, and everything they asked. The linked instances themselves are on People. |
 | **How it is found**, **What it found**, **Pairing** | Which discovery methods are on and what each shows, whether this instance looks on the local network or serves as a directory, which linked instances are its hubs; the instances it has seen, with what each shows and a request to be linked; and how requests from strangers are taken, whether a confirmation code is required, and what an automatically accepted instance is granted. |
 | **Branches**, **Types** | Unmerged branches with knowledge still marked, and the entry types (read only). |
 
