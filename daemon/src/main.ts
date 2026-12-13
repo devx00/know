@@ -584,8 +584,14 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return discovery.look(crossing, req);
 		case "hub.set":
 			return discovery.setHub(crossing, caller, req);
-		case "hub.introduce":
-			return discovery.introduce(crossing, caller, req);
+		case "hub.introduce": {
+			const introduced = await discovery.introduce(crossing, caller, req);
+			// Told here rather than in discovery, which inbox imports: a person has to be asked for
+			// the digits, or the pairing cannot be completed at all. Whether anyone is watching is
+			// not part of it, as for a request made by URL.
+			if (introduced.confirm) void inbox.notifyCode(crossing, req.instance);
+			return introduced;
+		}
 		case "pairing.settings":
 			return discovery.pairing(sql);
 		case "pairing.configure":

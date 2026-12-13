@@ -614,11 +614,21 @@ export async function introduce(ctx: Peering, caller: Caller, req: Req<"hub.intr
 	// It may now answer: recorded as asked, so that its acceptance is let in when it comes. An
 	// acceptance that landed while the introduction travelled is newer and stands (`acceptedSince`).
 	const where = { hints: one.addrs, relays: [] };
-	await sql.begin(tx => peers.recordPeer(tx, { id: req.instance, status: "requested", where, unlinked: true, acceptedSince: held?.accepted_at ?? null }));
+	// The hub's card says whether that instance asks for digits. An introduction gets no refusal to
+	// read it off, as `peer.connect` does, so it is taken from the card: without it this side would
+	// hold the instance as merely requested, nobody here would be told to ask for the digits, and
+	// the pairing could not be completed at all.
+	// Read through the same reading as `discovery.found`: the column holds the card as the hub
+	// listed it, or the text of one, and a card that says nothing of pairing says nothing here.
+	const wantsCode = toFound(one).instance.pairing?.confirm === true && held?.status !== "accepted";
+	await sql.begin(tx =>
+		peers.recordPeer(tx, { id: req.instance, status: "requested", where, unlinked: true, acceptedSince: held?.accepted_at ?? null, wantsCode, codeClosed: wantsCode ? false : undefined }),
+	);
 	await peers.recordAsk(sql, { peer: req.instance, principal: caller.principal.id, target: null });
+
 	// The endpoint has to let that instance in before it answers: it dials this one to say yes.
 	ctx.link.peers(await peers.gateList(sql));
-	return { asked: true };
+	return { asked: true, confirm: wantsCode };
 }
 
 /** Answers `hub.publish`: this instance serves as a hub for the sender. */
@@ -701,7 +711,7 @@ export async function answerIntroduction(
 	me: peers.Instance,
 	peer: PeerRow,
 	req: PeerReq<"hub.introduction">,
-): Promise<{ result: PeerResults["hub.introduction"]; request: string }> {
+): Promise<{ result: PeerResults["hub.introduction"]; request: string | null }> {
 	const { sql } = ctx;
 	const ours: { publish: boolean }[] = await sql`select publish from hubs where peer = ${peer.id}`;
 	if (!ours[0]?.publish) {
@@ -715,24 +725,31 @@ export async function answerIntroduction(
 		throw new PeerError("bad_request", "`from` has to be the card of the instance being introduced, with its instance id");
 	}
 	const where = { hints: Array.isArray(card.hints) ? card.hints.slice(0, 16) : [], relays: Array.isArray(card.relays) ? card.relays.slice(0, 16) : [] };
-	// An introduction is a hub's word that someone wants to be linked, nothing more. While digits
-	// this instance asked of that instance are owed, `unlinked` keeps a standing request from being
-	// read as an acceptance.
-	const introduced = await sql.begin(async tx => {
-		const owed = await peers.codeOwed(tx, card.id as string);
-		return peers.recordPeer(tx, {
+	const note = `introduced by ${peer.name}${req.note === undefined ? "" : `: ${req.note}`}`;
+	// One transaction, and `recordPeer` takes the row lock first: what is decided here depends on
+	// the row as it stands, and a link made or a code entered meanwhile must not be worked over.
+	const { introduced, request } = await sql.begin(async tx => {
+		const known = await peers.lockPeer(tx, card.id as string);
+		const linked = known?.status === "accepted";
+		const rule = await pairing(tx);
+		// A hub's introduction is its word that someone wants to be linked, nothing more. An
+		// instance already linked is left as it is: minting digits for it would leave an open
+		// request that a later `peer.connect` turns back into one that is not linked.
+		// Otherwise the introduction is a request like any other and waits for the same digits,
+		// and `unlinked` keeps a standing request of this instance's own from being read as an
+		// acceptance while they are owed.
+		const owed = !linked && (rule.confirm || (await peers.codeOwed(tx, card.id as string)));
+		const row = await peers.recordPeer(tx, {
 			id: card.id as string,
 			givenName: typeof card.name === "string" ? card.name : undefined,
-			status: "pending",
+			status: linked ? "accepted" : "pending",
 			unlinked: owed || undefined,
 			where,
 		});
+		if (linked) return { introduced: row, request: null };
+		const asked = await peers.recordContactRequest(tx, { peer: row.id, from: null, to: null, note, confirmation: rule.confirm ? peers.newDigits() : null });
+		return { introduced: row, request: asked };
 	});
-	const note = `introduced by ${peer.name}${req.note === undefined ? "" : `: ${req.note}`}`;
-	// An introduction is a request like any other, so it is held to the same rule: with confirm on,
-	// digits are kept for it and the person hands them over, rather than the hub's word standing in.
-	const rule = await pairing(sql);
-	const request = await peers.recordContactRequest(sql, { peer: introduced.id, from: null, to: null, note, confirmation: rule.confirm ? peers.newDigits() : null });
 	await peers.logUse(sql, { peer: peer.id, principal: null, op: req.op, detail: `${introduced.name} asks to be linked`, allowed: true });
 	return { result: {}, request };
 }
@@ -783,6 +800,10 @@ export async function configurePairing(ctx: Peering, caller: Caller, req: Req<"p
 			updated_at = now()`;
 	// What an instance shows of how it takes requests is part of its card and of what it announces.
 	await applyLocal(ctx);
+	// And part of what the hubs list: an instance that starts asking for digits has to say so
+	// there, since an introduction is made from the hub's card and would otherwise promise none.
+	const where = await settings(sql);
+	if (where.hubs.some(hub => hub.publish)) void publishToHubs(ctx);
 	return pairing(sql);
 }
 

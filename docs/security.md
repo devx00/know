@@ -105,7 +105,7 @@ What this proves: that whoever is driving the asking instance has the channel to
 
 What the code guarantees: **while digits this instance asked for are owed, nothing the other side says or does links the two.** Not its acceptance over the link (`peer.accepted`), not a mutual ask, not a hub's introduction of it, not entering the digits *it* asked of you — each records what happened and leaves the link unmade until your digits are entered. Whoever is on the other side cannot decide that your code no longer applies.
 
-What it does not cover, by design, because each of these is the person here deciding in advance to take the asker's word: an **invite**, which carries the acceptance itself; a **short pairing code**, which is the same decision in six characters; `pairing.requests: auto`, which accepts every request that arrives; and a per-agent `auto_accept`, which links for that agent whatever the confirmation setting says. Confirmation applies to a request that waits for a person — it is not a second lock on a door the person has already opened.
+What it does not cover, by design, because each of these is the person here deciding in advance to take the asker's word: an **invite**, which carries the acceptance itself; a **short pairing code**, which is the same decision in eight characters; `pairing.requests: auto`, which accepts every request that arrives; and a per-agent `auto_accept`, which links for that agent whatever the confirmation setting says. Confirmation applies to a request that waits for a person — it is not a second lock on a door the person has already opened.
 
 ## What is stored in the clear
 

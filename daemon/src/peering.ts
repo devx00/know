@@ -241,7 +241,8 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 			return discovery.answerIntroduce(ctx, me, peer, req);
 		case "hub.introduction": {
 			const { result, request } = await discovery.answerIntroduction(ctx, me, peer, req);
-			await inbox.notifyRequest(ctx, request);
+			// Nothing to tell a person about when the instance was linked already.
+			if (request !== null) await inbox.notifyRequest(ctx, request);
 			return result;
 		}
 	}
@@ -452,8 +453,9 @@ async function accepted(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.accepted
 	// link is not. It takes effect when the code is entered (`peer.confirm`).
 	let owed = true;
 	await ctx.sql.begin(async tx => {
-		// Read under the same transaction as the write: a code entered in between must not leave
-		// the row saying one thing and this decision another.
+		// The row lock first, then the rule: a code entered in between must not leave the row
+		// saying one thing and this decision another.
+		await peers.lockPeer(tx, peer.id);
 		owed = await peers.codeOwed(tx, peer.id);
 		await peers.recordPeer(tx, {
 			id: peer.id,
@@ -867,6 +869,7 @@ export async function confirmPeer(ctx: Peering, caller: Caller, req: Req<"peer.c
 	const row = await sql.begin(async tx => {
 		// The digits the other side asked for are entered; the ones this instance asked of them may
 		// still be owed, and those are this instance's rule: entering theirs does not stand in for it.
+		await peers.lockPeer(tx, peer.id);
 		const owed = await peers.codeOwed(tx, peer.id);
 		if (owed) linked = false;
 		const updated = await peers.recordPeer(tx, {

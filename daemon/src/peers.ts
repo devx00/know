@@ -330,16 +330,16 @@ interface Sighting {
 	details?: boolean;
 }
 
-/**
- * Records an instance or what changed about it. Two instances that each asked the other are
- * linked; a linked one stays linked whatever it asks. Call in a transaction.
- */
 /** The peer's row, locked for the rest of the transaction: what is decided from it cannot change under it. */
 export async function lockPeer(tx: SQL, id: string): Promise<PeerRow | undefined> {
 	const rows: PeerRow[] = await tx`select * from peers where id = ${id} for update`;
 	return rows[0];
 }
 
+/**
+ * Records an instance or what changed about it. Two instances that each asked the other are
+ * linked; a linked one stays linked whatever it asks. Call in a transaction.
+ */
 export async function recordPeer(tx: SQL, seen: Sighting): Promise<PeerRow> {
 	const before: PeerRow[] = await tx`select * from peers where id = ${seen.id} for update`;
 	const [known] = before;
