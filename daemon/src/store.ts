@@ -483,9 +483,10 @@ export async function readableRevisions(sql: SQL, reader: Principal, seqs: numbe
 }
 
 /**
- * The revisions at these log positions in full, oldest first, whoever may read them. Only for the
- * hub, which uses them to wake the feeds they concern: every feed reads what it delivers itself,
- * as its own reader.
+ * The revisions at these log positions in full, oldest first, whoever may read them. For the hub,
+ * which uses them to wake the feeds they concern (every feed reads what it delivers itself, as its
+ * own reader), and for the writer of a curated entry reading back what it has just recorded in
+ * another principal's name.
  */
 export async function committedRevisions(sql: SQL, reader: Principal, seqs: number[]): Promise<Entry[]> {
 	if (seqs.length === 0) return [];
@@ -615,16 +616,21 @@ export async function putDraft(sql: SQL, req: Req<"entry.put">, as: PutAs = {}):
  * Records a new entry or, with `update`, a new revision of the entry named by `id` or found by the
  * key in `data`. Never both by accident: without `update` an existing key is refused, and with it
  * a missing entry is. `notify` is whether the type wants its revisions pushed; `hints` name
- * existing topics and tags that a newly introduced one resembles.
+ * existing topics and tags that a newly introduced one resembles. `attributed` is the note's
+ * writer when the write came from a note, whom it was recorded as.
  */
 export async function putEntry(
 	sql: SQL,
 	caller: Caller,
 	req: Req<"entry.put">,
 	as: PutAs = {},
-): Promise<{ entry: Entry; outcome: Outcome; notify: boolean; hints: VocabularyHint[] }> {
+): Promise<{ entry: Entry; outcome: Outcome; notify: boolean; hints: VocabularyHint[]; attributed: Principal | null }> {
 	if (req.update) await refuseWriteToCopy(sql, req.id, "revising it");
 	const { type, draft } = await putDraft(sql, req, as);
+	// The note is passed on, not resolved here: who wrote it, and whether it may still be curated,
+	// is read inside the transaction that writes the revision (`record`), so that a resolution
+	// committing in between cannot leave an attribution standing on a note that is no longer pending.
+	const curated = req.from_note === undefined ? undefined : { note: req.from_note };
 	// A single update never creates, so it needs neither.
 	const scope = req.update ? [] : await normalizeScope(sql, req.scope ?? ["*"]);
 	const relatedScopes = req.update ? [] : await normalizeRelated(sql, req.related_scopes ?? []);
@@ -639,16 +645,28 @@ export async function putEntry(
 		confidence: req.confidence ?? null,
 		toUpdate: "repeat this with `update: true` and a `change` note",
 		trusted: as.acceptedBy !== undefined,
+		curated,
 		drafts: [draft],
 	});
 	if (!written) throw new Error("recording one draft returned no result");
-	const [entry] = await readableRevisions(sql, as.acceptedBy ?? caller.principal, [written.seq]);
+	// A curated entry belongs to the note's writer and may lie outside the curator's own scopes, so
+	// it is read back whoever may read it: this is the caller's own write, just recorded, and the
+	// answer and the push carry nothing the caller did not send.
+	const [entry] =
+		curated === undefined
+			? await readableRevisions(sql, as.acceptedBy ?? caller.principal, [written.seq])
+			: await committedRevisions(sql, caller.principal, [written.seq]);
 	if (!entry) throw new Error(`revision at seq ${written.seq} was not read back`);
 	return {
 		entry,
 		outcome: written.outcome,
 		notify: type.notify,
 		hints: await hintsFor(sql, [draft], [written]),
+		// Whom the entry's current revision is recorded as, which is what the curator is shown. For
+		// a write that recorded something it is the note's writer; for `unchanged` nothing was
+		// recorded, so it is whoever already held that revision — the answer says what is there,
+		// and does not claim an attribution that was never made.
+		attributed: curated === undefined ? null : entry.revised_by,
 	};
 }
 
@@ -731,8 +749,9 @@ export async function putEntries(
 
 /**
  * The columns behind an {@link EntryHead}, as every read path selects them: the revision's own,
- * its entry's, the revision's `entry_scores` row, the entry creator's {@link PrincipalColumns} and
- * the reviser's as `reviser_*`.
+ * its entry's, the revision's `entry_scores` row, the entry creator's {@link PrincipalColumns},
+ * the reviser's as `reviser_*` and, where the revision was curated from a note, the curator's as
+ * `curator_*`.
  */
 export interface EntryHeadRow extends PrincipalColumns {
 	id: string;
@@ -750,6 +769,15 @@ export interface EntryHeadRow extends PrincipalColumns {
 	reviser_name: string;
 	reviser_owner: string | null;
 	reviser_home: string | null;
+	/** The curator of this revision; all null unless it was made from a note (`entry.put` with `from_note`). */
+	curator_id: string | null;
+	curator_handle: string | null;
+	curator_kind: Principal["kind"] | null;
+	curator_project: string | null;
+	curator_name: string | null;
+	curator_owner: string | null;
+	curator_home: string | null;
+	note_id: string | null;
 	revised_at: Date;
 	session_id: string;
 	retired: boolean;
@@ -792,6 +820,21 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 			home: r.reviser_home,
 		},
 		revised_at: r.revised_at.toISOString(),
+		// Left out rather than null: a revision nobody curated carries neither field.
+		...(r.curator_id !== null && r.curator_handle !== null && r.curator_kind !== null && r.curator_name !== null && r.note_id !== null
+			? {
+					curated_by: {
+						id: r.curator_id,
+						handle: r.curator_handle,
+						kind: r.curator_kind,
+						project: r.curator_project,
+						name: r.curator_name,
+						owner: r.curator_owner,
+						home: r.curator_home,
+					},
+					note: r.note_id,
+				}
+			: {}),
 		session: r.session_id,
 		retired: r.retired,
 		scope: r.scope,
@@ -1175,6 +1218,8 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			m.principal_home, m.reviser_home,
 			m.principal_owner,
 			m.reviser_id, m.reviser_handle, m.reviser_kind, m.reviser_project, m.reviser_name, m.reviser_owner,
+			m.curator_id, m.curator_handle, m.curator_kind, m.curator_project, m.curator_name, m.curator_owner,
+			m.curator_home, m.note_id,
 			m.upvotes, m.verified, m.refuted, m.stated, m.confidence,
 			m.imported_instance, m.imported_revision, m.imported_at,
 			m.readable,
@@ -1189,6 +1234,8 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 				rp.id as reviser_id, rp.handle as reviser_handle, rp.kind as reviser_kind,
 				rp.home as reviser_home,
 				rp.project as reviser_project, rp.name as reviser_name, rp.owner as reviser_owner,
+				cp.id as curator_id, cp.handle as curator_handle, cp.kind as curator_kind, cp.home as curator_home,
+				cp.project as curator_project, cp.name as curator_name, cp.owner as curator_owner,
 				s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
 				o.instance as imported_instance, o.revision as imported_revision, o.imported_at,
 				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
@@ -1203,7 +1250,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 					or know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${q.reader.id})) as readable
 			from (
 				select e.entry_id, e.seq, e.revision, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data,
-					e.revised_by, e.revised_at, e.session_id, e.retired, e.summary, e.embedding,
+					e.revised_by, e.revised_at, e.curated_by, e.note_id, e.session_id, e.retired, e.summary, e.embedding,
 					e.branch_project, e.branch_name, e.branch_commit,
 					case when ${byRank}::boolean then
 						case when ${vector}::text is null then ts_rank(e.search, websearch_to_tsquery('english', ${text}))
@@ -1221,6 +1268,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			join entry_scores s on s.entry_id = e.entry_id and s.revision = e.revision
 			join principals p on p.id = en.created_by
 			join principals rp on rp.id = e.revised_by
+			left join principals cp on cp.id = e.curated_by
 			left join entry_origins o on o.entry_id = e.entry_id
 			order by case when ${byLog}::boolean then e.seq end asc,
 				case when ${byTime}::boolean then e.revised_at end desc, score desc nulls last, e.seq desc
@@ -1492,7 +1540,7 @@ export async function getEntry(sql: SQL, caller: Caller, id: string, revision?: 
 	};
 }
 
-/** Row shape of the select list in {@link entryHistory}; the principal is the reviser. */
+/** Row shape of the select list in {@link entryHistory}; the principal is the reviser, `curator_*` the curator where there is one. */
 interface RevisionRow extends PrincipalColumns {
 	revision: number;
 	revised_at: Date;
@@ -1504,6 +1552,14 @@ interface RevisionRow extends PrincipalColumns {
 	refuted: number;
 	stated: number;
 	confidence: number;
+	curator_id: string | null;
+	curator_handle: string | null;
+	curator_kind: Principal["kind"] | null;
+	curator_project: string | null;
+	curator_name: string | null;
+	curator_owner: string | null;
+	curator_home: string | null;
+	note_id: string | null;
 }
 
 /**
@@ -1518,7 +1574,9 @@ export async function entryHistory(sql: SQL, caller: Caller, id: string): Promis
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
-			s.upvotes, s.verified, s.refuted, s.stated, s.confidence
+			s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
+			cp.id as curator_id, cp.handle as curator_handle, cp.kind as curator_kind, cp.home as curator_home,
+			cp.project as curator_project, cp.name as curator_name, cp.owner as curator_owner, r.note_id
 		from entries en
 		cross join lateral (
 			select know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${caller.principal.id}) as readable
@@ -1526,6 +1584,7 @@ export async function entryHistory(sql: SQL, caller: Caller, id: string): Promis
 		join entry_revisions r on r.entry_id = en.id
 		join entry_scores s on s.entry_id = r.entry_id and s.revision = r.revision
 		join principals p on p.id = r.revised_by
+		left join principals cp on cp.id = r.curated_by
 		where en.id = ${id}
 		order by r.revision desc`;
 	if (rows.length === 0) throw unknownEntry(id);
@@ -1533,6 +1592,20 @@ export async function entryHistory(sql: SQL, caller: Caller, id: string): Promis
 		revision: r.revision,
 		revised_by: toPrincipal(r),
 		revised_at: r.revised_at.toISOString(),
+		...(r.curator_id !== null && r.curator_handle !== null && r.curator_kind !== null && r.curator_name !== null && r.note_id !== null
+			? {
+					curated_by: {
+						id: r.curator_id,
+						handle: r.curator_handle,
+						kind: r.curator_kind,
+						project: r.curator_project,
+						name: r.curator_name,
+						owner: r.curator_owner,
+						home: r.curator_home,
+					},
+					note: r.note_id,
+				}
+			: {}),
 		change: r.change,
 		retired: r.retired,
 		title: r.title,

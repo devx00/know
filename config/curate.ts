@@ -51,6 +51,7 @@ For each note:
 - **Only what the note says.** Record its statement, and what the entries you read bear out. Do not fill a field with a cause, a version or a detail you inferred or know from elsewhere: leave the field out. An entry that says more than its source is wrong in a way nobody can see.
 - **Confidence.** A note is someone's word. State a confidence below the default for a new entry (0.7, say) unless what you read in the knowledge base bears the note out, and lower still when the note itself hedges. A merge is different: the confidence you state is the whole entry's from then on, so do not mark down what stood there for the sake of an addition. Keep what the entry had, and lower it only when the note puts the entry itself in doubt.
 - **Merging adds and never takes away.** An update replaces the entry's title, data and topic, so start from what \`know_get\` shows, add what the note says, and leave what others recorded in place unless the note proves it wrong, in which case say so (tags and summary are kept when the update leaves them out). \`change\` says what was added and that it came from a note.
+- **The knowledge is the note writer's.** Every \`know_put\` you make while curating carries \`from_note\` with the id of the note you are working on, promotion and merge alike. What is recorded is then attributed to whoever wrote the note, with you kept beside it as its curator; without it everything in the knowledge base would read as yours.
 
 When recording is refused, read why: the message says what to change. An existing entry with the same key means merge, not a second entry.
 
@@ -84,3 +85,56 @@ export function curationInstructions(paths: ConfigPaths): CurationInstructions {
 	}
 	return { text: BUILT_IN.trim(), path: null };
 }
+
+/**
+ * The notes a curation pass has bound its session to, in that session's environment: the ids of
+ * the pending notes it was given, comma-separated.
+ *
+ * A pass that does the thinking in this process binds the note itself; one that runs a harness
+ * cannot, because the entries are recorded by the Know extension inside that harness, over its own
+ * connection to knowd, which the pass never sees. The binding travels in the environment of the
+ * session the pass starts, and the extension's `know_put` reads it back.
+ */
+export const CURATION_NOTES_ENV = "KNOW_CURATION_NOTES";
+
+/** The notes a session is curating; empty for every session that is not a curation pass. */
+export function curationNotes(env: Record<string, string | undefined>): string[] {
+	return (env[CURATION_NOTES_ENV] ?? "")
+		.split(",")
+		.map(id => id.trim())
+		.filter(id => id !== "");
+}
+
+/**
+ * Why a write made while curating may not be recorded, or null when it may. `notes` are the ids
+ * the writer is bound to: the one note of the conversation where a provider takes them one at a
+ * time, the pass's notes where a session is given them all at once. Empty means the writer is not
+ * curating, where `from_note` is optional and nothing is refused.
+ *
+ * Every route a curator records through asks this, so that the rule is the knowledge base's and
+ * not one provider's: without it an entry reaches `entry.put` under no note, or under someone
+ * else's, and is attributed to a writer who never said it.
+ */
+export function fromNoteRefusal(from: string | undefined, notes: readonly string[]): string | null {
+	if (notes.length === 0) return null;
+	const which = notes.length === 1 ? `note ${notes[0]}` : `one of the notes of this pass (${notes.join(", ")})`;
+	if (from === undefined || from === "") {
+		return `\`from_note\` is required while curating: name ${which}, the note this entry comes from. What is recorded is then its writer's knowledge, with you as its curator`;
+	}
+	if (!notes.includes(from)) {
+		return `note ${from} is not what you are curating here: name ${which} in \`from_note\`, and leave ${from} to its own turn`;
+	}
+	return null;
+}
+
+/**
+ * What a pass says when knowd took no attribution: the pass itself worked, so it is a notice and
+ * not a problem.
+ *
+ * It says only what is true of the **instance**, because it is said once for a whole pass and may
+ * land on one whose writes were all no-ops. The earlier wording claimed what had been recorded
+ * and whose it was — per-write facts, smuggled into a sentence about a capability. Each write says
+ * what it did; this says what the instance can do.
+ */
+export const OLDER_KNOWD =
+	"This instance's knowd does not support `from_note`. New curation writes use the curator's identity rather than the note writer's. Upgrade knowd for attribution.";

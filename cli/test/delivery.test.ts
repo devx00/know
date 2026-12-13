@@ -7,7 +7,8 @@
  *   bun test cli/test/delivery.test.ts
  */
 import { describe, expect, test } from "bun:test";
-import { type ChannelSummary, deliveryOf, delivers, type Principal } from "@know/protocol";
+import { type ChannelSummary, deliveryOf, delivers, type Principal, stoppedAsParty } from "@know/protocol";
+import { STOPPED } from "../src/tui/views/channels.ts";
 import { channelBlock } from "../src/format.ts";
 
 const SAM: Principal = { id: "11111111-1111-4111-8111-111111111111", handle: "user/sam", kind: "user", project: null, name: "sam", owner: null, home: null };
@@ -96,5 +97,36 @@ describe("what `know channels list` marks it with", () => {
 		expect(line).not.toContain("observing");
 		expect(line).not.toContain("stopped");
 		expect(line).not.toContain("your agents'");
+	});
+});
+
+describe("what a reader who stopped a conversation is told", () => {
+	// `stopped` covers two people, and the one sentence that served both told one of them that it
+	// was still a party to a conversation it had only ever read along in.
+	const asParty = conversation({ joined: true, participants: [SAM, API, WEBAPP], observing: "off" });
+	const asReader = conversation({ observing: "off" });
+
+	test("both are stopped, and only one of them takes part", () => {
+		expect([deliveryOf(asParty), deliveryOf(asReader)]).toEqual(["stopped", "stopped"]);
+		expect([stoppedAsParty(asParty), stoppedAsParty(asReader)]).toEqual([true, false]);
+	});
+
+	test("the two are not told the same thing", () => {
+		const forParty = STOPPED[stoppedAsParty(asParty) ? "party" : "reading"];
+		const forReader = STOPPED[stoppedAsParty(asReader) ? "party" : "reading"];
+		expect(forParty).not.toBe(forReader);
+	});
+
+	test("a party is told they are still one; a reader is not told anything of the sort", () => {
+		expect(STOPPED[stoppedAsParty(asParty) ? "party" : "reading"]).toContain("still a party to it");
+		expect(STOPPED[stoppedAsParty(asReader) ? "party" : "reading"]).not.toContain("party");
+	});
+
+	test("both are told how to take it up again", () => {
+		for (const summary of [asParty, asReader]) expect(STOPPED[stoppedAsParty(summary) ? "party" : "reading"]).toContain("takes it up again");
+	});
+
+	test("a conversation that is not stopped is no party to this question", () => {
+		expect(stoppedAsParty(conversation({ joined: true, delivered: true, participants: [SAM, API] }))).toBe(false);
 	});
 });

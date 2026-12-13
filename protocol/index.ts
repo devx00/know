@@ -1080,6 +1080,15 @@ export const Request = z.discriminatedUnion("op", [
 		id: z.uuid().optional(),
 		/** With `update`, required: what changed and why. Kept in the entry's history. */
 		change: z.string().min(3).max(1000).optional(),
+		/**
+		 * Curation: the pending note whose knowledge this records. Its writer, not the caller, is
+		 * recorded as the author — `created_by` of a new entry, `revised_by` of the revision; a merge
+		 * into an existing entry leaves its creator alone — and the caller is kept beside it as who
+		 * curated it (`EntryHead.curated_by`, `EntryHead.note`). Only a curator (`note.curator`) may
+		 * send it, and only for a pending note it may read: the author is taken from the note, never
+		 * from the request, so it is no way to write as someone else.
+		 */
+		from_note: z.uuid().optional(),
 		...elsewhere,
 	}),
 	/**
@@ -2335,12 +2344,20 @@ export interface EntryHead extends EntryScore {
 	version: number;
 	topic: string;
 	tags: string[];
-	/** Who first recorded the entry. */
+	/** Who first recorded the entry. An entry made from a note is the note's writer's, not the curator's. */
 	created_by: Principal;
 	created_at: string;
-	/** Who made this revision, and when. */
+	/** Who made this revision, and when. A revision made from a note is attributed to the note's writer. */
 	revised_by: Principal;
 	revised_at: string;
+	/**
+	 * The curator that made this revision out of a note (`entry.put` with `from_note`), beside
+	 * `revised_by`, who wrote the note. Absent on a revision nobody curated, and on an entry an
+	 * older knowd answered with.
+	 */
+	curated_by?: Principal;
+	/** The note this revision was made from; absent unless `curated_by` is there. */
+	note?: string;
 	/** The session that made this revision; a session is not pushed its own. */
 	session: string;
 	/** Retired entries are left out of queries unless asked for. */
@@ -2406,8 +2423,13 @@ export interface EntryDetail extends Entry {
 /** One line of an entry's history. `EntryScore` fields are that revision's (upvotes are the entry's). */
 export interface EntryRevision extends EntryScore {
 	revision: number;
+	/** Who it is attributed to: the writer of the note it was made from, where it came from one. */
 	revised_by: Principal;
 	revised_at: string;
+	/** The curator that made this revision out of a note; absent on a revision nobody curated. */
+	curated_by?: Principal;
+	/** The note it was made from; absent unless `curated_by` is there. */
+	note?: string;
 	/** Why it was made; null for the first revision. */
 	change: string | null;
 	retired: boolean;
@@ -2600,6 +2622,19 @@ export function delivers(summary: ChannelSummary): boolean {
 export function deliveryOf(summary: ChannelSummary): Delivery {
 	if (delivers(summary)) return summary.joined && summary.observing === undefined ? "party" : "observing";
 	return summary.observing === "off" ? "stopped" : "reading";
+}
+
+/**
+ * Whether someone who stopped a conversation is still a party to it.
+ *
+ * `stopped` covers two people: one who takes part and turned delivery off, and one who only ever
+ * read along and turned it off. What is true of them differs — the first is still addressed by
+ * what is said there — and the one sentence that used to serve both told the second something
+ * false. Participation and delivery are separate facts on the wire; this is the one place a
+ * reader sees both at once, so the clients ask here rather than each deciding.
+ */
+export function stoppedAsParty(summary: ChannelSummary): boolean {
+	return deliveryOf(summary) === "stopped" && summary.joined;
 }
 
 /** The caller's membership of one channel. */
@@ -3536,6 +3571,15 @@ export interface Results {
 		/** Empty unless this entry introduced a topic or tag that resembles existing ones. */
 		hints: VocabularyHint[];
 		proposal?: string;
+		/**
+		 * Whom the entry's current revision is recorded as, when `from_note` was given: the note's
+		 * writer for a write that recorded one (`created`, `updated`). With `outcome: "unchanged"`
+		 * nothing was recorded and no attribution was made, so this is whoever already held that
+		 * revision — the field says what the entry is, not what the write asked for. Absent when
+		 * `from_note` was not given, and from a knowd that does not know the field, which drops it
+		 * and records the caller as the author as before.
+		 */
+		attributed_to?: Principal;
 	};
 	/** `ids` are in the order of `items`; `hints` cover the whole batch, each value once. */
 	"entry.bulk": { created: number; updated: number; unchanged: number; ids: string[]; hints: VocabularyHint[] };

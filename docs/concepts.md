@@ -111,6 +111,7 @@ Recording never replaces anything.
 - An update identical to the current revision changes nothing (`unchanged`).
 - Searches see only the current revision. Earlier revisions stay readable (`know history <id>`, `know get <id> --revision <n>`).
 - An update does not change the entry's scope or related scopes. Those have their own operations.
+- A revision made out of a note while curating is attributed to the note's writer, whose knowledge it is, with the curator kept beside it as who adopted it; a merge attributes the revision alone and the entry keeps the creator it had. See [notes.md](notes.md).
 
 ### Retiring
 

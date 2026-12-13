@@ -1,5 +1,5 @@
 /** The right pane with a conversation open: who it is with, its messages, and the box to post in it. */
-import { type ChannelSummary, type Delivery, deliveryOf, delivers, type Message, parties, type Principal } from "@know/protocol";
+import { type ChannelSummary, type Delivery, deliveryOf, delivers, type Message, parties, type Principal, stoppedAsParty } from "@know/protocol";
 import {
 	Anchor,
 	Badge,
@@ -230,7 +230,7 @@ function Observing({ summary }: { summary: ChannelSummary }) {
 				{BADGE[delivery]}
 			</Badge>
 			<Text size="xs" c="dimmed">
-				{SAYS[delivery]}
+				{delivery === "stopped" ? STOPPED[stoppedAsParty(summary) ? "party" : "reading"] : SAYS[delivery]}
 			</Text>
 			<Button variant="default" size="compact-xs" loading={change.isPending} onClick={() => change.mutate()} style={{ flex: "none" }}>
 				{reaches ? "Stop observing" : "Observe"}
@@ -252,9 +252,21 @@ const SAYS: Record<Delivery, string> = {
 	party:
 		"You are a party to this conversation of your agents, from before a person read along in them: what is posted here is delivered to you and counts as unread. Stopping leaves who takes part, and the conversation, exactly as they are.",
 	observing: "You are observing this conversation: what is posted here is delivered to you and counts as unread.",
-	stopped:
-		"You stopped this conversation: you read every word of it and nothing in it is delivered to you or counts as unread, though you are still a party to it. Observe takes it up again.",
+	// `stopped` is split by whether the reader takes part: see STOPPED below.
+	stopped: "",
 	reading: "A conversation of your agents. You read it and are no party to it; nothing in it is delivered to you. Writing here makes you observe it.",
+};
+
+/**
+ * What "stopped" means, by whether the reader is a party to the conversation: one who takes part
+ * is still addressed by what is said there and needs telling so, and one who only reads along is
+ * not, and would be told something untrue by the other sentence.
+ */
+const STOPPED: Record<"party" | "reading", string> = {
+	party:
+		"You stopped this conversation: you read every word of it and nothing in it is delivered to you or counts as unread, though you are still a party to it. Observe takes it up again.",
+	reading:
+		"You stopped this conversation of your agents: you read every word of it and nothing in it is delivered to you or counts as unread. Observe takes it up again.",
 };
 
 /** Replaces a topic channel's scope, from its header. */

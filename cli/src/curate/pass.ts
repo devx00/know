@@ -19,7 +19,17 @@ export interface Pass {
 	instructions: string;
 	/** Aborted when the pass is to stop where it is: an interrupt, or the connection to knowd was lost. */
 	signal: AbortSignal;
+	/**
+	 * What the pass has to tell the person besides what became of the notes, each line once:
+	 * {@link noticeOnce} adds them and the report ends with them.
+	 */
+	notices: string[];
 	log(line: string): void;
+}
+
+/** Adds a line the person is told at the end of the pass, unless the pass has said it already. */
+export function noticeOnce(pass: Pass, line: string): void {
+	if (!pass.notices.includes(line)) pass.notices.push(line);
 }
 
 /** Why a pass stopped before it was done. */
