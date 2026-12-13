@@ -71,20 +71,20 @@ export function PrincipalCard({ principal, own, role, now }: { principal: Princi
 							{own && " (you)"}
 						</Text>
 					</Stack>
-					<Group gap={6} justify="flex-end" wrap="wrap">
-						{principal.curator && (
-							<Tooltip
-								multiline
-								w={260}
-								label="A curator: it may read and resolve every note, whatever its scope, to turn notes into entries"
-							>
-								<Badge size="sm" color="violet">
-									curator
-								</Badge>
-							</Tooltip>
-						)}
-						<Presence principal={principal} home={home} />
-					</Group>
+				</Group>
+				<Group gap={6} wrap="wrap">
+					{principal.curator && (
+						<Tooltip
+							multiline
+							w={260}
+							label="A curator: it may read and resolve every note, whatever its scope, to turn notes into entries"
+						>
+							<Badge size="sm" color="violet">
+								curator
+							</Badge>
+						</Tooltip>
+					)}
+					<Presence principal={principal} home={home} />
 				</Group>
 
 				{principal.sessions.length > 0 ? (
