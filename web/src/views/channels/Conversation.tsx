@@ -336,7 +336,7 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 	 * since, which is what a scroll of the user's own answers without undoing itself. The hold is
 	 * kept after it has been applied, so that height arriving later is answered too.
 	 */
-	const anchor = useRef<{ key: string; top: number; offsetTop: number } | null>(null);
+	const anchor = useRef<{ key: string; top: number; offsetTop: number; at: number } | null>(null);
 	/**
 	 * Takes the hold: which message is being read, and where it is. The anchor is a **message id**:
 	 * an item's key is not one, since the day divider at the top is keyed by the first loaded
@@ -373,15 +373,29 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		const found = reading !== undefined && reading.offsetTop < element.scrollTop + element.clientHeight ? reading : (cut ?? begins);
 		const id = found?.dataset.message;
 		anchor.current =
-			found !== undefined && id !== undefined ? { key: id, top: found.offsetTop - element.scrollTop, offsetTop: found.offsetTop } : null;
+			found !== undefined && id !== undefined
+				? { key: id, top: found.offsetTop - element.scrollTop, offsetTop: found.offsetTop, at: performance.now() }
+				: null;
 	};
 	/**
-	 * Where the chain itself last put the view, which is what the scroll event it causes reports. A
-	 * correction is not the reader moving: it says nothing about what they are reading, and one the
-	 * ends of the scroller cut short must not leave the chain believing they went to the end, which
-	 * would pin it there and drop the count of messages waiting below.
+	 * When the chain last moved the view itself, and when the reader last worked the scroller. Which
+	 * of the two a scroll event belongs to cannot be read off the position it reports: a correction
+	 * legal when it was issued is cut short by the layout before anyone sees it, and the clamped
+	 * result is the same number a person scrolling to the end would leave. What a person always
+	 * leaves is an input: a wheel, a pointer on the scrollbar, a touch, a key. So a scroll counts as
+	 * the reader's only when they have worked the scroller since the chain last moved it, and a
+	 * clamp can never be mistaken for one. The chain's intent stays pending while the layout is
+	 * still moving, so that every event a resize throws off on the way belongs to it too.
 	 */
 	const corrected = useRef<number | null>(null);
+	const reader = useRef(0);
+	/** Taken before the scroll it causes is dispatched, which is what the order of the two rests on. */
+	const readerMoved = () => {
+		reader.current = performance.now();
+	};
+	const chainMoved = () => {
+		corrected.current = performance.now();
+	};
 	/** The message the hold is on, while it is still in the list. */
 	const heldItem = () => {
 		const held = anchor.current;
@@ -393,13 +407,24 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 	 * Where it belongs is what the hold says, not what the last correction added: a layout on the
 	 * way through a resize is far taller or shorter than the one it settles on, and a correction
 	 * measured against that one, or cut short by the ends of the scroller, would leave the reader
-	 * wherever the chase ended. The hold itself does not move until the user scrolls.
+	 * wherever the chase ended. The hold itself does not move until the reader scrolls.
+	 *
+	 * Unless they are scrolling right now. A wheel moves the view before the scroll it causes is
+	 * delivered, so between the two the hold is older than the reader: putting the view back then
+	 * would undo what they just did, which is a person mistaken for a layout. There the growth is
+	 * answered instead and the hold taken again from where they are now.
 	 */
 	const applyHold = (element: HTMLElement) => {
 		const hold = heldItem();
 		if (hold === null) return false;
+		if (reader.current > hold.held.at) {
+			answerGrowth(element);
+			holdPosition();
+			shown.current.height = element.scrollHeight;
+			return true;
+		}
 		element.scrollTop = Math.max(hold.item.offsetTop - hold.held.top, 0);
-		corrected.current = element.scrollTop;
+		chainMoved();
 		anchor.current = { ...hold.held, offsetTop: hold.item.offsetTop };
 		shown.current.height = element.scrollHeight;
 		return true;
@@ -415,7 +440,7 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		const moved = hold.item.offsetTop - hold.held.offsetTop;
 		if (moved !== 0) {
 			element.scrollTop = Math.max(element.scrollTop + moved, 0);
-			corrected.current = element.scrollTop;
+			chainMoved();
 		}
 	};
 	/** Messages by others that arrived below while the user was reading further up. */
@@ -454,8 +479,10 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		const observer = new ResizeObserver(() => {
 			// Re-applied, not only compensated once the page lands: a card above the message being
 			// read takes its height seconds later, and nothing else would bring the view back to it.
-			if (pinned.current) element.scrollTop = element.scrollHeight;
-			else applyHold(element);
+			if (pinned.current) {
+				element.scrollTop = element.scrollHeight;
+				chainMoved();
+			} else applyHold(element);
 			shown.current.height = element.scrollHeight;
 		});
 		observer.observe(list.current);
@@ -466,6 +493,7 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		const element = scroller.current;
 		if (!element) return;
 		element.scrollTop = element.scrollHeight;
+		chainMoved();
 		pinned.current = true;
 		setUnseen(0);
 	};
@@ -488,17 +516,26 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 				ref={scroller}
 				onScroll={event => {
 					const element = event.currentTarget;
-					const { scrollHeight, scrollTop, clientHeight } = element;
-					// The chain's own correction arriving back as an event: the reader did not move, so
-					// nothing here is theirs to answer. Reading it as a scroll of theirs is how a
-					// correction the scroller could not take in full ends as "they are at the end",
-					// which pins the chain there and drops the messages waiting below.
-					const own = corrected.current !== null && Math.abs(scrollTop - corrected.current) < 1;
-					corrected.current = null;
-					if (own) return;
-					pinned.current = scrollHeight - scrollTop - clientHeight < PINNED_WITHIN_PX;
-					if (pinned.current) setUnseen(0);
-					else {
+					// Whether the chain is looking at a layout that has stopped moving. While it is not —
+					// a resize passing through narrower layouts, a card taking its height — neither the
+					// position nor the distance to the end says anything about where the reader wants to
+					// be, and a correction of the chain's own is still owed an answer from the layout
+					// that settles.
+					const settled = element.scrollHeight === shown.current.height;
+					// The chain's own correction arriving back as an event, including one the layout cut
+					// short before anyone saw it: the reader has not worked the scroller since, so the
+					// position reported is not theirs, whatever it says. Reading a clamp as a scroll of
+					// theirs is how it ends as "they are at the end", which pins the chain there and
+					// drops the messages waiting below.
+					if (corrected.current !== null && corrected.current >= reader.current) {
+						if (settled) corrected.current = null;
+						return;
+					}
+					if (settled) {
+						pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < PINNED_WITHIN_PX;
+						if (pinned.current) setUnseen(0);
+					}
+					if (!pinned.current) {
 						// Height that landed since the hold was taken is answered here first. A scroll
 						// during a card's arrival reaches this before the observer sees the taller list,
 						// and taking the hold on what the growth has already pushed down would lose the
@@ -508,8 +545,13 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 						answerGrowth(element);
 						holdPosition();
 					}
-					if (element.scrollTop < OLDER_WITHIN_PX && shown.current.placed && hasNextPage && !isFetchingNextPage) void fetchNextPage();
+					if (settled && element.scrollTop < OLDER_WITHIN_PX && shown.current.placed && hasNextPage && !isFetchingNextPage) void fetchNextPage();
 				}}
+				// What a person leaves behind and a layout does not: the scroll that follows is theirs.
+				onWheel={readerMoved}
+				onPointerDown={readerMoved}
+				onTouchStart={readerMoved}
+				onKeyDown={readerMoved}
 			>
 				{hasNextPage ? (
 					<Button
