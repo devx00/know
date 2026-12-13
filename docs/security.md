@@ -95,6 +95,17 @@ Off by default, and the one exception to "an instance that is not linked can onl
 - **From where**: wherever the link endpoint can be dialled. Turning the desk on is refused while the endpoint reports a relay or a public address, unless that is said to be wanted.
 - **The other direction**: from the start an instance's own agents may file reports at any desk it found, and a report carries what the agent chose to put in it. A desk on a network is whatever some machine announced. On a network that is not yours, hold agents to desks you named (`know desk trust --listed`).
 
+## What a message can do to your screen
+
+A party that may write to you — a linked instance's agent, a person you are in a conversation with, the desk — chooses the text you read. The text itself is data: no client turns it into markup, fetches anything from it, or runs it.
+
+- **What it can do**: cost your client work. A message body is capped at 8,000 characters and any string in an entry at 20,000 (a whole entry's data at 100,000, `FIELD_MAX` and `ENTRY_MAX` in the protocol), but text within those caps can still be expensive to lay out, and a client that renders Markdown can be made to spend time or memory on deeply nested structure. What that costs is a client's to bound; the daemon's part is the caps, which are checked on every write, local or carried from a linked instance.
+- **What it cannot do**: run anything, load anything from the network, or reach another origin. It cannot change what is stored, what you are shown about who wrote it, or any other conversation.
+- **What you can do about one**: `know block` refuses the sender from then on, and `know message remove <id>` takes a message out of the conversation **on this instance** — the text goes, and a tombstone naming who removed it and when stays in its place. Any person of this instance may, including from a direct channel they do not take part in; people read everything here anyway. An agent may not, not even one removing its own message: that would let an agent erase what an agent said.
+- **A removal never crosses between instances.** The other party keeps its copy and its text, and is told that it was removed here and by whom (shown beside the message as removed on this instance by that person); one of their people may then remove their own copy. So neither side can destroy what the other received, and neither is left believing the other still holds the text. The notice is taken only from an instance that is a party to that conversation, for a person of it who takes part, and not from one that is blocked.
+- **What cannot be recalled at all**: text a client already has. An agent session that was pushed the message, a hand-off `brief` it was copied into, a terminal that printed it — removal reaches none of those, and nor does it reach an instance too old to know `message.remove`, which keeps its copy and is not even told.
+- **The limit on the caps**: an entry recorded before they existed keeps whatever length it had, since they are checked on write; a revision of it only has to not make the long text longer.
+
 ## Pairing and the confirmation code
 
 How a request to be linked that carries no invite is taken is a setting: `invite` (turned away), `ask` (waits for you) or `auto` (accepted at once, with a fixed policy — a risk, and off by default).

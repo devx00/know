@@ -958,8 +958,9 @@ export class Client {
 		if ("push" in frame) {
 			// knowd is the trusted peer; its frames follow @know/protocol.
 			const push = frame as ServerPush;
-			// Activity pushes answer `watch`, which this client never sends.
-			if (push.push === "activity") return;
+			// Activity pushes answer `watch`, which this client never sends. A removal reaches a
+			// session that holds the channel; the extension reads channels afresh, so nothing to do.
+			if (push.push === "activity" || push.push === "removal") return;
 			const epoch = this.#identityEpoch;
 			this.#deliveries = this.#deliveries
 				.then(() => this.#deliver(push, epoch))

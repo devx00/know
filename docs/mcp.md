@@ -70,7 +70,7 @@ A tool's name is the protocol operation with the dot replaced by an underscore: 
 
 That is 95 tools; `tools/list` is the current list. Many of them are for people only — the group and scope ops that change anything, and everything that decides about linked instances, discovery and pairing — and an agent that calls one is refused.
 
-Left out, because they only make sense on a connection that stays open, or because they are a person's own on their machine: `hello`, `session.update`, `watch`, `sub.create`, `sub.list`, `sub.delete`, `ack` and `note.watch`; the person-key ops other than `person.list`; the inbox, blocks, notifications and hand-off (`inbox.*`, `block.*`, `notify.watch`, `handoff.*`); and `peer.confirm`, whose digits are never shown to an agent. So there are no subscriptions over MCP.
+Left out, because they only make sense on a connection that stays open, or because they are a person's own on their machine: `hello`, `session.update`, `watch`, `sub.create`, `sub.list`, `sub.delete`, `ack` and `note.watch`; the person-key ops other than `person.list`; the inbox, blocks, removing a message and notifications and hand-off (`inbox.*`, `block.*`, `message.remove`, `notify.watch`, `handoff.*`); and `peer.confirm`, whose digits are never shown to an agent. So there are no subscriptions over MCP.
 
 Errors a caller can fix (bad arguments, a refused scope, an unknown id) come back as a tool result with `isError: true` and a message that says what to do. Arguments that do not match the schema are reported field by field.
 

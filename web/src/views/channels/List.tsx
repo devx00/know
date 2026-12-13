@@ -199,7 +199,13 @@ function ConversationRow({ row, me, selected, to }: { row: Row; me: string | nul
 					{latest !== null ? (
 						<span className="channels-row-preview">
 							<span className="channels-row-sender">{sender(latest.created_by, me)}:</span>{" "}
-							{latest.body === "" && latest.entry !== null ? <SharedTitle id={latest.entry} /> : preview(latest.body, PREVIEW_MAX)}
+							{latest.removed != null ? (
+								`removed by ${latest.removed.by.handle}`
+							) : latest.body === "" && latest.entry !== null ? (
+								<SharedTitle id={latest.entry} />
+							) : (
+								preview(latest.body, PREVIEW_MAX)
+							)}
 						</span>
 					) : (
 						<span className="channels-row-preview channels-row-quiet">

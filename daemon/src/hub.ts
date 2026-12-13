@@ -7,12 +7,14 @@ import type {
 	NotesPush,
 	NotifyPush,
 	Principal,
+	RemovalPush,
 	Request,
 	ServerPush,
 	SessionInfo,
 	SessionRole,
 	SessionState,
 } from "@know/protocol";
+import { REMOVAL_PROTOCOL } from "@know/protocol";
 import type { Caller } from "./caller.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
@@ -241,6 +243,22 @@ export class Hub {
 	/** The sessions of people that asked to be told of what arrives for them (`notify`), or of sessions to start (`handoff`). */
 	watchers(of: "notify" | "handoff"): Session[] {
 		return [...this.#sessions].filter(session => session.caller.principal.kind === "user" && (of === "notify" ? session.notifying : session.starting));
+	}
+
+	/**
+	 * Tells the sessions that may be showing a message that it was removed. It is no log entry —
+	 * nothing new committed, a row changed — so there is nothing to replay: a session that connects
+	 * later reads the tombstone with the rest of the channel.
+	 */
+	removed(push: RemovalPush, participants: readonly string[]): void {
+		const key = `channel:${push.channel}`;
+		for (const session of this.#sessions) {
+			// A client that speaks an older protocol has no case for this push and would read it as
+			// a message; it sees the tombstone when it next reads the channel.
+			if ((session.client?.protocol ?? 1) < REMOVAL_PROTOCOL) continue;
+			const inChannel = session.feeds.has(key) || participants.includes(session.caller.principal.id);
+			if (session.watching || inChannel) session.send(push);
+		}
 	}
 
 	/** Sends a change that is not part of any log (so cannot be replayed) to every watching session. */

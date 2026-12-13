@@ -41,13 +41,17 @@ const ITEM = `
 		jsonb_build_object('id', m.id, 'seq', m.seq, 'channel', m.channel, 'body', m.body, 'created_by', know_principal(a),
 			'session', m.session_id,
 			'created_at', to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-			'request', m.request, 'task', m.task, 'entry', m.entry, 'system', m.system) as last
+			'request', m.request, 'task', m.task, 'entry', m.entry, 'system', m.system,
+			'removed', case when m.removed_at is not null then jsonb_build_object('by', know_principal(rb), 'at', m.removed_at) end,
+			'removed_elsewhere', case when m.elsewhere_at is not null then jsonb_build_object('by', know_principal(eb), 'at', m.elsewhere_at) end) as last
 	from inbox_items i
 		join principals f on f.id = i.principal_id
 		join principals fr on fr.id = i.from_principal
 		left join principals h on h.id = i.handed_to
 		join messages m on m.channel = i.channel and m.seq = i.last_seq
-		join principals a on a.id = m.created_by`;
+		join principals a on a.id = m.created_by
+		left join principals rb on rb.id = m.removed_by
+		left join principals eb on eb.id = m.elsewhere_by`;
 
 /** Row shape of {@link ITEM}. */
 interface ItemRow {

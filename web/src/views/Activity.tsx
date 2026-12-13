@@ -222,7 +222,13 @@ function ActivityRow({ item, channels }: { item: ActivityItem; channels: Readonl
 							{message.entry !== null && <span>sharing an entry</span>}
 						</span>
 						<span className="excerpt">
-							{message.body === "" && message.entry !== null ? <SharedTitle id={message.entry} /> : preview(message.body)}
+							{message.removed != null ? (
+								`removed by ${message.removed.by.handle}`
+							) : message.body === "" && message.entry !== null ? (
+								<SharedTitle id={message.entry} />
+							) : (
+								preview(message.body)
+							)}
 						</span>
 					</span>
 					<Time at={item.at} />
