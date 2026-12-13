@@ -90,7 +90,9 @@ export function Tasks() {
 
 			<Group gap="sm" wrap="nowrap" role="search">
 				<Search who={who} onChange={setWho} />
-				<Indicator label={applied} size={16} disabled={applied === 0} hiddenFrom="md">
+				{/* At every width, not only below the breakpoint: a rail beside the board left two of
+				    the five columns off a 1400 window, and the board is what the page is for. */}
+				<Indicator label={applied} size={16} disabled={applied === 0}>
 					<Button variant="default" leftSection={<IconFilter size={16} />} onClick={() => setFiltersOpen(true)}>
 						Filters
 					</Button>
@@ -101,9 +103,6 @@ export function Tasks() {
 			<Fault error={principals.error} />
 
 			<Group align="stretch" gap="lg" wrap="nowrap" style={{ flex: 1, minHeight: 0 }}>
-				<Box w={250} visibleFrom="md" style={{ flexShrink: 0, overflowY: "auto" }} pr="xs">
-					{filters}
-				</Box>
 				<Box style={{ flex: 1, minWidth: 0, overflowX: "auto" }}>
 					{board.total > 0 ? (
 						<Board board={board} selected={target.task} links={links} directory={directory} now={now} readyOnly={ready} />

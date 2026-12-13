@@ -270,3 +270,5 @@ bun run --cwd web dev      # hot reload; proxies /ws to ws://127.0.0.1:7575
 ```
 
 If knowd runs from source and `web/dist` does not exist, every page answers with a message telling you to build it or set `WEB_DIR`.
+
+Mantine's stylesheets are imported per component in `web/src/main.tsx`, after its three base files, rather than as one bundle: a component whose file is not imported renders **unstyled** — its variables are in that file — and nothing in a typecheck or a build says so. A page converted to Mantine adds what it uses to that list, and the way to find a missing one is to look at the page, not to measure it.

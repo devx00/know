@@ -361,7 +361,7 @@ function TaskCard({
 	onLift(task: Task): void;
 	onPut(): void;
 }) {
-	const link = useRef<HTMLAnchorElement>(null);
+	const link = useRef<HTMLDivElement>(null);
 	const names = usePeerNames();
 	const draggable = task.status === "open" || task.status === "claimed";
 	// A task opened by link is brought into sight in its column.
@@ -371,8 +371,19 @@ function TaskCard({
 	return (
 		<Card
 			ref={link}
-			component="a"
-			href={href}
+			// Not an anchor: the card holds links of its own (what it waits for, what holds its
+			// area), and an anchor inside an anchor is invalid and browser-dependent.
+			role="link"
+			tabIndex={0}
+			onClick={() => {
+				window.location.hash = href.replace(/^#/, "");
+			}}
+			onKeyDown={event => {
+				if (event.key !== "Enter" && event.key !== " ") return;
+				if (event.target !== event.currentTarget) return;
+				event.preventDefault();
+				window.location.hash = href.replace(/^#/, "");
+			}}
 			padding="sm"
 			radius="md"
 			aria-current={selected || undefined}
