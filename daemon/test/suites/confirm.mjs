@@ -156,6 +156,24 @@ const mutualOpen = (await cara.req({ op: "contact.list" })).find(r => r.peer.id 
 await cara.req({ op: "contact.resolve", id: mutualOpen.id, accept: true });
 check("only the digits finish it", (await ann.req({ op: "peer.confirm", peer: C.id, code: mutualDigits ?? "" })).linked === true);
 
+section("a peer that says it accepted, while digits are owed here");
+// `peer.accepted` arrives on the wire, so nothing obliges the other instance's code to be
+// well-behaved: the frame is delivered here as its endpoint would deliver it. The digits are this
+// instance's rule, and no answer of the other side's may stand in for them.
+await cara.req({ op: "peer.remove", peer: A.id }).catch(() => {});
+await ann.req({ op: "peer.remove", peer: C.id }).catch(() => {});
+const owing = await ann.req({ op: "peer.connect", url: (await cara.req({ op: "peer.url" })).url, note: "alpha here" });
+check("the request waits for a code", owing.accepted === false && owing.confirm === true, owing);
+const claimed = await A.link.inbound(C.id, "link", { op: "peer.accepted", name: "charlie", speaks: { protocol: 1, min: 1, capabilities: [] } });
+check("the frame is answered, not refused", claimed.ok !== false, claimed);
+await sleep(300);
+const owed = (await ann.req({ op: "peer.list" })).find(p => p.id === C.id);
+check("it does not link while the digits are owed", owed?.status !== "accepted", owed?.status);
+check("and the request is still unconfirmed", owed?.confirmed !== true, owed?.confirmed);
+check("what charlie said of itself is recorded all the same", owed?.given_name === "charlie" && owed?.speaks?.protocol === 1, { given: owed?.given_name, speaks: owed?.speaks });
+// That digits do finish a link is what the sections above show; what matters here is that an
+// answer from the other side does not stand in for them.
+
 section("the digits never cross");
 const everything = seenByAsker();
 check("no digits of any request reached the asking instance", [digits, newDigits, lastDigits, standing, freshDigits, mutualDigits].every(code => code !== undefined && !everything.includes(code ?? "")), [digits, newDigits, lastDigits, standing, freshDigits, mutualDigits].map(code => everything.includes(code ?? "")));
