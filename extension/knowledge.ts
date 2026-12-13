@@ -36,7 +36,7 @@ import {
 	UPDATE_RULE,
 } from "@know/protocol/guidance.ts";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { curationNotes, fromNoteRefusal } from "../config/index.ts";
+import { curationNotes, fromNoteRefusal, OLDER_KNOWD } from "../config/index.ts";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
 import { formatAnswers, formatProposal, HERE, type Homes } from "./federation.ts";
 import { formatIngestLine } from "./project.ts";
@@ -84,6 +84,25 @@ function formatTopicTree(topics: readonly TopicCount[]): string[] {
  * What knowd noticed about the topics and tags a write introduced, appended to the answer of that
  * write; empty when it noticed nothing. `correct` completes "If you meant one of the existing values, ...".
  */
+/**
+ * Passes this session has already been told about an older knowd, by the notes they are bound to.
+ *
+ * Inside a curation pass the warning belongs to the pass, not to each write: a pass of twenty
+ * entries said it twenty times. Outside a pass there is nothing to scope it to and no report to
+ * carry it, so an ordinary agent is told every time — a write that was not attributed is news
+ * each time it happens when nobody is collecting it.
+ */
+const toldOlderKnowd = new Set<string>();
+
+/** The sentence about an older knowd: once per pass, every time outside one. */
+function olderKnowdOnce(): string {
+	const pass = curationNotes(process.env).join(",");
+	if (pass === "") return ` ${OLDER_KNOWD}`;
+	if (toldOlderKnowd.has(pass)) return "";
+	toldOlderKnowd.add(pass);
+	return ` ${OLDER_KNOWD}`;
+}
+
 function formatHints(hints: readonly VocabularyHint[], correct: string): string {
 	if (hints.length === 0) return "";
 	const lines = hints.map(
@@ -927,17 +946,24 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				result.hints,
 				`correct entry ${result.id}: call know_put again with \`update: true\`, id "${result.id}", a \`change\` that says so, and the whole content with the intended topic or tags`,
 			);
-			// What the entry now stands as, for a curator. A knowd that does not know `from_note`
-			// drops it and records the write as the caller's; and an unchanged put made no revision,
-			// so nothing was attributed and `attributed_to` is whoever already held the one that is
-			// there. Said either way, because a curator would otherwise read an attribution into it.
+			// What the entry now stands as, for a curator.
+			//
+			// The unchanged case is read **before** the older-knowd case, and that order is the point:
+			// an unchanged put made no revision, so there is nothing attributed either way, and a
+			// knowd that sends no `attributed_to` has told us nothing about who holds the revision
+			// that is there. Reading the missing field first made the reply say "no new revision"
+			// and then "it is recorded as yours" of an entry the owner wrote — an owner inferred
+			// from a field the server never sent. The acknowledgement says what is there, and where
+			// the server says nothing, it says nothing.
 			const attribution =
 				params.from_note === undefined
 					? ""
-					: result.attributed_to === undefined
-						? `\n\nIt is recorded as yours: this instance's knowd is older and does not take \`from_note\`, so nothing was attributed to the note's writer.`
-						: result.outcome === "unchanged"
-							? `\n\nNothing was recorded and nothing was attributed: revision ${result.revision} stays ${result.attributed_to.handle}'s. What note ${params.from_note} says is in the knowledge base already; resolve it as merged into this entry.`
+					: result.outcome === "unchanged"
+						? result.attributed_to === undefined
+							? `\n\nNothing was recorded and nothing was attributed: revision ${result.revision} was already there and this instance's knowd is older, so it does not say whose it is. What note ${params.from_note} says is in the knowledge base already; resolve it as merged into this entry.`
+							: `\n\nNothing was recorded and nothing was attributed: revision ${result.revision} stays ${result.attributed_to.handle}'s. What note ${params.from_note} says is in the knowledge base already; resolve it as merged into this entry.`
+						: result.attributed_to === undefined
+							? `\n\nIt is recorded as yours: this instance's knowd is older and does not take \`from_note\`, so nothing was attributed to the note's writer.${olderKnowdOnce()}`
 							: `\n\nRecorded as ${result.attributed_to.handle}'s knowledge, from note ${params.from_note}, with you as its curator.`;
 			return { ...text(`${outcome}${hints}${attribution}`), details: result };
 		},

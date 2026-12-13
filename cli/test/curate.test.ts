@@ -377,6 +377,47 @@ for (const route of ROUTES) {
 	});
 }
 
+/** What an older knowd answers: it drops `from_note` and says nothing about who holds the revision. */
+const UNCHANGED_OLD = { id: ENTRY_ID, seq: 7, revision: 2, outcome: "unchanged", hints: [] };
+const WRITTEN_OLD = { id: ENTRY_ID, seq: 7, revision: 1, outcome: "created", hints: [] };
+
+/** Drives the extension's `know_put` as a pass's session does, against a knowd that answers `answer`. */
+async function ompPuts(answer: unknown, times = 1, pass: string | undefined = NOTE_ID): Promise<string[]> {
+	if (pass === undefined) delete process.env[CURATION_NOTES_ENV];
+	else process.env[CURATION_NOTES_ENV] = pass;
+	try {
+		const put = await extensionPut(async () => answer);
+		const said: string[] = [];
+		for (let i = 0; i < times; i++) said.push(answerOf(await put.execute("call", putArgs(pass ?? NOTE_ID), undefined, undefined, {} as ExtensionContext)));
+		return said;
+	} finally {
+		delete process.env[CURATION_NOTES_ENV];
+	}
+}
+
+test("omp: an older knowd that changed nothing is not answered as an owner", async () => {
+	// The two cases met: no revision was made, and the server said nothing about whose the one
+	// there is. An answer that reads the missing field first said "no new revision" and then "it is
+	// recorded as yours" — an owner invented from a field nobody sent.
+	const [said] = await ompPuts(UNCHANGED_OLD);
+	expect(said).toContain("Nothing was recorded and nothing was attributed");
+	expect(said).not.toContain("recorded as yours");
+	expect(said).toContain("does not say whose it is");
+});
+
+test("omp: a knowd that changed nothing and does say whose it is, says so", async () => {
+	const [said] = await ompPuts(UNCHANGED);
+	expect(said).toContain(`stays ${OWNER.handle}'s`);
+	expect(said).not.toContain("recorded as yours");
+});
+
+test("omp: an older knowd is said once in a pass, and every time outside one", async () => {
+	const inPass = await ompPuts(WRITTEN_OLD, 3);
+	expect(inPass.filter(said => said.includes("Update knowd for attribution"))).toHaveLength(1);
+	// Each answer still says the write was recorded as the caller's: that is true of every one.
+	expect(inPass.filter(said => said.includes("It is recorded as yours"))).toHaveLength(3);
+});
+
 test("openai: a knowd that does not take the field is said once, and the pass goes on", async () => {
 	const { result, puts } = await curatedPass(
 		[
