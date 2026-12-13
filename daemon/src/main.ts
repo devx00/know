@@ -773,7 +773,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
  */
 async function settleTask(caller: Caller, change: tasks.TaskChange): Promise<Task> {
 	for (const notice of change.notices) hub.publish({ kind: "message", ...notice });
-	for (const woken of await tasks.wakeReady(sql, caller, change.ready, hub.openQueues())) {
+	for (const woken of await tasks.wakeReady(sql, caller, change.ready, hub.openQueues(), change.cause)) {
 		hub.publish({ kind: "message", ...woken });
 	}
 	hub.announce({ push: "activity", kind: "task", task: change.task });

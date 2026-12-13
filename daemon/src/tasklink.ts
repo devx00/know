@@ -221,7 +221,8 @@ export async function answerTask(ctx: Peering, me: peers.Instance, peer: PeerRow
 		// A task of this instance that a principal over there finished can let local tasks go ahead.
 		const ready = await tasks.becameReadyRemotely(sql, local?.status ?? task.status, task);
 		const by: Caller = { session: peers.remoteSession(actor.id), principal: actor };
-		for (const woken of await tasks.wakeReady(sql, by, ready, hub.openQueues())) {
+		const cause = tasks.causeOf(actor, event.kind, task.id);
+		for (const woken of await tasks.wakeReady(sql, by, ready, hub.openQueues(), cause)) {
 			hub.publish({ kind: "message", ...woken });
 		}
 	}

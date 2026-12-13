@@ -186,6 +186,13 @@ export const Slug = z
 export const MAIN_AGENT = "main";
 
 /**
+ * The agent knowd posts its own notices as: a task event, and anything else no session wrote. A
+ * receiving session renders those as events — no author line, no trust sentence, no reply hint —
+ * since there is nobody there to answer.
+ */
+export const KNOWD_HANDLE = "know/knowd";
+
+/**
  * Who a session acts as. Stable across sessions: every session of the same agent in the same
  * project is the same principal, and so is a person however often they reload the web UI.
  */

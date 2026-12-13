@@ -181,12 +181,11 @@ async function requestEntry(sql: SQL, caller: Caller, id: string, reason: string
 		const request = await requestById(sql, created.id);
 		const { entry } = request;
 		if (entry === null) throw new Error(`access request ${created.id} for entry ${id} was read back without it`);
-		const summary = entry.summary === null ? "" : `, summary: ${entry.summary}`;
 		const notice = await sendDirect(
 			sql,
 			caller,
 			creator,
-			`${me.handle} asks to read your entry ${entry.id} (type ${entry.type}, topic ${entry.topic}${summary}), which is outside its scope.\nReason: ${reason}\nGrant or deny access request ${request.id} to answer.`,
+			`${me.handle} asks to read your entry ${entry.id} (${entry.type}, ${entry.topic}): ${reason}\nAnswer with know_access grant/deny, request ${request.id}.`,
 			{ request: request.id },
 		);
 		return { request, notice };
@@ -309,12 +308,12 @@ export async function resolveAccess(sql: SQL, caller: Caller, req: Req<"access.r
 	let outcome: string;
 	if (entry !== null) {
 		outcome = req.grant
-			? `${me.handle} granted access request ${request.id}: you are now in the scope of entry ${entry.id} and can read it.`
-			: `${me.handle} denied access request ${request.id}: entry ${entry.id} stays outside your scope.`;
+			? `Access request ${request.id} granted: entry ${entry.id} is in your scope (know_get id "${entry.id}").`
+			: `Access request ${request.id} denied: entry ${entry.id} stays outside your scope.`;
 	} else {
 		outcome = req.grant
-			? `${me.handle} granted access request ${request.id}: scope ${scope} now admits you and is among your default search scopes, so run your query again to see what is there.`
-			: `${me.handle} denied access request ${request.id}: scope ${scope} stays restricted for you.`;
+			? `Access request ${request.id} granted: scope ${scope} is among your search scopes; run your query again.`
+			: `Access request ${request.id} denied: scope ${scope} stays restricted for you.`;
 	}
 	const notice = await sendDirect(sql, caller, requester, outcome, { request: request.id });
 	return { request, notice };
