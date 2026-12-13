@@ -141,7 +141,7 @@ function workerBrief(launch: Launch): string {
 		`- Keep the branch until ${orchestrator} says it has taken it; then \`git worktree remove\` yours. If a hand-over is refused because ${orchestrator} is not there, keep the task, say so in a note (op "note"), and hand it over when it is back.`,
 		'- If the task turns out to need another one done first, add that with op "depend" and give yours back with op "release". If you cannot do it at all, say why in a note and release it.',
 		`- ${orchestrator} may hand a task back with what to fix: fix it on the same branch and hand it over again.`,
-		"- When nothing is ready, say so in one sentence and stop. A task that becomes ready wakes you; do not poll.",
+		"- After every hand-over, look again (know_task_list, status \"ready\") and take the next. Stop only when that list comes back empty: say so in one sentence. A task that becomes ready later wakes you; do not poll.",
 	].join("\n");
 }
 
