@@ -3,7 +3,7 @@
  * in which someone wrote to them. Mantine throughout, so it wears no `.legacy` wrapper and needs no
  * stylesheet of its own.
  */
-import type { Handoff, InboxItem, RequestInput } from "@know/protocol";
+import { type Handoff, type InboxItem, isKnowdPrincipal, noticeTitle, type RequestInput } from "@know/protocol";
 import {
 	Anchor,
 	Badge,

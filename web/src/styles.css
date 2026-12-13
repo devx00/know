@@ -1065,6 +1065,12 @@ body {
 	font-weight: 600;
 }
 
+/* A destructive submit took the accent as its background from the rule above while keeping the
+   warning colour as its text, which left it at 1.07:1 and unreadable. It is a bordered button. */
+:where(.legacy) button.destructive[type="submit"] {
+	background: var(--panel);
+}
+
 :where(.legacy) fieldset {
 	display: flex;
 	flex-wrap: wrap;
