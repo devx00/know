@@ -33,9 +33,9 @@ function principal(over: Partial<PrincipalInfo> & { id: string; handle: string; 
 	} as PrincipalInfo;
 }
 
-/** The instance the review ran against: a person here with two agents, and a person of a linked instance with none. */
-const instance: InstanceInfo = { id: HERE, name: "inst-p", endpoint: null, hints: [], relays: [], speaks: null } as unknown as InstanceInfo;
+/** The instance the review ran against: its own person with two agents, and a person of a linked instance with none. */
 const dana = principal({ id: DANA, handle: "user/dana", kind: "user" });
+const instance: InstanceInfo = { id: HERE, name: "inst-p", endpoint: null, hints: [], relays: [], speaks: null, owner: dana, people: [dana] } as unknown as InstanceInfo;
 // A person of a linked instance with no person key, which is what most linked parties are: her
 // own two agents there, and that instance's knowd, which is its voice and nobody's agent.
 const sam = principal({ id: SAM, handle: "user/sam@inst-q", kind: "user", name: "sam", home: THERE });

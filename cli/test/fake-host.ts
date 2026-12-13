@@ -6,7 +6,7 @@
  */
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import type { DiscoveryMethodSettings, DiscoverySettings, PairingSettings, Policy, RequestInput, Results } from "@know/protocol";
+import type { DiscoveryMethodSettings, DiscoverySettings, PairingSettings, Policy, Principal, RequestInput, Results } from "@know/protocol";
 import type { Host, Knowd, Ran } from "../src/setup/host.ts";
 import { STARTER_TYPES } from "../src/starter.ts";
 
@@ -316,13 +316,30 @@ export function knowdMemory(): KnowdMemory {
 
 const NO_POLICY: Policy = { contact: false, agents: "all", read: [], write: [], write_mode: "proposed", tasks: false, expires: null };
 
+/** The person a name stands for here; the fake needs no more of a principal than its handle. */
+function localPerson(name: string): Principal {
+	return { id: `${name}-00000000-0000-4000-8000-000000000000`.slice(-36), handle: `user/${name}`, kind: "user", project: null, name, owner: null, home: null };
+}
+
 /** A knowd that answers the ops the wizard sends from `memory`, and refuses the rest. */
 export function memoryKnowd(memory: KnowdMemory): Host["knowd"] {
 	const answer = (req: RequestInput): unknown => {
 		memory.requests.push(req);
 		switch (req.op) {
-			case "instance.get":
-				return { id: memory.linked ? "d0".repeat(32) : null, name: memory.linked ? "sandbox.local" : null, linked: memory.linked, hints: [], relays: [] };
+			case "instance.get": {
+				// As knowd does it: the first session settles who the instance belongs to.
+				const [first] = memory.users;
+				const owner = first === undefined ? null : localPerson(first);
+				return {
+					id: memory.linked ? "d0".repeat(32) : null,
+					name: memory.linked ? "sandbox.local" : null,
+					linked: memory.linked,
+					hints: [],
+					relays: [],
+					owner,
+					people: owner === null ? [] : [owner],
+				};
+			}
 			case "discovery.list":
 				return { listed_default: memory.listedDefault, cards: [] };
 			case "discovery.set":

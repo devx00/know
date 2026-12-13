@@ -53,8 +53,12 @@ check("the canonical address of a local person", (await resolve(ann, "ann")).add
 
 err = await refused(connect(A.port, { kind: "agent", project: "ann" }, { owner: "ann" }));
 check("a project named like a person is refused", err !== null && /ann/.test(err.message) && /person/.test(err.message), err?.message);
-err = await refused(connect(A.port, { kind: "user", name: "pa" }));
-check("a person named like a project is refused", err !== null && /project/.test(err.message), err?.message);
+// An instance has one person, so a person named like a project of it can now only come of
+// renaming the one person it has.
+err = await refused(ann.req({ op: "owner.set", name: "pa" }));
+check("renaming this instance's person to a project's name is refused", err !== null && /project/.test(err.message), err?.message);
+err = await refused(connect(A.port, { kind: "user", name: "zoe" }));
+check("a second person of this instance is refused, naming whose instance it is", err !== null && /one person/.test(err.message) && /user\/ann/.test(err.message), err?.message);
 err = await refused(ann.req({ op: "principal.rename", principal: "pa/review", handle: "ann" }));
 check("a rename into a person's name is refused", err !== null, err?.message);
 const renamed = await ann.req({ op: "principal.rename", principal: "pa/2", handle: "px" });
@@ -353,17 +357,16 @@ const short = await patC.req({ op: "block.create", principal: zed.me.id, for_sec
 check("a block with an end is listed until then", short.expires !== null && (await patC.req({ op: "block.list" })).some(b => b.id === short.id));
 await patC.req({ op: "block.lift", id: short.id });
 
-// A local sender who is blocked: bob blocked by... a second person on bravo.
-const quinn = await connect(B.port, { kind: "user", name: "quinn" });
-const cal = await connect(B.port, { kind: "agent", project: "pq" }, { owner: "quinn" });
+// A local sender who is blocked: an agent of pat's own, blocked as that principal. An instance
+// has one person, so a local sender is always one of the owner's agents.
+const cal = await connect(B.port, { kind: "agent", project: "pq" }, { owner: "pat" });
 const calConv = await cal.req({ op: "channel.direct", with: ["@pat"] });
 await cal.req({ op: "channel.post", channel: calConv.name, body: "cal to pat" });
 const calItem = await until(async () => (await patB.req({ op: "inbox.list" })).find(i => i.channel === calConv.name));
 check("a local agent's message is an inbox item", calItem?.from.id === cal.me.id, calItem);
-await patB.req({ op: "inbox.dismiss", id: calItem.id, block: { what: "person" } });
+await patB.req({ op: "inbox.dismiss", id: calItem.id, block: { what: "principal" } });
 err = await refused(cal.req({ op: "channel.post", channel: calConv.name, body: "cal again" }));
 check("a blocked local sender is told", err !== null && /block/.test(err.message), err?.message);
-quinn.close();
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("requests and proposals as notifications");

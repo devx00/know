@@ -1,5 +1,6 @@
 // The check scripts of this directory that need one knowd and nothing else: tasks, update and
-// workers. Each is run against a daemon this suite boots, and says what it counted itself.
+// workers. Each is run against a daemon of its own, because each connects as a person of its own
+// and an instance belongs to one person; each says what it counted itself.
 // Run with `bun daemon/test/run.mjs checks`.
 //
 // `desk.check.ts` is not among them: it needs four daemons each with a real `know-link` endpoint
@@ -10,15 +11,14 @@ import { join } from "node:path";
 import { instances, ROOT, stopAll } from "../harness/lib.mjs";
 
 const SCRIPTS = ["tasks", "update", "workers"];
-const { list } = await instances(["solo"]);
-const [A] = list;
+const { list } = await instances(SCRIPTS);
 const failed = [];
-for (const name of SCRIPTS) {
+for (const [i, name] of SCRIPTS.entries()) {
 	console.log(`── ${name}.check.ts`);
 	const code = await new Promise(resolve => {
 		const proc = spawn(process.execPath, [join(ROOT, "daemon/test", `${name}.check.ts`)], {
 			cwd: ROOT,
-			env: { ...process.env, KNOWD: `ws://127.0.0.1:${A.port}/ws` },
+			env: { ...process.env, KNOWD: `ws://127.0.0.1:${list[i].port}/ws` },
 			stdio: "inherit",
 		});
 		proc.on("exit", code => resolve(code ?? 1));

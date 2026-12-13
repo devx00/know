@@ -570,13 +570,20 @@ function personRow(person: PeoplePerson): string {
 	return lines.join("\n");
 }
 
-/** One instance in the listing: its people and its agents as this instance knows them. */
+/** One instance in the listing: its person — the owner, here — and its agents as this instance knows them. */
 function instanceRow(row: PeopleInstanceRow): string {
 	const whose = row.peer?.person == null ? "" : ` · an instance of @${row.peer.person.name}${row.peer.proven ? ", by a certificate of their key" : ""}`;
 	const lines = [`${bold(row.name)}  ${standing(row.here, row.peer)}${whose}`];
 	const called = row.peer !== null && row.peer.given_name !== row.name ? ` · calls itself ${row.peer.given_name}` : "";
 	lines.push(`  ${dim(`${row.id ?? "no id: no link endpoint has ever attached, so it cannot be linked"}${called}`)}`);
-	lines.push(`  people  ${row.people.length === 0 ? dim("none known here") : row.people.map(principal => principal.handle).join(", ")}`);
+	// This instance belongs to one person; a linked instance's people are its own business and are listed as they come.
+	if (row.here) {
+		lines.push(
+			row.owner !== null
+				? `  owner   ${row.owner.handle}`
+				: `  owner   ${bold("not chosen")}: ${row.people.length === 0 ? dim("nobody has connected yet") : `${row.people.map(principal => principal.handle).join(", ")} (\`know owner <name>\`)`}`,
+		);
+	} else lines.push(`  people  ${row.people.length === 0 ? dim("none known here") : row.people.map(principal => principal.handle).join(", ")}`);
 	lines.push(`  agents  ${row.agents.length === 0 ? dim("none known here") : row.agents.map(principal => `${principal.handle}${principal.online ? " (online)" : ""}`).join(", ")}`);
 	for (const note of linkNotes(row.peer)) lines.push(`  ${note}`);
 	for (const block of row.blocks) lines.push(`  ${blockNote(block)}`);

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useChannelChanged, useHandles, usePrincipalChanged, usePrincipalRenamed, usePrincipals } from "../data.ts";
 import { FilterBar, NO_WHO, readWho, type Who, whoParams } from "../filters.tsx";
 import { count, elapsed, fullTime } from "../format.ts";
-import { nameProblem, storeName } from "../identity.ts";
+import { nameProblem, ownerIs } from "../identity.ts";
 import { useConnectionState, useKnowd } from "../knowd.tsx";
 import { channelHref, directHref, go, placeHref, taskHref, usePlace } from "../route.ts";
 import { Avatar, homeName, Problem, principalRole, QueryNote, refersTo, Time, useNow, worksFor } from "../ui.tsx";
@@ -271,7 +271,7 @@ function PrincipalId({ id, home }: { id: string; home: string | null }) {
 	);
 }
 
-/** Gives a principal another handle. `own`: it is the person using the page, whose stored name follows. */
+/** Gives a principal another handle. `own`: it is the person using the page, the owner, whose new name the page follows. */
 function RenameForm({ principal, own, onDone }: { principal: PrincipalInfo; own: boolean; onDone(): void }) {
 	const { connection } = useKnowd();
 	const renamed = usePrincipalRenamed();
@@ -284,8 +284,9 @@ function RenameForm({ principal, own, onDone }: { principal: PrincipalInfo; own:
 		mutationFn: () => connection.request({ op: "principal.rename", principal: principal.id, handle: next }),
 		onSuccess: answer => {
 			renamed();
-			// The page says who it is by name: left at the old one, it would connect as a new person.
-			if (own) storeName(answer.name);
+			// The page declares who it is by name on every reconnect: left at the old one, knowd would
+			// refuse it as somebody other than the owner.
+			if (own) ownerIs(answer.name);
 			onDone();
 		},
 	});
