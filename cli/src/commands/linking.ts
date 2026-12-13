@@ -586,6 +586,12 @@ async function invite(ctx: Context, input: Input): Promise<void> {
 						"",
 						`Pairing code: ${bold(code)}`,
 						"It stands for the URL, short enough to read out or type. On the other instance: know connect --code <code> --instance <this instance's id> (`know instance` here shows the id; `know discovery found` there lists the instances it can see).",
+						...(made.code_url === undefined
+							? []
+							: [
+									`As one link instead of digits: ${made.code_url}`,
+									"That URL carries the code rather than the token, so it runs out with the code. An instance older than this one reads it as a plain address and asks to be linked without an invite, which its owner then has to accept by hand.",
+								]),
 						`The code works ${issued.code_until === null ? "for ten minutes at most" : `until ${when(issued.code_until)}`}, whatever the URL allows, and a few wrong tries end the invite. Whoever has the code and can find this instance is in: say it only to whom it is for.`,
 					]),
 		];

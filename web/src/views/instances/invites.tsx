@@ -16,6 +16,9 @@ type CreateRequest = Extract<RequestInput, { op: "invite.create" }>;
 interface Created {
 	id: string;
 	url: string;
+	/** The same invite with the pairing code in place of the token; only for a short invite. */
+	codeUrl?: string;
+	code?: string | null;
 }
 
 const HOUR = 3600;
@@ -54,8 +57,25 @@ export function Invites() {
 							aria-label="The invite link"
 							onFocus={event => event.target.select()}
 						/>
+						{invite.codeUrl !== undefined && (
+							<>
+								<p>
+									<strong>Pairing code {invite.code}</strong>, short enough to read out. The link below carries the code
+									rather than the token, so it runs out when the code does; an instance older than this one reads it as a
+									plain address and asks to be linked without an invite.
+								</p>
+								<input
+									className="instances-url"
+									readOnly
+									value={invite.codeUrl}
+									aria-label="The link that carries the pairing code"
+									onFocus={event => event.target.select()}
+								/>
+							</>
+						)}
 						<div className="actions">
 							<CopyButton text={invite.url} label="Copy link" />
+							{invite.codeUrl !== undefined && <CopyButton text={invite.codeUrl} label="Copy code link" />}
 							<button type="button" className="quiet" onClick={() => setCreated(shown => shown.filter(other => other.id !== invite.id))}>
 								Dismiss
 							</button>
@@ -118,9 +138,9 @@ function NewInvite({ onCreated }: { onCreated(invite: Created): void }) {
 			if (note.trim() !== "") req.note = note.trim();
 			return connection.request(req);
 		},
-		onSuccess: ({ invite, url }) => {
+		onSuccess: ({ invite, url, code_url }) => {
 			changed();
-			onCreated({ id: invite.id, url });
+			onCreated({ id: invite.id, url, codeUrl: code_url, code: invite.code });
 			setKind(null);
 			setNote("");
 		},

@@ -1119,13 +1119,19 @@ function queryValue(value: string): string {
 	return encodeURIComponent(value).replace(/%(2F|3A|40|5B|5D)/g, escaped => decodeURIComponent(escaped));
 }
 
-/** `know://<instance id>[/<principal uuid>]?name=&hint=&relay=&invite=`, as the design's URLs section has it. */
-function knowUrl(instance: Instance, principal: Principal | null, token: string | null): string {
+/**
+ * `know://<instance id>[/<principal uuid>]?name=&hint=&relay=&invite=`, as the design's URLs
+ * section has it, or with `code=` in place of `invite=`: the same invite, carried by the short
+ * pairing code instead of the token, so that a code can be handed over as one link rather than
+ * read out beside an instance id.
+ */
+function knowUrl(instance: Instance, principal: Principal | null, token: string | null, code: string | null = null): string {
 	const query: string[] = [];
 	if (principal !== null) query.push(`name=${queryValue(principal.handle)}`);
 	for (const hint of instance.hints) query.push(`hint=${queryValue(hint)}`);
 	for (const relay of instance.relays) query.push(`relay=${queryValue(relay)}`);
-	if (token !== null) query.push(`invite=${token}`);
+	if (code !== null) query.push(`code=${code}`);
+	else if (token !== null) query.push(`invite=${token}`);
 	const path = principal === null ? "" : `/${principal.id}`;
 	return `know://${instance.id}${path}${query.length > 0 ? `?${query.join("&")}` : ""}`;
 }
@@ -1138,6 +1144,16 @@ export interface KnowUrl extends Whereabouts {
 	/** That principal's handle when the URL was made: a label, not an identity. */
 	name: string | null;
 	invite: string | null;
+	/** A short pairing code the URL carries in place of a token; redeemed exactly as one read out. */
+	code: string | null;
+}
+
+/** A pairing code as a URL carries it: the shape `newCode` makes, so that a typo is refused here. */
+function readCode(said: string | null, malformed: (why: string) => KnowError): string | null {
+	if (said === null) return null;
+	const code = said.toUpperCase();
+	if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code)) throw malformed("its `code` is no pairing code: one reads ABCD-EFGH, eight characters with a dash");
+	return code;
 }
 
 /** Parameters this version does not know are ignored, so that later ones can add theirs. */
@@ -1165,6 +1181,7 @@ export function parseKnowUrl(text: string): KnowUrl {
 		hints: url.searchParams.getAll("hint"),
 		relays: url.searchParams.getAll("relay"),
 		invite: url.searchParams.get("invite"),
+		code: readCode(url.searchParams.get("code"), malformed),
 	};
 }
 
@@ -1267,7 +1284,13 @@ export async function createInvite(sql: SQL, caller: Caller, req: Req<"invite.cr
 	const [invite] = await selectInvites(sql, created.id);
 	if (!invite) throw new Error(`invite ${created.id} was not read back`);
 	const code = req.short ? await mintCode(sql, invite.id, Math.min(CODE_S, req.valid_for ?? CODE_S)) : null;
-	return { invite: { ...invite, code, code_until: code === null ? invite.code_until : new Date(Date.now() + CODE_S * 1000).toISOString() }, url: knowUrl(instance, principal, token) };
+	return {
+		invite: { ...invite, code, code_until: code === null ? invite.code_until : new Date(Date.now() + CODE_S * 1000).toISOString() },
+		url: knowUrl(instance, principal, token),
+		// The same invite as one link: handing this over says as much as reading the code out, and
+		// it runs out with the code rather than with the invite.
+		...(code === null ? {} : { code_url: knowUrl(instance, principal, token, code) }),
+	};
 }
 
 export async function listInvites(sql: SQL, caller: Caller): Promise<InviteInfo[]> {

@@ -87,6 +87,28 @@ check("and redeeming one says nothing about codes", linked.confirm === false, li
 err = await refused(cara.req({ op: "peer.connect", code: invite.invite.code, instance: A.id, hints: A.hint ? [A.hint] : [] }));
 check("a code is spent once", err !== null, err?.message);
 
+// A code carried in the URL: the same invite as one link, rather than digits read out beside an
+// instance id. The code limits apply to it, since it is the code that is redeemed.
+const asLink = await ann.req({ op: "invite.create", short: true, contact: true, agents: "all" });
+check("a short invite also prints a URL that carries the code", /\?.*code=[A-Z2-9]{4}-[A-Z2-9]{4}/.test(asLink.code_url ?? ""), asLink.code_url);
+check("and that URL names this instance, with its hints", (asLink.code_url ?? "").startsWith(`know://${A.id}`) && !/invite=/.test(asLink.code_url ?? ""), asLink.code_url);
+const wrongInUrl = `know://${A.id}?code=ZZZZ-ZZZZ${A.hint ? `&hint=${A.hint}` : ""}`;
+err = await refused(cara.req({ op: "peer.connect", url: wrongInUrl }));
+check("a wrong code in a URL is refused like one typed", err !== null && /code/.test(err.message), err?.message);
+err = await refused(cara.req({ op: "peer.connect", url: `know://${A.id}?code=NOTACODE` }));
+check("something that is no code at all is refused as a malformed URL", err !== null && /pairing code/.test(err.message), err?.message);
+const byLink = await cara.req({ op: "peer.connect", url: asLink.code_url ?? "" });
+check("the URL links the two, with nothing else given", byLink.accepted === true && byLink.peer.id === A.id, byLink);
+const howLinked = (await ann.req({ op: "peer.list" })).find(one => one.id === C.id);
+check("and the link says it came by a code", howLinked?.accepted_by === "code", howLinked?.accepted_by);
+// Spent: a third instance redeeming the same link gets nothing, and the two that linked are put
+// back as they were, since what follows is about an instance that is not linked yet.
+// Spent: the invite the link carried is used up, and its code is gone with it.
+const usedUp = (await ann.req({ op: "invite.list", all: true })).find(one => one.id === asLink.invite.id);
+check("a code in a URL is spent once too", usedUp?.usable === false && usedUp.used === 1, usedUp);
+await ann.req({ op: "peer.remove", peer: C.id });
+await cara.req({ op: "peer.remove", peer: A.id });
+
 section("the confirmation code")
 // The whole one-way flow (both orders, wrong tries, digits never crossing) is confirm.mjs; here
 // only that the setting takes hold and that a request then waits for digits nobody is sent.

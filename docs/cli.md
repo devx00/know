@@ -758,10 +758,12 @@ Opens a `know://` URL someone handed you. Quote it: it contains `?` and `&`.
 ```sh
 know connect 'know://9843…?hint=192.168.1.20:7576&invite=…' --mine
 know connect 'know://9843…/308b…?name=api&invite=…'
+know connect 'know://9843…?code=ABCD-EFGH&hint=192.168.1.20:7576'   # a pairing code as one link
 know connect 'know://9843…/1481…?name=infra' --note "Dana from Acme: release status for the deploy"
 ```
 
 - With an invite in the URL the instances are linked at once, and the answer says what the other instance lets you do there.
+- A URL with `code=` carries a pairing code instead of a token (`know invite --short` prints both). It links at once in the same way, but it is the code that is being redeemed: ten minutes at most, and a few wrong tries end the invite. There is nothing to pass with it — the instance is the one the URL names — so `--code` and `--instance` are for a code read out to you rather than linked.
 - Without one, the other instance records the request (with `--note`) and its owner decides. `know peers` shows the instance as asked until then.
 - When the URL names an agent or person, it is known here afterwards (`api@laptop`, `@dana:laptop`).
 - `--code ABCD-EFGH --instance <id>` redeems a pairing code (`know invite --short` on the other instance) in place of a URL. A code names no instance, so you say which: its id, as `know discovery found` here or `know instance` there shows it; `--hint <address>` says where to dial it when this instance has not found it on the network. A code works for ten minutes at most, and a few wrong tries end the invite it belongs to.
