@@ -146,9 +146,11 @@ export function buildOverview(sources: Sources): Overview {
 	const live = blocks.filter(block => block.active);
 	const listedBy = new Map(discovery.map(card => [card.principal.id, card.listed]));
 	const here = instance?.id ?? HERE;
+	// Agents only: a person's own principal lives on an instance too, and counting it here would
+	// show every person as having one agent more than they have.
 	const agentsOfInstance = (home: string | null): AgentRow[] =>
 		principals
-			.filter(principal => principal.home === home)
+			.filter(principal => principal.home === home && principal.kind === "agent")
 			.map(principal => agentRow(principal, live, home === null ? (listedBy.get(principal.id) ?? null) : null))
 			.sort(byHandle);
 
