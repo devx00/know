@@ -9,9 +9,9 @@ import { baseline, check, connect, done, instances, linkBy, refused, restart, se
 const BASELINE = process.env.KNOW_TEST_BASELINE ?? "peer-protocol-1";
 const { list } = await instances(["alpha", "bravo", "charlie"], { sources: { charlie: baseline(BASELINE) } });
 const [A, , C] = list; // A: the working tree. C: the baseline of the compatibility window.
-const a = await connect(A.port, { kind: "user", name: "zach" });
+const a = await connect(A.port, { kind: "user", name: "mia" });
 const c = await connect(C.port, { kind: "user", name: "sam" });
-const agentA = await connect(A.port, { kind: "agent", project: "know", name: "main" }, { owner: "zach" });
+const agentA = await connect(A.port, { kind: "agent", project: "accounts", name: "main" }, { owner: "mia" });
 const agentC = await connect(C.port, { kind: "agent", project: "work", name: "main" }, { owner: "sam" });
 
 section("the old client against the new daemon, and the other way");
@@ -62,7 +62,7 @@ section("below the minimum: refused, and the owner told");
 // peers, the grants and everything recorded stay in its database, so this is the same link.
 await restart(A, { KNOW_MIN_PEER_PROTOCOL: "2" });
 await A.link.attach();
-const a2 = await connect(A.port, { kind: "user", name: "zach" });
+const a2 = await connect(A.port, { kind: "user", name: "mia" });
 const watching = a2.req({ op: "notify.watch" });
 await sleep(300);
 const agentC2 = await connect(C.port, { kind: "agent", project: "work", name: "main" }, { owner: "sam" });
@@ -82,7 +82,7 @@ await watching;
 
 await restart(A);
 await A.link.attach();
-const a3 = await connect(A.port, { kind: "user", name: "zach" });
+const a3 = await connect(A.port, { kind: "user", name: "mia" });
 const agentC3 = await connect(C.port, { kind: "agent", project: "work", name: "main" }, { owner: "sam" });
 const back = await refused(agentC3.req({ op: "peer.directory", peer: "alpha" }));
 check("putting the minimum back makes it work again", back === null, back?.message);

@@ -103,9 +103,14 @@ export class Client {
 }
 export const connect = (port, identity, extra) => new Client(port).hello(identity, extra);
 
-/** Drops the database of this run's instance `letter` if it is there, and makes it anew. */
+/** The database of this run's instance `letter`; `KNOW_TEST_DB_PREFIX` keeps two runs apart. */
+function databaseName(letter) {
+	return `${DB_PREFIX}_${letter}`;
+}
+
+/** Drops that database if a run left it behind, and makes it anew. */
 async function freshDatabase(letter) {
-	const name = `${DB_PREFIX}_${letter}`;
+	const name = databaseName(letter);
 	const admin = new SQL(DATABASE_URL);
 	try {
 		await admin.unsafe(`drop database if exists ${name} with (force)`);
@@ -122,35 +127,70 @@ function databaseUrl(name) {
 	return url.toString();
 }
 
+/** Every daemon this process started, so that one that throws leaves nothing listening. */
+const started = new Set();
+let hookInstalled = false;
+function cleanUpOnExit() {
+	if (hookInstalled) return;
+	hookInstalled = true;
+	const killAll = () => {
+		for (const daemon of started) stopDaemon(daemon);
+		started.clear();
+	};
+	process.on("exit", killAll);
+	for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => { killAll(); process.exit(1); });
+	// A suite that throws between its first instance and `stopAll` would otherwise hold its ports.
+	process.on("uncaughtException", err => { killAll(); console.error(err); process.exit(1); });
+	process.on("unhandledRejection", err => { killAll(); console.error(err); process.exit(1); });
+}
+
 /** Waits until knowd on `port` answers `/healthz`, or says what its log held when it never did. */
-async function healthy(port, proc, log) {
+async function healthy(port, daemon, log) {
 	for (let i = 0; i < 120; i++) {
-		if (proc.exitCode !== null) throw new Error(`knowd on :${port} exited with ${proc.exitCode}:\n${log.join("")}`);
+		if (daemon.proc.exitCode !== null) throw new Error(`knowd on :${port} exited with ${daemon.proc.exitCode}:\n${log.join("")}`);
 		try {
 			const response = await fetch(`http://127.0.0.1:${port}/healthz`);
 			if (response.ok) return;
 		} catch { /* not up yet */ }
 		await sleep(250);
 	}
+	// Giving up is not leaving it running: it would hold the port for the next run.
+	stopDaemon(daemon);
 	throw new Error(`knowd on :${port} did not come up:\n${log.join("")}`);
 }
 
-/** Starts one knowd of `source` (a working tree) on `port`, against `url`, with `env` on top. */
+/**
+ * Starts one knowd of `source` (a working tree) on `port`, against `database`, with `env` on top.
+ * The environment is built rather than inherited: a `KNOW_LINK_SECRET_FILE` or a
+ * `KNOW_MIN_PEER_PROTOCOL` exported in the shell would otherwise outrank what a suite sets and
+ * quietly test something else.
+ */
 async function startDaemon({ letter, port, source, database, env }) {
 	const log = [];
 	const proc = spawn(process.execPath, [join(source, "daemon/src/main.ts")], {
 		cwd: source,
-		env: { ...process.env, DATABASE_URL: database, PORT: String(port), KNOW_DB_POOL: "3", KNOW_LINK_SECRET: `secret-${letter}`, EMBED_URL: "", ...env },
+		env: {
+			PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+			HOME: process.env.HOME ?? tmpdir(),
+			DATABASE_URL: database,
+			PORT: String(port),
+			KNOW_DB_POOL: "3",
+			KNOW_LINK_SECRET: `secret-${letter}`,
+			...env,
+		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
+	const daemon = { proc, log };
+	started.add(daemon);
 	for (const stream of [proc.stdout, proc.stderr]) stream.on("data", chunk => log.push(String(chunk)));
-	await healthy(port, proc, log);
-	return { proc, log };
+	await healthy(port, daemon, log);
+	return daemon;
 }
 
 function stopDaemon(daemon) {
-	if (daemon === null || daemon.proc.exitCode !== null) return;
-	daemon.proc.kill("SIGKILL");
+	if (daemon === null) return;
+	started.delete(daemon);
+	if (daemon.proc.exitCode === null) daemon.proc.kill("SIGKILL");
 }
 
 /**
@@ -159,6 +199,7 @@ function stopDaemon(daemon) {
  * endpoint. `names` is what each instance calls itself; the ports run from `KNOW_TEST_PORT`.
  */
 export async function instances(names, { sources = {} } = {}) {
+	cleanUpOnExit();
 	const net = new Network();
 	const out = [];
 	if (REAL) rmSync(LINK_HOME, { recursive: true, force: true });
@@ -208,12 +249,19 @@ export async function setDown(instance, down) {
 	else await instance.link.start();
 }
 
-/** Stops the endpoints and the daemons of a run; the databases are left for the next run to drop. */
+/** Stops the endpoints and the daemons of a run and drops the databases it made. */
 export async function stopAll(list) {
 	for (const instance of list) {
 		if (REAL) await instance.link.stop();
 		else instance.link.detach();
 		stopDaemon(instance.daemon);
+	}
+	const admin = new SQL(DATABASE_URL);
+	try {
+		// After the daemons are gone, so that nothing holds a connection to them.
+		for (const instance of list) await admin.unsafe(`drop database if exists ${databaseName(instance.letter)} with (force)`);
+	} finally {
+		await admin.close();
 	}
 }
 

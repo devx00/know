@@ -48,6 +48,9 @@ jobs:
   # network, which a runner does not give it.
   daemon:
     runs-on: ubuntu-latest
+    # The whole set takes about a minute; without this a daemon that dies mid-request would
+    # hang the job until GitHub's own limit.
+    timeout-minutes: 15
     services:
       db:
         image: pgvector/pgvector:pg16

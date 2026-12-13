@@ -4,7 +4,7 @@ import { check, connect, done, instances, refused, section, setDown, sleep, stop
 
 const { list } = await instances(["alpha", "bravo"]);
 const [A, B] = list;
-const a = await connect(A.port, { kind: "user", name: "zach" });
+const a = await connect(A.port, { kind: "user", name: "mia" });
 const b = await connect(B.port, { kind: "user", name: "dana" });
 const asker = await connect(B.port, { kind: "agent", project: "work", name: "main" }, { owner: "dana" });
 

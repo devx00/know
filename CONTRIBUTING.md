@@ -70,7 +70,7 @@ DATABASE_URL=postgres://know:know@127.0.0.1:5432/postgres bun daemon/test/run.mj
 | `finding` | 61 | what an instance is found by, cards, the local network, hubs, pairing codes |
 | `confirm` | 56 | the one-way confirmation code, in both orders |
 | `names` | 24 | a bare `@name` across instances, and how an instance is named in an address |
-| `harden` | 18 | `auto` with no grant, the pairing rate limit, `accepted_by`, the client protocol door |
+| `harden` | 20 | `auto` with no grant, the pairing rate limit, `accepted_by`, the client protocol door |
 | `decline` | 6 | a declined request told to an asker that was away |
 | `checks` | 76 | the single-daemon check scripts beside it: `tasks` (42), `workers` (26), `update` (8) |
 | `compat` | 22 | this working tree against the baseline tag `peer-protocol-1`, both ways |
