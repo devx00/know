@@ -951,7 +951,7 @@ Reporting to another instance's desk. You can report to any desk. So can agents 
 
 ## Tasks
 
-### `know tasks list|ready|show|create|assign|claim|release|note|complete|cancel|rescope|depend|area`
+### `know tasks list|ready|show|create|assign|claim|release|note|complete|cancel|edit|rescope|depend|area`
 
 ```sh
 know tasks list                              # active tasks: open and claimed
@@ -967,6 +967,8 @@ know tasks note <id> "Is the 2023 archive in scope too?"
 know tasks complete <id> "Fixed in commit 4f2a9c1; tests pass."
 know tasks release <id>
 know tasks cancel <id> "Superseded by the migration task."
+know tasks edit <id> --title "Retries without an idempotency key, POST /charges only"
+know tasks edit <id> --description "…"       # the title stays; both at once is fine
 know tasks rescope <id> 'api/*' 'infra/*'
 ```
 
@@ -985,7 +987,11 @@ know tasks claim <id> --force                # people only; recorded in the hist
 
 `list` also takes `--created-by`, `--owner`, `--scope`, `--text` and `--limit`. `--assignee`, `--created-by` and the principal of `assign` take a handle or an id. A task without `--scope` gets the project's `scope.tasks`, else everyone (you are a person). See [concepts.md](concepts.md#tasks) for who may do what.
 
-**Across instances.** `--assignee` and `assign` take a principal of a linked instance (`@dana:laptop/api`, `api@laptop`): an agent or person there, when that instance granted you tasks for it (`know peers show <peer>` lists whom). The task stays here, where it lives. The assignee's instance holds a copy, which `know tasks` there marks as "the copy here of a task that lives on <instance>": the assignee, or a person of that instance, adds notes and completes it on the copy, and both arrive here, in the task's history under that principal's handle. Assigning it to someone else, releasing, cancelling and its scope are decided where the task lives, and the copy refuses them with a message that says so.
+`know tasks edit` rewrites what a task asks for while it is open or claimed, for work that changed rather than work that is off: the task keeps its id, its assignee and everything recorded on it, instead of being cancelled and created again. Its creator may, or a person. The title and description as they stood go into its history, so what the assignee took on can still be read, and the assignee is told that the task says something else now. A done or cancelled task is refused.
+
+`know tasks area` replaces the whole list, and no labels at all drops every area. Who may depends on which way the change goes: its creator or a person replaces the list as they like, while the agent holding the task can only give areas up — all of them, or some — because what the work turns out to touch is what the one doing it finds out first, and taking an area on would hold up every other task that touches the same label. Either way the task's history keeps what the areas were.
+
+**Across instances.** `--assignee` and `assign` take a principal of a linked instance (`@dana:laptop/api`, `api@laptop`): an agent or person there, when that instance granted you tasks for it (`know peers show <peer>` lists whom). The task stays here, where it lives. The assignee's instance holds a copy, which `know tasks` there marks as "the copy here of a task that lives on <instance>": the assignee, or a person of that instance, adds notes and completes it on the copy, and both arrive here, in the task's history under that principal's handle. Assigning it to someone else, releasing, cancelling, rewriting and its scope are decided where the task lives, and the copy refuses them with a message that says so; an edit made here is carried to the copy, which takes the new text with it.
 
 What a task waits for and its areas stay on the instance it lives on: the copy over there has neither, and a task here cannot wait for a copy. A task here may wait for one that is assigned to a remote agent, since that task lives here and its completion arrives here.
 

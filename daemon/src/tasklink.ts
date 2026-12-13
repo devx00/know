@@ -12,6 +12,7 @@ import { actorOf, explain, linkedPeer, type Peering, takeNotice, tell } from "./
 import * as peers from "./peers.ts";
 import { PeerError, type PeerRow } from "./peers.ts";
 import { resolvePrincipal } from "./scopes.ts";
+import { KnowError } from "./store.ts";
 import * as tasks from "./tasks.ts";
 import type { TaskChange } from "./tasks.ts";
 
@@ -138,6 +139,27 @@ export async function assignTask(ctx: Peering, caller: Caller, req: Req<"task.as
 	}
 }
 
+/**
+ * Rewriting a task whose assignee is on a linked instance: that instance holds the copy the
+ * assignee works from, so it has to be able to take the change. One that does not know the
+ * `edited` event would refuse it and go on showing what the task no longer says, so the rewrite
+ * is refused here instead, before anything is changed.
+ */
+export async function editTask(ctx: Peering, caller: Caller, req: Req<"task.edit">): Promise<TaskChange> {
+	const { sql } = ctx;
+	const task = await tasks.visibleTask(sql, caller, req.id);
+	const elsewhere = task.home === null ? task.assignee?.home : null;
+	if (elsewhere !== null && elsewhere !== undefined) {
+		const peer = await linkedPeer(sql, elsewhere);
+		if (peers.missingOf(peer).includes("task.edit")) {
+			throw new KnowError(
+				`task ${req.id} is assigned to ${task.assignee?.handle}, and ${peer.name} runs an older build of Know that cannot take a rewrite: it would go on showing what the task says now. Nothing was changed. Update Know on ${peer.name}, or add a note (task.note) saying what changed instead — that is carried over`,
+			);
+		}
+	}
+	return relay(ctx, caller, await tasks.editTask(sql, caller, req));
+}
+
 /** Answers `peer.task`: what the other instance that holds a task says happened to it. */
 export async function answerTask(ctx: Peering, me: peers.Instance, peer: PeerRow, req: PeerReq<"peer.task">): Promise<PeerResults["peer.task"]> {
 	const { sql, hub } = ctx;
@@ -198,7 +220,12 @@ export async function answerTask(ctx: Peering, me: peers.Instance, peer: PeerRow
 			task = await tasks.applyRemote(sql, local, actor, { ...event, kind: "cancelled", body }, { status: "cancelled" });
 		} else {
 			const status = event.kind === "cancelled" ? "cancelled" : event.kind === "completed" ? "done" : undefined;
-			task = await tasks.applyRemote(sql, local, actor, event, { status });
+			// The home owns the text: an `edited` carries the new one, and any other event brings the
+			// copy back in line with it, in case an edit did not get through while this peer was older.
+			// A rewrite carries the text it replaced as fields of its own; the copy's history reads
+			// the sentence its home reads, written here from them so that neither field can be cut.
+			const recorded = event.was === undefined ? event : { ...event, body: tasks.textBefore(event.was) };
+			task = await tasks.applyRemote(sql, local, actor, recorded, { status, title, description });
 		}
 	} else if (local.home === null && local.assignee?.home === peer.id) {
 		// The assignee's instance says what was done to its copy, which there the assignee and

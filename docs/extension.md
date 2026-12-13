@@ -199,7 +199,7 @@ Loaded by `know_tasks`.
 | `know_task_list` | The tasks the agent can see, by status, assignee (`mine`), creator, owner, project, scope or text. |
 | `know_task_get` | One task in full, with its history. |
 | `know_task_create` | Create a task, open for anyone in its scope or assigned straight away, also to an agent of a linked instance. |
-| `know_task_update` | `claim`, `release`, `note`, `complete`, `cancel`, `assign`, `hand` (pass a task you hold to another agent that is taking work, the task staying claimed), re-`scope`, `depend` (what the task waits for) or `area` (what its work touches) a task. The result of `complete` asks once whether anything learned is worth a note. |
+| `know_task_update` | `claim`, `release`, `note`, `complete`, `cancel`, `edit` (rewrite its `title`, its `description` or both, keeping its id and its history), `assign`, `hand` (pass a task you hold to another agent that is taking work, the task staying claimed), re-`scope`, `depend` (what the task waits for) or `area` (what its work touches) a task. The result of `complete` asks once whether anything learned is worth a note. |
 
 The guide the tools come with tells the agent to take only ready tasks (`know_task_list` with `status: "ready"`), that a refused claim is information and not an error to retry, to say the order of tasks it creates with `blocked_by` and what collides with `areas`, to add a dependency and release its own task when it finds mid-task that another task has to be done first, and to hand a task on rather than complete it when the work is done but not yet in place. See [concepts.md](concepts.md#order-and-collisions).
 

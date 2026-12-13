@@ -76,7 +76,7 @@ const GUIDE = [
 	`${READY_RULE} \`ready\` and \`waiting_for\` on every task say which it is; you never have to work it out, and a task that becomes ready is announced to the work queues in its scope, so if you run one a refused claim needs no retry.`,
 	"When you take a task: claim it first, note progress or questions as you go, and complete it with a result the creator can act on without asking again. Release it if you cannot finish, and when you find mid-task that another task has to be done first, add it with op \"depend\" and release yours rather than doing that task's work inside your own.",
 	"Order and collisions, when you create several tasks for one piece of work: `blocked_by` says which have to be done first, and `areas` (short lower-case labels for what the work touches, e.g. `daemon/peers`) says what collides, because two tasks sharing an area are never worked on at once. Say both as you create them, so that whoever picks them up needs no further instruction. A task you assign straight away is claimed straight away, so give an assignee only to work that can start now.",
-	"Who may do what: anyone who can see a ready open task may claim it, and anyone who can see an unfinished one may add a note. The assignee completes it; the assignee or the creator releases it; only the creator may assign, cancel or re-scope it, or change what it waits for and its areas; only a person may force a claim. A person may do all of these.",
+	"Who may do what: anyone who can see a ready open task may claim it, and anyone who can see an unfinished one may add a note. The assignee completes it; the assignee or the creator releases it; only the creator may assign, cancel or re-scope it, change what it waits for, or give it an area; only a person may force a claim. A task you hold is the one thing whose areas you can drop, all of them or some, once you find the work touches less than was feared — you can never add one, since that holds up every other task touching the same label. A person may do all of these.",
 	`${TASK_SCOPE_RULE} The default is your own project.`,
 	`${HAND_RULE} Hand it on with op "hand": it stays claimed, so its areas stay held, and becomes the receiver's, who has to be an agent in its scope that is taking work; a person cannot be handed a task.`,
 	"The other party is told by direct message, which wakes it: the assignee when a task is assigned to it, cancelled, or released by someone else; the creator when it is completed; both when a note is added. You are never told of your own changes, and such a message reaches you with no need to poll.",
@@ -234,7 +234,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 
 	const updateParams = z.object({
 		id: taskId,
-		op: z.enum(["claim", "release", "note", "complete", "cancel", "assign", "hand", "scope", "depend", "area"]),
+		op: z.enum(["claim", "release", "note", "complete", "cancel", "edit", "assign", "hand", "scope", "depend", "area"]),
 		body: z
 			.string()
 			.describe(
@@ -260,14 +260,19 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		remove: z.array(z.string()).describe("For `depend`: ids of tasks this one no longer waits for; a blocker that was cancelled has to be taken off here.").optional(),
 		areas: z
 			.array(z.string())
-			.describe("For `area`: the complete new list of labels for what the work touches, e.g. [`daemon/peers`]; an empty list drops them.")
+			.describe("For `area`: the complete new list of labels for what the work touches, e.g. [`daemon/peers`]; an empty list drops them. Holding the task lets you drop areas of it, not add one.")
+			.optional(),
+		title: z.string().describe("For `edit`: the new title; the old one stays when it is left out.").optional(),
+		description: z
+			.string()
+			.describe("For `edit`: the new description, which has to stand on its own as the old one did; the old one stays when it is left out.")
 			.optional(),
 	});
 	register({
 		name: "know_task_update",
 		label: "Know: Task Update",
 		description:
-			`Change a task. \`claim\`: take an open task that is ready; you become its assignee. ${READY_RULE} \`release\`: return a claimed task to open (its assignee or creator). \`note\` (needs \`body\`): add a progress report or question to an unfinished task (anyone who can see it). \`complete\` (needs \`body\`: the result): finish a task you hold. \`cancel\` (needs \`body\`: the reason): abandon an open or claimed task (its creator). \`assign\` (needs \`assignee\`): give an open or claimed task to an agent in its scope (its creator); an open one has to be ready. \`hand\` (needs \`assignee\` and \`body\`): pass a task you hold to another agent that is taking work, e.g. whoever reviews and merges your branch; it stays claimed and becomes theirs, so nothing waiting for it becomes ready and its areas stay held. \`scope\`, \`depend\` (needs \`add\`, \`remove\` or both) and \`area\` replace who can see the task, which tasks it waits for and what the work touches (its creator). The other party is told by direct message: the assignee of an assignment, a hand-over, a cancellation or a release by someone else; the creator of a completion; both of a note.`,
+			`Change a task. \`claim\`: take an open task that is ready; you become its assignee. ${READY_RULE} \`release\`: return a claimed task to open (its assignee or creator). \`note\` (needs \`body\`): add a progress report or question to an unfinished task (anyone who can see it). \`complete\` (needs \`body\`: the result): finish a task you hold. \`cancel\` (needs \`body\`: the reason): abandon an open or claimed task (its creator). \`edit\` (needs \`title\`, \`description\` or both): rewrite what an open or claimed task asks for when the work itself changed (its creator), rather than cancelling it and creating another: it keeps its id, its assignee and its history, which holds the text as it stood. \`assign\` (needs \`assignee\`): give an open or claimed task to an agent in its scope (its creator); an open one has to be ready. \`hand\` (needs \`assignee\` and \`body\`): pass a task you hold to another agent that is taking work, e.g. whoever reviews and merges your branch; it stays claimed and becomes theirs, so nothing waiting for it becomes ready and its areas stay held. \`scope\`, \`depend\` (needs \`add\`, \`remove\` or both) and \`area\` replace who can see the task, which tasks it waits for and what the work touches (its creator); \`area\` is yours too while you hold the task, but only to drop areas of it, all of them or some, and never to add one, which would hold up every other task touching that label. The other party is told by direct message: the assignee of an assignment, a hand-over, a cancellation, a rewrite or a release by someone else; the creator of a completion; both of a note.`,
 		loadMode: "essential",
 		approval: "write",
 		parameters: updateParams,
@@ -308,6 +313,13 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 					if (params.body === undefined) throw new Error("cancel needs `body`: the reason the task is abandoned");
 					task = await client.request({ op: "task.cancel", id, reason: params.body });
 					outcome = `Task ${id} is cancelled.${others(task.assignee)}`;
+					break;
+				case "edit":
+					if (params.title === undefined && params.description === undefined) {
+						throw new Error("edit needs `title`, `description` or both: what the task should say now");
+					}
+					task = await client.request({ op: "task.edit", id, title: params.title, description: params.description });
+					outcome = `Task ${id} now reads “${task.title}”; its history keeps what it said before.${others(task.assignee)}`;
 					break;
 				case "assign":
 					if (params.assignee === undefined) {

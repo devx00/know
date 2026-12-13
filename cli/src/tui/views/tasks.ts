@@ -118,6 +118,44 @@ function taskActions(view: TasksView, task: Task | undefined): Action[] {
 				}),
 		},
 		{
+			key: "i",
+			label: "rewrite",
+			help: "Rewrite what the task asks for: its title and description. It keeps its id and its history, which holds what it said before.",
+			quiet: true,
+			run: () =>
+				app.form({
+					title: "Rewrite the task",
+					intro: "What it asks for, as it should read now. Its history keeps the title and description as they stand, and its assignee is told that it says something else.",
+					fields: [
+						{ kind: "text", id: "title", label: "Title", value: task.title },
+						{ kind: "area", id: "description", label: "Description", value: task.description, hint: "What has to be done and how to tell it is done." },
+					],
+					submit: "Rewrite",
+					check: values =>
+						values.text("title") === ""
+							? "Give the task a title."
+							: values.text("description") === ""
+								? "Describe what has to be done."
+								: values.raw("title") === task.title && values.raw("description") === task.description
+									? "Nothing is changed: edit the title or the description."
+									: null,
+					run: values => {
+						// What the person left as the task holds it is left out of the request, down to its
+						// spaces: rewriting a title is not a reason to tidy a description nobody opened.
+						const title = values.raw("title");
+						const description = values.raw("description");
+						return app
+							.request({
+								op: "task.edit",
+								id: task.id,
+								title: title === task.title ? undefined : title,
+								description: description === task.description ? undefined : description,
+							})
+							.then(done("says something else now"));
+					},
+				}),
+		},
+		{
 			key: "w",
 			label: "wait for",
 			help: "Make the task wait for another one: it is not ready until that task is done.",
@@ -159,7 +197,7 @@ function taskActions(view: TasksView, task: Task | undefined): Action[] {
 			run: () =>
 				app.form({
 					title: "Replace the task's areas",
-					intro: "Free labels for what the work touches, e.g. daemon/peers protocol. Flat: daemon and daemon/peers are unrelated. Empty drops them.",
+					intro: "Free labels for what the work touches, e.g. daemon/peers protocol. Flat: daemon and daemon/peers are unrelated. Empty drops them. The agent holding the task can only drop areas of it; giving it one is its creator's, or a person's.",
 					fields: [{ kind: "text", id: "areas", label: "Areas", value: task.areas.join(" ") }],
 					submit: "Replace",
 					run: values =>

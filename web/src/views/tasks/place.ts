@@ -10,7 +10,7 @@ export const ROLES = ["any", "assignee", "creator"] as const;
 export type AgentRole = (typeof ROLES)[number];
 
 /** The forms of the task panel; at most one is open. */
-export const ACTS = ["assign", "note", "complete", "cancel"] as const;
+export const ACTS = ["assign", "note", "edit", "complete", "cancel"] as const;
 export type Act = (typeof ACTS)[number];
 
 export interface Target {

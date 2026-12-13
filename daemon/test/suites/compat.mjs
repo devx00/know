@@ -75,9 +75,10 @@ check("the new side records the link", cOnA?.status === "accepted", cOnA?.status
 check("the old side records it too", aOnC?.status === "accepted", aOnC?.status);
 check("the new side records what the baseline speaks", cOnA?.speaks?.protocol === 1 && cOnA.speaks.min === 1, cOnA?.speaks);
 // Every capability added since the baseline tag is one the baseline cannot report: `message.remove`
-// (a removal here is not sent to it and it keeps its copy) and `replication` (the source's half of
-// it). The flows below are what still works.
-check("and misses only what this build has added since the baseline", [...(cOnA?.missing ?? [])].sort().join(",") === "message.remove,replication", cOnA?.missing);
+// (a removal here is not sent to it and it keeps its copy), `replication` (the source's half of it)
+// and `task.edit` (a task of one of its principals is not rewritten here). The flows below are
+// what still works.
+check("and misses only what this build has added since the baseline", [...(cOnA?.missing ?? [])].sort().join(",") === "message.remove,replication,task.edit", cOnA?.missing);
 check("the two are not outdated to each other", cOnA?.outdated === null, cOnA?.outdated);
 check("the old side ignores the fields it does not know", aOnC?.name === "alpha" && aOnC.given_name === "alpha", aOnC);
 
@@ -104,6 +105,12 @@ check("a federated search answers across the two versions", found.entries.some(e
 
 const task = await agentA.req({ op: "task.create", title: "across versions", description: "assigned from the new build", assignee: `work@${cOnA.name}` });
 check("a task is assigned across them", task.assignee?.home === C.id, task.assignee);
+// The baseline cannot take an `edited` event, so its copy would go on saying what the task no
+// longer says: the rewrite is refused here instead, before anything is changed.
+const noEdit = await refused(agentA.req({ op: "task.edit", id: task.id, title: "across versions, amended" }));
+check("rewriting a task whose assignee is on the baseline is refused", noEdit !== null && noEdit.message.includes("older build of Know"), noEdit?.message);
+const unchanged = await agentA.req({ op: "task.get", id: task.id });
+check("and the task is left as it was", unchanged.title === "across versions", unchanged.title);
 
 section("below the minimum: refused, and the owner told");
 // The new instance is started again with a raised minimum; the old one is then below it. The

@@ -120,10 +120,13 @@ export const MIN_PEER_PROTOCOL = holdWindow("MIN_PEER_PROTOCOL", PEER_PROTOCOL, 
  * `instance.name`: reports what it calls itself in `peer.identity`, so the other side can keep
  * its `given_name` current. `confirm.code`: the one-way confirmation code. `desk`, `hub`:
  * `desk.*` and `hub.*`. `tasks`, `proposals`, `entries`: `peer.task`, `peer.proposal`,
- * `peer.entry`. `inbox.read`: `peer.read`. `replication`: `peer.feed`, the entries a subscription
- * of the asking instance is to copy.
+ * `peer.entry`. `task.edit`: the `edited` event of `peer.task`, which carries the title and the
+ * description it replaced as fields of their own (`was`) and which an instance without it would
+ * refuse as a kind it does not know, leaving its copy saying what the task no longer says.
+ * `inbox.read`: `peer.read`. `replication`: `peer.feed`, the entries a subscription of the asking
+ * instance is to copy.
  */
-export const CAPABILITIES = ["instance.name", "confirm.code", "desk", "hub", "tasks", "proposals", "entries", "inbox.read", "message.remove", "replication"] as const;
+export const CAPABILITIES = ["instance.name", "confirm.code", "desk", "hub", "tasks", "task.edit", "proposals", "entries", "inbox.read", "message.remove", "replication"] as const;
 /** A name of {@link CAPABILITIES}, or one a newer instance has that this build does not know. */
 export type Capability = (typeof CAPABILITIES)[number] | (string & {});
 /**
@@ -1703,6 +1706,20 @@ export const Request = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("task.complete"), id: z.uuid(), result: z.string().min(1).max(8000) }),
 	/** Abandons an open or claimed task. Its creator or a person may. */
 	z.object({ op: z.literal("task.cancel"), id: z.uuid(), reason: z.string().min(1).max(2000) }),
+	/**
+	 * Rewrites what an open or claimed task asks for: its title, its description or both, and at
+	 * least one of the two has to be given. Its creator or a person may. The text as it stood is
+	 * kept in the history (`edited`), so a rewrite can be read against what the assignee took on,
+	 * and the assignee is told that the task it holds says something else now. A finished task is
+	 * refused: what was done was done against its text. Not for a copy of another instance's task
+	 * (the home rewrites it, and the copy follows).
+	 */
+	z.object({
+		op: z.literal("task.edit"),
+		id: z.uuid(),
+		title: z.string().min(1).max(300).optional(),
+		description: z.string().min(1).max(8000).optional(),
+	}),
 	/** Replaces a task's scope; the assignee must stay in it. Its creator or a person may. */
 	z.object({ op: z.literal("task.scope"), id: z.uuid(), scope: Scope }),
 	/**
@@ -1717,7 +1734,13 @@ export const Request = z.discriminatedUnion("op", [
 		add: z.array(z.uuid()).max(50).optional(),
 		remove: z.array(z.uuid()).max(50).optional(),
 	}),
-	/** Replaces a task's areas (the complete list, empty to drop them). Its creator or a person may. */
+	/**
+	 * Replaces a task's areas (the complete list, empty to drop them). Which way the change goes
+	 * decides who may make it: the creator or a person replaces the list as they like, while the
+	 * assignee holding the task may only give areas up — it is the one finding out what the work
+	 * really touches, and taking an area on would hold up every other task touching that label.
+	 * The task's history keeps what the areas were.
+	 */
 	z.object({ op: z.literal("task.area"), id: z.uuid(), areas: z.array(TaskArea).max(20) }),
 
 	/**
@@ -2734,12 +2757,13 @@ export interface Task {
 }
 
 export interface TaskEvent {
-	kind: "created" | "claimed" | "released" | "assigned" | "handed" | "note" | "completed" | "cancelled" | "scope" | "depends" | "area";
+	kind: "created" | "claimed" | "released" | "assigned" | "handed" | "note" | "completed" | "cancelled" | "edited" | "scope" | "depends" | "area";
 	by: Principal;
 	/**
-	 * The note, result or reason; what was handed over (`handed`); what was added to or removed
-	 * from `blocked_by` (`depends`) or the areas as they now stand (`area`); why a claim was
-	 * forced. Null for the other kinds.
+	 * The note, result or reason; what was handed over (`handed`); the title and description as
+	 * they stood before the change (`edited`, both whole); what was added to or removed from
+	 * `blocked_by` (`depends`), or the areas as they now stand and as they were (`area`); why a
+	 * claim was forced. Null for the other kinds.
 	 */
 	body: string | null;
 	/** `assigned`, `handed`: whom the task was given to. Null for the other kinds. */
@@ -3522,6 +3546,7 @@ export interface Results {
 	"task.note": Task;
 	"task.complete": Task;
 	"task.cancel": Task;
+	"task.edit": Task;
 	"task.scope": Task;
 	"task.depend": Task;
 	"task.area": Task;
@@ -4155,10 +4180,11 @@ export const PeerRequest = z.discriminatedUnion("op", [
 	 *
 	 * From the home to the assignee's instance: `assigned` to a principal of the receiver creates
 	 * the copy (needs `tasks` and reach of the assignee; refused with `not_granted` otherwise) or
-	 * updates it; `note`, `cancelled`, `completed`, and `assigned` to someone else (the copy is
-	 * closed) follow. From the assignee's instance to the home: `note` and `completed`, by the
-	 * assignee. Events carry ids, so a repeated delivery changes nothing. `notice` is the message
-	 * that tells the other party (the assignee, or the creator), delivered as for `peer.proposal`.
+	 * updates it; `note`, `edited`, `cancelled`, `completed`, and `assigned` to someone else (the
+	 * copy is closed) follow — an `edited` copy takes the title and description from `task`. From
+	 * the assignee's instance to the home: `note` and `completed`, by the assignee. Events carry
+	 * ids, so a repeated delivery changes nothing. `notice` is the message that tells the other
+	 * party (the assignee, or the creator), delivered as for `peer.proposal`.
 	 */
 	z.object({
 		op: z.literal("peer.task"),
@@ -4173,8 +4199,14 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		}),
 		event: z.object({
 			id: z.uuid(),
-			kind: z.enum(["assigned", "note", "completed", "cancelled"]),
+			kind: z.enum(["assigned", "note", "completed", "cancelled", "edited"]),
 			body: z.string().max(8000).nullable(),
+			/**
+			 * `edited`: the title and the description as they stood, each a field of its own and
+			 * whole, with `body` null. The receiver writes them into the history of its copy as the
+			 * home does, so that no bound on a body can cut a title or the tail of a description.
+			 */
+			was: z.object({ title: z.string().min(1).max(300), description: z.string().min(1).max(8000) }).optional(),
 			at: z.iso.datetime({ offset: true }),
 		}),
 		notice: Notice.nullable(),

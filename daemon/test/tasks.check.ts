@@ -156,6 +156,103 @@ const [firstAt, secondAt, hubAt] = [ordered.indexOf(first.id), ordered.indexOf(s
 check("ready tasks that unblock the most others come first", hubAt < firstAt && hubAt < secondAt, ordered.slice(0, 4));
 check("among the rest the oldest comes first", firstAt < secondAt, { firstAt, secondAt });
 
+// ─── Rewriting what a task asks for ─────────────────────────────────────────────────────────
+const told: string[] = [];
+bob.onPush(push => {
+	if (push.push === "message" && push.message.task !== null) told.push(`${push.message.task}\n${push.message.body}`);
+});
+const amended = await make("amended");
+await bob.request({ op: "task.claim", id: amended.id });
+await refusal(
+	"an agent that is neither the creator nor a person cannot rewrite a task",
+	() => bob.request({ op: "task.edit", id: amended.id, title: `bob's wording #${run}` }),
+	/only .* can rewrite what it asks for/,
+);
+const rewritten = await alice.request({ op: "task.edit", id: amended.id, title: `amended again #${run}`, description: "what to do instead" });
+check(
+	"its creator can rewrite a claimed task, which keeps its id and its assignee",
+	rewritten.id === amended.id && rewritten.title === `amended again #${run}` && rewritten.description === "what to do instead" && rewritten.status === "claimed",
+	rewritten,
+);
+const rewrote = (await get(alice, amended.id)).events.find(event => event.kind === "edited");
+check(
+	"the history keeps the title and the description as they stood",
+	rewrote?.body?.includes(amended.title) === true && rewrote.body.includes(amended.description),
+	rewrote,
+);
+await settle(400);
+const toldOfEdit = told.find(text => text.startsWith(amended.id) && text.includes("rewrote"));
+check("the assignee is told that the task it holds says something else", toldOfEdit !== undefined, told);
+check("the notice names the task without carrying the new text", toldOfEdit?.includes("what to do instead") !== true, toldOfEdit);
+await bob.request({ op: "task.complete", id: amended.id, result: "done as rewritten" });
+await refusal(
+	"a finished task cannot be rewritten",
+	() => alice.request({ op: "task.edit", id: amended.id, description: "too late" }),
+	/is done; what it asked for is what was done/,
+);
+
+// ─── A rewrite at the edges of what a task may legally say ──────────────────────────────────
+// The longest pair a task can hold, each ending in a mark of its own: the history has to keep both
+// whole and to the last character, not a readable part of them.
+const longestTitle = `edge ${run} `.padEnd(290, "t") + " titletail";
+const longestDescription = `edge ${run} `.padEnd(7991, "d") + "descrtail";
+const edge = await alice.request({ op: "task.create", title: longestTitle, description: longestDescription, scope: SCOPE });
+await alice.request({ op: "task.edit", id: edge.id, title: `edge rewritten #${run}`, description: "shorter now" });
+const keptEdge = (await get(alice, edge.id)).events.find(event => event.kind === "edited");
+check(
+	"the history keeps the longest title and description a task may have, both whole",
+	keptEdge?.body === `Title was: ${longestTitle}\n\nDescription was:\n${longestDescription}`,
+	{ title: longestTitle.length, description: longestDescription.length, body: keptEdge?.body?.length, tail: keptEdge?.body?.slice(-20) },
+);
+// A field nobody rewrote is the field the task had, spaces and all: no client may tidy it on the way.
+const padded = "  spaces around what has to be done  ";
+const untouched = await alice.request({ op: "task.create", title: `  padded ${run}  `, description: padded, scope: SCOPE });
+const titleOnly = await alice.request({ op: "task.edit", id: untouched.id, title: `padded no longer #${run}` });
+check("a rewrite of the title alone leaves the description exactly as it was", titleOnly.description === padded, JSON.stringify(titleOnly.description));
+const broken = await make("rewritten over two lines");
+await bob.request({ op: "task.claim", id: broken.id });
+await alice.request({ op: "task.edit", id: broken.id, title: `first line #${run}\nsecond line` });
+await settle(400);
+const overTwoLines = told.find(text => text.startsWith(broken.id) && text.includes("first line"));
+check(
+	"a title written over several lines still reaches the assignee as one line",
+	overTwoLines !== undefined && overTwoLines.split("\n").length === 2,
+	overTwoLines,
+);
+await bob.request({ op: "task.release", id: broken.id });
+
+// ─── Narrowing what a task collides with ────────────────────────────────────────────────────
+const narrow = await make("narrowing", { areas: ["cli/narrow", "daemon/narrow"] });
+await refusal(
+	"an agent that neither created the task nor holds it cannot touch its areas",
+	() => bob.request({ op: "task.area", id: narrow.id, areas: ["cli/narrow"] }),
+	/only .* can change its areas, and its assignee can only drop areas of a task it holds/,
+);
+await bob.request({ op: "task.claim", id: narrow.id });
+const dropped = await bob.request({ op: "task.area", id: narrow.id, areas: ["cli/narrow"] });
+check("the assignee can drop one of the areas of the task it holds", dropped.areas.join(", ") === "cli/narrow", dropped.areas);
+await refusal(
+	"the assignee cannot give its task another area",
+	() => bob.request({ op: "task.area", id: narrow.id, areas: ["cli/narrow", "web/narrow"] }),
+	/yours to narrow, not to widen/,
+);
+check("and the areas are as they were after the refusal", (await get(bob, narrow.id)).areas.join(", ") === "cli/narrow");
+const emptied = await bob.request({ op: "task.area", id: narrow.id, areas: [] });
+check("the assignee can drop every area of the task it holds", emptied.areas.length === 0, emptied.areas);
+const given = await alice.request({ op: "task.area", id: narrow.id, areas: ["daemon/narrow"] });
+check("its creator can still give a claimed task an area", given.areas.join(", ") === "daemon/narrow", given.areas);
+const takenBack = await alice.request({ op: "task.area", id: narrow.id, areas: [] });
+check("and can drop it again", takenBack.areas.length === 0, takenBack.areas);
+const recorded = (await get(alice, narrow.id)).events.filter(event => event.kind === "area").map(event => event.body ?? "");
+check(
+	"every change says in the history what the areas were and what they are now",
+	recorded.includes("cli/narrow (was cli/narrow, daemon/narrow)") && recorded.includes("no areas (was cli/narrow)"),
+	recorded,
+);
+const lotOfAreas = await make("dropping the lot", { areas: ["protocol/narrow"] });
+const none = await alice.request({ op: "task.area", id: lotOfAreas.id, areas: [] });
+check("no labels at all drops the areas rather than leaving them as they were", none.areas.length === 0 && (await get(alice, lotOfAreas.id)).areas.length === 0, none.areas);
+
 // ─── A client that knows nothing of any of this ─────────────────────────────────────────────
 const plain = await make("plain");
 const claimed = await bob.request({ op: "task.claim", id: plain.id });
