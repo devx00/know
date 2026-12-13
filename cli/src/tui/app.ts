@@ -14,7 +14,7 @@ import { Terminal } from "./term/terminal.ts";
 import { type Line, type Seg, truncate, width } from "./term/text.ts";
 import { type Action, DocBuilder, type DocLine, type Pane, seg, st } from "./ui.ts";
 
-export type ViewId = "knowledge" | "inbox" | "channels" | "tasks" | "activity" | "agents" | "config";
+export type ViewId = "knowledge" | "inbox" | "channels" | "tasks" | "activity" | "agents" | "people" | "config";
 
 /** Somewhere a view can be asked to show: what a link in the web UI leads to. */
 export type Place =
@@ -23,6 +23,7 @@ export type Place =
 	| { view: "tasks"; task?: string; agent?: string }
 	| { view: "activity"; agent?: string }
 	| { view: "agents"; text?: string }
+	| { view: "people"; instance?: string; person?: string; text?: string }
 	| { view: "inbox"; item?: string }
 	| { view: "config"; section?: string; item?: string };
 

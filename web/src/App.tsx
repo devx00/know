@@ -51,6 +51,7 @@ import { Inbox } from "./views/Inbox.tsx";
 import { useInboxWaiting } from "./views/inbox/queries.ts";
 import { useInstance, usePendingContacts } from "./views/instances/queries.ts";
 import { Knowledge } from "./views/Knowledge.tsx";
+import { People } from "./views/People.tsx";
 import { usePendingProposals } from "./views/proposals/queries.ts";
 import { Tasks } from "./views/Tasks.tsx";
 
@@ -95,8 +96,10 @@ const GROUPS: { title: string; items: Item[] }[] = [
 	{
 		title: "People",
 		items: [
-			{ label: "Agents & people", icon: IconUsers, href: placeHref("agents"), view: "agents" },
-			{ label: "Instances", icon: IconDeviceDesktop, href: placeHref("config", ["instances"]), view: "config", section: "instances", badge: "instances" },
+			// Everyone and every instance this one knows, linked or not: the page the instances and
+			// the blocks of Config moved into.
+			{ label: "People", icon: IconUsers, href: placeHref("people"), view: "people", badge: "instances" },
+			{ label: "Directory", icon: IconDeviceDesktop, href: placeHref("agents"), view: "agents" },
 		],
 	},
 	{
@@ -162,6 +165,14 @@ function CurrentView({ view }: { view: View }) {
 		return (
 			<div className="page-frame">
 				<Tasks />
+			</div>
+		);
+	}
+	// People is built in Mantine from the start, so it is rendered the same way.
+	if (view === "people") {
+		return (
+			<div className="page-frame">
+				<People />
 			</div>
 		);
 	}

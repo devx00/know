@@ -1,7 +1,8 @@
 /**
  * Config: everything that sets up how knowledge is shared, one section at a time. A section is a
  * list and what is read beside it; what the messaging plan adds (blocks, discovery methods,
- * pairing) is one more `Section` in `SECTIONS` below or in `instances.ts`.
+ * pairing) is one more `Section` in `SECTIONS` below or in `instances.ts`. Instances and the
+ * people on them are not here: they are the People page.
  */
 import type { AccessRequest, BranchInfo, EntryDetail, EntryStub, Group, Proposal, ScopeInfo, TypeSummary } from "@know/protocol";
 import { count, elapsed, when, yaml } from "../../format.ts";
@@ -10,7 +11,7 @@ import type { KeyEvent } from "../term/input.ts";
 import type { Canvas } from "../term/screen.ts";
 import { type Line, oneLine } from "../term/text.ts";
 import { type Action, ListBox, Pane, seg, st } from "../ui.ts";
-import { instanceSections, pendingContacts } from "./instances.ts";
+import { instanceSections } from "./instances.ts";
 import { identitySections, pendingIdentity } from "./identity.ts";
 import { listPanes, type Section } from "./section.ts";
 import { settingsSections } from "./settings.ts";
@@ -28,7 +29,7 @@ function pendingProposals(app: App): number {
 
 /** How many things wait for the person's answer: the count on the Config tab. */
 export function waitingCount(app: App): number {
-	return pendingAccess(app) + pendingProposals(app) + pendingContacts(app) + pendingIdentity(app);
+	return pendingAccess(app) + pendingProposals(app) + pendingIdentity(app);
 }
 
 function accessSection(app: App): Section {

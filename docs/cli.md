@@ -554,6 +554,30 @@ It does not reach the other party's copy. A linked instance that is in the conve
 
 ## People, inbox and blocks
 
+### `know people [<whom>] [--reachable] [--mine] [--others] [--blocked] [--waiting] [--outdated]`
+
+```sh
+know people                  # everyone and every instance this instance knows
+know people --json           # the same as data
+know people @sam             # one person: every instance of theirs, with the agents on each
+know people acme-hub         # one instance: what it may do here, its people and its agents
+know people --waiting        # only what waits for an answer
+know people --blocked        # only what a block in force refuses
+know people api              # a word that names nobody narrows the listing instead
+```
+
+Everyone and every instance this instance knows, reachable or not, in one place. **One person is one row** however many instances hold their person key; someone without a key is listed as the principal of the one instance they are known on. The same people and instances are shown twice over:
+
+- **By person**: each person with their instances, and under each instance the agents that work for them there. You are first, then whoever waits for an answer, then by name.
+- **By instance**: each instance with its people and its agents. This instance is first, then the instances that wait for an answer, then your own, then by name.
+- **Found, not linked**: what was found on the local network or through a hub and is not linked. Nothing of such an instance is known but what its card says, and nothing on the card is proven.
+
+Each row says what there is to know about a link: whether it is yours or someone else's, whether it is connected now or when it was last heard from, what it proved to be, what it may do here, what it does not speak that this instance does, how many messages still wait to be delivered to it, and any block in force. `know people <person|instance>` prints one of them in full, with each agent's sessions, the certificates behind a person's instances, and a linked instance's grants in words.
+
+`know people` only shows. Where something calls for a decision, the line says which command makes it — `know peers accept`, `know contacts accept|decline`, `know grants add`, `know person certify`, `know peers remove`, `know block` and `know unblock`, `know discovery look`, `know peers log`, `know message` — and that list is repeated under the listing and in `know people --help`.
+
+The argument is first tried as a name: a person (`@sam`, their name, their person key or id) or a linked instance (the name it has here, its id or the start of it). A word that names neither narrows the listing, matching the names and handles of people, instances and agents. The flags narrow it too: `--reachable` this instance and the linked ones connected right now, `--mine` you and your own instances, `--others` other people and theirs, `--blocked` those a block refuses, `--waiting` requests to be linked or to reach someone here and links that want pairing digits, `--outdated` instances that no longer fit this one or that run an older build. Flags are ANDed, and `--json` gives the whole thing as data: both views, with everything the ops behind them returned.
+
 ### `know person`
 
 ```sh

@@ -11,7 +11,7 @@ import { type ContactRequest, type DiscoveryCard, type Grant, type Granted, type
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
-import { bold, count, dim, indent, listing, when } from "../format.ts";
+import { allowances, bold, count, dim, indent, listing, when } from "../format.ts";
 import { choice, given, idByPrefix, instanceOf, limitFlag, PRINCIPAL_FORMS, type RequestOf, SELECTORS } from "./shared.ts";
 
 const TIERS = ["mine", "peer"] as const;
@@ -118,23 +118,6 @@ function span(seconds: number): string {
 		rest -= whole * size;
 	}
 	return parts.length === 0 ? "0s" : parts.join(" ");
-}
-
-/** What one policy allows a peer here, one line per thing, each completing "it may ...". Empty when it allows nothing. */
-export function allowances(policy: Policy): string[] {
-	const lines: string[] = [];
-	const agents = policy.agents === "all" ? "every agent here" : policy.agents.map(agent => agent.handle).join(", ");
-	if (agents !== "") {
-		lines.push(policy.contact ? `start conversations with ${agents}` : `see ${agents} in the directory; a conversation it starts still waits for you to accept it (\`know contacts\`)`);
-	}
-	if (policy.read === "all") lines.push("search and read every entry here");
-	else if (policy.read.length > 0) lines.push(`search and read the entries in ${policy.read.join(", ")}`);
-	if (policy.write === "all" || policy.write.length > 0) {
-		const how = policy.write_mode === "direct" ? "applied at once" : "each held as a proposal until someone here accepts it";
-		lines.push(`record entries in ${policy.write === "all" ? "every scope" : policy.write.join(", ")}, ${how}`);
-	}
-	if (policy.tasks && agents !== "") lines.push(`assign tasks to ${agents}`);
-	return lines;
 }
 
 /** `whole` without what is in `part`, by `key`; `"all"` stands for everything of the kind. */

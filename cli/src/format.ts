@@ -4,13 +4,18 @@ import type {
 	AccessRequest,
 	Activity,
 	ActivityPush,
+	Block,
 	ChannelSummary,
+	ContactRequest,
 	EntryDetail,
 	EntryHead,
 	EntryResult,
 	EntryScore,
+	Found,
 	Message,
 	Note,
+	PeerInfo,
+	Policy,
 	PrincipalInfo,
 	SearchStatus,
 	SessionInfo,
@@ -21,6 +26,7 @@ import type {
 	VocabularyHint,
 } from "@know/protocol";
 import { parties, partyLabel, type Principal } from "@know/protocol";
+import type { PeopleInstanceRow, PeopleOverview, PeoplePerson } from "./commands/people.ts";
 
 /**
  * Who a direct channel is with, one name per party: a person with a person key is one participant
@@ -434,4 +440,242 @@ export function noteBlock(note: Note): string {
 		lines.push(`  ${bold(resolution.outcome)}${entries} by ${resolution.by.handle}, ${when(resolution.at)}`, indent(resolution.reason, "    "));
 	}
 	return lines.join("\n");
+}
+
+/**
+ * `know people` only shows; each thing it shows that calls for a decision is done by a command
+ * that already exists. The pairs are `command, what it does`, and they are printed under the
+ * overview as well as in the command's own help.
+ */
+export const PEOPLE_ACTIONS: readonly (readonly [string, string])[] = [
+	["know peers accept <instance>", "link an instance that asked"],
+	["know contacts accept|decline <id>", "answer a request to be linked, or to reach someone here"],
+	["know grants add <instance> …", "let a linked instance do something here"],
+	["know person certify <instance>", "make an instance yours, with a certificate of your person key"],
+	["know peers remove <instance>", "unlink one"],
+	["know block <whom>, know unblock <id>", "refuse a sender, or stop refusing one"],
+	["know discovery look <id>", "ask an instance that was found what it shows"],
+	["know peers log <instance>", "what a linked instance asked of this one"],
+	["know message <whom> <text>", "write to a person or an agent"],
+];
+
+export function peopleActionsText(): string {
+	return `${dim("This shows only. What acts:")}\n${dim(indent(table(PEOPLE_ACTIONS.map(([command, does]) => [`\`${command}\``, does])), "  "))}`;
+}
+
+/** Enough of an instance id to tell it from another, as the overview prints one that has no name here. */
+export function shortInstance(id: string): string {
+	return `${id.slice(0, 10)}…`;
+}
+
+/** What one policy allows a peer here, one line per thing, each completing "it may ...". Empty when it allows nothing. */
+export function allowances(policy: Policy): string[] {
+	const lines: string[] = [];
+	const agents = policy.agents === "all" ? "every agent here" : policy.agents.map(agent => agent.handle).join(", ");
+	if (agents !== "") {
+		lines.push(policy.contact ? `start conversations with ${agents}` : `see ${agents} in the directory; a conversation it starts still waits for you to accept it (\`know contacts\`)`);
+	}
+	if (policy.read === "all") lines.push("search and read every entry here");
+	else if (policy.read.length > 0) lines.push(`search and read the entries in ${policy.read.join(", ")}`);
+	if (policy.write === "all" || policy.write.length > 0) {
+		const how = policy.write_mode === "direct" ? "applied at once" : "each held as a proposal until someone here accepts it";
+		lines.push(`record entries in ${policy.write === "all" ? "every scope" : policy.write.join(", ")}, ${how}`);
+	}
+	if (policy.tasks && agents !== "") lines.push(`assign tasks to ${agents}`);
+	return lines;
+}
+
+/** What an instance is to this one and whether it can be reached: the right-hand side of a row. */
+function standing(here: boolean, peer: PeerInfo | null): string {
+	if (here) return "this instance";
+	if (peer === null) return "not linked here: nothing of yours is delivered to it";
+	const tier =
+		peer.status === "pending"
+			? bold("asks to be linked")
+			: peer.status === "requested"
+				? peer.code_closed
+					? bold("it closed your request")
+					: "you asked it; its owner has not accepted yet"
+				: peer.tier === "mine"
+					? "yours"
+					: "someone else's";
+	const reach = peer.connected === true ? "connected now" : peer.last_seen === null ? "never heard from" : `last heard from ${when(peer.last_seen)}`;
+	return `${tier} · ${reach}`;
+}
+
+/** What about a link calls for a decision, each with the command that makes it. */
+function linkNotes(peer: PeerInfo | null): string[] {
+	if (peer === null) return [];
+	const notes: string[] = [];
+	if (peer.status === "pending") notes.push(`\`know peers accept ${peer.name}\` links it, \`know peers remove ${peer.name}\` turns it away`);
+	if (peer.wants_code) notes.push(`${bold("it waits for the digits its owner gave you")}: \`know peers confirm ${peer.name} <digits>\``);
+	const old = peer.outdated;
+	if (old !== null) {
+		notes.push(
+			`${bold("OUT OF DATE")}: it speaks version ${old.their_protocol} of the instance protocol and this instance ${old.our_protocol}; requests between the two are refused until Know on ${old.side === "them" ? peer.name : "this instance"} is updated`,
+		);
+	} else if (peer.missing.length > 0) {
+		notes.push(`an older build than this one: it does not do ${peer.missing.map(what => `\`${what}\``).join(", ")}`);
+	}
+	if (peer.status === "accepted" && peer.tier !== "mine" && !peer.grants.some(grant => grant.live)) {
+		notes.push(`it may do nothing here: \`know grants add ${peer.name} …\` grants it something`);
+	}
+	if (peer.undelivered > 0) notes.push(`${count(peer.undelivered, "message")} ${peer.undelivered === 1 ? "waits" : "wait"} to be delivered to it`);
+	return notes;
+}
+
+function blockNote(block: Block): string {
+	const until = block.expires === null ? "until it is lifted" : `until ${when(block.expires)}`;
+	return `${bold("BLOCKED")} (${block.what}, ${until}${block.reason === null ? "" : `: ${block.reason}`}) · \`know unblock ${block.id.slice(0, 8)}\``;
+}
+
+function requestNote(request: ContactRequest): string {
+	const wants = request.to === null ? "asks to be linked" : `asks to reach ${request.to.handle}`;
+	const digits = request.confirmation === null ? "" : `, and waits for the digits ${bold(request.confirmation)} to be given to them by another channel`;
+	return `${bold(wants)}${digits} · \`know contacts accept ${request.id.slice(0, 8)}\` or \`know contacts decline ${request.id.slice(0, 8)}\``;
+}
+
+/** An agent or a person of an instance in one line: where it is, and what it is doing. */
+function peopleAgentLine(principal: PrincipalInfo, owner: string | null): string {
+	const session = principal.sessions[0];
+	const where = principal.online
+		? "online"
+		: principal.home !== null
+			? `last heard of ${when(principal.last_seen)}`
+			: `offline, last seen ${when(principal.last_seen)}`;
+	const doing =
+		session === undefined
+			? principal.last_title === null
+				? null
+				: `last worked on: ${principal.last_title}`
+			: (sessionRoleText(session) ?? stateText(session.state, true));
+	const facts = [where, doing, owner === null ? null : `works for ${owner}`].filter(fact => fact !== null);
+	return `${bold(principal.handle)}  ${facts.join(" · ")}`;
+}
+
+/** One person in the listing: their instances, and under each the agents that work for them there. */
+function personRow(person: PeoplePerson): string {
+	const key = person.key === null ? "no person key" : person.holds_key ? "person key, held here" : "person key";
+	const lines = [`${bold(`@${person.name}`)}  ${person.you ? "you · " : ""}${key} · ${count(person.instances.length, "instance")}`];
+	for (const at of person.instances) {
+		const revoked = at.certificate?.revoked == null ? "" : ` · ${bold("certificate revoked")} ${when(at.certificate.revoked)}`;
+		lines.push(`  ${bold(at.name)}  ${standing(at.here, at.peer)}${revoked}`);
+		const as = at.principal === null ? dim("their principal there is not known here") : `as ${at.principal.handle}`;
+		const agents = at.agents.length === 0 ? dim("no agents of theirs known here") : `${count(at.agents.length, "agent")}: ${at.agents.map(agent => agent.handle).join(", ")}`;
+		lines.push(`    ${as} · ${agents}`);
+		for (const note of linkNotes(at.peer)) lines.push(`    ${note}`);
+	}
+	for (const block of person.blocks) lines.push(`  ${blockNote(block)}`);
+	for (const request of person.requests) lines.push(`  ${requestNote(request)}`);
+	return lines.join("\n");
+}
+
+/** One instance in the listing: its people and its agents as this instance knows them. */
+function instanceRow(row: PeopleInstanceRow): string {
+	const whose = row.peer?.person == null ? "" : ` · an instance of @${row.peer.person.name}${row.peer.proven ? ", by a certificate of their key" : ""}`;
+	const lines = [`${bold(row.name)}  ${standing(row.here, row.peer)}${whose}`];
+	const called = row.peer !== null && row.peer.given_name !== row.name ? ` · calls itself ${row.peer.given_name}` : "";
+	lines.push(`  ${dim(`${row.id ?? "no id: no link endpoint has ever attached, so it cannot be linked"}${called}`)}`);
+	lines.push(`  people  ${row.people.length === 0 ? dim("none known here") : row.people.map(principal => principal.handle).join(", ")}`);
+	lines.push(`  agents  ${row.agents.length === 0 ? dim("none known here") : row.agents.map(principal => `${principal.handle}${principal.online ? " (online)" : ""}`).join(", ")}`);
+	for (const note of linkNotes(row.peer)) lines.push(`  ${note}`);
+	for (const block of row.blocks) lines.push(`  ${blockNote(block)}`);
+	for (const request of row.requests) lines.push(`  ${requestNote(request)}`);
+	return lines.join("\n");
+}
+
+/** An instance that was found and is not linked: only what its card says is known of it. */
+function foundRow(card: Found): string {
+	const owner = card.instance.owner === null ? "owner unknown" : `@${card.instance.owner.name}`;
+	const lines = [
+		`${bold(card.instance.name)}  found ${card.via === "mdns" ? "on the local network" : "through a hub"} · ${owner} · seen ${when(card.seen_at)}`,
+		`  ${dim(card.instance.id)}`,
+	];
+	if (card.instance.description !== null) lines.push(`  ${card.instance.description}`);
+	if (card.people.length > 0) lines.push(`  people  ${card.people.map(one => `@${one.name}`).join(", ")}`);
+	if (card.agents.length > 0) lines.push(`  agents  ${card.agents.map(one => (one.name === "main" ? one.project : `${one.project}/${one.name}`)).join(", ")}`);
+	lines.push(`  ${dim(`\`know discovery look ${shortInstance(card.instance.id)}\` asks it what it shows; \`know connect\` asks to be linked`)}`);
+	return lines.join("\n");
+}
+
+/**
+ * The whole overview: the same people and instances twice over, by person and by instance, and
+ * what was found and is not linked. `filtered` says a flag or a word narrowed it, so that an
+ * empty group reads as "nothing matches" rather than "there is nobody".
+ */
+export function peopleText(overview: PeopleOverview, filtered: boolean): string {
+	const parts = [
+		`${bold("By person")}  ${dim("one row per person, however many instances hold their key")}`,
+		listing(overview.people.map(personRow), filtered ? "No person matches." : "Nobody is known here yet.", "\n\n"),
+		`${bold("By instance")}  ${dim("this instance first")}`,
+		listing(overview.instances.map(instanceRow), filtered ? "No instance matches." : "No instance is known here.", "\n\n"),
+	];
+	if (overview.found.length > 0) {
+		parts.push(`${bold("Found, not linked")}  ${dim("nothing of them is known but what their card says")}`, overview.found.map(foundRow).join("\n\n"));
+	}
+	parts.push(peopleActionsText());
+	return parts.join("\n\n");
+}
+
+/** One person in full: every instance of theirs, with the agents that work for them there. */
+export function personDetail(person: PeoplePerson): string {
+	const key = person.key === null ? "no person key: known only as a principal of one instance" : `person key ${person.key.slice(0, 16)}…${person.holds_key ? ", whose secret is held here" : ""}`;
+	const parts = [`${bold(`@${person.name}`)}  ${person.you ? "you · " : ""}${key}`];
+	const owner = person.local?.handle ?? `user/${person.name}`;
+	for (const at of person.instances) {
+		const lines = [`${bold(at.name)}  ${standing(at.here, at.peer)}`, `  ${dim(at.id)}`];
+		const certificate = at.certificate;
+		if (certificate !== null) {
+			const until = certificate.expires === null ? "until revoked" : `until ${when(certificate.expires)}`;
+			lines.push(`  ${dim(`certified ${when(certificate.issued)}, ${until}`)}${certificate.revoked === null ? "" : `  ${bold("REVOKED")} ${when(certificate.revoked)}`}`);
+		}
+		for (const note of linkNotes(at.peer)) lines.push(`  ${note}`);
+		lines.push(at.principal === null ? "  their principal there is not known here" : `  they are ${bold(at.principal.handle)} there`);
+		lines.push(
+			at.agents.length === 0
+				? `  ${dim("no agents of theirs are known here")}`
+				: indent(at.agents.map(agent => principalBlock(agent, owner, false)).join("\n"), "  "),
+		);
+		parts.push(lines.join("\n"));
+	}
+	for (const block of person.blocks) parts.push(blockNote(block));
+	for (const request of person.requests) parts.push(requestNote(request));
+	parts.push(peopleActionsText());
+	return parts.join("\n\n");
+}
+
+/** One instance in full: what it may do here, its people and its agents. */
+export function instanceDetail(row: PeopleInstanceRow): string {
+	const parts = [instanceRow(row).split("\n").slice(0, 2).join("\n")];
+	const peer = row.peer;
+	if (peer !== null) {
+		const lines: string[] = [];
+		if (peer.accepted_at !== null) lines.push(`linked since ${when(peer.accepted_at)}`);
+		if (peer.speaks !== null) {
+			lines.push(`speaks version ${peer.speaks.protocol} of the instance protocol and answers ${peer.speaks.min} and up${peer.speaks.capabilities.length === 0 ? "" : `; does ${peer.speaks.capabilities.join(", ")}`}`);
+		}
+		if (peer.tier === "mine") lines.push("may do everything here, for good: it needs no grant");
+		else {
+			const live = peer.grants.filter(grant => grant.live);
+			if (live.length === 0) lines.push(`may do nothing here: \`know grants add ${peer.name} …\` grants it something`);
+			else lines.push("may here:", ...live.flatMap(grant => allowances(grant).map(line => `  - ${line}`)));
+		}
+		lines.push(dim(`\`know peers show ${peer.name}\` also asks it what this instance may do there, and \`know peers log ${peer.name}\` shows what it asked of this one.`));
+		parts.push(lines.join("\n"));
+	}
+	for (const note of linkNotes(peer)) parts.push(note);
+	parts.push(
+		row.people.length === 0
+			? `${bold("People")}  ${dim("none known here")}`
+			: `${bold("People")}\n${indent(row.people.map(principal => peopleAgentLine(principal, null)).join("\n"), "  ")}`,
+	);
+	parts.push(
+		row.agents.length === 0
+			? `${bold("Agents")}  ${dim("none known here")}`
+			: `${bold("Agents")}\n${indent(row.agents.map(principal => principalBlock(principal, null, false)).join("\n"), "  ")}`,
+	);
+	for (const block of row.blocks) parts.push(blockNote(block));
+	for (const request of row.requests) parts.push(requestNote(request));
+	parts.push(peopleActionsText());
+	return parts.join("\n\n");
 }
