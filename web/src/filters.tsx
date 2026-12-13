@@ -300,8 +300,8 @@ const SELECTS: Record<ListField, { label: string; none: string; noun: string; ti
 	project: { label: "Project", none: "Any project", noun: "projects", title: "The agents of a project" },
 };
 
-/** What the directory, the groups and the scope list offer for each field. */
-function useChoices(): Record<ListField, Choice[]> {
+/** What the directory, the groups and the scope list offer for each field; a view with controls of its own reads them too. */
+export function useChoices(): Record<ListField, Choice[]> {
 	const principals = usePrincipals("").data ?? [];
 	const groups = useGroups().data ?? [];
 	const scopes = useScopes().data ?? [];
@@ -349,7 +349,7 @@ function useChoices(): Record<ListField, Choice[]> {
  * read as `<project>`), or with `person` a person of this instance by bare name. Null when the
  * directory has nobody of that handle, as after a rename.
  */
-function idOf(ref: string, directory: readonly PrincipalInfo[], person: boolean): string | null {
+export function idOf(ref: string, directory: readonly PrincipalInfo[], person: boolean): string | null {
 	if (isUuid(ref)) return ref;
 	const named = directory.find(
 		principal => refersTo(ref, principal) || (person && principal.kind === "user" && principal.home === null && principal.name === ref),

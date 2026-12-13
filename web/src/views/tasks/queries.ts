@@ -1,4 +1,4 @@
-/** The board's data: one `task.list` per column (two when an agent is matched either way), merged. */
+/** The board's data: one `task.list` per status (two when an agent is matched either way), merged into the board's columns. */
 import type { RequestInput, Task, TaskStatus } from "@know/protocol";
 import { keepPreviousData, useQueries } from "@tanstack/react-query";
 import type { Who } from "../../filters.tsx";
@@ -8,13 +8,33 @@ import type { AgentRole } from "./place.ts";
 
 type TaskListRequest = Extract<RequestInput, { op: "task.list" }>;
 
-export const STATUSES = ["open", "claimed", "done", "cancelled"] as const satisfies readonly TaskStatus[];
+/** The statuses a `task.list` is asked for, one request each. */
+const STATUSES = ["open", "claimed", "done", "cancelled"] as const satisfies readonly TaskStatus[];
+
+/** The board's columns, left to right. The two open ones are told apart by `Task.ready`. */
+const COLUMNS = ["ready", "blocked", "claimed", "done", "cancelled"] as const;
+export type ColumnKey = (typeof COLUMNS)[number];
+
+/** What status a task in a column has: dropping a card on it asks for that status. */
+export const COLUMN_STATUS: Record<ColumnKey, TaskStatus> = {
+	ready: "open",
+	blocked: "open",
+	claimed: "claimed",
+	done: "done",
+	cancelled: "cancelled",
+};
+
+/** Which column a task belongs in: an open task by whether anything holds it back. */
+function columnOf(task: Task): ColumnKey {
+	if (task.status !== "open") return task.status;
+	return task.ready ? "ready" : "blocked";
+}
 
 /** The most `task.list` returns, so the most one column can know of. */
 export const COLUMN_LIMIT = 200;
 
 export interface BoardColumn {
-	status: TaskStatus;
+	key: ColumnKey;
 	/** Most recently updated first. */
 	tasks: Task[];
 	/** A request for this status came back full: there may be more tasks than these. */
@@ -73,7 +93,7 @@ export function useBoard(who: Who, role: AgentRole, readyOnly = false): BoardDat
 	const capped = new Set<TaskStatus>();
 	results.forEach((result, index) => {
 		const list = result.data ?? [];
-		// `ready` and `blocked` are ways of asking for open tasks: they fill the open column.
+		// `ready` and `blocked` are ways of asking for open tasks: they fill the open columns.
 		const asked = requests[index]?.status;
 		const status = asked === "ready" || asked === "blocked" ? "open" : asked;
 		if (list.length >= COLUMN_LIMIT && status !== undefined && status !== "active" && status !== "all") capped.add(status);
@@ -84,10 +104,11 @@ export function useBoard(who: Who, role: AgentRole, readyOnly = false): BoardDat
 	});
 	const ordered = [...latest.values()].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
 	return {
-		columns: STATUSES.map(status => ({
-			status,
-			tasks: ordered.filter(task => task.status === status),
-			capped: capped.has(status),
+		// Both open columns come out of the one `open` request, so they are capped together.
+		columns: COLUMNS.map(key => ({
+			key,
+			tasks: ordered.filter(task => columnOf(task) === key),
+			capped: capped.has(COLUMN_STATUS[key]),
 		})),
 		total: ordered.length,
 		isPending: results.some(result => result.isPending),
