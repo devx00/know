@@ -54,8 +54,13 @@ let stopping = false;
 async function dropRun() {
 	const admin = new SQL(process.env.DATABASE_URL ?? "postgres://know:know@127.0.0.1:5432/postgres");
 	try {
-		const rows = await admin`select datname from pg_database where datname like ${`know_t_${run}_%`}`;
-		for (const { datname } of rows) await admin.unsafe(`drop database if exists ${datname} with (force)`);
+		// Twice, a moment apart: a create the suite had already sent can land after the first pass
+		// reads the catalogue, and a database left on a shared Postgres is what this is all for.
+		for (let pass = 0; pass < 2; pass++) {
+			if (pass > 0) await new Promise(wait => setTimeout(wait, 500));
+			const rows = await admin`select datname from pg_database where datname like ${`know_t_${run}_%`}`;
+			for (const { datname } of rows) await admin.unsafe(`drop database if exists ${datname} with (force)`);
+		}
 	} finally {
 		await admin.close();
 	}
@@ -65,12 +70,11 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 	process.on(signal, () => {
 		if (stopping) return;
 		stopping = true;
-		// The suite first: it holds the daemons, and a database with a connection on it cannot go.
-		running?.kill(signal);
-		setTimeout(() => {
-			running?.kill("SIGKILL");
-			dropRun().finally(() => process.exit(1));
-		}, 1500);
+		// Only the suite is signalled here, and the cleanup is left to the main flow below: a
+		// handler racing it would be cut short by the loop's own `process.exit`.
+		const child = running;
+		child?.kill(signal);
+		setTimeout(() => child?.kill("SIGKILL"), 1500).unref();
 	});
 }
 
@@ -97,6 +101,14 @@ for (const [i, name] of chosen.entries()) {
 		});
 	});
 	results.push({ name, code, seconds: Math.round((Date.now() - started) / 1000) });
+}
+
+if (stopping) {
+	// Interrupted: the suite is gone, so nothing holds a connection, and what it made is dropped
+	// here rather than left on a Postgres other agents are running against.
+	await dropRun();
+	console.log("\ninterrupted; the databases of this run are dropped");
+	process.exit(1);
 }
 
 console.log("\n═══ summary");
