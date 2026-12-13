@@ -58,6 +58,11 @@ Tabs; strict TypeScript with no `any`; comments say why, not what; British spell
 concrete prose with no marketing and no invented numbers. One change per pull request, with the
 reason in its description, and commit subjects like `fix(cli): ...`.
 
+The repository is public. Fixtures, examples, tests and docs use invented people, projects and
+machines only (`sam`, `dana`, `pat`, `accounts`, `ledger`, `laptop`, `acme`): never a real
+person's name or handle, a real machine or host name, a home path or an address. A reviewer sends
+back a branch that has one.
+
 ## Committing
 
 - Commit as the identity this repository is configured with; never set `user.name` or
