@@ -74,7 +74,8 @@ One new peer op, carried like the rest:
 
 ```
 peer.feed { subscription: <uuid>, since: <position or null>, scopes: [<selector>...] | omitted, limit: <n, capped> }
-  -> { entries: [<EntryHead with current revision>...], withdrawn: [<id>...], cursor: <position>, more: <bool> }
+  -> { entries: [<entry with its current revision, content and all>...], withdrawn: [<id>...],
+       cursor: <position>, more: <bool>, principals: [<principal>...] }
 ```
 
 `subscription` is the receiver's id for it: the source keeps a record per subscription of what it
@@ -83,6 +84,10 @@ is capped, as the other list ops cap theirs. `scopes` **omitted** means everythi
 read, which is what "all my own stuff from the workstation" asks for; `scopes: ["*"]` is not that —
 `inScopes` is `en.scope && scopes` (`store.ts:923-924`), so `["*"]` selects the entries whose scope
 contains `*`, the public ones.
+
+`principals` describes every principal the entries name, each with its true home and its owner, as
+`peer.entry` answers it: the receiver has to know who wrote what before it can keep that as
+provenance beside `imported`.
 
 The source answers through the same read filter as a federated query. What that filter does depends
 on who asks, and it is worth being exact, because the first draft of this page was wrong about it:
@@ -121,15 +126,31 @@ is ordered by `greatest(seq, scope_seq)`. Two things that follow and are easy to
   transaction: it has to take `sql.begin` and the lock like the others.
 
 Withdrawal is the other half of that. The feed answers `withdrawn: [<ids>]`: ids it served this
-subscription before and that the asker may no longer read. That needs the per-subscription served
-record above, and it is what makes "an entry made sensitive at the source disappears from the copy"
-true rather than hoped for. A scope change moves a position, so the ordinary pass finds it; a
-**grant** being narrowed moves nothing, so that case is recomputed over the served set when the
-grant changes, not on every call. The receiver retires a withdrawn copy, keeping its history, and
-says so in `know replicas`.
+subscription before and that the asker may no longer read, or that have left the scopes it asked
+for. That needs the per-subscription served record above, and it is what makes "an entry made
+sensitive at the source disappears from the copy" true rather than hoped for. The served set is
+weighed against what the asker may read now on **every** request, not when a grant changes:
+access is lost in ways no write announces — a grant reaching its `expires_at` by the clock alone,
+a group losing a member, a scope grant revoked, a curator standing down — and a flag set where
+grants change catches the first of those and misses the rest. The bound is the subscription's own
+served set, which is what the receiver already holds. The receiver retires a withdrawn copy,
+keeping its history, and says so in `know replicas`.
 
-The receiver keeps one cursor per subscription. Catching up after a week asleep is `ceil(changes /
-limit)` requests, not one per entry.
+A page is `limit` entries the asker gets, not `limit` positions of which it gets some: the window
+is filtered to what it may read and asked for **before** the limit, and the cursor moves only
+over those. A page is empty only when nothing readable is left behind the cursor, and then `more`
+is false; `more: true` says the next request carries at least one entry. A withdrawal is content
+of a page like an entry is, so a page may carry nothing but `withdrawn` ids, and when nothing
+readable changed the cursor stays where it was. Cutting the page over every change instead would
+hand a narrow-grant asker an empty page for each change it may not read, at an exact position —
+a count of what is outside its grant, which contradicts "out of its grant nothing exists for it".
+
+A subscription id belongs to the principal that first used it. The id is the receiver's own and
+the source cannot tell a new one from another principal's, so a second principal of that instance
+naming it is refused rather than handed the first one's served record.
+
+The receiver keeps one cursor per subscription. Catching up after a week asleep is `ceil(readable
+changes / limit)` requests, not one per entry.
 
 ### What the receiver stores
 
@@ -299,7 +320,10 @@ it is **a capability, not a protocol bump**:
 - A new peer op `peer.feed`, and a new push for the nudge. New ops and new push kinds cost nothing.
 - A new capability `replication` in `CAPABILITIES` (`protocol/index.ts:118`), required for
   `peer.feed` through the `NEEDS` map (`peers.ts:175`). An instance that does not speak it refuses
-  the op and the subscription says so in plain words rather than failing obscurely.
+  the op and the subscription says so in plain words rather than failing obscurely. It holds both
+  ways: a feed is a standing arrangement, with a served record kept for it and a nudge sent to it,
+  so the source serves one only to an instance that reports `replication` and names the capability
+  in the refusal when it does not.
 - New local ops `replica.create|list|set|remove`, new tables, no change to any existing field's
   meaning. `entry_origins`, `EntryHead.home` and `EntryHead.imported` are reused as they are.
 - `ASSUMED_CAPABILITIES` (`protocol/index.ts:125`) is not touched: an older instance is assumed not
@@ -316,7 +340,7 @@ or overrule, not settled.
 2. **The default `local_scope`.** *Proposed: `mine` keeps the source's selectors verbatim; `peer`
    must name one, with no default.* The cost is that a `mine` copy of a project name the receiver
    does not have admits only people until someone re-scopes it.
-3. **The nudge.** *Proposed: yes, built with the source (task 1)* — `peer.nudge { after: <position> }`
+3. **The nudge.** *Proposed: yes, as its own task on top of the source's* — `peer.nudge { after: <position> }`
    through the outbox, coalesced per peer, sent only when a write matches scopes that subscriber may
    read, so it says nothing it could not already ask for. Sending it is the source's work and needs
    the served record task 1 keeps, which is why it is not the receiver's. Without it, up to one
@@ -339,9 +363,13 @@ Four tasks, in order, each with its own checks. The first three are the first cu
    ordered by `greatest(seq, scope_seq)`; `entries.scope_seq` under `ENTRY_LOCK`, one position per
    row, bumped by all three writers of `entries.scope` (`store.ts:1486`, which gains a transaction,
    `access.ts:297`, `scopes.ts:538-540`); the filter narrowed to `readableOnly` with stubs dropped
-   for an agent; copies (`entry_origins` rows) not served on; the per-subscription served record,
-   `withdrawn`, and the recompute over it when a grant is narrowed; the `replication` capability;
-   and sending the nudge. Checked on two scratch daemons: a restricted entry reaches a `mine` feed
+   for an agent and applied before the limit, so a page is `limit` entries the asker gets; copies
+   (`entry_origins` rows) and notes not served on; the per-subscription served record bound to the
+   principal that opened it, `withdrawn`, and the weigh of that record against what the asker may
+   read now on every request; and the `replication`
+   capability. The nudge is a task of its own, built on the record this one leaves (`peer_feeds`,
+   which keeps per subscription who asked for what, how far it was served and when it last asked).
+   Checked on two scratch daemons: a restricted entry reaches a `mine` feed
    asked on a person's behalf and arrives carrying its source scope, where an agent outside that
    scope cannot read it; a stub is not in an agent's feed; an entry re-scoped in afterwards appears;
    one re-scoped out comes back as `withdrawn`; a page cut inside a bulk re-scope skips nothing.

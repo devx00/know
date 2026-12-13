@@ -223,6 +223,8 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 			return removal(ctx, peer, req);
 		case "peer.entry":
 			return federation.answerEntry(ctx, me, peer, req);
+		case "peer.feed":
+			return federation.answerFeed(ctx, me, peer, req);
 		case "peer.proposal":
 			return federation.answerProposal(ctx, peer, req);
 		case "peer.task":

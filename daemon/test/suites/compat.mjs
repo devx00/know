@@ -33,9 +33,10 @@ const aOnC = (await c.req({ op: "peer.list" })).find(p => p.id === A.id);
 check("the new side records the link", cOnA?.status === "accepted", cOnA?.status);
 check("the old side records it too", aOnC?.status === "accepted", aOnC?.status);
 check("the new side records what the baseline speaks", cOnA?.speaks?.protocol === 1 && cOnA.speaks.min === 1, cOnA?.speaks);
-// The baseline predates `message.remove`, so it is listed as missing that one capability: a
-// removal here is not sent to it and it keeps its copy, which is what the capability is for.
-check("and misses only the capabilities added since it", (cOnA?.missing ?? []).join(",") === "message.remove", cOnA?.missing);
+// Every capability added since the baseline tag is one the baseline cannot report: `message.remove`
+// (a removal here is not sent to it and it keeps its copy) and `replication` (the source's half of
+// it). The flows below are what still works.
+check("and misses only what this build has added since the baseline", [...(cOnA?.missing ?? [])].sort().join(",") === "message.remove,replication", cOnA?.missing);
 check("the two are not outdated to each other", cOnA?.outdated === null, cOnA?.outdated);
 check("the old side ignores the fields it does not know", aOnC?.name === "alpha" && aOnC.given_name === "alpha", aOnC);
 

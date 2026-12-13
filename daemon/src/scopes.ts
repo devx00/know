@@ -15,6 +15,7 @@ import {
 } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
+import { ENTRY_LOCK } from "./db.ts";
 import { isDeskAgent } from "./desk.ts";
 import { alternatives, KnowError, type PrincipalColumns, toPrincipal } from "./store.ts";
 
@@ -535,6 +536,9 @@ export async function renamePrincipal(sql: SQL, caller: Caller, req: Req<"princi
 	if (now === was) return target;
 	await requireFreeName(sql, target.kind === "agent" ? { project: first } : { person: name });
 	return sql.begin(async tx => {
+		// The rename rewrites the scope of every entry naming the old selector, and each of those is
+		// a change a feed has to carry; the lock is the one every writer of the log takes.
+		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
 		const rows: PrincipalColumns[] = await tx`
 			update principals p set project = ${project}, name = ${name}
 			where p.id = ${target.id}::uuid and not exists (select 1 from principals other where other.handle = ${now})
@@ -547,8 +551,12 @@ export async function renamePrincipal(sql: SQL, caller: Caller, req: Req<"princi
 				`${now} is the handle of another principal, so ${was} cannot take it; choose one that principal.list does not show`,
 			);
 		}
+		// `nextval` is volatile, so each row takes a position of its own: one shared position would
+		// lose the rest of the group to a page cut inside it, for ever.
 		await tx`
-			update entries set scope = array_replace(array_remove(scope, ${now}::text), ${was}::text, ${now}::text)
+			update entries
+			set scope = array_replace(array_remove(scope, ${now}::text), ${was}::text, ${now}::text),
+				scope_seq = nextval('entry_revisions_seq_seq')
 			where ${was}::text = any (scope)`;
 		await tx`
 			update entries

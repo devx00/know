@@ -120,9 +120,10 @@ export const MIN_PEER_PROTOCOL = holdWindow("MIN_PEER_PROTOCOL", PEER_PROTOCOL, 
  * `instance.name`: reports what it calls itself in `peer.identity`, so the other side can keep
  * its `given_name` current. `confirm.code`: the one-way confirmation code. `desk`, `hub`:
  * `desk.*` and `hub.*`. `tasks`, `proposals`, `entries`: `peer.task`, `peer.proposal`,
- * `peer.entry`. `inbox.read`: `peer.read`.
+ * `peer.entry`. `inbox.read`: `peer.read`. `replication`: `peer.feed`, the entries a subscription
+ * of the asking instance is to copy.
  */
-export const CAPABILITIES = ["instance.name", "confirm.code", "desk", "hub", "tasks", "proposals", "entries", "inbox.read", "message.remove"] as const;
+export const CAPABILITIES = ["instance.name", "confirm.code", "desk", "hub", "tasks", "proposals", "entries", "inbox.read", "message.remove", "replication"] as const;
 /** A name of {@link CAPABILITIES}, or one a newer instance has that this build does not know. */
 export type Capability = (typeof CAPABILITIES)[number] | (string & {});
 /**
@@ -3909,6 +3910,34 @@ export const PeerRequest = z.discriminatedUnion("op", [
 	 */
 	z.object({ op: z.literal("peer.entry"), request: Request, ...acting }),
 	/**
+	 * A page of the receiver's entry log for one subscription of the sender, to be copied there.
+	 * `subscription` is the sender's id for it: the receiver keeps a record per subscription of
+	 * what it served, and two subscriptions of one principal to one peer would otherwise share it.
+	 *
+	 * An entry is in the page when its current revision was recorded, or its scope changed, after
+	 * `since` (null: from the beginning). Both are positions of one order,
+	 * `greatest(entry_revisions.seq, entries.scope_seq)`, so a change of either kind moves an entry
+	 * to the end of the feed; `cursor` is the position to ask from next, and `more` says the page
+	 * was cut short of what is there. `scopes` **omitted** means everything the asker may read;
+	 * `scopes: ["*"]` is not that — it selects the entries whose scope contains `*`.
+	 *
+	 * The receiver answers under the sender's tier and grants, as `peer.entry` does, narrowed
+	 * twice: an entry the asker may see only as a stub is left out rather than sent as a stub, and
+	 * an entry that is itself a copy of another instance's is never served on. Retired entries are
+	 * in the page, since a retirement at the source has to reach the copy. `withdrawn` names
+	 * entries served to this subscription before that the asker may no longer read, for the copies
+	 * to be retired. `principals` describes every principal the entries name, as for `peer.entry`.
+	 * Needs the `read` grant, and the `replication` capability on both sides.
+	 */
+	z.object({
+		op: z.literal("peer.feed"),
+		subscription: z.uuid(),
+		since: z.number().int().nonnegative().nullable().default(null),
+		scopes: Scope.optional(),
+		limit: z.number().int().min(1).max(200).default(50),
+		...acting,
+	}),
+	/**
 	 * The receiver's principal `to` proposed a write on the sender (`peer.entry` answered
 	 * `proposed`), and `as` there has now accepted or rejected it. The receiver records the outcome
 	 * and tells `to` with `notice`, a message from `as` in the direct channel between the two (and
@@ -4104,6 +4133,13 @@ export interface PeerResults {
 	 * sender stores the same message under the same id, so that both hold the conversation.
 	 */
 	"peer.entry": { result: unknown; principals: PeerPrincipal[]; notices: PeerNotice[] };
+	/**
+	 * `entries`: the page, in feed order, each as one of the answering instance's own clients would
+	 * read it. `withdrawn`: ids served to this subscription before that the asker may no longer
+	 * read. `cursor`: the position to ask from next. `more`: there is more behind the page.
+	 * `principals` as for `peer.entry`.
+	 */
+	"peer.feed": { entries: Entry[]; withdrawn: string[]; cursor: number; more: boolean; principals: PeerPrincipal[] };
 	"peer.proposal": Record<string, never>;
 	"peer.task": Record<string, never>;
 	"peer.answered": Record<string, never>;
