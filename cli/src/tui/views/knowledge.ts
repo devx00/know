@@ -30,6 +30,19 @@ const GRAPH_LIMITS = [100, 200, 500];
 const TEXT_MAX = 500;
 const SEMANTIC_MAX = 1000;
 
+/** `defaults` with each flat field replaced by `kept`'s when that has the default's shape; nested objects are the caller's. */
+function overDefaults<T extends object>(defaults: T, kept: Record<string, unknown>): T {
+	const out = { ...defaults };
+	for (const key of Object.keys(defaults) as (keyof T & string)[]) {
+		const base = defaults[key];
+		const value = kept[key];
+		if (Array.isArray(base)) {
+			if (Array.isArray(value) && value.every(item => typeof item === "string")) out[key] = value as T[typeof key];
+		} else if (typeof base !== "object" && typeof value === typeof base) out[key] = value as T[typeof key];
+	}
+	return out;
+}
+
 interface Find {
 	who: Who;
 	meaning: boolean;
@@ -407,18 +420,26 @@ export class KnowledgeView extends View {
 	/**
 	 * The filters and the way they are shown are what a person sets up and does not want to set up
 	 * again after every quit. The entry that was open is not kept: it may be retired or out of
-	 * scope by the next run, and opening it would be a request before anything is on screen.
+	 * scope by the next run, and opening it would be a request before anything is on screen. The
+	 * search text is not kept either: it is what was looked for once, not a setting, and it would
+	 * sit in a file.
 	 */
 	override remember(): unknown {
-		return { find: this.find, mode: this.mode, groupBy: this.groupBy, graphLimit: this.graphLimit };
+		return { find: { ...this.find, who: { ...this.find.who, q: "" } }, mode: this.mode, groupBy: this.groupBy, graphLimit: this.graphLimit };
 	}
 
 	override restore(state: unknown): void {
 		if (typeof state !== "object" || state === null) return;
-		const kept = state as { find?: Partial<Find>; mode?: Mode; groupBy?: "type" | "topic"; graphLimit?: number };
+		const kept = state as { find?: unknown; mode?: Mode; groupBy?: "type" | "topic"; graphLimit?: number };
 		// Field by field, over the defaults: a file from an older build is missing whatever has
-		// been added since, and a hand-edited one may hold anything.
-		if (typeof kept.find === "object" && kept.find !== null) this.find = { ...this.find, ...kept.find };
+		// been added since, and a hand-edited one may hold anything. A value is taken only when it
+		// has the shape of the default it replaces, since the rest of the view reads these unchecked.
+		if (typeof kept.find === "object" && kept.find !== null) {
+			const found = kept.find as Record<string, unknown>;
+			const who = typeof found.who === "object" && found.who !== null ? (found.who as Record<string, unknown>) : {};
+			const find = { ...overDefaults(this.find, found), who: overDefaults(this.find.who, who) };
+			this.find = { ...find, notes: NOTES.includes(find.notes) ? find.notes : this.find.notes };
+		}
 		if (kept.mode !== undefined && MODES.includes(kept.mode)) this.mode = kept.mode;
 		if (kept.groupBy === "type" || kept.groupBy === "topic") this.groupBy = kept.groupBy;
 		if (typeof kept.graphLimit === "number" && GRAPH_LIMITS.includes(kept.graphLimit)) this.graphLimit = kept.graphLimit;

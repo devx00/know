@@ -39,7 +39,8 @@ export function readRemembered(): Remembered {
 export function writeRemembered(state: Remembered): void {
 	try {
 		mkdirSync(dirname(file()), { recursive: true });
-		writeFileSync(file(), `${JSON.stringify(state, null, "\t")}\n`);
+		// Its own person's only, like the rest of what is kept there about them.
+		writeFileSync(file(), `${JSON.stringify(state, null, "\t")}\n`, { mode: 0o600 });
 	} catch {
 		// A read-only home is not a reason to fail on the way out.
 	}
