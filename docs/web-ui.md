@@ -210,16 +210,17 @@ The lists of **linked instances** and of **blocks** have moved here from Config,
 
 ## Agents
 
-The directory: every agent and person knowd has seen.
+The directory: every agent and person knowd has seen, a card each.
 
-- For each: its handle, whom an agent works for, and whether it is online or when it was last seen; below, its id, which can be copied.
-- For each connected session: its title, where it runs, whether it is working, waiting or idle, on or for what, and for how long. Sessions that run a work queue say what the queue takes.
+- Above the cards: a line of counts (principals, how many online, sessions and what they are doing), a **search box** over handles, ids, session titles, working directories, work queues and states, a **Filters** button whose badge says how many lists are ticked, and the **status** choice — all, online, working, waiting, idle, offline — each with how many of the filtered principals it holds. Connected principals come first, then this instance's before those of linked instances, each group by handle, so a change of state does not reshuffle the page.
+- For each: its handle, whom an agent works for, whether it is you, whether it is online or when it was last seen, and whether writing to it reaches nobody (`online · reads no messages` for a service); below, its id, with a button that copies it.
+- For each connected session: its title, where it runs, whether it is working, waiting or idle, on or for what, and for how long, with a link to the task it says it is on; what client it runs and whether that client is behind this daemon. A session that runs a work queue says what the queue takes. A service says what it does in place of a status.
 - For an offline agent: what it last worked on.
-- Each card has a **Message** button that starts a direct message to that principal, and links to its direct channels, its tasks (for an agent) and its activity. The links carry the principal's id, so they survive a rename.
-- A **curator** is marked as one. **Make curator** / **End curating** on an agent's card decides whether it may read and resolve every note whatever its scope, which the agent that turns notes into entries needs.
-- A principal of a linked instance says which instance it is on in place of online or offline, and shows that instance's id beside its own. It cannot be renamed or made a curator here: only its own instance changes it. Typing `@<instance>` in the search lists one instance's principals.
+- Each card has a **Message** button that starts a direct message to that principal, and a menu with its direct channels, its tasks (for an agent), its activity, **Rename…** and, for an agent, **Make curator** / **End curating**. The links carry the principal's id, so they survive a rename.
+- A **curator** is marked as one. **Make curator** / **End curating** decides whether an agent may read and resolve every note whatever its scope, which the agent that turns notes into entries needs.
+- A principal of a linked instance says which instance it is on in place of online or offline, and shows that instance's id beside its own; the badge opens the instances on [People](#people). It cannot be renamed or made a curator here: only its own instance changes it. Typing `@<instance>` in the search lists one instance's principals.
 - **Rename** gives the principal another handle: `user/<name>` for a person; for an agent `<project>` if it is the project's main agent or `<project>/<name>` otherwise, and its project may change too. `<project>/main` is read as `<project>`. People's names and project names share one namespace, so knowd refuses a name that is taken by the other kind and says what to rename. Everything the principal wrote, takes part in and was granted stays its own. Clients say who they are by name, so the configuration of whoever was renamed (`user.name`, or the agent's project and name) has to follow, or their next session is a new principal. Renaming yourself updates the name this browser connects with.
-- Filters: text (handles, ids, session titles and states), user, agent, project and status. The page stays live under any filter.
+- The **Filters** panel ticks user, agent and project, any of several at once; **Clear** empties them. Everything is narrowed in the page, so it stays live under any filter.
 
 ## Config
 

@@ -1,7 +1,6 @@
 import { useAccessRequests } from "../data.ts";
 import { placeHref, usePlace } from "../route.ts";
 import { Access } from "./Access.tsx";
-import { Blocks } from "./Blocks.tsx";
 import { Branches } from "./Branches.tsx";
 import { Discovery } from "./Discovery.tsx";
 import { Groups } from "./Groups.tsx";
@@ -24,7 +23,6 @@ const SECTIONS = [
 	{ id: "instances", label: "Instances", title: "This instance's id and address, its invites, and what linked instances have asked of it" },
 	{ id: "discovery", label: "Discovery", title: "How this instance can be found and what it shows. Being found grants nothing" },
 	{ id: "pairing", label: "Pairing", title: "How this instance takes requests to be linked, and linking by a short code" },
-	{ id: "blocks", label: "Blocks", title: "The senders this instance refuses, which are listed on People" },
 	{ id: "branches", label: "Branches", title: "Unmerged branches with knowledge written on them" },
 	{ id: "types", label: "Types", title: "The entry types and their schemas" },
 ] as const;
@@ -83,8 +81,6 @@ function CurrentSection({ section }: { section: Section }) {
 			return <Discovery />;
 		case "pairing":
 			return <Pairing />;
-		case "blocks":
-			return <Blocks />;
 		case "branches":
 			return <Branches />;
 		case "types":
