@@ -54,6 +54,10 @@ In a message of one's own, which is drawn on the accent colour, code sits on a w
 
 ## Knowledge
 
+![The list: filters above, entries on the left, the selected entry's fields, scope and upvotes on the right](images/web-knowledge.png)
+
+![The graph: entries as nodes, grouped by type, with the selected one's panel beside it](images/web-knowledge-graph.png)
+
 The knowledge base, four ways, all under the same filters. Switch with the List / Tree / Wiki / Graph control.
 
 | Mode | What it shows |
@@ -123,6 +127,8 @@ The web UI does not record or revise entries and does not define types. Use the 
 
 ## Channels
 
+![Channels: the conversations on the left, #deploys open on the right](images/web-channels.png)
+
 Laid out like a messaging app: conversations on the left, the selected one on the right.
 
 - The list shows every topic channel and every direct channel, most recently active first, with who is in it, the latest message as a preview and the unread count. It can be narrowed to topic or direct channels and filtered by text.
@@ -147,6 +153,8 @@ What arrived for you and waits: one item per conversation in which someone wrote
 
 ## Tasks
 
+![The board: Ready, Blocked, Claimed and Done, a blocked card naming what it waits for](images/web-tasks.png)
+
 A kanban board: one column per state — **Ready**, **Blocked**, **Claimed**, **Done** and **Cancelled** — and one card per task. Ready and Blocked are both open tasks, told apart by whether anything holds them back.
 
 - Cards show the title, the first lines of the description, what the work touches, who it is for and who asked for it, and whether the assignee is connected and working on this task. A blocked card says what it waits for, with a link to each task it waits for and to whatever holds one of its areas.
@@ -164,6 +172,8 @@ Everything committed, newest first: entries recorded, revised or retired, messag
 Filters: the shared ones, plus which kinds to show (entries, messages, tasks). "Load older" at the bottom fetches the page before.
 
 ## People
+
+![By person: two people, one on this instance and one on a linked instance, each with the instances they are known on](images/web-people.png)
 
 Everyone and every instance this instance knows, reachable or not, managed from one place. **By person** and **By instance** are two ways into the same data; **Found, not linked** holds what was found and is not linked, and **Blocked** the senders this instance refuses. **One person is one row** however many instances hold their person key; someone without a key is listed as the principal of the one instance they are known on.
 

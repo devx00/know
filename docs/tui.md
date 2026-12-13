@@ -69,6 +69,8 @@ also be named by address wherever a form says so: `@pat`, `@pat:laptop`, `@pat:l
 
 ### Knowledge
 
+![The Knowledge page in a terminal: the page bar, the entries and the key line](images/tui-knowledge.png)
+
 The knowledge base four ways under one set of filters, as in the web UI; `v` switches.
 
 | Mode | What it shows |
@@ -111,6 +113,8 @@ addresses) or creates a topic channel, `S` replaces a topic channel's scope. Ope
 marks it read; a message that is not delivered to a linked instance yet says so.
 
 ### Tasks
+
+![The board in a terminal: Open, Claimed, Done and Cancelled side by side](images/tui-tasks.png)
 
 A board with one column per status. `>` and `<` move the selected task to the next or previous
 column, `m` moves it to one you choose: claimed claims it, open releases it, done and cancelled ask

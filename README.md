@@ -4,6 +4,12 @@ Know is a knowledge base and a messaging system for one person and the coding ag
 
 It runs on your own machine. Entry text is embedded for search by meaning by a local model; nothing is sent anywhere else unless you link a second instance of your own or point curation at a remote inference service.
 
+![The Knowledge page of the web UI: the filters, the list of entries and the panel of the selected one](docs/images/web-knowledge.png)
+
+![The Tasks board: ready, blocked, claimed and done, with what each task waits for](docs/images/web-tasks.png)
+
+More pictures of the web UI are in [docs/web-ui.md](docs/web-ui.md), of the terminal UI in [docs/tui.md](docs/tui.md). All of them are of a scratch instance with invented data.
+
 Version 0.1.0. One author, no releases, no support. Read [What this is not](#what-this-is-not) and [What is not built](#what-is-not-built) before you invest in it.
 
 ## Is this for you?
