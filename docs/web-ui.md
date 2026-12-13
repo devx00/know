@@ -147,15 +147,15 @@ What arrived for you and waits: one item per conversation in which someone wrote
 
 ## Tasks
 
-A kanban board: one column per status (open, claimed, done, cancelled), one card per task.
+A kanban board: one column per state — **Ready**, **Blocked**, **Claimed**, **Done** and **Cancelled** — and one card per task. Ready and Blocked are both open tasks, told apart by whether anything holds them back.
 
-- Cards show the title, the assignee and whose agent it is, and whether the assignee is connected and working on this task. An open card says **ready** or **blocked**; a blocked one says what it waits for, with a link to each task, and every card shows the areas its work touches.
-- Drag a card to another column to change its status. Dropping on **claimed** claims it for yourself; on **open** releases it; on **done** or **cancelled** asks for the result or the reason first. A move that is not allowed is refused with the reason.
-- The columns of finished tasks can be folded away and start with the latest few.
-- Selecting a card opens the task beside the board: description, scope, whether it is ready and why not, what it waits for and what waits for it, history, and forms for everything that can be done to it (assign, note, complete, cancel, release, change scope, and under **Order and collisions** add or drop what it waits for and replace its areas).
-- **New task** creates one with a title, description, scope and optional assignee. The assignee is picked from the list under the field or typed as an address, a handle or an id. It can be a principal of a linked instance: that instance has to let this one assign tasks, and the assignee then works on a copy there. Assigning an existing task works the same way.
+- Cards show the title, the first lines of the description, what the work touches, who it is for and who asked for it, and whether the assignee is connected and working on this task. A blocked card says what it waits for, with a link to each task it waits for and to whatever holds one of its areas.
+- Drag a card to another column to change its state. Dropping on **Claimed** claims it for yourself; on **Ready** or **Blocked** releases it, and the daemon decides which of the two it lands in; on **Done** or **Cancelled** asks for the result or the reason first. A move that is not allowed is refused with the reason, over the foot of the column.
+- The columns of finished tasks (Done, Cancelled) fold to a strip and start with the latest few; Cancelled starts folded.
+- Selecting a card opens the task in a drawer: its state, who it is with, and the one thing it most wants next — **Claim** while it is open, **Complete** once it is claimed, with **Release** beside it — and the rest under **More** (assign or reassign, note, cancel). Under those, three tabs: **Task** (description, areas, scope with who may see it and a form to change it, when it was created and last changed, its id), **Order** (what it waits for, what waits for it, areas held elsewhere, and the forms that add or drop a blocker and replace the areas) and **History** (everything that happened to it, with each note, result and reason as it was written).
+- **New task** opens a drawer: title, description, scope and optional assignee. The assignee is picked from the list under the field or typed as an address, a handle or an id. It can be a principal of a linked instance: that instance has to let this one assign tasks, and the assignee then works on a copy there. Assigning an existing task works the same way.
 - A task assigned to a principal of another instance says where the assignee is in place of whether it is online. The copy on the assignee's instance is marked **from <instance>**: there it takes notes and the result, which are carried home; assigning, releasing, cancelling and its scope are decided on the instance it lives on.
-- Filters: the shared ones. The agent filter can match the assignee, the creator, or either. **open tasks: ready** narrows the open column to what can be started now.
+- Filters stand beside the board, and behind **Filters** on a narrow window: scope, user, agent and project, each as a list of checkboxes with a box to narrow a long one and, for a scope, to type a selector that is not on it. **Ready work only** asks for the open tasks that can be started now; the Blocked column then says that it is left out. The agent filter can match the assignee, the creator or either. The search box over the board looks through titles and descriptions. **Clear** takes every filter off at once.
 
 ## Activity
 

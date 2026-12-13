@@ -154,14 +154,21 @@ export function App() {
 }
 
 function CurrentView({ view }: { view: View }) {
-	// Every view is still the hand-written page; `.legacy` is what its stylesheet now hangs on, and
-	// `.page-frame` is the bounded cell it is laid out in. The two are separate because only this
-	// element is the frame: `.legacy` is worn by anything that wants the old bare-element rules.
+	// `.page-frame` is the bounded cell every view is laid out in. A view converted to Mantine is
+	// rendered in it alone; one still hand-written also wears `.legacy`, which is what the old
+	// stylesheet's bare-element rules hang on. The two are separate classes because only the frame
+	// is a frame: `.legacy` is worn by anything that wants those rules.
+	if (view === "tasks") {
+		return (
+			<div className="page-frame">
+				<Tasks />
+			</div>
+		);
+	}
 	return (
 		<div className="legacy page-frame">
 			{view === "knowledge" && <Knowledge />}
 			{view === "channels" && <Channels />}
-			{view === "tasks" && <Tasks />}
 			{view === "activity" && <Activity />}
 			{view === "inbox" && <Inbox />}
 			{view === "agents" && <Agents />}
