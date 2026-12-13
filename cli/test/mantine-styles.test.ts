@@ -13,7 +13,7 @@
  * which those are. The cost of keeping it honest is this file.
  */
 import { describe, expect, test } from "bun:test";
-import { Transpiler } from "bun";
+import { parse } from "@babel/parser";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,6 +40,18 @@ function sources(dir: string): string[] {
 		else if (entry.name.endsWith(".tsx") || entry.name.endsWith(".ts")) found.push(path);
 	}
 	return found;
+}
+
+/** Import declarations only: examples in comments and strings cannot load styles or components. */
+function* imports(file: string) {
+	const source = parse(readFileSync(file, "utf8"), {
+		sourceType: "module",
+		attachComment: false,
+		plugins: file.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
+	});
+	for (const statement of source.program.body) {
+		if (statement.type === "ImportDeclaration" && statement.importKind !== "type") yield statement;
+	}
 }
 
 /**
@@ -103,11 +115,14 @@ const NEEDS: Record<string, readonly string[]> = {
 };
 
 describe("every Mantine component the web UI uses has its stylesheet", () => {
-	const main = readFileSync(join(web, "main.tsx"), "utf8");
-	const imported = new Set([...main.matchAll(/@mantine\/core\/styles\/([A-Za-z]+)\.css/g)].map(match => match[1] ?? ""));
-	// An import statement, not a mention: main.tsx's own comment names `@mantine/core/styles.css`
-	// to say why it does not import it, and a looser test read that as the whole sheet being in.
-	const whole = /^\s*import\s+"@mantine\/core\/styles\.css";/m.test(main);
+	const imported = new Set<string>();
+	let whole = false;
+	for (const declaration of imports(join(web, "main.tsx"))) {
+		const path = declaration.source.value;
+		if (path === "@mantine/core/styles.css") whole = true;
+		const sheet = /^@mantine\/core\/styles\/([A-Za-z]+)\.css$/.exec(path)?.[1];
+		if (sheet) imported.add(sheet);
+	}
 
 	test("every name in the tables is one Mantine ships a stylesheet for", () => {
 		// The tables say which sheet covers which component, and they are written by hand: a name
@@ -121,26 +136,16 @@ describe("every Mantine component the web UI uses has its stylesheet", () => {
 	test("the list in main.tsx covers what is imported from @mantine/core", () => {
 		if (whole) return; // The whole stylesheet is imported: there is no list to keep honest.
 		const used = new Map<string, string>();
-		// Through Bun's own transpiler rather than over the source text: it drops comments and type
-		// imports for us, so a commented-out import neither counts as one nor hides a real one.
-		// Reading the text directly meant `// import { Chip } …` demanded Chip.css, and commenting a
-		// real import out made the check stop asking for a sheet the page still needs.
-		const transpiler = new Transpiler({ loader: "tsx" });
 		for (const file of sources(web)) {
-			const text = transpiler.transformSync(readFileSync(file, "utf8"));
-			for (const block of text.matchAll(/import\s*{([^}]*)}\s*from\s*"@mantine\/core"/g)) {
-				for (const name of (block[1] ?? "").split(",")) {
-					const raw = name.trim();
-					// The transpiler has already taken the type imports out; a lower-case name is a
-					// helper or a hook, which renders nothing.
-					if (raw === "" || !/^[A-Z]/.test(raw)) continue;
-					// `Avatar as Badge` is an Avatar: the styles follow what is imported, not what it is
-					// called here.
-					const clean = raw.split(/\s+as\s+/)[0] ?? raw;
-					used.set(clean, file.slice(root.length + 1));
+			for (const declaration of imports(file)) {
+				if (declaration.source.value !== "@mantine/core") continue;
+				for (const binding of declaration.specifiers) {
+					if (binding.type !== "ImportSpecifier" || binding.importKind === "type") continue;
+					// Styles follow the imported component, not its local alias.
+					const name = binding.imported.type === "Identifier" ? binding.imported.name : binding.imported.value;
+					if (/^[A-Z]/.test(name)) used.set(name, file.slice(root.length + 1));
 				}
 			}
-			// Compound use (`<Tabs.List>`) of a component imported as its root is covered by the root.
 		}
 		const missing: string[] = [];
 		for (const [name, where] of used) {
