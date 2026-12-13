@@ -1,5 +1,5 @@
 /** How the principals of a conversation are named and told apart: people from agents, and whose each agent is. */
-import type { ChannelSummary, Principal } from "@know/protocol";
+import { type ChannelSummary, type Party, parties, partyLabel, type Principal } from "@know/protocol";
 import { useHandles } from "../../data.ts";
 import { agentHref } from "../../route.ts";
 import { homeName, principalInitials } from "../../ui.tsx";
@@ -31,10 +31,20 @@ export function Role({ principal, me }: { principal: Principal; me: string | nul
 	return `agent of ${owner.startsWith(USER_PREFIX) ? owner.slice(USER_PREFIX.length) : owner}`;
 }
 
-/** Who a direct channel is with: its participants without the user, or all of them when the user is not among them. */
-export function counterparts(summary: ChannelSummary, me: string | null): Principal[] {
-	const others = summary.participants.filter(principal => principal.id !== me);
-	return others.length > 0 ? others : summary.participants;
+/**
+ * Who a direct channel is with, as parties: the user left out (their own other instances with
+ * them), or everyone when that would leave nobody. A person with a person key takes part on every
+ * instance of theirs and is one party here.
+ */
+export function counterparts(summary: ChannelSummary, me: string | null): Party[] {
+	const all = parties(summary.participants);
+	const others = all.filter(party => party.instances.every(principal => principal.id !== me));
+	return others.length > 0 ? others : all;
+}
+
+/** What a party is called: its principal's label, and for a person on several instances how many. */
+export function partyTitle(party: Party): string {
+	return partyLabel(party, principalLabel);
 }
 
 /** The linked instances a conversation reaches into: the name this instance has for each, by instance id. */
@@ -51,7 +61,7 @@ export function conversationHomes(summary: ChannelSummary): Map<string, string> 
 export function conversationTitle(summary: ChannelSummary, me: string | null): string {
 	if (summary.kind === "topic") return `#${summary.name}`;
 	const others = counterparts(summary, me);
-	return others.length > 0 ? others.map(principalLabel).join(", ") : "Direct conversation";
+	return others.length > 0 ? others.map(partyTitle).join(", ") : "Direct conversation";
 }
 
 /**
@@ -94,7 +104,7 @@ export function ConversationAvatar({ summary, me }: { summary: ChannelSummary; m
 	}
 	const others = counterparts(summary, me);
 	const [only] = others;
-	if (others.length === 1 && only !== undefined) return <Avatar principal={only} />;
+	if (others.length === 1 && only !== undefined) return <Avatar principal={only.principal} />;
 	return (
 		<span className="avatar channels-avatar channels-avatar-group" aria-hidden="true">
 			{others.length}
@@ -102,9 +112,11 @@ export function ConversationAvatar({ summary, me }: { summary: ChannelSummary; m
 	);
 }
 
-/** A principal by name with what it is; an agent links to its directory row. */
-export function Who({ principal, me }: { principal: Principal; me: string | null }) {
+/** A party by name with what it is; an agent links to its directory row. A person on several instances says so. */
+export function Who({ party, me }: { party: Party; me: string | null }) {
+	const { principal } = party;
 	const label = principalLabel(principal);
+	const instances = party.instances.length > 1 ? party.instances.map(one => one.handle).join(", ") : null;
 	return (
 		<span className="channels-who">
 			{principal.kind === "agent" ? (
@@ -112,7 +124,10 @@ export function Who({ principal, me }: { principal: Principal; me: string | null
 					{label}
 				</a>
 			) : (
-				<span className="channels-who-name">{label}</span>
+				<span className="channels-who-name" title={instances === null ? undefined : `One person on several instances: ${instances}`}>
+					{label}
+					{instances !== null && ` (${party.instances.length} instances)`}
+				</span>
 			)}
 			<span className={`channels-role channels-role-${principal.kind}`}>
 				<Role principal={principal} me={me} />

@@ -391,6 +391,58 @@ export interface Principal {
 	 * for a principal of the instance that answers.
 	 */
 	home: InstanceId | null;
+	/**
+	 * The person this principal is, when they hold a person key: the same id on every instance of
+	 * theirs, so the principals of one person across instances share it. Null for a person without
+	 * a key and for agents; absent where the answer predates the field. Presentation only: who may
+	 * read what is still decided per principal.
+	 */
+	person?: string | null;
+}
+
+/**
+ * One party of a conversation: a principal, or the several principals of one person, who is a
+ * participant on every instance of theirs. `instances` holds every principal behind the party,
+ * first the one it is named by.
+ */
+export interface Party {
+	/** Whom to name the party by: the principal of this instance when there is one. */
+	principal: Principal;
+	/** Every principal of the party, the named one first; one element for everything but a person on several instances. */
+	instances: Principal[];
+}
+
+/**
+ * `participants` as parties: principals that share a `person` become one, in the order their
+ * first principal appears. A person without a key is their own party on each instance, which is
+ * what they are: nothing ties the two together.
+ */
+export function parties(participants: readonly Principal[]): Party[] {
+	const byPerson = new Map<string, Party>();
+	const all: Party[] = [];
+	for (const principal of participants) {
+		const person = principal.kind === "user" ? (principal.person ?? null) : null;
+		const held = person === null ? undefined : byPerson.get(person);
+		if (held === undefined) {
+			const party: Party = { principal, instances: [principal] };
+			if (person !== null) byPerson.set(person, party);
+			all.push(party);
+			continue;
+		}
+		held.instances.push(principal);
+		// The local principal names the person; a remote one only until a local one turns up.
+		if (held.principal.home !== null && principal.home === null) held.principal = principal;
+	}
+	for (const party of all) {
+		party.instances.sort((a, b) => (a.id === party.principal.id ? -1 : b.id === party.principal.id ? 1 : a.handle.localeCompare(b.handle)));
+	}
+	return all;
+}
+
+/** What a party is called: the handle it is named by, and for a person on several instances how many. */
+export function partyLabel(party: Party, name: (principal: Principal) => string = principal => principal.handle): string {
+	const label = name(party.principal);
+	return party.instances.length > 1 ? `${label} (${party.instances.length} instances)` : label;
 }
 
 /** `<project>/main` names the project's main agent, whose handle is `<project>`: old selectors and handles are read as the new. */

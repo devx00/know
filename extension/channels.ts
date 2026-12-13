@@ -14,6 +14,7 @@ import type {
 	PrincipalInfo,
 	SessionInfo,
 } from "@know/protocol";
+import { parties, partyLabel } from "@know/protocol";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, PRINCIPAL_FORMS, readers, SCOPE_SELECTORS, text } from "./client.ts";
 import { DESK_GUIDE, registerDeskTools } from "./desk.ts";
@@ -73,6 +74,16 @@ function preview(message: Message): string {
 }
 
 /**
+ * Who a direct channel is with, one name per party and the reader left out: a person with a
+ * person key takes part on every instance of theirs and is named once, with how many instances.
+ */
+export function partyNames(participants: readonly Principal[], me: string | undefined): string[] {
+	return parties(participants)
+		.filter(party => party.instances.every(principal => principal.id !== me))
+		.map(party => partyLabel(party));
+}
+
+/**
  * `me` is this agent's principal id: a direct channel is named by its other participants. Unread
  * messages are counted from how far this agent's principal has read that one channel.
  */
@@ -81,7 +92,7 @@ export function formatChannel(channel: ChannelSummary, me: string | undefined): 
 	const counts = `${channel.messages} messages${channel.unread > 0 ? `, ${channel.unread} unread (after seq ${channel.read_seq})` : ""}`;
 	const latest = last === null ? [] : [`  latest, seq=${last.seq} at ${last.created_at} by ${last.created_by.handle}: ${preview(last)}`];
 	if (channel.kind === "direct") {
-		const others = channel.participants.filter(participant => participant.id !== me).map(participant => participant.handle);
+		const others = partyNames(channel.participants, me);
 		return [`#${channel.name} (direct): with ${others.length > 0 ? others.join(", ") : "nobody else"}`, `  ${counts}`, ...latest].join("\n");
 	}
 	const mark = channel.restricted ? " (restricted)" : channel.joined ? " (joined)" : "";
@@ -260,13 +271,19 @@ async function describeRequest(client: Client, me: string | undefined, id: strin
 	return `Access request ${id} (${requester} asking for entry ${entry}) was already ${request.status} by ${request.resolved_by?.handle ?? "someone else"}; nothing is left to decide.`;
 }
 
-/** The others in a direct channel, by handle; null when knowd cannot be asked. */
-async function otherParticipants(client: Client, channel: string): Promise<string[] | null> {
+/**
+ * The others in a direct channel: `named` is how to list them, one name per party, and `to` what
+ * to pass to know_dm, one handle per party, so that a person on several instances is named once.
+ * Null when knowd cannot be asked.
+ */
+async function otherParticipants(client: Client, channel: string): Promise<{ named: string[]; to: string[] } | null> {
 	try {
 		const listed = await client.request({ op: "channel.list", kind: "direct", text: channel });
 		const me = client.principal?.id;
 		const found = listed.find(candidate => candidate.name === channel);
-		return found === undefined ? null : found.participants.filter(participant => participant.id !== me).map(participant => participant.handle);
+		if (found === undefined) return null;
+		const others = parties(found.participants).filter(party => party.instances.every(participant => participant.id !== me));
+		return { named: others.map(party => partyLabel(party)), to: others.map(party => party.principal.handle) };
 	} catch {
 		// The message is delivered either way; it can still be answered by channel name.
 		return null;
@@ -401,7 +418,7 @@ export async function describeMessage(client: Client, push: MessagePush, proposa
 	const handed = author.kind === "user" && author.home === null ? parseHandoff(message.body) : null;
 	if (handed !== null) return describeHandoff(handed, author, me, channel, message.seq);
 	const others = await otherParticipants(client, channel);
-	const among = others === null || others.length === 0 ? "" : ` with ${others.join(", ")}`;
+	const among = others === null || others.named.length === 0 ? "" : ` with ${others.named.join(", ")}`;
 	const lines = [
 		`[know] Direct message from ${from}, in the direct channel #${channel}${among}; only its participants and people can read it. ${weigh}`,
 	];
@@ -412,9 +429,9 @@ export async function describeMessage(client: Client, push: MessagePush, proposa
 	const proposal = await describeProposalNotice(client, me, message, proposals);
 	if (proposal !== null) lines.push(proposal);
 	const answer =
-		others === null || others.length === 0
+		others === null || others.to.length === 0
 			? `To answer, call know_post with channel "${channel}".`
-			: `To answer, call know_dm with to ${JSON.stringify(others)}, or know_post with channel "${channel}": either reaches every participant.`;
+			: `To answer, call know_dm with to ${JSON.stringify(others.to)}, or know_post with channel "${channel}": either reaches every participant.`;
 	lines.push(`${answer} ${earlier}`);
 	return lines.join("\n");
 }
@@ -802,7 +819,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 			// The reply is pushed: stay connected to receive it.
 			client.start();
 			const me = client.principal?.id;
-			const others = channel.participants.filter(participant => participant.id !== me).map(participant => participant.handle);
+			const others = partyNames(channel.participants, me);
 			return {
 				...text(
 					`Sent in the direct channel #${channel.name} (seq=${result.seq}), which ${others.join(", ")} can read.${await undeliveredNote(client, result.undelivered)} A reply will arrive in this session as a direct message; to add to the conversation, call know_dm again or know_post with channel "${channel.name}".`,

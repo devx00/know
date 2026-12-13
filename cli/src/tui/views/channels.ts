@@ -1,6 +1,6 @@
 /** Channels, laid out like a messaging app: conversations on the left, the open one on the right. */
 import type { ChannelSummary, EntryDetail, EntryStub, Message } from "@know/protocol";
-import { count, when, yaml } from "../../format.ts";
+import { count, partyNames, when, yaml } from "../../format.ts";
 import { type App, type Committed, docFor, type Place, SCOPE_HINT, scopeOf, scopeProblem, View } from "../app.ts";
 import { Feed } from "../feed.ts";
 import { clock, day, entryLabel, NOTE_TYPE } from "../show.ts";
@@ -20,8 +20,7 @@ const KINDS = ["all", "topic", "direct"] as const;
 /** What a conversation is called: a topic channel by its name, a direct one by who is in it besides the reader. */
 function channelName(channel: ChannelSummary, me: string | undefined): string {
 	if (channel.kind === "topic") return `#${channel.name}`;
-	const others = channel.participants.filter(participant => participant.id !== me);
-	return (others.length > 0 ? others : channel.participants).map(participant => participant.handle).join(", ");
+	return partyNames(channel.participants, me).join(", ");
 }
 
 class ListPane extends Pane {
@@ -183,7 +182,7 @@ class ConversationPane extends Pane {
 	#header(summary: ChannelSummary | undefined): Line[] {
 		if (summary === undefined) return [];
 		if (summary.kind === "topic") return [[seg(`${oneLine(summary.description)} · scope ${summary.scope.join(", ")} · ${count(summary.messages, "message")}`, st.dim)]];
-		const lines: Line[] = [[seg(`Direct: ${summary.participants.map(participant => participant.handle).join(", ")}`, st.dim)]];
+		const lines: Line[] = [[seg(`Direct: ${partyNames(summary.participants).join(", ")}`, st.dim)]];
 		const homes = [...new Set(summary.participants.flatMap(participant => (participant.home === null ? [] : [participant.home])))];
 		if (homes.length > 0) lines.push([seg(`Some take part from ${homes.map(home => this.view.app.peerName(home)).join(", ")}: what is posted is delivered there.`, st.accent)]);
 		return lines;

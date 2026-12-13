@@ -1,6 +1,6 @@
 /** One entry, read in a pane: its data by its type's schema, what is known about it, and everything that can be done to it. */
 import type { EntryDetail, EntryResult, EntryStub, LinkedEntry, Note, TypeDef } from "@know/protocol";
-import { confidenceText, count, when, yaml } from "../../format.ts";
+import { confidenceText, count, partyNames, when, yaml } from "../../format.ts";
 import { type App, docFor, SCOPE_HINT, scopeOf, scopeProblem } from "../app.ts";
 import type { Choice } from "../forms.ts";
 import { entryLabel, entryMarks, NOTE_TYPE } from "../show.ts";
@@ -409,7 +409,7 @@ export class EntryPane extends Pane {
 							.filter(channel => !channel.restricted)
 							.map(channel => ({
 								value: channel.name,
-								label: channel.kind === "direct" ? channel.participants.map(participant => participant.handle).join(", ") : `#${channel.name}`,
+								label: channel.kind === "direct" ? partyNames(channel.participants, app.me?.id).join(", ") : `#${channel.name}`,
 								group: channel.kind === "direct" ? "Direct" : "Topic channels",
 							})),
 				},

@@ -6,6 +6,7 @@ import { useLiveActivity } from "../knowd.tsx";
 import { type ActivityItem, activityKey } from "../live.ts";
 import { channelHref, entryHref, go, placeHref, taskHref, usePlace } from "../route.ts";
 import { Avatar, isNote, NoteMark, Problem, QueryNote, refersTo, Time, worksFor } from "../ui.tsx";
+import { counterparts, partyTitle } from "./channels/people.tsx";
 import { SharedTitle } from "./channels/share.tsx";
 
 const KINDS = ["entry", "message", "task"] as const;
@@ -170,13 +171,11 @@ function MessagePlace({ message, channel }: { message: Message; channel: Channel
 	return (
 		<>
 			<span>to</span>
-			{channel.participants
-				.filter(principal => principal.id !== message.created_by.id)
-				.map(principal => (
-					<span key={principal.id} className="who">
-						{principal.handle}
-					</span>
-				))}
+			{counterparts(channel, message.created_by.id).map(party => (
+				<span key={party.principal.id} className="who">
+					{partyTitle(party)}
+				</span>
+			))}
 		</>
 	);
 }

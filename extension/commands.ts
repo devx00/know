@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import type { AccessRequest, EntryResult, Filter, Principal, Subscription } from "@know/protocol";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { Ingest, RoutineStatus } from "../config/index.ts";
-import { describePrincipals, formatChannel, formatMessage, indent } from "./channels.ts";
+import { describePrincipals, formatChannel, formatMessage, indent, partyNames } from "./channels.ts";
 import { formatAnswers, formatProposal } from "./federation.ts";
 import { connect, formatPeer, linkedPeers, reachability, remoteDirectory, undeliveredNote } from "./instances.ts";
 import {
@@ -571,7 +571,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		const answerable = requests.filter(request => request.requester.id !== me.id);
 		const unread = channelList.flatMap(channel => {
 			if (channel.kind !== "direct" || channel.unread === 0) return [];
-			const others = channel.participants.filter(participant => participant.id !== me.id).map(participant => participant.handle);
+			const others = partyNames(channel.participants, me.id);
 			return [`${channel.unread} in #${channel.name} (with ${others.join(", ")})`];
 		});
 		const { state } = client;
@@ -1308,7 +1308,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 						// The reply is pushed: stay connected to receive it.
 						client.start();
 						const me = client.principal;
-						const others = channel.participants.filter(participant => participant.id !== me?.id).map(participant => participant.handle);
+						const others = partyNames(channel.participants, me?.id);
 						return `Sent as ${me?.handle ?? "this session"} in the direct channel #${channel.name}, which ${others.join(", ")} can read (seq=${result.seq}).${await undeliveredNote(client, result.undelivered)} A reply is pushed into this session as a direct message, where the agent sees it.`;
 					},
 					complete: principals,
@@ -1330,7 +1330,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 						}
 						const channel = await client.request({ op: "channel.direct", with: principalsArg(word) });
 						const messages = await client.request({ op: "channel.history", channel: channel.name });
-						const others = channel.participants.filter(participant => participant.id !== me.id).map(participant => participant.handle);
+						const others = partyNames(channel.participants, me.id);
 						const where = `#${channel.name}, the direct channel of ${me.handle} with ${others.join(", ")}`;
 						return messages.length === 0
 							? `No messages yet in ${where}.`
