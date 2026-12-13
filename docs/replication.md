@@ -159,6 +159,12 @@ source revision, `home`/`imported` as `entry.import` sets them today (`EntryHead
 Replication adds the subscription it came from, so that the owner can see why a copy is here and
 stop it in one place.
 
+**What provenance holds, and what it does not.** The build records the source's author and reviser
+on `entry_origins`, and **not the change line**: `peer.feed` serves entries, and an entry carries
+who wrote it and who last revised it but not the line describing that revision, which lives in
+`entry.history` at the source. Carrying it would mean adding a field to what the feed serves, which
+is the source's build task, not the receiver's.
+
 **Who the copy is recorded by.** The copy is written by the subscription, under the principal that
 created it (`replicas.created_by`), exactly as `entry.import` records the importer: `record()`
 takes `created_by`/`revised_by` from the caller (`recording.ts:303`, and import passes the caller,
@@ -212,11 +218,22 @@ replicas(id, peer, scopes[], types[] | null, mode, local_scope[], cursor, on_rev
 ```
 
 `know replicas` (and a web page section) lists them: what each pulls, from whom, how far it has
-got, when it last ran, what it skipped and what went wrong if anything did.
+got, when it last ran, how many entries it holds and how many of those are snapshots, what it
+skipped and what went wrong if anything did. `know replicas add <peer>` starts one (`--scope`,
+`--type`, `--local-scope`, `--every`, `--on-revoke`), `know replicas set <id>` changes it or runs
+a pass now (`--run`), and `know replicas remove <id>` stops it; [cli.md](cli.md) has the flags.
 
 ### Writing to a copy
 
-A copy is **read-only here** for content, in every mode the first build has. `entry.put`,
+A copy is **read-only here** for content, in every mode the first build has, and that is enforced
+in `store.ts` where the ops are, not in the replication path: `entry.put` with `update`,
+`entry.retire` and `entry.relate` on a copy are refused and name the instance it came from, and
+the check runs on **what the write resolved to**, not on the id the request carried — a keyed type
+finds its entry by key and a batch names nothing, so a check on the request would let both through.
+Only a copy a subscription still holds is refused: one made by hand with `entry.import`, or one
+whose subscription has been removed, is this instance's to revise and to retire, since nothing is
+coming to overwrite it. The subscription retires its own copies through the same function with the
+check turned off, which is the only caller that may. `entry.put`,
 `entry.retire` and `entry.relate` against a copy are refused with the entry's source named, and an
 agent that wants to change it writes to the source instead — `entry.put { instance }` already does
 that from here, so nothing is lost but a redirect in an error message.
@@ -358,6 +375,39 @@ or overrule, not settled.
 ## Build, when it is approved
 
 Four tasks, in order, each with its own checks. The first three are the first cut.
+
+Build task 1 (the source) is merged. Build task 2 (the receiver) is built as described, with two
+things that turned out differently from the page and are written here rather than left for the next
+reader to discover:
+
+- **A subscription writes under a session of its own** (`replica-<id>`), kept across passes.
+  Every revision names the session that wrote it (`entry_revisions.session_id`), so a label is not
+  enough, and one session per subscription is what makes a copy's history say which subscription
+  brought it.
+- **A pair that references each other is written in two steps, not fetched in a circle.** Writing
+  the first one without the reference that is not here yet and writing it again once the other is
+  costs one extra revision on the copy; fetching the other first instead is a loop neither entry
+  ends, and a source can make that loop on purpose. A pass follows a chain of references four deep
+  and fetches at most two hundred entries the feed did not carry; past either bound the item is
+  skipped and listed. A field the type *requires* cannot be left out, so a circle through a
+  required reference field is refused and listed rather than stored half-way.
+- **A copy is never more readable than its source, by any path, at any moment.** That is the rule;
+  the paths that broke it were an update passing an empty scope, a check that only looked at first
+  arrival, a scope the receiver cannot parse, and a retirement that returned before the scope was
+  followed. So: the scope is followed **before** the content is written, so that anything that
+  fails in between leaves the copy narrower rather than wider; it is written **raw**, because a
+  selector naming a project or an `@group` this instance does not have would otherwise throw and
+  leave the copy wide, and such a selector admits nobody but people here; and what the source said
+  is recorded from the first write, or the first restriction after a copy was taken reads as a
+  local re-scoping and is never followed.
+- **A `mine` copy follows the source's scope on every pull, not only the first.** The scope the
+  entry had at the source when it was last pulled is kept in `entry_origins.source_scope`: when the
+  copy still carries exactly that, the source's new scope is applied, and when it carries something
+  else, a person re-scoped it here and that stands. Without the record a restriction made at the
+  source after copying never reaches the copy, which is the one way this design could leak.
+- **A run asked for while a pass is going is kept, not dropped.** A nudge, or a person pressing
+  run, usually arrives while the pass it belongs to is still finishing; dropping it would lose that
+  write until the interval came round, which for a subscription set to a day is a day.
 
 1. **The source.** `peer.feed` (with `subscription` and a capped `limit`) over `entry_revisions`
    ordered by `greatest(seq, scope_seq)`; `entries.scope_seq` under `ENTRY_LOCK`, one position per

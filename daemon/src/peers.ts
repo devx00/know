@@ -179,6 +179,7 @@ const NEEDS: Partial<Record<PeerRequest["op"], Capability>> = {
 	"peer.proposal": "proposals",
 	"peer.read": "inbox.read",
 	"peer.feed": "replication",
+	"peer.nudge": "replication",
 	"hub.publish": "hub",
 	"hub.query": "hub",
 	"hub.introduce": "hub",

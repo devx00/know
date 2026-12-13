@@ -65,6 +65,7 @@ import * as federation from "./federation.ts";
 import * as inbox from "./inbox.ts";
 import * as discovery from "./discovery.ts";
 import * as people from "./people.ts";
+import * as replication from "./replication.ts";
 import type { Posted, Session } from "./hub.ts";
 import { LinkFailure, type LinkSocket, PeerRefusal } from "./link.ts";
 import * as peers from "./peers.ts";
@@ -225,6 +226,8 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 			return federation.answerEntry(ctx, me, peer, req);
 		case "peer.feed":
 			return federation.answerFeed(ctx, me, peer, req);
+		case "peer.nudge":
+			return replication.answerNudge(ctx, peer, req);
 		case "peer.proposal":
 			return federation.answerProposal(ctx, peer, req);
 		case "peer.task":
@@ -846,7 +849,12 @@ export async function linkFrame(ctx: Peering, conn: LinkConn, text: string): Pro
 		response = { id, ok: true, result: await linkRequest(ctx, conn, "req" in frame ? frame.req : undefined) };
 		conn.socket.send(JSON.stringify(response));
 		// What was owed while no endpoint was attached can go out now.
-		if (!wasAttached && conn.attached) await deliverAllOwed(ctx);
+		if (!wasAttached && conn.attached) {
+			await deliverAllOwed(ctx);
+			// A feed is asked when the endpoint attaches, which is the one moment a machine that
+			// sleeps is certainly awake and reachable.
+			await replication.startAll(ctx);
+		}
 		return;
 	} catch (err) {
 		if (err instanceof PeerError) response = { id, ok: false, error: err.message, code: err.code, detail: err.detail };
