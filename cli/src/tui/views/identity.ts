@@ -250,7 +250,10 @@ function blocksSection(app: App): Section {
 				return `Blocked ${block.principal?.handle ?? block.person?.name ?? block.instance?.name ?? "them"}${block.expires === null ? "" : ` until ${when(block.expires)}`}.`;
 			},
 		});
-	const subject = (block: Block): string => block.principal?.handle ?? block.person?.name ?? block.instance?.name ?? "someone";
+	// The person's name may be a stranger's own wording: quoted when nobody of that key is known here.
+	const subject = (block: Block): string =>
+		block.principal?.handle ??
+		(block.person === null ? (block.instance?.name ?? "someone") : block.person.known === true ? block.person.name : JSON.stringify(block.person.name));
 	const { items, panes } = listPanes<Block>({
 		title: () => (all ? "Blocks, past and present" : "Blocks in force"),
 		load: () => app.use(`blocks|${all ? "all" : "live"}`, () => app.request({ op: "block.list", all })),

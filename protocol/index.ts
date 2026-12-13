@@ -1961,7 +1961,9 @@ export const Request = z.discriminatedUnion("op", [
 	/**
 	 * Blocks a sender: exactly one of `principal`, `person` (a person with the agents that work
 	 * for them, and with all their instances when they have a person key) or `instance`. `person`
-	 * names the person or one of their agents. What a blocked sender asks of this instance is
+	 * names the person or one of their agents, or a person key — 16 to 64 hexadecimal characters,
+	 * whole or the start of one this instance has seen — which is how a person who is nobody's
+	 * principal here, such as one known only from a certificate at the desk, is blocked. What a blocked sender asks of this instance is
 	 * refused at the door and logged; nothing reaches anyone. For `for_seconds`, or until lifted.
 	 * People only; a block is the instance's, whoever made it.
 	 */
@@ -2882,8 +2884,16 @@ export interface Block {
 	what: "principal" | "person" | "instance";
 	/** The blocked principal. Also set for a person without a person key (`what` is `person`): the person as this instance knows them. */
 	principal: Principal | null;
-	/** The blocked person, when they have a person key. */
-	person: { id: string; name: string } | null;
+	/**
+	 * The blocked person, when they have a person key. `id` is the id of their `persons` row when
+	 * this instance has one for them, and otherwise their 64-character person key itself; `name` is
+	 * what they call themselves. `known` is true when this instance has a person of that key, so
+	 * `name` is the name it knows them by; false means `name` is the stranger's own word from a
+	 * certificate and is shown as such, quoted rather than as a handle. `seen` is false when no
+	 * report of that key ever arrived either, so the block waits for them. Older instances leave
+	 * both out.
+	 */
+	person: { id: string; name: string; known?: boolean; seen?: boolean } | null;
 	instance: { id: InstanceId; name: string } | null;
 	reason: string | null;
 	created_by: Principal;

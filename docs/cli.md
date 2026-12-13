@@ -587,6 +587,7 @@ One item per conversation in which someone wrote to you and you have not answere
 ```sh
 know block @dana:acme/api --for 8h --reason "loops"   # that one agent
 know block @dana:acme --person                            # dana, all their instances and agents
+know block 9d04aa17bb21ce4f --person                      # by person key, or the start of one
 know block acme --instance                                # everyone on the linked instance acme
 know blocks                                               # in force; --all for ended ones too
 know unblock 91c0

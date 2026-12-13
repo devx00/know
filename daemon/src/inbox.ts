@@ -409,7 +409,20 @@ export async function answerRead(ctx: Peering, peer: PeerRow, req: PeerReq<"peer
 
 const BLOCK = `
 	select b.id, case when p.id is not null then know_principal(p) end as principal,
-		case when s.id is not null then jsonb_build_object('id', s.id, 'name', s.name) end as person,
+		case
+			when s.id is not null then jsonb_build_object('id', s.id, 'name', s.name, 'known', true, 'seen', true)
+			-- A key block on a person this instance does know: named as that person, not by their key.
+			when b.person_key is not null and exists (select 1 from persons k where k.key = b.person_key)
+				then (select jsonb_build_object('id', k.id, 'name', k.name, 'known', true, 'seen', true) from persons k where k.key = b.person_key)
+			when b.person_key is not null then jsonb_build_object('id', b.person_key,
+				-- A name a stranger chose for itself: kept to one line, since it is shown in terminals.
+				-- No persons row here: the name is what the stranger called themselves in a certificate,
+				-- not a name this instance gave them; seen says whether any report of that key arrived.
+				'known', false,
+				'seen', exists (select 1 from desk_reporters k where k.person_key = b.person_key),
+				'name', coalesce((select regexp_replace(left(r.person_name, 200), '[[:cntrl:]]+', ' ', 'g') from desk_reporters r
+					where r.person_key = b.person_key and r.person_name is not null order by r.last_seen desc, r.instance limit 1), left(b.person_key, 16)))
+		end as person,
 		case when pe.id is not null then jsonb_build_object('id', pe.id, 'name', pe.name) end as instance,
 		b.reason, know_principal(c) as created_by, b.created_at, b.expires_at, b.lifted_at,
 		(b.lifted_at is null and (b.expires_at is null or b.expires_at > now())) as active, b.with_agents
@@ -423,7 +436,7 @@ const BLOCK = `
 interface BlockRow {
 	id: string;
 	principal: Principal | null;
-	person: { id: string; name: string } | null;
+	person: { id: string; name: string; known?: boolean; seen?: boolean } | null;
 	instance: { id: string; name: string } | null;
 	reason: string | null;
 	created_by: Principal;
@@ -450,6 +463,31 @@ function toBlock(r: BlockRow): Block {
 	};
 }
 
+/**
+ * The whole person key `ref` names: itself when it is all 64 characters, otherwise the one key
+ * this instance has seen that starts with it — from a person it knows or from a certificate shown
+ * at the desk. Null when it is no key, and a refusal when its start fits several.
+ */
+async function personKeyLike(sql: SQL, ref: string): Promise<string | null> {
+	if (/^[0-9a-f]{64}$/.test(ref)) return ref;
+	const rows: { key: string }[] = await sql`
+		select key from (
+			select key from persons
+			union select person_key as key from desk_reporters where person_key is not null
+			union select person_key as key from desk_reports where person_key is not null
+		) keys where key like ${`${ref}%`} order by key limit 3`;
+	if (rows.length > 1) {
+		const counted: { count: number }[] = await sql`
+			select count(*)::int as count from (
+				select key from persons
+				union select person_key as key from desk_reporters where person_key is not null
+				union select person_key as key from desk_reports where person_key is not null
+			) keys where key like ${`${ref}%`}`;
+		throw new KnowError(`${ref} is the start of ${counted[0]?.count ?? rows.length} person keys this instance has seen; give more of it, or the whole key (\`know desk reports\` shows them)`);
+	}
+	return rows[0]?.key ?? null;
+}
+
 export async function createBlock(sql: SQL, caller: Caller, req: Req<"block.create">): Promise<Block> {
 	peers.requirePerson(caller, "block a sender");
 	if ([req.principal, req.person, req.instance].filter(target => target !== undefined).length !== 1) {
@@ -457,12 +495,23 @@ export async function createBlock(sql: SQL, caller: Caller, req: Req<"block.crea
 	}
 	let principal: string | null = null;
 	let person: string | null = null;
+	let personKey: string | null = null;
+	let keyNamed: string | null = null;
 	let instance: string | null = null;
 	let withAgents = false;
 	if (req.principal !== undefined) {
 		const target = await resolvePrincipal(sql, req.principal);
 		if (target.id === caller.principal.id) throw new KnowError("that is you; nothing was blocked");
 		principal = target.id;
+	} else if (req.person !== undefined && /^[0-9a-f]{16,64}$/i.test(req.person) && (keyNamed = await personKeyLike(sql, req.person.toLowerCase())) !== null) {
+		// A person key, whole or its start as `know desk admit --person` takes it: whom a certificate
+		// proves, which is how a stranger's person is known at the desk. Nothing here has to be a
+		// principal of theirs.
+		personKey = keyNamed;
+		const own: unknown[] = await sql`
+			select 1 from persons s join principals p on p.person = s.id
+			where s.key = ${personKey} and p.id = ${caller.principal.id}::uuid`;
+		if (own.length > 0) throw new KnowError("that is your own person key; nothing was blocked");
 	} else if (req.person !== undefined) {
 		const target = await resolvePrincipal(sql, req.person);
 		const rows: { person: string | null; self: string | null }[] = await sql`
@@ -486,8 +535,8 @@ export async function createBlock(sql: SQL, caller: Caller, req: Req<"block.crea
 	}
 	const expires = req.for_seconds === undefined ? null : new Date(Date.now() + req.for_seconds * 1000);
 	const created: { id: string }[] = await sql`
-		insert into blocks (principal_id, person, instance, with_agents, reason, created_by, expires_at)
-		values (${principal}::uuid, ${person}::uuid, ${instance}, ${withAgents}, ${req.reason ?? null}, ${caller.principal.id}::uuid, ${expires})
+		insert into blocks (principal_id, person, person_key, instance, with_agents, reason, created_by, expires_at)
+		values (${principal}::uuid, ${person}::uuid, ${personKey}, ${instance}, ${withAgents}, ${req.reason ?? null}, ${caller.principal.id}::uuid, ${expires})
 		returning id`;
 	const rows: BlockRow[] = await sql`${sql.unsafe(BLOCK)} where b.id = ${created[0]?.id ?? null}::uuid`;
 	const [row] = rows;
@@ -514,6 +563,22 @@ export async function liftBlock(sql: SQL, caller: Caller, id: string): Promise<B
 }
 
 /**
+ * The block on the person who holds `key`, if there is one: on the person row their key makes, or
+ * on the key itself, which is how a person who is no principal here is blocked at all. A
+ * certificate is what proves a key is theirs, so this is only asked once one was checked.
+ */
+export async function blockOnPersonKey(sql: SQL, key: string): Promise<{ what: Block["what"]; until: Date | null } | null> {
+	const rows: { what: Block["what"]; until: Date | null }[] = await sql`
+		select 'person' as what, b.expires_at as until
+		from blocks b left join persons s on s.id = b.person
+		where b.lifted_at is null and (b.expires_at is null or b.expires_at > now())
+			and (s.key = ${key} or b.person_key = ${key})
+		order by b.expires_at desc nulls first
+		limit 1`;
+	return rows[0] ?? null;
+}
+
+/**
  * The block that refuses what `acting` asks, if there is one: on it, on the person it is or
  * works for (`owner`: who it says it works for, when it is not known here), or (`from` given) on
  * the instance it comes from. Null when nothing blocks it.
@@ -531,7 +596,9 @@ export async function blockOn(sql: SQL, from: string | null, acting: string | nu
 			and (b.instance = ${from}::text
 				or b.principal_id = ${acting}::uuid
 				or (b.with_agents and (b.principal_id = ${owner}::uuid or b.principal_id in (select id from them)))
-				or b.person in (select person from them where person is not null))
+				or b.person in (select person from them where person is not null)
+				-- A block made by person key, on a person this instance also knows as a principal.
+				or exists (select 1 from persons s where s.key = b.person_key and s.id in (select person from them where person is not null)))
 		order by b.expires_at desc nulls first
 		limit 1`;
 	return rows[0] ?? null;
