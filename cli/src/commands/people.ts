@@ -415,9 +415,10 @@ export interface PeopleInstanceRow {
 	peer: PeerInfo | null;
 	/**
 	 * The person this instance belongs to; null for a linked instance, whose people are `people`,
-	 * and for a database of this one from before an instance had one person.
+	 * and for a database of this one from before an instance had one person. Absent when this
+	 * instance's daemon is older and does not report an owner at all.
 	 */
-	owner: Principal | null;
+	owner?: Principal | null;
 	people: PrincipalInfo[];
 	agents: PrincipalInfo[];
 	/** Blocks in force on the whole instance. */
@@ -749,7 +750,9 @@ export const PEOPLE: readonly Command[] = [
 		details: [
 			"An instance has one person, settled at `know setup`: a session that says it is anybody else, or that it works for anybody else, is refused. Renaming them is this command, and `user.name` on this machine follows the rename.",
 			"",
-			"A database from before that rule can hold several people. Nothing of theirs was deleted and nothing is guessed: `know status` says the owner has to be chosen, this command chooses one of them, and the others' agents are then listed. Such an agent works for you once it connects saying so (`know config set --global user.name <name>` where it runs); until then it is refused.",
+			"It renames; it does not hand the instance over. A name that is another person this database holds is refused, because renaming the owner onto their principal would make everything the owner recorded and wrote read as theirs. For somebody else to have an instance, set one up for them against a database of their own and link the two (`know peers`).",
+			"",
+			"A database from before that rule can hold several people. Nothing of theirs was deleted and nothing is guessed: `know status` says the owner has to be chosen, this command chooses one of them, and the others' agents are then listed. Such an agent works for you once it connects saying so (`know config set --global user.name <name>` where it runs); until then it is refused. Until one is chosen only those people connect: a `hello` under any other name is refused, so that trying a name adds nobody to choose between.",
 		].join("\n"),
 		args: [{ name: "name", description: "The person's name: lowercase letters, digits, `.`, `_` or `-`." }],
 		run: ownerSet,

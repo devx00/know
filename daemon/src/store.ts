@@ -141,6 +141,17 @@ function notTheOwner(owner: string, said: string, agent: boolean): KnowError {
 }
 
 /**
+ * What a session is told when it says it is, or works for, somebody this instance has never heard
+ * of while its owner is still to be chosen. The people to choose between are in it: on a database
+ * from before an instance had one person there is nothing to act on without them.
+ */
+function noOwnerYet(people: string[], said: string): KnowError {
+	return new KnowError(
+		`this instance's person has still to be chosen: its database holds ${people.join(", ")}, from before an instance had one person, and ${said} is none of them. Choose which of them it belongs to with \`know owner <name>\` on the machine running knowd, or connect as one of them; connecting as somebody new would only add a person to choose between`,
+	);
+}
+
+/**
  * The principal a session says it was given before (`principal` of `hello`), if it may have it
  * again: it exists, is of the kind the session declares, and for an agent works for the person
  * the session names or for nobody yet. Null otherwise, and the declared identity decides.
@@ -192,6 +203,18 @@ export async function identify(sql: SQL, req: Req<"hello">, held: string | null)
 	if (worksFor !== undefined) await requireFreeName(sql, { person: worksFor });
 	else if (held === null && identity.kind === "user") await requireFreeName(sql, { person: identity.name });
 	const row: PrincipalColumns = await sql.begin(async tx => {
+		// One person per instance, settled here under a lock on the instance row: two sessions
+		// cannot settle different people, and nobody can be added to a database whose owner is
+		// still to be chosen while that choice is being made.
+		const locked: { owner: string | null }[] = await tx`select owner from instance for update`;
+		const settled = locked[0]?.owner ?? null;
+		if (settled === null && says !== undefined) {
+			// A database from before 038 with several people: one of them is to be chosen, and a
+			// `hello` under any other name would add a person to choose between instead. Refused
+			// before anything is written, so that trying a name leaves no principal behind.
+			const here: { name: string }[] = await tx`select name from principals where home is null and kind = 'user' order by name`;
+			if (here.length > 1 && !here.some(one => one.name === says)) throw noOwnerYet(here.map(one => one.name), says);
+		}
 		let owner: string | null = null;
 		if (worksFor !== undefined) {
 			// The person need not have connected: their agent's word makes them a principal, so that
@@ -233,14 +256,12 @@ export async function identify(sql: SQL, req: Req<"hello">, held: string | null)
 			throw new KnowError(`\`${KNOWD_HANDLE}\` is knowd's own agent, and no session connects as it`);
 		}
 		// The person this session is or works for, and with it the instance's owner: the first
-		// session settles it, under a lock on the instance row so that two cannot settle different
-		// people at once. A database from before 038 with several people is left alone — nothing is
-		// refused there until `know owner <name>` chooses one — and a session that kept the
-		// principal of somebody who is not the owner is refused here, where its name is known.
+		// session settles it, under the lock taken at the top of this transaction. A database from
+		// before 038 with several people is left unsettled — `know owner <name>` chooses one — and a
+		// session that kept the principal of somebody who is not the owner is refused here, where
+		// its name is known.
 		const person = owner ?? (declared.principal_kind === "user" ? declared.principal_id : null);
 		if (person !== null) {
-			const instance: { owner: string | null }[] = await tx`select owner from instance for update`;
-			const settled = instance[0]?.owner ?? null;
 			if (settled === null) {
 				const people: { n: number }[] = await tx`select count(*)::int as n from principals where home is null and kind = 'user'`;
 				if ((people[0]?.n ?? 0) <= 1) await tx`update instance set owner = ${person}::uuid`;

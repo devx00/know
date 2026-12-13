@@ -12,7 +12,8 @@ import { CAME_ABOUT as PAGE_WORDS, agentsOf, buildOverview, type PersonRow } fro
 import { cameAbout } from "../src/commands/linking.ts";
 import { CAME_ABOUT as TUI_WORDS } from "../src/tui/views/instances.ts";
 import { agentsWorkingFor, personRows, theirPrincipalOn } from "../src/tui/views/people.ts";
-import { peopleOverview } from "../src/commands/people.ts";
+import { instanceDetail, peopleText } from "../src/format.ts";
+import { type PeopleInstanceRow, peopleOverview } from "../src/commands/people.ts";
 
 const HERE = "0".repeat(64);
 const THERE = "b".repeat(64);
@@ -201,5 +202,27 @@ describe("how a link came about", () => {
 	test("a link with nothing recorded is not credited to anyone", () => {
 		expect(cameAbout({ ...peer, accepted_by: null })).toContain("not recorded");
 		expect(TUI_WORDS.unknown).toContain("not recorded");
+	});
+});
+
+describe("against a daemon from before an instance had an owner", () => {
+	// `instance.get` grew `owner` and `people` with the one-person rule, so an older daemon sends
+	// neither. `know people` has to say that rather than read through the absent field, which threw
+	// where the instance's own row is drawn.
+	const older = { id: HERE, name: "inst-p", endpoint: null, hints: [], relays: [], speaks: null } as unknown as InstanceInfo;
+	const old = peopleOverview({ instance: older, peers: [peer], principals, persons: people, requests: contacts, blocks, found: [], me: DANA });
+
+	test("the instance's row says the daemon does not report one, not that nobody is chosen", () => {
+		const here = old.instances.find(row => row.here);
+		expect(here?.owner).toBeUndefined();
+		const shown = instanceDetail(here as PeopleInstanceRow);
+		expect(shown).toContain("this instance's daemon is older and does not report an owner");
+		expect(shown).not.toContain("not chosen");
+	});
+
+	test("and the listing is drawn with everything else in it", () => {
+		const listing = peopleText(old, false);
+		expect(listing).toContain("this instance's daemon is older and does not report an owner");
+		expect(listing).toContain("user/dana");
 	});
 });

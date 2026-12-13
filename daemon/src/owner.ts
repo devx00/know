@@ -32,6 +32,23 @@ async function others(sql: SQL, owner: string): Promise<OwnerSet["others"]> {
 	return Promise.all(people.map(async person => ({ person, agents: await agentsOf(sql, person.id) })));
 }
 
+/** What `GET /owner` answers: see the route in main.ts. */
+export interface OwnerCard {
+	/** The owner's name, or null while there is none to connect as. */
+	owner: string | null;
+	/**
+	 * While `owner` is null, the people this database holds, for a client to choose between: an
+	 * instance with an owner is theirs alone, and an instance with no person yet has nobody here.
+	 */
+	people: string[];
+}
+
+export async function card(sql: SQL): Promise<OwnerCard> {
+	const found = await instanceOwner(sql);
+	if (found !== null) return { owner: found.name, people: [found.name] };
+	return { owner: null, people: (await localPeople(sql)).map(person => person.name) };
+}
+
 /**
  * Renames the owner, or chooses one where that has still to be done. Returns who the instance
  * belongs to now and whoever else its database holds: those people's agents work for the owner as
@@ -55,6 +72,15 @@ export async function setOwner(sql: SQL, caller: Caller, req: Req<"owner.set">):
 		throw new KnowError(`this instance is ${owner.name}'s, and only they can rename its person; you are ${caller.principal.handle}`);
 	}
 	if (req.name === owner.name) return { owner: caller.principal, renamed: false, others: await others(sql, owner.id) };
+	// An instance is not handed over. Renaming the owner onto somebody else's principal would make
+	// everything the owner recorded, wrote and assessed read as that person's, which is the one
+	// thing this must not quietly do.
+	const taken = (await localPeople(sql)).find(person => person.name === req.name && person.id !== owner.id);
+	if (taken !== undefined) {
+		throw new KnowError(
+			`${taken.handle} is another person this instance's database holds, and renaming ${owner.name} to ${req.name} would make everything ${owner.name} recorded and wrote read as theirs. A Know instance is not handed from one person to another: for ${req.name} to have an instance, set one up for them (\`know setup\` against a database of their own) and link the two (\`know peers\`). To rename ${owner.name}, pick a name no one here has`,
+		);
+	}
 	await requireFreeName(sql, { person: req.name });
 	const renamed = await renamePrincipal(sql, caller, { op: "principal.rename", principal: owner.id, handle: `user/${req.name}` });
 	return { owner: renamed, renamed: true, others: await others(sql, owner.id) };

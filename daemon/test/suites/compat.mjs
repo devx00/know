@@ -1,10 +1,38 @@
 // The compatibility check: the working-tree daemon beside the daemon of the baseline tag
 // `peer-protocol-1`, linked over the stand-in endpoints. Shows that the flows still work, what
-// each says about the other's protocol, and — with KNOW_MIN_PEER_PROTOCOL raised on the new side —
-// that a party below the minimum is refused with `outdated` and its owner told.
+// each says about the other's protocol, that this build's CLI reads an answer of the old one
+// without falling over, and — with KNOW_MIN_PEER_PROTOCOL raised on the new side — that a party
+// below the minimum is refused with `outdated` and its owner told.
 // Run with `bun daemon/test/run.mjs compat`: it makes a working tree of the tag in a temporary
 // directory and installs its dependencies, which is why the other suites do not wait for it.
-import { baseline, check, connect, done, instances, linkBy, refused, restart, section, sleep, stopAll } from "../harness/lib.mjs";
+import { spawn } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { baseline, check, connect, done, instances, linkBy, refused, restart, ROOT, section, sleep, stopAll } from "../harness/lib.mjs";
+
+/**
+ * A `know` command of this working tree against the daemon on `port`, in a config directory of
+ * its own: `KNOW_HOME`, `KNOW_URL` and `KNOW_USER` are what the CLI reads, so nothing of whoever
+ * runs the suite is touched. Answers the output of both streams and the exit code.
+ */
+function know(args, port, user) {
+	const home = mkdtempSync(join(tmpdir(), "know-compat-cli-"));
+	return new Promise((resolve, reject) => {
+		const proc = spawn(process.execPath, [join(ROOT, "cli/src/main.ts"), ...args], {
+			cwd: ROOT,
+			env: { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", HOME: home, KNOW_HOME: home, KNOW_URL: `ws://127.0.0.1:${port}/ws`, KNOW_USER: user, NO_COLOR: "1" },
+		});
+		let out = "";
+		const keep = chunk => {
+			out += chunk;
+		};
+		proc.stdout.on("data", keep);
+		proc.stderr.on("data", keep);
+		proc.on("error", reject);
+		proc.on("exit", code => resolve({ code, out }));
+	});
+}
 
 const BASELINE = process.env.KNOW_TEST_BASELINE ?? "peer-protocol-1";
 const { list } = await instances(["alpha", "bravo", "charlie"], { sources: { charlie: baseline(BASELINE) } });
@@ -24,6 +52,19 @@ const oldHello = c.helloResult;
 // The baseline is the tag, not a build from before the field: it answers what it speaks, and the
 // window holds as long as what it says is still what this build understands.
 check("the baseline daemon answers a hello with what it speaks", oldHello.principal.handle === "user/sam" && oldHello.protocol?.version === 1, Object.keys(oldHello));
+
+section("this build's CLI against the baseline daemon");
+// An instance belongs to one person, and `instance.get` grew `owner` and `people` with that rule.
+// The baseline sends neither, so every command that reads them has to tell "this daemon does not
+// say" from "nobody is chosen" — reading through the absent field is what made them throw.
+const oldInstance = await c.req({ op: "instance.get" });
+check("the baseline daemon reports no owner at all", !("owner" in oldInstance) && !("people" in oldInstance), Object.keys(oldInstance));
+const status = await know(["status"], C.port, "sam");
+check("`know status` says so instead of failing", status.code === 0 && status.out.includes("older and does not report an owner"), status.out.slice(-600));
+const listing = await know(["people"], C.port, "sam");
+check("`know people` lists the instance all the same", listing.code === 0 && listing.out.includes("older and does not report an owner"), listing.out.slice(-600));
+const checked = await know(["setup", "--check"], C.port, "sam");
+check("`know setup --check` reports it rather than throwing", checked.out.includes("older and does not report an owner"), checked.out.slice(-600));
 
 section("pairing across the two versions");
 const linked = await linkBy(a, c, { contact: true, agents: "all", read: "all", write: "all", tasks: true });

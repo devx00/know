@@ -1969,6 +1969,11 @@ export const Request = z.discriminatedUnion("op", [
 	 * owner only; `others` comes back with the people that are left on such a database and the
 	 * agents that work for them, for the owner to take on (the agent connects saying `owner: <the
 	 * owner's name>`) or leave as they are. Nothing is deleted either way.
+	 *
+	 * An instance is not handed from one person to another: once an owner is settled, a `name` that
+	 * is another person this database holds is refused rather than re-attributing everything the
+	 * owner wrote to somebody else. Renaming the owner, which keeps their principal and all of it,
+	 * is what this does.
 	 */
 	z.object({ op: z.literal("owner.set"), name: Slug }),
 	/**
@@ -2845,10 +2850,14 @@ export interface InstanceInfo {
 	 * (`owner.set`). Null only where it has still to be chosen — a database from before the rule
 	 * that holds more than one person (migration 038) — and then `people` has them all and nothing
 	 * is refused until one is chosen.
+	 *
+	 * Absent, rather than null, from a daemon from before an instance had an owner: the two fields
+	 * came in together, so whatever reads them has to tell "this daemon does not report an owner"
+	 * from "this instance has none yet".
 	 */
-	owner: Principal | null;
-	/** The people of this instance: the owner alone, unless one has still to be chosen. */
-	people: Principal[];
+	owner?: Principal | null;
+	/** The people of this instance: the owner alone, unless one has still to be chosen. Absent as `owner` is. */
+	people?: Principal[];
 }
 
 /**

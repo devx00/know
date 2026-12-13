@@ -295,6 +295,11 @@ export interface KnowdMemory {
 	pairing: PairingSettings;
 	/** Who connected, in order. */
 	users: string[];
+	/**
+	 * Whether `instance.get` reports `owner` and `people` at all. False is a daemon from before an
+	 * instance had an owner, which sends neither field.
+	 */
+	reportsOwner: boolean;
 	requests: RequestInput[];
 }
 
@@ -310,6 +315,7 @@ export function knowdMemory(): KnowdMemory {
 		discovery: { methods: { url: method(true), linked: method(true, true), mdns: method(false), hub: method(false) }, browse_mdns: false, hubs: [], serves_hub: false },
 		pairing: { requests: "ask", confirm: false, auto_grant: null },
 		users: [],
+		reportsOwner: true,
 		requests: [],
 	};
 }
@@ -330,15 +336,8 @@ export function memoryKnowd(memory: KnowdMemory): Host["knowd"] {
 				// As knowd does it: the first session settles who the instance belongs to.
 				const [first] = memory.users;
 				const owner = first === undefined ? null : localPerson(first);
-				return {
-					id: memory.linked ? "d0".repeat(32) : null,
-					name: memory.linked ? "sandbox.local" : null,
-					linked: memory.linked,
-					hints: [],
-					relays: [],
-					owner,
-					people: owner === null ? [] : [owner],
-				};
+				const here = { id: memory.linked ? "d0".repeat(32) : null, name: memory.linked ? "sandbox.local" : null, linked: memory.linked, hints: [], relays: [] };
+				return memory.reportsOwner ? { ...here, owner, people: owner === null ? [] : [owner] } : here;
 			}
 			case "discovery.list":
 				return { listed_default: memory.listedDefault, cards: [] };

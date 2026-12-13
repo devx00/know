@@ -20,9 +20,12 @@ Everything an instance holds — entries, revisions, channel messages, tasks, no
 
 Loopback is not a user boundary. Every local user of the machine, and every process any of them runs, can reach `127.0.0.1:7575` and do everything described below.
 
-The web UI, the CLI, the omp extension and MCP all come in on that one port: `GET /` (the UI), `/ws` (the WebSocket protocol), `POST /mcp` (MCP), `/healthz`, and `/link` for the link endpoint.
+The web UI, the CLI, the omp extension and MCP all come in on that one port: `GET /` (the UI), `/ws` (the WebSocket protocol), `POST /mcp` (MCP), `GET /owner` (whose instance this is, which the page has to know before it can say `hello`), `/healthz`, and `/link` for the link endpoint.
 
-**A web page is the exception.** A browser runs other people's code on this machine, and a page from anywhere may open a WebSocket to the loopback, which the same-origin rule does not cover. So a request to `/ws` or `/mcp` that carries an `Origin` header, as every request from a page does, is taken only when that origin is one of this instance's own names: `127.0.0.1`, `localhost`, `[::1]`, `know`, `know.localhost`, and any you add in `KNOW_HOSTS` (comma-separated, an environment variable of knowd). A request with no `Origin`, from the CLI, the extension or an MCP client, is taken as before. This also stops DNS rebinding, where a page's own name is re-pointed at `127.0.0.1`: the page still presents that name as its origin.
+**A web page is the exception.** A browser runs other people's code on this machine, and a page from anywhere may open a WebSocket to the loopback, which the same-origin rule does not cover. So a request to `/ws`, `/mcp` or `/owner` is checked twice, against this instance's own names — `127.0.0.1`, `localhost`, `[::1]`, `know`, `know.localhost`, and any you add in `KNOW_HOSTS` (comma-separated, an environment variable of knowd):
+
+- the `Origin` header, which every request from a page carries and no page can set, has to name one of them. A request with no `Origin`, from the CLI, the extension or an MCP client, passes this;
+- where the request says a browser made it (`Sec-Fetch-Site`, which every browser sends and no page can set), the `Host` header has to name one of them too. That is what stops DNS rebinding, where a page's own name is re-pointed at `127.0.0.1`: such a request is same-origin to the browser and carries no `Origin` at all, but it still addresses knowd under the page's name, and `Host` carries it. A client that is not a browser sends neither header and reaches knowd under whatever name it is pointed at, so a CLI configured for another machine goes on working. A browser too old to send `Sec-Fetch-Site` is not covered.
 
 ## Identities are self-declared
 

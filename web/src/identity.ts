@@ -26,8 +26,13 @@ export type Owner =
 	/** Nothing has been asked yet; the first answer follows at once on a local daemon. */
 	| { state: "asking" }
 	| { state: "unreachable"; error: string }
-	/** knowd answered that no owner is settled: the instance has not been set up, or its owner has still to be chosen. */
-	| { state: "none" }
+	/**
+	 * knowd answered that no owner is settled: the instance has not been set up, or its owner has
+	 * still to be chosen. `people` are the names this instance's database holds — on an instance
+	 * nobody has used it is empty, and then naming one settles whose it is; where it is not, one of
+	 * those is to be chosen and knowd refuses a `hello` under any other name.
+	 */
+	| { state: "none"; people: string[] }
 	| { state: "owner"; name: string };
 
 let owner: Owner = { state: "asking" };
@@ -48,7 +53,16 @@ export function currentOwner(): Owner {
 
 /** What a state is as one value, so that an answer saying the same thing again wakes nobody. */
 function key(state: Owner): string {
-	return state.state === "owner" ? `owner:${state.name}` : state.state === "unreachable" ? `unreachable:${state.error}` : state.state;
+	switch (state.state) {
+		case "owner":
+			return `owner:${state.name}`;
+		case "unreachable":
+			return `unreachable:${state.error}`;
+		case "none":
+			return `none:${state.people.join(",")}`;
+		case "asking":
+			return "asking";
+	}
 }
 
 function announce(next: Owner): void {
@@ -75,12 +89,22 @@ async function ask(): Promise<void> {
 		const body: unknown = await res.json();
 		if (typeof body !== "object" || body === null || !("owner" in body)) throw new Error("knowd answered /owner with no owner field");
 		const name: unknown = body.owner;
-		if (name === null) announce({ state: "none" });
+		if (name === null) announce({ state: "none", people: peopleOf(body) });
 		else if (typeof name === "string" && nameProblem(name) === null) announce({ state: "owner", name });
 		else throw new Error("knowd named an owner the page cannot connect as");
 	} catch (err) {
 		announce({ state: "unreachable", error: err instanceof Error ? err.message : String(err) });
 	}
+}
+
+/**
+ * The people knowd named to choose between. Each is a name the page would connect as, so one it
+ * cannot is left out rather than offered and refused; a daemon from before the field names none.
+ */
+function peopleOf(body: object): string[] {
+	const people: unknown = "people" in body ? body.people : [];
+	if (!Array.isArray(people)) return [];
+	return people.filter((one): one is string => typeof one === "string" && nameProblem(one) === null);
 }
 
 /**

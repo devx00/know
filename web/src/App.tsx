@@ -524,26 +524,117 @@ function Unowned({ owner }: { owner: Exclude<Owner, { state: "owner" }> }) {
 					</p>
 				</>
 			) : (
-				<>
-					<p>
-						This instance has no owner yet. A Know instance belongs to one person: the name you enter becomes its owner, and
-						everything recorded, posted and assessed here is recorded under it.
-					</p>
-					<p className="hint">
-						Usually <code className="mono">know setup</code> settles this on the machine running knowd, from your{" "}
-						<code className="mono">user.name</code>, so that the browser and the CLI are the same person. An instance
-						several people have used wants <code className="mono">know owner &lt;name&gt;</code> there instead, which keeps
-						the people already here and lists their agents to reassign.
-					</p>
-					<NameForm onSubmit={ownerIs} />
-				</>
+				<Claim people={owner.people} />
 			)}
 		</main>
 	);
 }
 
-/** Names the owner of an instance that has none: the first person to connect settles whose it is. */
-function NameForm({ onSubmit }: { onSubmit(name: string): void }) {
+/**
+ * Whose instance this is, settled from the page.
+ *
+ * An instance nobody has used is claimed by naming its person. One whose database holds people
+ * from before an instance had one is claimed by choosing between those people and nothing else:
+ * knowd refuses any other name there, because a new name would add a person to choose between
+ * rather than choose one — which is what this page used to do, once per attempt, and then show
+ * the same form again.
+ *
+ * Either way the choice is one click, and nothing of anybody's is written to before it: the page
+ * has no connection at all until a name is chosen, and choosing connects as that person and tells
+ * knowd (`owner.set`). Their principal, what they recorded and what they wrote are untouched.
+ */
+function Claim({ people }: { people: string[] }) {
+	const { connection } = useKnowd();
+	const { status, error } = useConnectionState();
+	const [choice, setChoice] = useState<string | null>(null);
+	const [refusal, setRefusal] = useState<string | null>(null);
+	useEffect(() => {
+		if (choice !== null) connection.identify(sessionId(), choice);
+	}, [choice, connection]);
+	useEffect(() => {
+		// `owner.set` needs a session, so it waits for the handshake the line above started. Saying
+		// it again on a reconnect is harmless: the owner is settled by then and knowd answers it.
+		if (choice === null || status !== "online") return;
+		let left = false;
+		connection.request({ op: "owner.set", name: choice }).then(
+			set => {
+				if (!left) ownerIs(set.owner.name);
+			},
+			(err: unknown) => {
+				if (left) return;
+				setRefusal(err instanceof Error ? err.message : String(err));
+				setChoice(null);
+			},
+		);
+		return () => {
+			left = true;
+		};
+	}, [choice, connection, status]);
+	// A refused `hello` leaves the connection retrying under that name; the page says why and lets
+	// another be chosen rather than waiting for a handshake that will not come.
+	const waiting = choice !== null && status !== "offline";
+	const trouble = refusal ?? (choice !== null && status === "offline" ? error : null);
+	const said =
+		trouble === null ? null : (
+			<p className="problem" role="alert">
+				{trouble}
+			</p>
+		);
+	if (people.length === 0) {
+		return (
+			<>
+				<p>
+					This instance has no owner yet. A Know instance belongs to one person: the name you enter becomes its owner, and
+					everything recorded, posted and assessed here is recorded under it.
+				</p>
+				<p className="hint">
+					Usually <code className="mono">know setup</code> settles this on the machine running knowd, from your{" "}
+					<code className="mono">user.name</code>, so that the browser and the CLI are the same person.
+				</p>
+				{said}
+				<NameForm onSubmit={setChoice} busy={waiting} />
+			</>
+		);
+	}
+	return (
+		<>
+			<p>
+				This instance has no owner yet, and its database holds {count(people.length, "person", "people")} from before an instance had
+				one. Choose which of them it belongs to. The others are left exactly as they are — what they recorded, wrote and
+				assessed stays theirs — but from then on this instance is the one you choose, and nothing connects here as anybody
+				else.
+			</p>
+			<div className="actions">
+				{people.map(name => (
+					<button
+						key={name}
+						type="button"
+						disabled={waiting}
+						onClick={() => {
+							setRefusal(null);
+							setChoice(name);
+						}}
+					>
+						{`This instance is ${name}'s`}
+					</button>
+				))}
+			</div>
+			<p className="hint">
+				The same choice on the machine running knowd is <code className="mono">know owner &lt;name&gt;</code>, which also
+				lists the other people's agents to take on. A name that is none of these is refused until one of them is chosen,
+				so that trying one adds nobody.
+			</p>
+			{waiting ? <p className="hint">{`Connecting as ${choice}…`}</p> : said}
+		</>
+	);
+}
+
+/**
+ * Names the owner of an instance that has none: the first person to connect settles whose it is.
+ * `busy` while that connection is being made, so that a second name cannot be sent after the
+ * first.
+ */
+function NameForm({ onSubmit, busy }: { onSubmit(name: string): void; busy: boolean }) {
 	const [name, setName] = useState("");
 	const problem = nameProblem(name);
 	return (
@@ -579,7 +670,7 @@ function NameForm({ onSubmit }: { onSubmit(name: string): void }) {
 				</p>
 			)}
 			<div className="actions">
-				<button type="submit" disabled={problem !== null}>
+				<button type="submit" disabled={problem !== null || busy}>
 					Become the owner
 				</button>
 			</div>

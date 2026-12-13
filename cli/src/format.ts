@@ -570,20 +570,34 @@ function personRow(person: PeoplePerson): string {
 	return lines.join("\n");
 }
 
+/**
+ * Whose this instance is, as the listing and the detail both say it. Only for the local row: a
+ * linked instance's people are its own business and are listed as they come.
+ */
+function ownerLines(row: PeopleInstanceRow): string[] {
+	const lines = [
+		row.owner === undefined
+			? `  owner   ${dim("this instance's daemon is older and does not report an owner")}`
+			: row.owner !== null
+				? `  owner   ${row.owner.handle}`
+				: `  owner   ${bold("not chosen")}: ${row.people.length === 0 ? dim("nobody has connected yet") : `${row.people.map(principal => principal.handle).join(", ")} (\`know owner <name>\`)`}`,
+	];
+	// A person this database still holds from before the rule is not a person of this instance any
+	// more, but what they recorded and wrote is still theirs and still here.
+	const owner = row.owner ?? null;
+	const former = owner === null ? [] : row.people.filter(principal => principal.id !== owner.id);
+	if (former.length > 0) lines.push(`  also    ${dim(`${former.map(principal => principal.handle).join(", ")}: held from before this instance had one person, and nothing connects as them`)}`);
+	return lines;
+}
+
 /** One instance in the listing: its person — the owner, here — and its agents as this instance knows them. */
 function instanceRow(row: PeopleInstanceRow): string {
 	const whose = row.peer?.person == null ? "" : ` · an instance of @${row.peer.person.name}${row.peer.proven ? ", by a certificate of their key" : ""}`;
 	const lines = [`${bold(row.name)}  ${standing(row.here, row.peer)}${whose}`];
 	const called = row.peer !== null && row.peer.given_name !== row.name ? ` · calls itself ${row.peer.given_name}` : "";
 	lines.push(`  ${dim(`${row.id ?? "no id: no link endpoint has ever attached, so it cannot be linked"}${called}`)}`);
-	// This instance belongs to one person; a linked instance's people are its own business and are listed as they come.
-	if (row.here) {
-		lines.push(
-			row.owner !== null
-				? `  owner   ${row.owner.handle}`
-				: `  owner   ${bold("not chosen")}: ${row.people.length === 0 ? dim("nobody has connected yet") : `${row.people.map(principal => principal.handle).join(", ")} (\`know owner <name>\`)`}`,
-		);
-	} else lines.push(`  people  ${row.people.length === 0 ? dim("none known here") : row.people.map(principal => principal.handle).join(", ")}`);
+	if (row.here) lines.push(...ownerLines(row));
+	else lines.push(`  people  ${row.people.length === 0 ? dim("none known here") : row.people.map(principal => principal.handle).join(", ")}`);
 	lines.push(`  agents  ${row.agents.length === 0 ? dim("none known here") : row.agents.map(principal => `${principal.handle}${principal.online ? " (online)" : ""}`).join(", ")}`);
 	for (const note of linkNotes(row.peer)) lines.push(`  ${note}`);
 	for (const block of row.blocks) lines.push(`  ${blockNote(block)}`);
@@ -653,7 +667,10 @@ export function personDetail(person: PeoplePerson): string {
 
 /** One instance in full: what it may do here, its people and its agents. */
 export function instanceDetail(row: PeopleInstanceRow): string {
-	const parts = [instanceRow(row).split("\n").slice(0, 2).join("\n")];
+	// The head of the listing's row, and for this instance whose it is: the People block below lists
+	// the principals, which is not the same as saying who the instance belongs to.
+	const head = instanceRow(row).split("\n").slice(0, 2);
+	const parts = [[...head, ...(row.here ? ownerLines(row) : [])].join("\n")];
 	const peer = row.peer;
 	if (peer !== null) {
 		const lines: string[] = [];

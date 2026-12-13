@@ -472,11 +472,13 @@ async function status(ctx: Context): Promise<void> {
 			);
 			// An instance belongs to one person. Where that is still to be chosen — a database from
 			// before the rule with several people — saying so is the only way the person learns that
-			// nothing refuses the others yet.
+			// nothing refuses the others yet. A daemon from before the rule reports neither field.
 			lines.push(
-				instance.owner !== null
-					? `  Belongs to ${bold(instance.owner.handle)}`
-					: `  ${bold("Nobody is chosen as this instance's person")}: it has ${instance.people.map(person => person.handle).join(", ")}. \`know owner <name>\` says which of them it belongs to; until then any of them can connect`,
+				instance.owner === undefined
+					? `  ${dim("Whose instance this is: this instance's daemon is older and does not report an owner")}`
+					: instance.owner !== null
+						? `  Belongs to ${bold(instance.owner.handle)}`
+						: `  ${bold("Nobody is chosen as this instance's person")}: it has ${(instance.people ?? []).map(person => person.handle).join(", ")}. \`know owner <name>\` says which of them it belongs to; until then any of them can connect`,
 			);
 			if (daemon.contact_requests > 0) lines.push(`  ${bold(count(daemon.contact_requests, "request"))} from other instances ${daemon.contact_requests === 1 ? "waits" : "wait"} for your answer (\`know contacts\`)`);
 			if (daemon.proposals > 0) lines.push(`  ${bold(count(daemon.proposals, "proposal"))} from other instances ${daemon.proposals === 1 ? "waits" : "wait"} to be accepted or rejected (\`know proposals\`)`);
