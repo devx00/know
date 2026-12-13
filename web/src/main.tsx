@@ -1,3 +1,36 @@
+import { MantineProvider } from "@mantine/core";
+// Per component rather than the whole of `@mantine/core/styles.css`: the shell uses a dozen of
+// Mantine's components, and the rest of its stylesheet would be carried for nothing. A page
+// converted in step 2 adds what it uses here.
+//
+// The three base files first, in the order Mantine's per-component page gives them:
+// `default-css-variables.css` is what defines every `--mantine-*` colour, size, radius and shadow
+// the component files read, and without it they compute to nothing and the shell renders bare.
+import "@mantine/core/styles/baseline.css";
+import "@mantine/core/styles/default-css-variables.css";
+import "@mantine/core/styles/global.css";
+// Then the components a dependency comes before what depends on it: NavLink and the palette's
+// actions are rendered as UnstyledButton, whose `padding: 0` would otherwise win over theirs.
+import "@mantine/core/styles/ScrollArea.css";
+import "@mantine/core/styles/UnstyledButton.css";
+import "@mantine/core/styles/VisuallyHidden.css";
+import "@mantine/core/styles/Paper.css";
+import "@mantine/core/styles/CloseButton.css";
+import "@mantine/core/styles/Group.css";
+import "@mantine/core/styles/Overlay.css";
+import "@mantine/core/styles/ModalBase.css";
+import "@mantine/core/styles/Input.css";
+import "@mantine/core/styles/ActionIcon.css";
+import "@mantine/core/styles/AppShell.css";
+import "@mantine/core/styles/Badge.css";
+import "@mantine/core/styles/Burger.css";
+import "@mantine/core/styles/Divider.css";
+import "@mantine/core/styles/Kbd.css";
+import "@mantine/core/styles/Modal.css";
+import "@mantine/core/styles/NavLink.css";
+import "@mantine/core/styles/Text.css";
+import "@mantine/core/styles/Tooltip.css";
+import "@mantine/spotlight/styles.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -7,6 +40,8 @@ import { Connection } from "./connection.ts";
 import { followDaemon } from "./data.ts";
 import { KnowdContext } from "./knowd.tsx";
 import { LiveFeed } from "./live.ts";
+import { theme } from "./theme.ts";
+// After Mantine's, so that what is still hand-written wins where the two meet.
 import "./styles.css";
 
 const connection = new Connection();
@@ -44,11 +79,14 @@ createRoot(root).render(
 	<StrictMode>
 		{/* Without this a render that throws anywhere leaves an empty window, and a reload finds the same text again. */}
 		<Boundary fallback={<Lost />}>
+		{/* The scheme is set in index.html, before the bundle runs, so switching it does not flash. */}
+		<MantineProvider theme={theme} defaultColorScheme="auto">
 			<QueryClientProvider client={queryClient}>
 				<KnowdContext value={knowd}>
 					<App />
 				</KnowdContext>
 			</QueryClientProvider>
+		</MantineProvider>
 		</Boundary>
 	</StrictMode>,
 );

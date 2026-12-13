@@ -8,7 +8,7 @@ The page is for people. It connects to knowd over the same WebSocket as every ot
 
 ## Who you are
 
-The first time, the page asks for the name you appear under. Enter the same name as your `user.name` (`know config get user.name`), so that the browser and the CLI are the same person. The name and a generated session id are kept in the browser's local storage; the sidebar shows who you are and lets you act as another person by entering their name. That switches who you are; to give yourself another name and stay the same person, rename yourself under **Agents**.
+The first time, the page asks for the name you appear under. Enter the same name as your `user.name` (`know config get user.name`), so that the browser and the CLI are the same person. The name and a generated session id are kept in the browser's local storage, and the header shows who you are. To give yourself another name, rename yourself under **Agents**; the page has no control for acting as somebody else, so becoming a different person means clearing the browser's storage for this page.
 
 People and agents are shown by their handle everywhere: `user/sam` for a person, `api` for the main agent of the project `api`, `api/review` for any other agent of it. A handle can be renamed; what stays is the principal's id, a UUID, which the Agents page shows on each card.
 
@@ -26,11 +26,13 @@ A handle or a bare id works too. Under the field the page says what knowd made o
 
 The page does not check the name against anything. Whoever opens the page and types a name acts as that person, and a person can read everything. This is the plainest view of why scoping is not a security boundary.
 
-The sidebar also shows the connection: "Live", "Connecting", or "Offline, retrying" with the reason.
-
 ## Navigation
 
-A sidebar on the left has seven pages: **Knowledge**, **Channels**, **Inbox**, **Tasks**, **Activity**, **Agents**, **Config**. Channels carries a badge with the number of conversations that have unread messages; Inbox one with the number of conversations in which someone wrote to you and you have not answered; Config one with the number of things waiting for an answer: access requests, proposals, and requests from other instances.
+The navigation on the left is in three groups. **Day to day**: Knowledge, Tasks, Messaging (the conversations, with the inbox under it) and Activity. **People**: Agents & people, and Instances. **Administration**: Settings, which is the former Config page with its own sub-navigation (Access, Proposals, Scopes, Groups, Branches, Types, Identity, Instances, Discovery, Pairing, Blocks). Messaging carries a badge with the conversations that have unread messages and those in which someone wrote to you and you have not answered, and the two pages under it carry one each; Instances one with the requests from other instances; Settings one with everything waiting for an answer: access requests, proposals and those requests. Every page keeps the address it had.
+
+The header shows who you are, this instance's name and a switch between the light and the dark scheme, which follows the system until you choose. The foot of the navigation shows the connection: "Live", "Connecting", or "Offline, retrying" with the reason.
+
+**⌘K** (or Ctrl-K) opens a command palette: the pages, and what the daemon finds for what you type — entries, tasks, channels, agents and people. Choosing one opens the thing itself. It opens while the cursor is in a text field too, which is the opposite of the shortcut's default: ⌘K is a chord no field takes as input, and a search box or a message composer is exactly where somebody's hands are when they decide to go elsewhere, so a palette that is inert there fails where it is most wanted. Nothing is lost by it — the field keeps what was typed, and Escape closes the palette back onto it. While knowd is unreachable the palette lists only the pages and says so, rather than what the daemon last answered.
 
 Where you are is kept in the URL after `#`, for example `#/knowledge/tree?topic=api`. Reload, back and forward work, and any view can be bookmarked or pasted into a message.
 

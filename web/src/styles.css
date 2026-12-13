@@ -1,3 +1,14 @@
+/**
+ * The hand-written styles, from before Mantine. Every rule whose subject is a bare element sits
+ * under `.legacy`, the wrapper App.tsx puts around a view that has not been converted yet: left
+ * loose, those rules would repaint Mantine's own buttons, inputs, tables and headings wherever
+ * they appear. The custom properties on `:root`, the box-sizing reset and the `body` rules stay
+ * unscoped, since both sides read them and they frame the page.
+ *
+ * A converted page must not depend on `.legacy`: it drops the wrapper, and with it everything
+ * here. Anything it still needs belongs in the theme (web/src/theme.ts) or in its own styles.
+ */
+
 :root {
 	color-scheme: light dark;
 	--bg: #fafaf8;
@@ -49,6 +60,58 @@
 	}
 }
 
+/*
+ * The colour scheme a person chose in the header (Mantine writes it on <html>) decides these
+ * variables too, so that a page still on the hand-written stylesheet follows the switch rather
+ * than only the system's preference.
+ */
+:root[data-mantine-color-scheme="dark"] {
+	/* Native controls and scrollbars follow `color-scheme`, not the palette: left at `light dark`
+	   they keep the system's, so on a dark machine a page switched to light drew black checkboxes. */
+	color-scheme: dark;
+
+		--bg: #15171a;
+		--panel: #1b1e22;
+		--text: #d7dade;
+		--muted: #8f96a0;
+		--line: #2c3036;
+		--hover: #22262b;
+		--accent: #86aaf0;
+		--on-accent: #10131a;
+		--accent-soft: #223049;
+		--chip: #2a2e34;
+		--code: #121416;
+		--good: #6dbf8b;
+		--good-soft: #1c3226;
+		--warn: #d9aa4a;
+		--warn-soft: #3a2f16;
+		--bad: #e88c7a;
+		--bad-soft: #3d2420;
+		--shadow: 0 6px 24px rgb(0 0 0 / 0.5);
+}
+
+:root[data-mantine-color-scheme="light"] {
+	color-scheme: light;
+		--bg: #fafaf8;
+		--panel: #ffffff;
+		--text: #1f2328;
+		--muted: #656d76;
+		--line: #d8dadf;
+		--hover: #f0f1f3;
+		--accent: #2f5fb3;
+		--on-accent: #ffffff;
+		--accent-soft: #e4ecf9;
+		--chip: #ecedf0;
+		--code: #f3f3f1;
+		--good: #1f7a45;
+		--good-soft: #e0f2e6;
+		--warn: #8a5a00;
+		--warn-soft: #fbefd0;
+		--bad: #b23a2a;
+		--bad-soft: #fbe6e2;
+		--shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+}
+
 * {
 	box-sizing: border-box;
 }
@@ -59,34 +122,34 @@ body {
 	color: var(--text);
 }
 
-a {
+:where(.legacy) a {
 	color: var(--accent);
 	text-decoration: none;
 }
 
-a:hover {
+:where(.legacy) a:hover {
 	text-decoration: underline;
 }
 
-:focus-visible {
+:where(.legacy) :focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: -2px;
 }
 
-h1,
-h2,
-h3,
-p {
+:where(.legacy) h1,
+:where(.legacy) h2,
+:where(.legacy) h3,
+:where(.legacy) p {
 	margin: 0;
 }
 
-h2 {
+:where(.legacy) h2 {
 	font-size: 17px;
 	line-height: 1.3;
 	overflow-wrap: anywhere;
 }
 
-h3 {
+:where(.legacy) h3 {
 	margin-top: 18px;
 	margin-bottom: 6px;
 	color: var(--muted);
@@ -103,9 +166,21 @@ h3 {
 	height: 100dvh;
 }
 
-/* One bounded cell, so each view's panes scroll on their own instead of the page. Views fold by its width, not the window's. */
-.app > main {
+.legacy {
+	/* Mantine's baseline sets the body to its own `md` (16px) and 1.55; every legacy page was laid
+	   out at the root's 14px and 1.45. `1rem` is that root, so Mantine's own components keep theirs. */
+	font-size: 1rem;
+	line-height: 1.45;
+}
+
+/*
+ * One bounded cell, so each view's panes scroll on their own instead of the page, and views fold
+ * by its width rather than the window's. Its own class, not `.legacy`: `.legacy` is worn by
+ * anything that wants the old bare-element rules, and such an element must not become a frame.
+ */
+.page-frame {
 	display: grid;
+	height: 100%;
 	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 	/* Explicit: WebKit otherwise sizes a size-contained grid item by the window, 220px past its track. */
 	width: 100%;
@@ -138,7 +213,7 @@ h3 {
 	text-decoration: none;
 }
 
-.sidebar nav {
+:where(.legacy) .sidebar nav {
 	display: flex;
 	flex: 1;
 	flex-direction: column;
@@ -147,7 +222,7 @@ h3 {
 	overflow-y: auto;
 }
 
-.sidebar nav a {
+:where(.legacy) .sidebar nav a {
 	display: flex;
 	flex: none;
 	align-items: center;
@@ -158,7 +233,7 @@ h3 {
 	white-space: nowrap;
 }
 
-.sidebar nav svg {
+:where(.legacy) .sidebar nav svg {
 	flex: none;
 	width: 16px;
 	height: 16px;
@@ -170,17 +245,17 @@ h3 {
 	color: var(--muted);
 }
 
-.sidebar nav a:hover {
+:where(.legacy) .sidebar nav a:hover {
 	background: var(--hover);
 	text-decoration: none;
 }
 
-.sidebar nav a[aria-current] {
+:where(.legacy) .sidebar nav a[aria-current] {
 	background: var(--accent-soft);
 	font-weight: 600;
 }
 
-.sidebar nav a[aria-current] svg {
+:where(.legacy) .sidebar nav a[aria-current] svg {
 	color: var(--accent);
 }
 
@@ -245,7 +320,7 @@ h3 {
 	position: relative;
 }
 
-.identity > button {
+:where(.legacy) .identity > button {
 	display: flex;
 	align-items: center;
 	gap: 8px;
@@ -292,13 +367,13 @@ h3 {
 		text-align: center;
 	}
 
-	.brand span,
-	.link span,
+	:where(.legacy) .brand span,
+	:where(.legacy) .link span,
 	.identity-name {
 		display: none;
 	}
 
-	.sidebar nav a {
+	:where(.legacy) .sidebar nav a {
 		position: relative;
 		flex-direction: column;
 		gap: 2px;
@@ -314,7 +389,7 @@ h3 {
 	}
 
 	.link,
-	.identity > button {
+	:where(.legacy) .identity > button {
 		justify-content: center;
 		padding-inline: 0;
 	}
@@ -422,7 +497,7 @@ h3 {
 	flex: 1 1 180px;
 }
 
-.filter-field input {
+:where(.legacy) .filter-field input {
 	width: 100%;
 }
 
@@ -450,7 +525,7 @@ h3 {
 	text-align: left;
 }
 
-.multi-button > span {
+:where(.legacy) .multi-button > span {
 	min-width: 0;
 	overflow: hidden;
 	color: var(--muted);
@@ -462,11 +537,11 @@ h3 {
 	border-color: var(--accent);
 }
 
-.multi.set .multi-button > span {
+:where(.legacy) .multi.set .multi-button > span {
 	color: var(--text);
 }
 
-.multi-button svg {
+:where(.legacy) .multi-button svg {
 	flex: none;
 	width: 10px;
 	height: 6px;
@@ -495,7 +570,7 @@ h3 {
 }
 
 /* Outweighs a view's own rule for the inputs of the row the control sits in. */
-.multi .multi-popover input.multi-find {
+:where(.legacy) .multi .multi-popover input.multi-find {
 	width: 100%;
 }
 
@@ -564,7 +639,7 @@ h3 {
 	background: var(--panel);
 }
 
-.segmented > :is(a, button) {
+:where(.legacy) .segmented > :is(a, button) {
 	padding: 2px 9px;
 	border: 0;
 	border-radius: 4px;
@@ -575,12 +650,12 @@ h3 {
 	white-space: nowrap;
 }
 
-.segmented > :is(a, button):hover {
+:where(.legacy) .segmented > :is(a, button):hover {
 	background: var(--hover);
 	text-decoration: none;
 }
 
-.segmented > :is(a, button):is([aria-current="true"], [aria-pressed="true"]) {
+:where(.legacy) .segmented > :is(a, button):is([aria-current="true"], [aria-pressed="true"]) {
 	background: var(--accent-soft);
 	font-weight: 600;
 }
@@ -742,7 +817,7 @@ h3 {
 	white-space: pre-wrap;
 }
 
-code {
+:where(.legacy) code {
 	font-family: var(--mono);
 	font-size: 0.93em;
 }
@@ -918,17 +993,17 @@ code {
 
 /* Forms */
 
-label {
+:where(.legacy) label {
 	display: grid;
 	gap: 2px;
 	color: var(--muted);
 	font-size: 12px;
 }
 
-input,
-select,
-textarea,
-button {
+:where(.legacy) input,
+:where(.legacy) select,
+:where(.legacy) textarea,
+:where(.legacy) button {
 	min-width: 0;
 	padding: 4px 7px;
 	border: 1px solid var(--line);
@@ -939,58 +1014,58 @@ button {
 	font-size: 13px;
 }
 
-input[type="radio"],
-input[type="checkbox"] {
+:where(.legacy) input[type="radio"],
+:where(.legacy) input[type="checkbox"] {
 	margin: 0;
 }
 
-input[aria-invalid="true"] {
+:where(.legacy) input[aria-invalid="true"] {
 	border-color: var(--bad);
 }
 
-textarea {
+:where(.legacy) textarea {
 	resize: vertical;
 }
 
-button {
+:where(.legacy) button {
 	cursor: pointer;
 }
 
-button:hover:not(:disabled) {
+:where(.legacy) button:hover:not(:disabled) {
 	background: var(--hover);
 }
 
-button[type="submit"],
-button.primary {
+:where(.legacy) button[type="submit"],
+:where(.legacy) button.primary {
 	border-color: var(--accent);
 	background: var(--accent);
 	color: var(--on-accent);
 	font-weight: 600;
 }
 
-button[type="submit"]:hover:not(:disabled),
-button.primary:hover:not(:disabled) {
+:where(.legacy) button[type="submit"]:hover:not(:disabled),
+:where(.legacy) button.primary:hover:not(:disabled) {
 	background: var(--accent);
 	filter: brightness(1.08);
 }
 
-button:disabled {
+:where(.legacy) button:disabled {
 	cursor: default;
 	opacity: 0.5;
 }
 
-button.quiet {
+:where(.legacy) button.quiet {
 	border-color: transparent;
 	background: none;
 }
 
-button.destructive {
+:where(.legacy) button.destructive {
 	border-color: var(--bad);
 	color: var(--bad);
 	font-weight: 600;
 }
 
-fieldset {
+:where(.legacy) fieldset {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 4px 14px;
@@ -999,7 +1074,7 @@ fieldset {
 	border: 0;
 }
 
-legend {
+:where(.legacy) legend {
 	padding: 0;
 	color: var(--muted);
 	font-size: 12px;
@@ -1041,11 +1116,11 @@ legend {
 	margin: 10px 0;
 }
 
-.facts dt {
+:where(.legacy) .facts dt {
 	color: var(--muted);
 }
 
-.facts dd {
+:where(.legacy) .facts dd {
 	margin: 0;
 	overflow-wrap: anywhere;
 }
@@ -1061,8 +1136,8 @@ legend {
 	gap: 8px;
 }
 
-.assessments li,
-.history li {
+:where(.legacy) .assessments li,
+:where(.legacy) .history li {
 	padding: 7px 10px;
 	border: 1px solid var(--line);
 	border-radius: 4px;
@@ -1102,7 +1177,7 @@ legend {
 	color: var(--muted);
 }
 
-.scope-edit summary {
+:where(.legacy) .scope-edit summary {
 	width: max-content;
 	color: var(--accent);
 	font-size: 12px;
@@ -1120,8 +1195,8 @@ legend {
 	padding: 8px 0;
 }
 
-.scope-form textarea,
-.group-form textarea {
+:where(.legacy) .scope-form textarea,
+:where(.legacy) .group-form textarea {
 	font-family: var(--mono);
 }
 
@@ -1156,7 +1231,7 @@ legend {
 	overflow-x: auto;
 }
 
-.subnav a {
+:where(.legacy) .subnav a {
 	flex: none;
 	padding: 6px 10px;
 	border-bottom: 2px solid transparent;
@@ -1164,12 +1239,12 @@ legend {
 	white-space: nowrap;
 }
 
-.subnav a:hover {
+:where(.legacy) .subnav a:hover {
 	color: var(--text);
 	text-decoration: none;
 }
 
-.subnav a[aria-current] {
+:where(.legacy) .subnav a[aria-current] {
 	border-bottom-color: var(--accent);
 	color: var(--text);
 	font-weight: 600;
@@ -1189,12 +1264,12 @@ legend {
 	border-bottom: 1px solid var(--line);
 }
 
-.scope-set textarea,
-.scope-set input {
+:where(.legacy) .scope-set textarea,
+:where(.legacy) .scope-set input {
 	font-family: var(--mono);
 }
 
-.scope-set textarea.plain {
+:where(.legacy) .scope-set textarea.plain {
 	font-family: inherit;
 }
 
@@ -1208,7 +1283,7 @@ legend {
 	list-style: none;
 }
 
-.grants li {
+:where(.legacy) .grants li {
 	display: flex;
 	align-items: center;
 	gap: 6px;
@@ -1269,7 +1344,7 @@ legend {
 	list-style: none;
 }
 
-.agents-sessions li {
+:where(.legacy) .agents-sessions li {
 	display: grid;
 	gap: 3px;
 	padding-left: 10px;
@@ -1309,7 +1384,7 @@ legend {
 	font-size: 11px;
 }
 
-.agents-id code {
+:where(.legacy) .agents-id code {
 	overflow-wrap: anywhere;
 	user-select: all;
 }
@@ -1390,7 +1465,7 @@ legend {
 	list-style: none;
 }
 
-.address-offered button {
+:where(.legacy) .address-offered button {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
