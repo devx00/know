@@ -66,6 +66,9 @@
  * than only the system's preference.
  */
 :root[data-mantine-color-scheme="dark"] {
+	/* Native controls and scrollbars follow `color-scheme`, not the palette: left at `light dark`
+	   they keep the system's, so on a dark machine a page switched to light drew black checkboxes. */
+	color-scheme: dark;
 
 		--bg: #15171a;
 		--panel: #1b1e22;
@@ -88,6 +91,7 @@
 }
 
 :root[data-mantine-color-scheme="light"] {
+	color-scheme: light;
 		--bg: #fafaf8;
 		--panel: #ffffff;
 		--text: #1f2328;
