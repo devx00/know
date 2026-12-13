@@ -7,8 +7,8 @@
 import { type DiscoveryMethod, type DiscoveryMethodSettings, type DiscoverySettings, type Found, type HubInfo, type PairingSettings, type Policy, principalHandle } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Context } from "../context.ts";
-import { bold, count, dim, listing, when } from "../format.ts";
-import { allowances, policyFlags, policyOf } from "./linking.ts";
+import { allowances, bold, count, dim, listing, when } from "../format.ts";
+import { policyFlags, policyOf } from "./linking.ts";
 import { choice, INSTANCE_FORMS, onOff, PRINCIPAL_FORMS, seeing } from "./shared.ts";
 
 const METHODS = ["url", "linked", "mdns", "hub"] as const satisfies readonly DiscoveryMethod[];

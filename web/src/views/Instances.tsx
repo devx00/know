@@ -5,20 +5,18 @@ import "./instances/instances.css";
 import { Invites } from "./instances/invites.tsx";
 import { Log } from "./instances/log.tsx";
 import { CopyButton } from "./instances/parts.tsx";
-import { Peers } from "./instances/peers.tsx";
 import { useInstance } from "./instances/queries.ts";
 
 const PARTS = [
-	{ id: "peers", label: "Linked instances" },
 	{ id: "invites", label: "Invites" },
 	{ id: "log", label: "Request log" },
 ] as const;
 type Part = (typeof PARTS)[number]["id"];
 
-/** Linking this instance with others and deciding what they may do here: `#/config/instances[/<part>]`. */
+/** What this instance is for linking, and the invites and the log that belong to it: `#/config/instances[/<part>]`. */
 export function Instances() {
 	const { path } = usePlace();
-	const part: Part = PARTS.find(known => known.id === path[1])?.id ?? "peers";
+	const part: Part = PARTS.find(known => known.id === path[1])?.id ?? "invites";
 	const instance = useInstance();
 	const info = instance.data;
 	return (
@@ -37,22 +35,11 @@ export function Instances() {
 							))}
 						</nav>
 					</div>
-					<CurrentPart part={part} />
+					{part === "invites" ? <Invites /> : <Log />}
 				</>
 			)}
 		</section>
 	);
-}
-
-function CurrentPart({ part }: { part: Part }) {
-	switch (part) {
-		case "peers":
-			return <Peers />;
-		case "invites":
-			return <Invites />;
-		case "log":
-			return <Log />;
-	}
 }
 
 function InstanceHead({ info }: { info: InstanceInfo }) {
@@ -99,6 +86,10 @@ function InstanceHead({ info }: { info: InstanceInfo }) {
 				) : (
 					"No relay reported."
 				)}
+			</p>
+			<p className="hint">
+				The instances this one is linked with, what each may do here and the requests waiting for an answer are on{" "}
+				<a href={placeHref("people")}>People</a>.
 			</p>
 			{!info.linked && (
 				<p className="instances-warning" role="status">

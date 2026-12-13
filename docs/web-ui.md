@@ -28,7 +28,7 @@ The page does not check the name against anything. Whoever opens the page and ty
 
 ## Navigation
 
-The navigation on the left is in three groups. **Day to day**: Knowledge, Tasks, Messaging (the conversations, with the inbox under it) and Activity. **People**: Agents & people, and Instances. **Administration**: Settings, which is the former Config page with its own sub-navigation (Access, Proposals, Scopes, Groups, Branches, Types, Identity, Instances, Discovery, Pairing, Blocks). Messaging carries a badge with the conversations that have unread messages and those in which someone wrote to you and you have not answered, and the two pages under it carry one each; Instances one with the requests from other instances; Settings one with everything waiting for an answer: access requests, proposals and those requests. Every page keeps the address it had.
+The navigation on the left is in three groups. **Day to day**: Knowledge, Tasks, Messaging (the conversations, with the inbox under it) and Activity. **People**: People, and Agents & people. **Administration**: Settings, which is the former Config page with its own sub-navigation (Access, Proposals, Scopes, Groups, Branches, Types, Identity, Instances, Discovery, Pairing). Messaging carries a badge with the conversations that have unread messages and those in which someone wrote to you and you have not answered, and the two pages under it carry one each; People one with the requests from other instances; Settings one with everything waiting for an answer: access requests, proposals and those requests. Every page keeps the address it had.
 
 The header shows who you are, this instance's name and a switch between the light and the dark scheme, which follows the system until you choose. The foot of the navigation shows the connection: "Live", "Connecting", or "Offline, retrying" with the reason.
 
@@ -141,7 +141,7 @@ What arrived for you and waits: one item per conversation in which someone wrote
 
 - **Respond** posts your answer in the conversation, as you. The item is answered.
 - **Dismiss** sets it aside without answering. The sender is not told; a later message from them opens a new item.
-- **Block the sender** dismisses the item and blocks who wrote: only that principal, the person it is or works for (with all their instances and agents), or its whole instance; for an hour, a day, a week, thirty days, or until you lift it, with an optional reason. What a blocked sender sends to this instance is refused before it reaches anyone, and logged. Blocks are listed and lifted under Config, Blocks.
+- **Block the sender** dismisses the item and blocks who wrote: only that principal, the person it is or works for (with all their instances and agents), or its whole instance; for an hour, a day, a week, thirty days, or until you lift it, with an optional reason. What a blocked sender sends to this instance is refused before it reaches anyone, and logged. Blocks are listed and lifted on [People](#people).
 - **Hand to an agent** gives the item to an agent with an optional instruction. *An agent that exists*: pick it from the list, which narrows as you type, or type its address; it is sent the conversation and your instruction by direct message. *A new session*: optionally a project and a directory. knowd cannot start sessions; it records the hand-off, and the component on your machine that starts sessions picks it up. The item says whether the session is still waiting for a host, being started, started, or why it failed.
 - **Open the conversation** goes to it under Channels.
 
@@ -163,6 +163,37 @@ Everything committed, newest first: entries recorded, revised or retired, messag
 
 Filters: the shared ones, plus which kinds to show (entries, messages, tasks). "Load older" at the bottom fetches the page before.
 
+## People
+
+Everyone and every instance this instance knows, reachable or not, managed from one place. **By person** and **By instance** are two ways into the same data; **Found, not linked** holds what was found and is not linked, and **Blocked** the senders this instance refuses. **One person is one row** however many instances hold their person key; someone without a key is listed as the principal of the one instance they are known on.
+
+**By person**
+
+- One card per person: their name, whether they are you, whether they have a person key and whether this instance holds its secret. You come first, then whoever waits for an answer, then the rest by name.
+- Under a person, their instances: which is this one, which are linked, when each was certified, until when, and whether the certificate was revoked. An instance that holds their key but is not linked here is shown as such — nothing is delivered to it from here.
+- Under each instance, the agents that work for them there, each with whether it is online or when it was last seen, what its sessions are doing, its project, and whether it is a service. **Message** starts a direct message with a person or an agent.
+
+**By instance**
+
+- This instance first: its name, its id, whether its link endpoint is attached, and where it can be dialled. Without a link endpoint the instance has no id and the card says how to get one.
+- Then one card per instance: the name this instance calls it by (the `@name` in its principals' handles; it can be renamed) and the name it calls itself, its tier, whom it proved to be, whether it is linked, connected and when it was last heard from, how it came to be linked, what it speaks and what it does not speak that this instance does, and how many messages still wait to be delivered to it. "An instance of sam" means it showed a certificate of sam's person key; one of your own that showed none is yours on your word alone. The instances that wait for an answer come first, then your own, then the rest by name.
+- *Waiting for your answer*: requests from other instances, to be linked or to contact an agent they have no grant for. Accept, optionally for a limited time, or decline. A request that carries no invite and no pairing code comes with six digits when this instance asks for them (Settings → Pairing): the card shows the digits to give the person asking, by a way you know reaches them and only if you want them linked. They enter them on their own instance; this instance never receives them from anywhere else. The card says when the right digits have arrived and how many wrong tries have been made — at five the request is declined. An instance *this* one asked that wants digits has a field for them on its card.
+- *What it may do here*: its grants, in words — whether it may start conversations, which agents it can reach, which scopes it may read and write (and whether writes apply at once or are held as proposals), whether it may assign tasks, for the whole instance or one of its principals, and when it ends. One of your own instances needs none. *What this instance may do there* is asked of the other instance when you press the button.
+- *Its people and its agents*: the principals of that instance known here, each with what is known of it; **Its agents** asks the instance itself which it lets you see.
+- A block in force is shown on the person and on the instance it refuses, with what is blocked, why and until when. A block is the instance's: it holds for everyone here.
+
+**Found, not linked**
+
+What was found on the local network and through hubs and is not linked: the instance's name and description, the owner it names, how it takes requests, and the people and agents it shows. Nothing there is proven until the two are linked. From a found instance you can ask to be linked, or ask a hub to introduce you.
+
+**Blocked**
+
+Every block, with what each refuses, why and until when; **Also those that ended or were lifted** adds the ones no longer in force. **Lift** ends one at once, and **Block someone not listed here** refuses a sender named by address, a person, or a linked instance.
+
+**Filters** narrow both views together: reachable, mine, others, blocked, waiting, outdated, and a search box over the names and handles of people, instances and agents. Opening a person or an instance shows it in full.
+
+The lists of **linked instances** and of **blocks** have moved here from Config, while Discovery, Pairing and your person key (with its export and import) stay in Settings, as do invites and the request log.
+
 ## Agents
 
 The directory: every agent and person knowd has seen.
@@ -178,7 +209,7 @@ The directory: every agent and person knowd has seen.
 
 ## Config
 
-Everything that sets up how knowledge is shared, in eleven sections.
+Everything that sets up how knowledge is shared, in ten sections.
 
 | Section | What it is for |
 | --- | --- |
@@ -187,10 +218,9 @@ Everything that sets up how knowledge is shared, in eleven sections.
 | **Groups** | The named sets of members that scopes refer to as `@<group>`. Create, edit, delete. |
 | **Scopes** | Which scopes are open, their descriptions, and who was granted access to one. Open or restrict a scope, grant and revoke. |
 | **Identity** | Your person key: what makes you one person on all your instances. See below. |
-| **Instances** | The other Know instances this one is linked with, and what each may do here. See below. |
+| **Instances** | This instance as others reach it, the invites to hand out, and what linked instances asked of it. The linked instances themselves are on [People](#people). See below. |
 | **Discovery** | How this instance can be found and what it shows to who finds it; the instances it found. Being found grants nothing. See below. |
 | **Pairing** | How this instance takes requests to be linked, and linking by a short code. See below. |
-| **Blocks** | The senders this instance refuses: a principal, a person with all their instances and agents, or a whole instance, each until a time or until lifted. **Lift** ends one at once. A form blocks a sender directly, named by address or picked. A block is the instance's: it holds for everyone here. |
 | **Branches** | Per project, the unmerged branches that still have knowledge marked with them. Merge or abandon a branch. |
 | **Types** | The entry types, with each type's versions, key, reference fields and JSON Schema. Read only. |
 
@@ -212,15 +242,9 @@ A person key makes you one person on every instance you own ([Collaboration betw
 
 Linking this instance with others ([Collaboration between instances](collaboration.md)). The section starts with this instance: its name, its id, whether its link endpoint is attached, and where it can be dialled. Without a link endpoint the instance has no id and the section only says how to get one. It has three parts.
 
-**Linked instances**
+**Connect to an instance**
 
-- *Waiting for your answer*: requests from other instances, to be linked or to contact an agent they have no grant for. Accept, optionally for a limited time, or decline. The Config badge counts them. A request to be linked that carries no invite and no pairing code comes with six digits when this instance asks for them (Pairing): the card shows the digits to give the person asking, by a way you know reaches them and only if you want them linked. They enter them on their own instance; this instance never receives them from anywhere else. The card says when the right digits have arrived, when the request is accepted and still waiting for them, and how many wrong tries have been made — at five the request is declined and they have to ask again. Accepting takes no digits from you.
-- *Connect to an instance*: paste a `know://` address or invite link you were given, and say whether the instance is someone else's or one of your own.
-- One card per linked instance: the name this instance calls it by (the `@name` in its principals' handles; it can be renamed), its tier, whose it proved to be, whether it is linked, connected and when it was last heard from, and how many messages still wait to be delivered to it. "proved to be sam's" means it showed a certificate of sam's person key; "owner not proven" that it showed none. One of your own instances is marked "yours by your person key" when a certificate says so, and "yours on your word alone" when it is trusted only because someone here said it is theirs. Changing its tier and removing it each take a second click that says what follows.
-- An instance this one asked to be linked with that wants digits says so ("asked; it wants the digits its owner gave you") and has a field for them on its card. Ask its owner for the digits by a way you know reaches them and enter them; nothing beside the field says what they are, because this instance is never told. Wrong digits are refused without saying what is right, and five wrong tries close the request, after which you ask to be linked again. The link takes effect once their owner has accepted and the digits have arrived, in either order.
-- *What it may do here*: its grants. One of your own instances needs none. For anyone else, each grant is listed in words: whether it may start conversations, which agents it can reach, which scopes it may read and write (and whether writes apply at once or are held as proposals for someone here to accept), whether it may assign tasks, for the whole instance or one of its principals, and when it ends. One grant has to cover all of a request. Reading covers searching and reading the entries of those scopes, following their links, and upvoting and assessing them; nothing else is readable to such an instance, not even what is public here, unless `*` is granted. Writing includes reading. **Change** replaces a grant (the new one is set before the old one is revoked), **Revoke** ends it, **Add a grant** adds one. Ended grants are folded away below.
-- *What this instance may do there*: asked of the other instance when you press the button; it answers for you.
-- *Its agents*: asked of the other instance when you press the button: the agents it lists and those its grants let you reach, each with a Message button. Messaging one that is only listed becomes a contact request for that instance's owner.
+Paste a `know://` address or invite link you were given, and say whether the instance is someone else's or one of your own. The instances already linked, the requests waiting for your answer and what each instance may do here are on [People](#people); a grant is added, changed and revoked there, and what grants mean is the same wherever they are shown: one grant has to cover all of a request, reading covers searching and reading the entries of those scopes, following their links, and upvoting and assessing them (nothing else is readable to such an instance, not even what is public here, unless `*` is granted), and writing includes reading.
 
 **Invites**
 
