@@ -18,7 +18,7 @@ recorded, posted or changed, and everyone who connects, appears without asking f
 ```
  Know  1 Knowledge  2 Inbox ●1  3 Channels ●3  4 Tasks  5 Activity  6 Agents  7 Config ●2   ● live  user/sam
   Entries                         │▶ Entry · fact
- 11 entries, newest first         │ Invoices are generated on the 1st at 02:00 UTC
+ 11 entries, newest first         │ Retries carry an idempotency key now    
  ...                              │ ...
  3 notes wait for review · n shows notes
  u upvote  U retract  a assess  c send to channel  n note  ? help  q quit
@@ -62,8 +62,8 @@ the line, `Ctrl-U`, `Ctrl-K` and `Ctrl-W` delete to the start, to the end and a 
 choose from is narrowed by typing; `Tab` ticks when several may be chosen.
 
 Lists of things to pick (channels, principals, entries, scopes) search as you type; principals can
-also be named by address wherever a form says so: `@pat`, `@pat:laptop`, `@pat:laptop/accounts`,
-`accounts/review` ([addressing](collaboration.md)).
+also be named by address wherever a form says so: `@pat`, `@pat:laptop`, `@pat:laptop/api`,
+`api/review` ([addressing](collaboration.md)).
 
 ## The pages
 

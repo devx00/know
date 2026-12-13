@@ -46,7 +46,7 @@
  * The only runtime imports are relative files, `../config` among them, and built-ins.
  */
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { describeMessage, messagingToolset } from "./channels.ts";
+import { describeMessage, messagingToolset, replyHint } from "./channels.ts";
 import { Client } from "./client.ts";
 import { registerCommands } from "./commands.ts";
 import { registerInbox } from "./inbox.ts";
@@ -64,6 +64,8 @@ import { registerWorkers } from "./workers.ts";
 export default function know(pi: ExtensionAPI): void {
 	/** The proposals whose notice this session's agent was told the meaning of. */
 	const explainedProposals = new Set<string>();
+	/** Whether this session has still to be told how to answer a message it is pushed. */
+	const replies = replyHint(pi);
 	const client: Client = new Client(pi, {
 		// A subscription, a membership or a direct channel can outlive the tools that were loaded with
 		// it (resume, tree navigation), and an agent woken by a push needs them to act on it.
@@ -77,7 +79,7 @@ export default function know(pi: ExtensionAPI): void {
 		},
 		event: describeEvent,
 		// A message about a task this session's work queue or delegations cover carries what they say.
-		message: async push => work.annotate(push, await describeMessage(client, push, explainedProposals)),
+		message: async push => work.annotate(push, await describeMessage(client, push, explainedProposals, replies)),
 	});
 	// Created first: its handlers run before the others', so the state a session is in is known by
 	// the time it connects.

@@ -207,5 +207,5 @@ export async function describeProposalNotice(client: Client, me: Principal | nul
 	if (made === undefined) return null;
 	explained.add(`made:${made.id}`);
 	// knowd announces a proposal to whoever decides it: an agent is told only of one for an entry it first recorded.
-	return `This announces proposal ${made.id}: ${author.handle} may only propose changes on this instance, and its write to entry ${made.entry}, which you first recorded, is held until it is answered; the entry is unchanged. It is yours to answer. know_proposals with op "list" shows what it would record (call know first if that tool is not loaded); read the entry as it is (know_get), judge the change as you would your own revision, then know_proposals with op "accept", or "reject" and a reason, and id "${made.id}".`;
+	return `Proposal ${made.id} from ${author.handle} on entry ${made.entry}, which you recorded: held until you answer it (know_proposals).`;
 }

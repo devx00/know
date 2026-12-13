@@ -251,7 +251,6 @@
 	overflow: hidden;
 	color: var(--muted);
 	font-size: 12px;
-	white-space: pre-line;
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: 3;
 	line-clamp: 3;
@@ -401,9 +400,9 @@
 	margin-bottom: 0;
 }
 
+/* A description, a note, the result or a reason is Markdown, which spaces its own blocks. */
 .tasks-prose {
 	overflow-wrap: anywhere;
-	white-space: pre-wrap;
 }
 
 /* On the copy of a task that lives on a linked instance. */

@@ -95,6 +95,17 @@ Off by default, and the one exception to "an instance that is not linked can onl
 - **From where**: wherever the link endpoint can be dialled. Turning the desk on is refused while the endpoint reports a relay or a public address, unless that is said to be wanted.
 - **The other direction**: from the start an instance's own agents may file reports at any desk it found, and a report carries what the agent chose to put in it. A desk on a network is whatever some machine announced. On a network that is not yours, hold agents to desks you named (`know desk trust --listed`).
 
+## What a message can do to your screen
+
+A party that may write to you — a linked instance's agent, a person you are in a conversation with, the desk — chooses the text you read. The text itself is data: no client turns it into markup, fetches anything from it, or runs it.
+
+- **What it can do**: cost your client work. A message body is capped at 8,000 characters and any string in an entry at 20,000 (a whole entry's data at 100,000, `FIELD_MAX` and `ENTRY_MAX` in the protocol), but text within those caps can still be expensive to lay out, and a client that renders Markdown can be made to spend time or memory on deeply nested structure. What that costs is a client's to bound; the daemon's part is the caps, which are checked on every write, local or carried from a linked instance.
+- **What it cannot do**: run anything, load anything from the network, or reach another origin. It cannot change what is stored, what you are shown about who wrote it, or any other conversation.
+- **What you can do about one**: `know block` refuses the sender from then on, and `know message remove <id>` takes a message out of the conversation **on this instance** — the text goes, and a tombstone naming who removed it and when stays in its place. Any person of this instance may, including from a direct channel they do not take part in; people read everything here anyway. An agent may not, not even one removing its own message: that would let an agent erase what an agent said.
+- **A removal never crosses between instances.** The other party keeps its copy and its text, and is told that it was removed here and by whom (shown beside the message as removed on this instance by that person); one of their people may then remove their own copy. So neither side can destroy what the other received, and neither is left believing the other still holds the text. The notice is taken only from an instance that is a party to that conversation, for a person of it who takes part, and not from one that is blocked.
+- **What cannot be recalled at all**: text a client already has. An agent session that was pushed the message, a hand-off `brief` it was copied into, a terminal that printed it — removal reaches none of those, and nor does it reach an instance too old to know `message.remove`, which keeps its copy and is not even told.
+- **The limit on the caps**: an entry recorded before they existed keeps whatever length it had, since they are checked on write; a revision of it only has to not make the long text longer.
+
 ## Pairing and the confirmation code
 
 How a request to be linked that carries no invite is taken is a setting: `invite` (turned away), `ask` (waits for you) or `auto` (accepted at once, with a fixed policy — a risk, and off by default).
@@ -102,6 +113,10 @@ How a request to be linked that carries no invite is taken is a setting: `invite
 With confirmation on, the instance being asked makes **six random digits** and keeps them in its own database with the request. They are never sent to the asking instance. The person here reads them and gives them to the person who asked through whatever channel the two already have — a phone call, a message, standing next to each other — and that person's instance sends them back. Five wrong answers close the request; being linked then takes asking again, which makes new digits.
 
 What this proves: that whoever is driving the asking instance has the channel to you that you used, and that the instance that answered is the one you were talking to. It is a check against being linked with an instance that merely guessed or discovered your address, and it is why the code goes one way only — digits travelling the other way would prove nothing, since the asker is the party that has to be identified. It does not prove who they are beyond that channel, it says nothing about what their instance will do with what you grant, and it is not an encryption step: the transport is authenticated by the instances' keys either way.
+
+What the code guarantees: **while digits this instance asked for are owed, nothing the other side says or does links the two.** Not its acceptance over the link (`peer.accepted`), not a mutual ask, not a hub's introduction of it, not entering the digits *it* asked of you — each records what happened and leaves the link unmade until your digits are entered. Whoever is on the other side cannot decide that your code no longer applies.
+
+What it does not cover, by design, because each of these is the person here deciding in advance to take the asker's word: an **invite**, which carries the acceptance itself; a **short pairing code**, which is the same decision in eight characters; `pairing.requests: auto`, which accepts every request that arrives; and a per-agent `auto_accept`, which links for that agent whatever the confirmation setting says. Confirmation applies to a request that waits for a person — it is not a second lock on a door the person has already opened.
 
 ## What is stored in the clear
 
@@ -123,6 +138,15 @@ By default, nothing.
 - **The link endpoint starts closed.** `know-link` defaults to no relays, no DNS lookup and no port mapping: peers reach it only at addresses they were already given, on networks the machine is on. Turning on relays or port mapping (`know setup link`) makes it reachable from beyond those networks, and then its traffic passes through relay servers — iroh's are run by n0 — which see connection metadata but not content.
 - **Linking** is you deciding that another instance may ask things of this one. What it then receives is what its grants allow.
 - **Curation with a remote provider** is the one feature that sends your text to a third party: `inference.provider: openai` posts notes and what the curating agent reads to the service at `inference.url`. `inference.provider: omp` runs a local harness instead; curation off sends nothing.
+
+## Text from other parties
+
+Much of what the web UI shows was written elsewhere: a message from a linked instance, a task description from an agent that works for someone else, a desk report from a stranger. It is rendered as Markdown (`web/src/markdown.tsx`), and the renderer is what keeps that text from acting.
+
+- **No HTML.** HTML in the text is never parsed and never inserted. The renderer builds React elements from a token tree; nothing in it uses `dangerouslySetInnerHTML`. HTML written in the text is shown as the characters it is.
+- **Only three schemes are linked.** A link is followed only for `http`, `https` and `mailto`; anything else, `javascript:` and `data:` among them, stays plain text. A link that leaves the instance opens in a new tab with `rel="noopener noreferrer"`, and its host is shown beside it when the link text does not say where it goes.
+- **Images are never loaded.** Fetching one would tell its server the reader's address and the moment they read the text, which is as much as the sender needs to know that a message was read and from where. An image is shown as a link with its alt text, and nothing is requested until the reader follows it.
+- **Nothing is fetched while rendering.** An entry or task id in the text becomes a link within the page, which is resolved only when it is clicked, so the reader decides what is looked up.
 
 ## If you do expose it
 

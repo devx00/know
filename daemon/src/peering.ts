@@ -22,6 +22,7 @@ import {
 	type LinkCode,
 	LinkRequest,
 	type LinkResults,
+	type Message,
 	type Outdated,
 	outOfRange,
 	PEER_PROTOCOL,
@@ -218,6 +219,8 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 			return direct(ctx, me, peer, req);
 		case "peer.message":
 			return message(ctx, me, peer, req);
+		case "peer.message.remove":
+			return removal(ctx, peer, req);
 		case "peer.entry":
 			return federation.answerEntry(ctx, me, peer, req);
 		case "peer.feed":
@@ -243,7 +246,8 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 			return discovery.answerIntroduce(ctx, me, peer, req);
 		case "hub.introduction": {
 			const { result, request } = await discovery.answerIntroduction(ctx, me, peer, req);
-			await inbox.notifyRequest(ctx, request);
+			// Nothing to tell a person about when the instance was linked already.
+			if (request !== null) await inbox.notifyRequest(ctx, request);
 			return result;
 		}
 	}
@@ -450,13 +454,34 @@ async function answered(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.answered
 }
 
 async function accepted(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.accepted">): Promise<PeerResults["peer.accepted"]> {
+	// The other side saying "accepted" must not get past the digits: what it says is recorded, the
+	// link is not. It takes effect when the code is entered (`peer.confirm`).
+	let owed = true;
 	await ctx.sql.begin(async tx => {
-		await peers.recordPeer(tx, { id: peer.id, givenName: req.name, status: "accepted", speaks: req.speaks, acceptedBy: "person" });
-		await peers.logUse(tx, { peer: peer.id, principal: null, op: req.op, detail: null, allowed: true });
+		// The row lock first, then the rule: a code entered in between must not leave the row
+		// saying one thing and this decision another.
+		await peers.lockPeer(tx, peer.id);
+		owed = await peers.codeOwed(tx, peer.id);
+		await peers.recordPeer(tx, {
+			id: peer.id,
+			givenName: req.name,
+			status: owed ? "requested" : "accepted",
+			speaks: req.speaks,
+			...(owed ? {} : { acceptedBy: "person" as const }),
+		});
+		await peers.logUse(tx, {
+			peer: peer.id,
+			principal: null,
+			op: req.op,
+			detail: null,
+			allowed: !owed,
+			...(owed ? { reason: "a confirmation code this instance asked for has not been entered" } : {}),
+		});
 	});
 	await syncGate(ctx);
+	// Nothing of an instance that still owes its digits is in effect here, identities included.
 	// Not awaited: the peer waits for this answer, and asks the same of this instance by itself.
-	void people.exchangeIdentity(ctx, peer);
+	if (!owed) void people.exchangeIdentity(ctx, peer);
 	return {};
 }
 
@@ -604,6 +629,75 @@ async function message(ctx: Peering, me: peers.Instance, peer: PeerRow, req: Pee
 		grant,
 	});
 	if (stored !== null) hub.publish({ kind: "message", message: stored, direct: true, participants: channel.participants.map(participant => participant.id) });
+	return {};
+}
+
+/**
+ * A person removes a message here. Only this instance's copy goes: a linked instance that is a
+ * party to the channel is told that it was removed here and by whom, and its own people decide
+ * what to do with their copy. An instance too old to know `message.remove` is told nothing, and
+ * the removal here stands either way.
+ */
+export async function removeMessage(ctx: Peering, caller: Caller, id: string): Promise<Message> {
+	const { sql, hub, link } = ctx;
+	const message = await channels.removeMessage(sql, caller, id);
+	const state = await channels.directState(sql, message.channel);
+	hub.removed({ push: "removal", channel: message.channel, message }, state?.participants.map(participant => participant.id) ?? []);
+	const homes = await channels.remoteHomes(sql, message.channel);
+	if (homes.length > 0) {
+		const own = await peers.requireInstance(sql);
+		for (const home of homes) {
+			const peer = await peers.peerById(sql, home);
+			if (!peer || peer.status !== "accepted" || !peers.speaksOf(peer).capabilities.includes("message.remove")) continue;
+			const req: PeerReq<"peer.message.remove"> = {
+				op: "peer.message.remove",
+				channel: message.channel,
+				id: message.id,
+				at: message.removed?.at ?? new Date().toISOString(),
+				as: caller.principal.id,
+				principals: await peers.describePrincipals(sql, own.id, [caller.principal.id], true),
+			};
+			// Something that has already happened here and the peer only has to be told: `tell`
+			// sends it now, or queues it so that it goes out when that instance is back.
+			await tell(ctx, peer, req);
+		}
+	}
+	return message;
+}
+
+/**
+ * The notice that the other instance's person removed their copy. Nothing here is erased: what it
+ * can do is note, beside a message of a channel it is a party to, that the other side no longer
+ * holds the text. Refused from an instance that is not a party to that channel, for a principal
+ * that does not take part in it, or for a message of another channel.
+ */
+async function removal(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.message.remove">): Promise<PeerResults["peer.message.remove"]> {
+	const { sql, hub } = ctx;
+	requireActor(req);
+	await peers.seePrincipals(sql, peer, req.principals);
+	const actors = await peers.principalsById(sql, [req.as]);
+	const [by] = actors;
+	if (!by) throw new PeerError("bad_request", "the principal that removed the message is unknown here");
+	if (by.kind !== "user") throw new PeerError("refused", "only a person removes a message");
+	const refuse = async (reason: string, message: string): Promise<never> => {
+		await peers.logUse(sql, { peer: peer.id, principal: req.as, op: req.op, detail: `#${req.channel}`, allowed: false, reason });
+		throw new PeerError("refused", message);
+	};
+	const blocked = await inbox.blockOn(sql, peer.id, by.id, by.id);
+	if (blocked !== null) await refuse("blocked", "a person of this instance blocked you, so nothing you say about this conversation is taken");
+	const channel = (await channels.directState(sql, req.channel)) ?? null;
+	if (channel === null) await refuse("no such conversation", `this instance holds no direct channel #${req.channel}`);
+	const party = channel?.participants.find(participant => participant.id === req.as) ?? null;
+	// The notice is the party's own word about their own copy: their instance has to be the one
+	// they are of, and they have to take part in the conversation it is about.
+	if (party === null || party.home !== peer.id) {
+		await refuse("not a party to the conversation", `${req.as} does not take part in #${req.channel} as a principal of your instance, so nothing about it is taken from you`);
+	}
+	const noted = await channels.noteRemovedElsewhere(sql, req.channel, req.id, by, new Date(req.at));
+	await peers.logUse(sql, { peer: peer.id, principal: req.as, op: req.op, detail: `#${req.channel}${noted === null ? " (nothing held)" : ""}`, allowed: true });
+	if (noted !== null && channel !== null) {
+		hub.removed({ push: "removal", channel: req.channel, message: noted }, channel.participants.map(participant => participant.id));
+	}
 	return {};
 }
 
@@ -844,17 +938,23 @@ export async function confirmPeer(ctx: Peering, caller: Caller, req: Req<"peer.c
 		throw explain(err, peer.name, "the code you entered");
 	}
 	const result = answer as Partial<PeerResults["peer.confirm"]> | null;
-	const linked = result?.accepted === true;
+	let linked = result?.accepted === true;
 	const vouched = linked ? vouchedIn(result?.principals, peer.name) : [];
 	const row = await sql.begin(async tx => {
+		// The digits the other side asked for are entered; the ones this instance asked of them may
+		// still be owed, and those are this instance's rule: entering theirs does not stand in for it.
+		await peers.lockPeer(tx, peer.id);
+		const owed = await peers.codeOwed(tx, peer.id);
+		if (owed) linked = false;
 		const updated = await peers.recordPeer(tx, {
 			id: peer.id,
 			givenName: typeof result?.instance?.name === "string" ? result.instance.name : undefined,
 			status: linked ? "accepted" : "requested",
 			tier: result?.tier === "mine" ? "mine" : undefined,
 			wantsCode: false,
+			unlinked: owed || undefined,
 			speaks: speaksIn(result?.speaks),
-			acceptedBy: "person",
+			...(linked ? { acceptedBy: "person" as const } : {}),
 		});
 		if (linked) await learn(tx, updated, vouched);
 		return updated;

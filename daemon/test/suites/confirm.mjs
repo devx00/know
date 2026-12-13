@@ -1,7 +1,7 @@
 // The one-way confirmation code: the instance that is asked makes the digits, its person hands
 // them over by another channel, and the asking person enters them. Two instances: alpha asks,
 // charlie grants. Run with `bun daemon/test/run.mjs confirm`.
-import { check, connect, done, instances, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
+import { REAL, check, connect, done, instances, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
 
 const { list } = await instances(["alpha", "charlie"]);
 const [A, C] = list;
@@ -156,9 +156,38 @@ const mutualOpen = (await cara.req({ op: "contact.list" })).find(r => r.peer.id 
 await cara.req({ op: "contact.resolve", id: mutualOpen.id, accept: true });
 check("only the digits finish it", (await ann.req({ op: "peer.confirm", peer: C.id, code: mutualDigits ?? "" })).linked === true);
 
+section("a peer that says it accepted, while digits are owed here");
+// The frame arrives on the wire, so nothing obliges the other instance's code to be well-behaved:
+// it is delivered here as its endpoint would deliver it. Both instances have asked, and charlie is
+// the side that asked for digits, so it is charlie's rule that alpha's word must not get past.
+await cara.req({ op: "peer.remove", peer: A.id }).catch(() => {});
+await ann.req({ op: "peer.remove", peer: C.id }).catch(() => {});
+const owing = await ann.req({ op: "peer.connect", url: (await cara.req({ op: "peer.url" })).url, note: "alpha here" });
+check("alpha asks and charlie wants digits", owing.accepted === false && owing.confirm === true, owing);
+const owingDigits = await digitsOf();
+await refused(cara.req({ op: "peer.connect", url: (await ann.req({ op: "peer.url" })).url }));
+if (REAL) {
+	check("(skipped under LINK=real: the frame cannot be delivered by hand)", true);
+} else {
+	const claimed = await C.link.inbound(A.id, "link", { op: "peer.accepted", name: "alpha", speaks: { protocol: 1, min: 1, capabilities: [] } });
+	check("the frame is answered, not refused", claimed.ok !== false, claimed);
+	await sleep(300);
+	const owed = (await cara.req({ op: "peer.list" })).find(p => p.id === A.id);
+	check("charlie does not link while its digits are owed", owed?.status !== "accepted", owed?.status);
+	check("what alpha said of itself is recorded all the same", owed?.given_name === "alpha" && owed?.speaks?.protocol === 1, { given: owed?.given_name, speaks: owed?.speaks });
+	check("and alpha reaches nothing of charlie's", (await refused(ann.req({ op: "peer.directory", peer: C.id }))) !== null);
+	// The person at charlie accepts the request itself; with the code still open that does not link
+	// either, as the section above holds — the digits are what is left.
+	const owingOpen = (await cara.req({ op: "contact.list" })).find(r => r.peer.id === A.id && r.status === "pending");
+	await cara.req({ op: "contact.resolve", id: owingOpen.id, accept: true });
+	check("accepting the request does not link past the code", (await cara.req({ op: "peer.list" })).find(p => p.id === A.id)?.status !== "accepted");
+	check("the digits, and only they, finish it", (await ann.req({ op: "peer.confirm", peer: C.id, code: owingDigits ?? "" })).linked === true);
+	check("and then alpha is answered", (await refused(ann.req({ op: "peer.directory", peer: C.id }))) === null);
+}
+
 section("the digits never cross");
 const everything = seenByAsker();
-check("no digits of any request reached the asking instance", [digits, newDigits, lastDigits, standing, freshDigits, mutualDigits].every(code => code !== undefined && !everything.includes(code ?? "")), [digits, newDigits, lastDigits, standing, freshDigits, mutualDigits].map(code => everything.includes(code ?? "")));
+check("no digits of any request reached the asking instance", [digits, newDigits, lastDigits, standing, freshDigits, mutualDigits, owingDigits].every(code => code !== undefined && !everything.includes(code ?? "")), [digits, newDigits, lastDigits, standing, freshDigits, mutualDigits, owingDigits].map(code => everything.includes(code ?? "")));
 check("and no six-digit group reached it at all", !/"[^"]*\b\d{3} \d{3}\b[^"]*"/.test(everything), (everything.match(/\d{3} \d{3}/) ?? [])[0]);
 
 for (const client of [ann, alice, cara, asking, granting, chat]) client.close();

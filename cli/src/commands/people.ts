@@ -271,9 +271,16 @@ async function inboxHand(ctx: Context, input: Input): Promise<void> {
 	});
 }
 
-function blockBlock(block: Block): string {
+export function blockBlock(block: Block): string {
 	// A person without a person key is named by their principal here: there is no key to tie their instances together.
-	const named = block.person === null ? (block.principal?.handle ?? "whoever it was") : `@${block.person.name}`;
+	// A person known here is named as a person is; a stranger's name is theirs to choose, so it is
+	// quoted rather than printed as one.
+	const named =
+		block.person === null
+			? (block.principal?.handle ?? "whoever it was")
+			: block.person.known === true
+				? `@${block.person.name}`
+				: JSON.stringify(block.person.name);
 	const whom =
 		block.what === "principal"
 			? (block.principal?.handle ?? "a principal")
@@ -300,7 +307,11 @@ async function blockCreate(ctx: Context, input: Input): Promise<void> {
 	const block = await (input.on("instance")
 		? knowd.request({ op: "block.create", instance: whom, ...rest })
 		: seeing(knowd, [whom], () => knowd.request(input.on("person") ? { op: "block.create", person: whom, ...rest } : { op: "block.create", principal: whom, ...rest })));
-	ctx.show(block, () => `Blocked: what they ask of this instance is refused at the door and logged (\`know peers log\`); nothing reaches anyone here. \`know unblock ${block.id.slice(0, 8)}\` lifts it.\n${blockBlock(block)}`);
+	const waiting =
+		block.person !== null && block.person.seen === false
+			? "\nNobody of that key has been seen here yet, so it refuses nothing until one reports: check the key if you expected otherwise."
+			: "";
+	ctx.show(block, () => `Blocked: what they ask of this instance is refused at the door and logged (\`know peers log\`); nothing reaches anyone here. \`know unblock ${block.id.slice(0, 8)}\` lifts it.${waiting}\n${blockBlock(block)}`);
 }
 
 async function blockList(ctx: Context, input: Input): Promise<void> {
@@ -340,7 +351,7 @@ export const PEOPLE: readonly Command[] = [
 			"  @<user>:<instance>                    that person at a linked instance",
 			"  @<user>:<instance>/<project>[/<name>] an agent of theirs there",
 			"  @<uuid>                               any principal, by id",
-			"`<instance>` is the name the instance has here (`know peers`). Handles still work: `accounts` (a project's main agent), `accounts/review`, `user/sam`, `accounts@laptop`; `accounts/main` is read as `accounts`. Without the `@`, a bare name is tried as a handle first and then as `@<name>`.",
+			"`<instance>` is the name the instance has here (`know peers`). Handles still work: `api` (a project's main agent), `api/review`, `user/sam`, `api@laptop`; `api/main` is read as `api`. Without the `@`, a bare name is tried as a handle first and then as `@<name>`.",
 			"Nothing is guessed: a name that fits several people is refused, with each of them listed as `@<name>:<instance>`.",
 		].join("\n"),
 		args: [{ name: "address", description: `Whom: ${PRINCIPAL_FORMS}.` }],
@@ -446,9 +457,19 @@ export const PEOPLE: readonly Command[] = [
 		summary: "Refuse a sender: one agent or person, a person with everything of theirs, or a whole instance.",
 		details:
 			"What a blocked sender asks of this instance is refused at the door and logged; nothing reaches anyone here, and they are told only that it was refused. A block is the instance's, whoever made it. `know blocks` lists them; `know unblock` lifts one.",
-		args: [{ name: "whom", description: `A principal: ${PRINCIPAL_FORMS}. With --instance: a linked instance, by ${INSTANCE_FORMS}.` }],
+		args: [
+			{
+				name: "whom",
+				description: `A principal: ${PRINCIPAL_FORMS}. With --person, also a person key, or the start of one (at least 16 characters), for a person this instance knows only by a certificate they showed at the desk (\`know desk reports\` prints the key). With --instance: a linked instance, by ${INSTANCE_FORMS}.`,
+			},
+		],
 		flags: [
-			{ name: "person", kind: "boolean", description: "Block the person <whom> is or works for, with all their instances and the agents that work for them." },
+			{
+				name: "person",
+				kind: "boolean",
+				description:
+					"Block the person <whom> is or works for, with all their instances and the agents that work for them; <whom> may instead be their person key, or the start of one, which is how a person who is nobody's principal here is named.",
+			},
 			{ name: "instance", kind: "boolean", description: "<whom> is a linked instance: block everyone on it." },
 			FOR,
 			REASON,

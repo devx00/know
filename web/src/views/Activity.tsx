@@ -1,5 +1,6 @@
 import type { ChannelSummary, Message, Principal } from "@know/protocol";
 import { useEffect, useMemo, useRef } from "react";
+import { preview } from "../boundary.tsx";
 import { type ActivityFilter, useActivity, useChannels, useHandles } from "../data.ts";
 import { FilterBar, MultiSelect, readList, readWho, type Who, whoParams, whoRequest } from "../filters.tsx";
 import { useLiveActivity } from "../knowd.tsx";
@@ -221,7 +222,13 @@ function ActivityRow({ item, channels }: { item: ActivityItem; channels: Readonl
 							{message.entry !== null && <span>sharing an entry</span>}
 						</span>
 						<span className="excerpt">
-							{message.body === "" && message.entry !== null ? <SharedTitle id={message.entry} /> : message.body}
+							{message.removed != null ? (
+								`removed by ${message.removed.by.handle}`
+							) : message.body === "" && message.entry !== null ? (
+								<SharedTitle id={message.entry} />
+							) : (
+								preview(message.body)
+							)}
 						</span>
 					</span>
 					<Time at={item.at} />

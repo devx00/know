@@ -1,5 +1,5 @@
 /** What `watch` has pushed since the page loaded, newest first. */
-import type { Activity, ActivityPush } from "@know/protocol";
+import type { Activity, ActivityPush, Message } from "@know/protocol";
 
 /**
  * One thing that happened: an entry was recorded, revised or retired, a message was posted in a
@@ -48,6 +48,12 @@ export class LiveFeed {
 	};
 
 	readonly getItems = (): readonly ActivityItem[] => this.#items;
+
+	/** A message that is already in the stream was removed: it stays, as the tombstone it now is. */
+	replace(message: Message): void {
+		this.#items = this.#items.map(item => (item.kind === "message" && item.message.id === message.id ? { ...item, message } : item));
+		for (const listener of this.#listeners) listener();
+	}
 
 	add(push: CommittedPush): void {
 		this.#items = [activityItem(push), ...this.#items].slice(0, ACTIVITY_LIMIT);

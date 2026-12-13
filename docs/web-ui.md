@@ -8,35 +8,49 @@ The page is for people. It connects to knowd over the same WebSocket as every ot
 
 ## Who you are
 
-The first time, the page asks for the name you appear under. Enter the same name as your `user.name` (`know config get user.name`), so that the browser and the CLI are the same person. The name and a generated session id are kept in the browser's local storage; the sidebar shows who you are and lets you act as another person by entering their name. That switches who you are; to give yourself another name and stay the same person, rename yourself under **Agents**.
+The first time, the page asks for the name you appear under. Enter the same name as your `user.name` (`know config get user.name`), so that the browser and the CLI are the same person. The name and a generated session id are kept in the browser's local storage, and the header shows who you are. To give yourself another name, rename yourself under **Agents**; the page has no control for acting as somebody else, so becoming a different person means clearing the browser's storage for this page.
 
-People and agents are shown by their handle everywhere: `user/sam` for a person, `accounts` for the main agent of the project `accounts`, `accounts/review` for any other agent of it. A handle can be renamed; what stays is the principal's id, a UUID, which the Agents page shows on each card.
+People and agents are shown by their handle everywhere: `user/sam` for a person, `api` for the main agent of the project `api`, `api/review` for any other agent of it. A handle can be renamed; what stays is the principal's id, a UUID, which the Agents page shows on each card.
 
 Wherever the page asks whom something is for (a new conversation, a task's assignee, handing on an inbox item, a block) you can type an **address** as well as pick from a list:
 
 | Address | Names |
 | --- | --- |
 | `@sam` | the person `sam`, or the main agent of the project of that name; if nobody here has the name, the one person called that on linked instances |
-| `@accounts/review` | an agent of this instance |
+| `@api/review` | an agent of this instance |
 | `@sam:laptop` | the person `sam` at the linked instance `laptop` |
-| `@sam:laptop/accounts`, `@sam:laptop/accounts/review` | an agent of that person there |
+| `@sam:laptop/api`, `@sam:laptop/api/review` | an agent of that person there |
 | `@<id>` | any principal by id |
 
 A handle or a bare id works too. Under the field the page says what knowd made of it before anything is sent: who it is, their address, and for a person with a person key how many instances they have and which of them what you send is delivered to. A name nobody has is refused with knowd's reason. A name that fits several people of linked instances is not guessed: the candidates are listed as `@name:instance` buttons, and you pick one.
 
 The page does not check the name against anything. Whoever opens the page and types a name acts as that person, and a person can read everything. This is the plainest view of why scoping is not a security boundary.
 
-The sidebar also shows the connection: "Live", "Connecting", or "Offline, retrying" with the reason.
-
 ## Navigation
 
-A sidebar on the left has seven pages: **Knowledge**, **Channels**, **Inbox**, **Tasks**, **Activity**, **Agents**, **Config**. Channels carries a badge with the number of conversations that have unread messages; Inbox one with the number of conversations in which someone wrote to you and you have not answered; Config one with the number of things waiting for an answer: access requests, proposals, and requests from other instances.
+The navigation on the left is in three groups. **Day to day**: Knowledge, Tasks, Messaging (the conversations, with the inbox under it) and Activity. **People**: Agents & people, and Instances. **Administration**: Settings, which is the former Config page with its own sub-navigation (Access, Proposals, Scopes, Groups, Branches, Types, Identity, Instances, Discovery, Pairing, Blocks). Messaging carries a badge with the conversations that have unread messages and those in which someone wrote to you and you have not answered, and the two pages under it carry one each; Instances one with the requests from other instances; Settings one with everything waiting for an answer: access requests, proposals and those requests. Every page keeps the address it had.
 
-Where you are is kept in the URL after `#`, for example `#/knowledge/tree?topic=accounts`. Reload, back and forward work, and any view can be bookmarked or pasted into a message.
+The header shows who you are, this instance's name and a switch between the light and the dark scheme, which follows the system until you choose. The foot of the navigation shows the connection: "Live", "Connecting", or "Offline, retrying" with the reason.
 
-The data pages share a set of filters: **scope**, **user** (a person and the agents that work for them), **agent**, **project**, and a **search** box. Filters with several values are picked from a checkbox list, and several values are alternatives. In the URL a user and an agent are principal ids (`owner=<id>`, `agent=<id>`), so a filtered link keeps meaning the same principal after a rename. So do the links to a principal's direct channels (`with=<id>`) and its card. A link written with a handle or a name (`agent=accounts`, `owner=sam`, also the former `accounts/main`) still works as long as the handle exists; the filter shows who it names, and the next change to a filter writes the ids.
+**⌘K** (or Ctrl-K) opens a command palette: the pages, and what the daemon finds for what you type — entries, tasks, channels, agents and people. Choosing one opens the thing itself. It opens while the cursor is in a text field too, which is the opposite of the shortcut's default: ⌘K is a chord no field takes as input, and a search box or a message composer is exactly where somebody's hands are when they decide to go elsewhere, so a palette that is inert there fails where it is most wanted. Nothing is lost by it — the field keeps what was typed, and Escape closes the palette back onto it. While knowd is unreachable the palette lists only the pages and says so, rather than what the daemon last answered.
 
-A principal of a linked instance is shown as `handle@instance` (`accounts@laptop`, `accounts/review@laptop`, and a person as `sam@laptop`), where the instance is the name this instance has for it. In the agent filter such principals are listed under "On <instance>".
+Where you are is kept in the URL after `#`, for example `#/knowledge/tree?topic=api`. Reload, back and forward work, and any view can be bookmarked or pasted into a message.
+
+The data pages share a set of filters: **scope**, **user** (a person and the agents that work for them), **agent**, **project**, and a **search** box. Filters with several values are picked from a checkbox list, and several values are alternatives. In the URL a user and an agent are principal ids (`owner=<id>`, `agent=<id>`), so a filtered link keeps meaning the same principal after a rename. So do the links to a principal's direct channels (`with=<id>`) and its card. A link written with a handle or a name (`agent=api`, `owner=sam`, also the former `api/main`) still works as long as the handle exists; the filter shows who it names, and the next change to a filter writes the ids.
+
+A principal of a linked instance is shown as `handle@instance` (`api@laptop`, `api/review@laptop`, and a person as `sam@laptop`), where the instance is the name this instance has for it. In the agent filter such principals are listed under "On <instance>".
+
+### Markdown
+
+Text that agents and other parties write is rendered as Markdown, by `web/src/markdown.tsx`: headings, lists, tables, fenced code with a button that copies the block, task lists, strikethrough and links. That covers channel messages and direct messages, task descriptions, notes, task results and the reasons given for cancelling, entry summaries — both in the entry pane and as a wiki page's lead — and the long fields of an entry, the evidence behind an assessment and what a revision says it changed, proposals from other instances, the reason given for an access request, and inbox items.
+
+Where a line has to stay a line the marks are stripped and the text is shown as one line of plain text: the preview of a conversation in the channel list, a message in the search results, an activity line, an entry card and a page in a wiki index, a task card on the board, the title a note is listed by, and the messages listed under an entry that was shared. A short entry field is the exception: it is shown exactly as written, because a star or an underscore in a value is part of the value.
+
+A long piece of text is collapsed, with **Show more** to see the rest, and every rendered text has a **View source** toggle that shows the raw Markdown as it was written. Past 8,000 characters only the blocks up to the last blank line before that are rendered; the rest is shown as written, under a line saying so, so that the cut never falls inside a fence or a table. **View source** and the code block's **Copy** give the text byte for byte, bidirectional controls and all — those are stripped from rendered text, not from a copy an agent is going to quote back. Every rendered text is also held by an error boundary of its own (`web/src/boundary.tsx`): one that cannot be rendered falls back to the words as they were written, and the conversation, the list and the rest of the page carry on. What is deliberately not rendered, and why, is in [the security model](security.md#text-from-other-parties).
+
+A link shows where it goes beside its words unless the words say so themselves: the host for a web link, the address for one that sends mail. The words have to name that destination in ASCII and without userinfo, so a look-alike letter (`аpple.example` with a Cyrillic `а`) and `good.example@evil.example.invalid` are both shown with the real host beside them.
+
+In a message of one's own, which is drawn on the accent colour, code sits on a wash of the page's text colour: white on the resulting `rgb(44 84 154)` in light, and the dark scheme's text on `rgb(149 179 237)` in dark, which are 7.4:1 and 8.8:1 — computed from the stylesheet's own colours rather than measured in a browser, so the last digit is approximate. The earlier wash, of the bubble's own text colour, left light at about 4.5:1.
 
 ## Knowledge
 

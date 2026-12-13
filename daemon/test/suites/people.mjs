@@ -309,6 +309,15 @@ await pushed(patB, aliceBlocked.id);
 await sleep(400);
 check("a person block covers the person's agents", !(await patC.req({ op: "channel.history", channel: conv.name })).some(m => m.id === aliceBlocked.id));
 await patC.req({ op: "block.lift", id: personBlock.id });
+// The same person named by their person key, which is how `know block <key> --person` names one
+// this instance knows only from a certificate: it has to stop their linked traffic all the same.
+const keyBlock = await ann.req({ op: "block.create", person: made.key, for_seconds: 600 });
+check("a person is blocked by their person key", keyBlock.what === "person", keyBlock);
+await sleep(100);
+err = await refused(patB.req({ op: "channel.post", channel: zedConv.name, body: "does alpha take this" }));
+check("a key block stops the person's linked traffic too", err !== null && /block/.test(err.message), err?.message);
+await ann.req({ op: "block.lift", id: keyBlock.id });
+check("lifted, their traffic goes through again", (await refused(patB.req({ op: "channel.post", channel: zedConv.name, body: "alpha takes this" }))) === null);
 const instanceBlock = await patC.req({ op: "block.create", instance: "alpha" });
 check("an instance block", instanceBlock.what === "instance" && instanceBlock.instance?.id === A.id, instanceBlock);
 err = await refused(ann.req({ op: "peer.directory", peer: "charlie" }));

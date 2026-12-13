@@ -9,12 +9,14 @@ const b = await connect(B.port, { kind: "user", name: "dana" });
 const c = await connect(C.port, { kind: "user", name: "sam" });
 
 section("hello: the client protocol");
-check("hello reports what knowd speaks", a.helloResult.protocol?.version === 1 && a.helloResult.protocol?.min === 1, a.helloResult.protocol);
-check("a client that sends no version counts as 1, and is not stale at protocol 1", a.helloResult.protocol?.client === 1 && a.helloResult.protocol?.stale === false, a.helloResult.protocol);
-const said = await connect(A.port, { kind: "agent", project: "accounts", name: "main" }, { owner: "mia", client: { kind: "cli", protocol: 1, version: "0.1.0" } });
+check("hello reports what knowd speaks", a.helloResult.protocol?.version === 2 && a.helloResult.protocol?.min === 1, a.helloResult.protocol);
+// Behind but answered: a client that says nothing counts as 1, which knowd still speaks, and is
+// marked stale so that it knows it is missing what came after (the `removal` push).
+check("a client that sends no version counts as 1, and is told it is behind", a.helloResult.protocol?.client === 1 && a.helloResult.protocol?.stale === true, a.helloResult.protocol);
+const said = await connect(A.port, { kind: "agent", project: "api", name: "main" }, { owner: "mia", client: { kind: "cli", protocol: 1, version: "0.1.0" } });
 check("a client that declares itself is taken as it says", said.helloResult.protocol?.client === 1, said.helloResult.protocol);
-const agents = await a.req({ op: "principal.list", text: "accounts" });
-const row = agents.find(p => p.handle === "accounts");
+const agents = await a.req({ op: "principal.list", text: "api" });
+const row = agents.find(p => p.handle === "api");
 check("the directory shows the session's client", row?.sessions?.[0]?.client?.kind === "cli" && row.sessions[0].client.version === "0.1.0", row?.sessions?.[0]);
 check("a session that said nothing is shown as such", (await a.req({ op: "principal.list", text: "mia" })).find(p => p.handle === "user/mia")?.sessions?.[0]?.client === null);
 

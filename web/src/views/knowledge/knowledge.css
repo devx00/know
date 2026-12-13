@@ -351,8 +351,10 @@
 	padding: 14px 16px 28px;
 }
 
+/* The summary is Markdown; its text is the muted one, through the renderer's own variable. */
 .knowledge-summary {
 	margin-top: 4px;
+	--md-text: var(--muted);
 	color: var(--muted);
 }
 
@@ -540,14 +542,9 @@
 	gap: 0 6px;
 }
 
-.knowledge-prose p {
-	margin: 0;
+/* A long text field is Markdown, which spaces its own paragraphs. */
+.knowledge-prose {
 	overflow-wrap: anywhere;
-	white-space: pre-wrap;
-}
-
-.knowledge-prose p + p {
-	margin-top: 0.7em;
 }
 
 /* Wiki */
@@ -586,12 +583,12 @@
 	font-size: 12px;
 }
 
+/* The lead is the entry's summary as Markdown, which spaces its own paragraphs. */
 .knowledge-lead {
 	margin: 14px 0;
 	font-size: 16px;
 	line-height: 1.5;
 	overflow-wrap: anywhere;
-	white-space: pre-wrap;
 }
 
 .knowledge-page > .knowledge-fields {
@@ -852,7 +849,6 @@
 }
 
 .knowledge-note-text {
-	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
 

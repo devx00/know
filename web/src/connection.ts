@@ -1,6 +1,6 @@
 /** The page's one WebSocket to knowd: handshake, requests, reconnects, and activity and notes pushes. */
 import { CLIENT_PROTOCOL } from "@know/protocol";
-import type { ActivityPush, NotesPush, Principal, RequestInput, Results, ServerFrame } from "@know/protocol";
+import type { ActivityPush, NotesPush, Principal, RemovalPush, RequestInput, Results, ServerFrame } from "@know/protocol";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const RECONNECT_MIN_MS = 500;
@@ -41,6 +41,7 @@ export class Connection {
 	readonly #stateListeners = new Set<() => void>();
 	readonly #activityListeners = new Set<(push: ActivityPush) => void>();
 	readonly #notesListeners = new Set<() => void>();
+	readonly #removalListeners = new Set<(push: RemovalPush) => void>();
 
 	readonly subscribe = (listener: () => void): (() => void) => {
 		this.#stateListeners.add(listener);
@@ -48,6 +49,12 @@ export class Connection {
 	};
 
 	readonly getState = (): ConnectionState => this.#state;
+
+	/** A message of a channel this page may be showing was removed by a person. */
+	onRemoval(listener: (push: RemovalPush) => void): () => void {
+		this.#removalListeners.add(listener);
+		return () => this.#removalListeners.delete(listener);
+	}
 
 	/** Everything committed, and every change of who is connected and what their sessions are doing, while the page is online. */
 	onActivity(listener: (push: ActivityPush) => void): () => void {
@@ -164,6 +171,7 @@ export class Connection {
 			// pushes: everything live reaches it as activity, except notes, which it asks to be told of.
 			// What is read is said by the view that shows it.
 			if (frame.push === "activity") for (const listener of this.#activityListeners) listener(frame);
+			else if (frame.push === "removal") for (const listener of this.#removalListeners) listener(frame);
 			else if (frame.push === "notes") for (const listener of this.#notesListeners) listener();
 			return;
 		}

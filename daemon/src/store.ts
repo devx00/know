@@ -12,7 +12,11 @@ import {
 	type EntryRevision,
 	type EntryScore,
 	type EntryStub,
+	ENTRY_MAX,
+	FIELD_MAX,
 	type Filter,
+	isKnowdAgent,
+	KNOWD_HANDLE,
 	type LinkedEntry,
 	NOTE_TYPE,
 	type NotesMode,
@@ -126,6 +130,11 @@ export async function identify(sql: SQL, req: Req<"hello">, held: string | null)
 	if (isDeskAgent(identity)) {
 		throw new KnowError("`know/desk` is the desk's own agent: it creates the tasks reports become, and no session connects as it. Connect under another name");
 	}
+	if (isKnowdAgent(identity)) {
+		throw new KnowError(
+			`\`${KNOWD_HANDLE}\` is knowd's own agent: it writes the instance's own notices, and no session connects as it. Connect under another name`,
+		);
+	}
 	const worksFor = identity.kind === "agent" ? req.owner : undefined;
 	if (identity.kind === "agent" && worksFor === undefined) {
 		throw new KnowError(
@@ -169,9 +178,14 @@ export async function identify(sql: SQL, req: Req<"hello">, held: string | null)
 						project as principal_project, name as principal_name, owner as principal_owner`;
 		const [declared] = principals;
 		if (!declared) throw new Error(`principal ${held ?? principalHandle(identity)} was not read back`);
-		// The same for a session that says it kept the desk's principal: nothing on this machine speaks as the desk.
-		if (isDeskAgent({ kind: declared.principal_kind, project: declared.principal_project, name: declared.principal_name })) {
+		// The same for a session that says it kept the desk's or knowd's principal: nothing on this
+		// machine speaks as either.
+		const kept = { kind: declared.principal_kind, project: declared.principal_project, name: declared.principal_name };
+		if (isDeskAgent(kept)) {
 			throw new KnowError("`know/desk` is the desk's own agent, and no session connects as it");
+		}
+		if (isKnowdAgent(kept)) {
+			throw new KnowError(`\`${KNOWD_HANDLE}\` is knowd's own agent, and no session connects as it`);
 		}
 		await tx`
 			insert into sessions (id, principal_id, cwd)
@@ -308,8 +322,53 @@ async function recordingType(sql: SQL, name: string, version?: number): Promise<
 	return type;
 }
 
+/**
+ * Refuses text no client can be expected to render. Checked on every write, local or carried from
+ * a linked instance; an entry recorded before the limits existed stays readable, and a revision of
+ * it only has to come under them.
+ */
+export function checkSize(where: string, content: Content, before?: Record<string, unknown>): void {
+	// An entry recorded before the limits existed stays editable: only text this revision brings,
+	// and a total it makes worse, are measured, so a title-only update of a long entry goes
+	// through while a revision that grows the long field does not.
+	const unchanged = (value: string, path: string): boolean => {
+		if (before === undefined) return false;
+		let at: unknown = before;
+		for (const step of path.replace(/\[(\d+)\]/g, ".$1").split(".").slice(1)) {
+			if (at === null || typeof at !== "object") return false;
+			at = (at as Record<string, unknown>)[step];
+		}
+		return at === value;
+	};
+	const walk = (value: unknown, path: string): void => {
+		if (typeof value === "string") {
+			if (unchanged(value, path)) return;
+			if (value.length > FIELD_MAX) {
+				throw new KnowError(
+					`${where}${path} is ${value.length} characters; a field of an entry takes at most ${FIELD_MAX}. Record the long text where it belongs (a file, a link) and keep in the entry what a reader needs`,
+				);
+			}
+			return;
+		}
+		if (Array.isArray(value)) {
+			value.forEach((item, index) => walk(item, `${path}[${index}]`));
+			return;
+		}
+		if (value !== null && typeof value === "object") {
+			for (const [key, item] of Object.entries(value)) walk(item, path === "data" ? `data.${key}` : `${path}.${key}`);
+		}
+	};
+	walk(content.data, "data");
+	const total = JSON.stringify(content.data).length;
+	const was = before === undefined ? 0 : JSON.stringify(before).length;
+	if (total > ENTRY_MAX && total > was) {
+		throw new KnowError(`${where}the entry's data is ${total} characters of JSON; one entry takes at most ${ENTRY_MAX}. Record it as several entries, or keep the bulk outside the knowledge base`);
+	}
+}
+
 /** Checks one entry of a recording request against its type; `where` starts the error when it does not fit. */
-export function toDraft(type: TypeDef, index: number, where: string, id: string | null, content: Content): Draft {
+export function toDraft(type: TypeDef, index: number, where: string, id: string | null, content: Content, before?: Record<string, unknown>): Draft {
+	checkSize(where, content, before);
 	const validate = validatorFor(type);
 	if (!validate(content.data)) {
 		const problems = (validate.errors ?? []).map(e => `${e.instancePath || "/"} ${e.message}`).join("; ");
@@ -402,17 +461,30 @@ export async function putDraft(sql: SQL, req: Req<"entry.put">, as: PutAs = {}):
 	if (req.update && req.id === undefined && type.key === null) {
 		throw new KnowError(`${type.name} has no key that could find the entry to update; name it with \`id\``);
 	}
+	// What the entry says now, when this revises one by id: the text it already holds is not this
+	// revision's doing, and an entry from before the limits must stay editable in its other fields.
+	const before =
+		req.update && req.id !== undefined
+			? ((await sql`select data from entry_revisions where entry_id = ${req.id}::uuid and current`) as { data: Record<string, unknown> }[])[0]?.data
+			: undefined;
 	return {
 		type,
 		draft: {
-			...toDraft(type, 0, "", req.id ?? null, {
-				title: req.title,
-				data: req.data,
-				topic: req.topic,
-				tags: req.tags ?? [],
-				// An empty summary is how one is cleared; left out it is null here and kept below.
-				summary: req.summary === undefined || req.summary === "" ? null : req.summary,
-			}),
+			...toDraft(
+				type,
+				0,
+				"",
+				req.id ?? null,
+				{
+					title: req.title,
+					data: req.data,
+					topic: req.topic,
+					tags: req.tags ?? [],
+					// An empty summary is how one is cleared; left out it is null here and kept below.
+					summary: req.summary === undefined || req.summary === "" ? null : req.summary,
+				},
+				before,
+			),
 			createAs: as.createAs,
 			// What an update does not mention it does not change: a revision that gives neither keeps both.
 			keep: req.update ? { summary: req.summary === undefined, tags: req.tags === undefined } : undefined,

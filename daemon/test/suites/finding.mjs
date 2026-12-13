@@ -170,6 +170,98 @@ const spent = (await ann.req({ op: "invite.list" })).find(one => one.id === gues
 check("five wrong codes end the invite", spent?.usable === false && spent.revoked_at !== null, spent);
 check("and its code with it", spent?.code_until === null, spent?.code_until);
 
+section("an introduction, while digits are owed here");
+// A hub's introduction is its word that someone wants to be linked. It must not complete a link
+// alpha's person has not confirmed, and the request it makes is held to the same digits as any.
+await ann.req({ op: "pairing.configure", confirm: true });
+await ann.req({ op: "peer.remove", peer: B.id }).catch(() => {});
+await pat.req({ op: "peer.remove", peer: A.id }).catch(() => {});
+const owing = await pat.req({ op: "peer.connect", url: (await ann.req({ op: "peer.url" })).url, note: "bravo here" });
+check("bravo asks alpha and digits are owed", owing.accepted === false && owing.confirm === true, owing);
+// Alpha has asked as well, so its row for bravo already stands at `requested`: that is the state
+// in which a second sighting of a peer is otherwise read as an acceptance.
+await refused(ann.req({ op: "peer.connect", url: (await pat.req({ op: "peer.url" })).url, note: "alpha here too" }));
+await pat.req({ op: "hub.introduce", hub: "charlie", instance: A.id, note: "bravo would like to link" });
+const owedAtAlpha = await until(async () => {
+	const row = (await ann.req({ op: "peer.list" })).find(p => p.id === B.id);
+	return row === undefined ? undefined : row;
+});
+check("the introduction does not link past the digits", owedAtAlpha?.status !== "accepted", owedAtAlpha?.status);
+check("and bravo reaches nothing of alpha's", (await refused(pat.req({ op: "peer.directory", peer: A.id }))) !== null);
+const introRequests = (await ann.req({ op: "contact.list" })).filter(r => r.peer.id === B.id && /introduced by charlie/.test(r.note ?? ""));
+check("the request an introduction makes carries digits of its own", introRequests.some(r => r.confirmation !== null), introRequests.map(r => r.confirmation !== null));
+
+section("an introduction of an instance that is linked already");
+// A hub lists whoever publishes to it, so any of them can ask to be introduced to this instance.
+// An introduction of one that is linked already must change nothing: digits minted for it would
+// leave an open request, and the next `peer.connect` would turn a standing link back into a
+// request that is not linked.
+await ann.req({ op: "peer.remove", peer: B.id }).catch(() => {});
+await pat.req({ op: "peer.remove", peer: A.id }).catch(() => {});
+const linking = await ann.req({ op: "invite.create", contact: true });
+await pat.req({ op: "peer.connect", url: linking.url });
+const linkedAtAlpha = await until(async () => (await ann.req({ op: "peer.list" })).find(p => p.id === B.id && p.status === "accepted"));
+check("(setup) the invite linked the two while alpha asks for digits", linkedAtAlpha !== undefined, linkedAtAlpha?.status);
+await pat.req({ op: "hub.introduce", hub: "charlie", instance: A.id, note: "bravo again" });
+await sleep(400);
+const openAfter = (await ann.req({ op: "contact.list" })).filter(r => r.peer.id === B.id && r.status === "pending");
+check("the introduction makes no request for an instance already linked", openAfter.length === 0, openAfter.map(r => r.note));
+check("and the link stands", (await ann.req({ op: "peer.list" })).find(p => p.id === B.id)?.status === "accepted");
+// What the open request used to do to the link: being handed the URL once more took it down.
+await pat.req({ op: "peer.connect", url: (await ann.req({ op: "peer.url" })).url, note: "bravo once more" }).catch(() => {});
+await sleep(400);
+const afterAgain = (await ann.req({ op: "peer.list" })).find(p => p.id === B.id);
+check("and being handed alpha's URL again leaves it linked", afterAgain?.status === "accepted", afterAgain?.status);
+check("and both directories still answer", (await refused(pat.req({ op: "peer.directory", peer: A.id }))) === null);
+
+section("an introduction while this side asks for digits and owes none");
+// The other case the rule has to cover: alpha asks for digits and has asked bravo itself, so its
+// row stands at `requested`, and no request of bravo's is open here to owe digits for. An
+// introduction is still only the hub's word, and alpha's digits are still alpha's rule.
+await ann.req({ op: "peer.remove", peer: B.id }).catch(() => {});
+await pat.req({ op: "peer.remove", peer: A.id }).catch(() => {});
+await refused(ann.req({ op: "peer.connect", url: (await pat.req({ op: "peer.url" })).url, note: "alpha asks bravo" }));
+const askedOnly = await until(async () => (await ann.req({ op: "peer.list" })).find(p => p.id === B.id && p.status === "requested"));
+check("(setup) alpha has asked bravo and owes nothing in digits", askedOnly !== undefined && (await ann.req({ op: "contact.list" })).every(r => r.peer.id !== B.id || r.status !== "pending"), askedOnly?.status);
+await pat.req({ op: "hub.introduce", hub: "charlie", instance: A.id, note: "bravo would like to link" });
+await sleep(400);
+const afterIntro = (await ann.req({ op: "peer.list" })).find(p => p.id === B.id);
+check("an introduction does not link while alpha asks for digits", afterIntro?.status !== "accepted", afterIntro?.status);
+
+section("an introduction that asks for digits says so to the asker");
+// The rule is applied where the state is decided; it has to be said where the person acts, or the
+// pairing cannot be completed at all: this side must hold the digits as wanted and say so.
+await ann.req({ op: "peer.remove", peer: B.id }).catch(() => {});
+await pat.req({ op: "peer.remove", peer: A.id }).catch(() => {});
+// The hub lists alpha's card, and alpha only began asking for digits after it published: the
+// change goes out at once, and bravo looks again before it asks.
+const fresh = await until(async () => (await pat.req({ op: "discovery.found", via: "hub" })).find(f => f.instance.id === A.id && f.instance.pairing?.confirm === true));
+check("(setup) the hub lists alpha as asking for digits", fresh !== undefined);
+const introducing = await pat.req({ op: "hub.introduce", hub: "charlie", instance: A.id, note: "bravo would like to link" });
+check("hub.introduce says digits are wanted", introducing.confirm === true, introducing);
+const asksCode = await until(async () => (await pat.req({ op: "peer.list" })).find(p => p.id === A.id && p.wants_code === true));
+check("and bravo holds alpha as wanting a code", asksCode !== undefined, (await pat.req({ op: "peer.list" })).find(p => p.id === A.id));
+const waitingHere = await until(async () => (await ann.req({ op: "contact.list" })).find(r => r.peer.id === B.id && r.status === "pending" && r.confirmation !== null));
+await ann.req({ op: "contact.resolve", id: waitingHere.id, accept: true });
+check("accepting it does not link while the digits are owed", (await ann.req({ op: "peer.list" })).find(p => p.id === B.id)?.status !== "accepted");
+check("the digits complete it", (await pat.req({ op: "peer.confirm", peer: A.id, code: waitingHere.confirmation ?? "" })).linked === true);
+
+section("entering one side's digits is not the other's");
+// Both have asked and both ask for digits. Alpha's person enters the digits charlie asked for;
+// the digits alpha asked of charlie are still owed, and they are alpha's rule, not charlie's.
+await cara.req({ op: "pairing.configure", confirm: true });
+await ann.req({ op: "peer.remove", peer: C.id }).catch(() => {});
+await cara.req({ op: "peer.remove", peer: A.id }).catch(() => {});
+const bothWays = await ann.req({ op: "peer.connect", url: (await cara.req({ op: "peer.url" })).url, note: "alpha here" });
+check("(setup) alpha asked and charlie wants digits", bothWays.confirm === true, bothWays);
+const charlieDigits = (await cara.req({ op: "contact.list" })).find(r => r.peer.id === A.id && r.status === "pending")?.confirmation;
+await refused(cara.req({ op: "peer.connect", url: (await ann.req({ op: "peer.url" })).url, note: "charlie here" }));
+const alphaOwed = await until(async () => (await ann.req({ op: "contact.list" })).find(r => r.peer.id === C.id && r.confirmation !== null && r.status === "pending"));
+check("(setup) charlie asked back and alpha wants digits of its own", alphaOwed !== undefined, alphaOwed?.status);
+const enteredTheirs = await ann.req({ op: "peer.confirm", peer: C.id, code: charlieDigits ?? "" });
+check("entering charlie's digits does not link while alpha's own are owed", enteredTheirs.linked === false, enteredTheirs);
+check("and alpha holds charlie unlinked", (await ann.req({ op: "peer.list" })).find(p => p.id === C.id)?.status !== "accepted");
+
 for (const client of [ann, alice, pat, bob, cara]) client.close();
 await stopAll(list);
 done();

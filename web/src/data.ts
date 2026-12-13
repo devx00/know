@@ -617,6 +617,25 @@ export function followDaemon(connection: Connection, live: LiveFeed, queryClient
 		void queryClient.invalidateQueries({ queryKey: keys.entries });
 		void queryClient.invalidateQueries({ queryKey: keys.entryDetails });
 	});
+	connection.onRemoval(push => {
+		// The message is a tombstone now: whatever shows it, shows that instead of its text.
+		const { message } = push;
+		queryClient.setQueryData<History>(keys.history(message.channel), history =>
+			history === undefined
+				? history
+				: { ...history, pages: history.pages.map(page => ({ ...page, messages: page.messages.map(m => (m.id === message.id ? message : m)) })) },
+		);
+		patchChannels(queryClient, list =>
+			list.map(channel => (channel.last_message?.id === message.id ? { ...channel, last_message: message } : channel)),
+		);
+		// Search results and an entry's "shared in" list hold their own copies of the message.
+		queryClient.setQueriesData<Message[]>({ queryKey: ["search"] }, found =>
+			found === undefined ? found : found.map(m => (m.id === message.id ? message : m)),
+		);
+		live.replace(message);
+		void queryClient.invalidateQueries({ queryKey: keys.inbox });
+		void queryClient.invalidateQueries({ queryKey: ["entry"] });
+	});
 	connection.onActivity(push => {
 		if (push.kind === "presence") {
 			presenceChanged(queryClient, push.principal);

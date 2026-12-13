@@ -6,12 +6,13 @@ import { ENTRY_LOCK } from "./db.ts";
 import type { Posted } from "./hub.ts";
 import { admit, requireGroups, scopeReach } from "./scopes.ts";
 import { type EntryHeadRow, entryAccess, KnowError, toEntryHead } from "./store.ts";
+import { knowd } from "./tasks.ts";
 
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
 /**
- * A request and the message that announces its answer, posted in the direct channel between the
- * two parties; the caller publishes the message.
+ * A request and the message that announces its answer, posted by knowd in its direct channel with
+ * the requester; the caller publishes the message.
  */
 export interface Announced {
 	request: AccessRequest;
@@ -19,8 +20,9 @@ export interface Announced {
 }
 
 /**
- * A new request and the direct message that tells the entry's creator; the caller publishes the
- * message. Null for a scope request: only people answer those, and they see requests in their clients.
+ * A new request and the direct message that tells the entry's creator, posted by knowd; the caller
+ * publishes the message. Null for a scope request: only people answer those, and they see requests
+ * in their clients.
  */
 export interface Requested {
 	request: AccessRequest;
@@ -182,12 +184,12 @@ async function requestEntry(sql: SQL, caller: Caller, id: string, reason: string
 		const request = await requestById(sql, created.id);
 		const { entry } = request;
 		if (entry === null) throw new Error(`access request ${created.id} for entry ${id} was read back without it`);
-		const summary = entry.summary === null ? "" : `, summary: ${entry.summary}`;
+		// An event, not a message from the asker: posted as knowd, which names who asks in its text.
 		const notice = await sendDirect(
 			sql,
-			caller,
+			await knowd(sql),
 			creator,
-			`${me.handle} asks to read your entry ${entry.id} (type ${entry.type}, topic ${entry.topic}${summary}), which is outside its scope.\nReason: ${reason}\nGrant or deny access request ${request.id} to answer.`,
+			`${me.handle} asks to read your entry ${entry.id} (${entry.type}, ${entry.topic}): ${reason} Answer with know_access grant/deny, request ${request.id}.`,
 			{ request: request.id },
 		);
 		return { request, notice };
@@ -313,13 +315,13 @@ export async function resolveAccess(sql: SQL, caller: Caller, req: Req<"access.r
 	let outcome: string;
 	if (entry !== null) {
 		outcome = req.grant
-			? `${me.handle} granted access request ${request.id}: you are now in the scope of entry ${entry.id} and can read it.`
-			: `${me.handle} denied access request ${request.id}: entry ${entry.id} stays outside your scope.`;
+			? `Access request ${request.id} granted: entry ${entry.id} is in your scope (know_get id "${entry.id}").`
+			: `Access request ${request.id} denied: entry ${entry.id} stays outside your scope.`;
 	} else {
 		outcome = req.grant
-			? `${me.handle} granted access request ${request.id}: scope ${scope} now admits you and is among your default search scopes, so run your query again to see what is there.`
-			: `${me.handle} denied access request ${request.id}: scope ${scope} stays restricted for you.`;
+			? `Access request ${request.id} granted: scope ${scope} is among your search scopes; run your query again.`
+			: `Access request ${request.id} denied: scope ${scope} stays restricted for you.`;
 	}
-	const notice = await sendDirect(sql, caller, requester, outcome, { request: request.id });
+	const notice = await sendDirect(sql, await knowd(sql), requester, outcome, { request: request.id });
 	return { request, notice };
 }

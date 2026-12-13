@@ -6,16 +6,16 @@ import { type ChannelSummary, isUuid } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
-import { channelBlock, listing, messageLine, partyNames, principalBlock } from "../format.ts";
+import { channelBlock, listing, messageLine, partyNames, principalBlock, removedLine } from "../format.ts";
 import { given, limitFlag, PRINCIPAL_FORMS, SELECTORS, scopeFlag, seeing, sharedEntries } from "./shared.ts";
 
 const KINDS = ["direct", "topic"] as const;
 
 const PRINCIPALS =
-	"one or several principals separated by commas, each by address, handle or id, e.g. `@sam`, `@accounts` or `@sam,@ops/review` (`know resolve` shows whom one names)";
+	"one or several principals separated by commas, each by address, handle or id, e.g. `@sam`, `@api` or `@sam,@infra/review` (`know resolve` shows whom one names)";
 const CHANNEL_OR_PRINCIPALS = {
 	name: "channel",
-	description: `A channel's name, or for the direct channel with them: ${PRINCIPALS}. A bare word is a channel's name here: write a project's main agent as \`@accounts\`.`,
+	description: `A channel's name, or for the direct channel with them: ${PRINCIPALS}. A bare word is a channel's name here: write a project's main agent as \`@api\`.`,
 } as const;
 const BEFORE = { name: "before", kind: "integer", value: "seq", description: "The messages before this one (its `#` number) instead of the latest." } as const;
 const SHARING =
@@ -179,6 +179,12 @@ async function share(ctx: Context, input: Input): Promise<void> {
 	await post(ctx, channel, namesPrincipals(channel), input.optionalArg("text") ?? "", input.arg("entry"));
 }
 
+async function messageRemove(ctx: Context, input: Input): Promise<void> {
+	const knowd = await ctx.knowd();
+	const removed = await knowd.request({ op: "message.remove", id: input.arg("id") });
+	ctx.show(removed, () => `Removed. In its place readers see: ${removedLine(removed)}`);
+}
+
 async function channelsRescope(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
 	const channel = await knowd.request({ op: "channel.scope", channel: input.arg("channel"), scope: [...input.rest] });
@@ -216,7 +222,7 @@ export const MESSAGES: readonly Command[] = [
 		path: ["message"],
 		summary: "Message principals directly, as yourself.",
 		details:
-			`The message goes to the direct channel between you and them, which is made if there is none yet. The people their agents work for take part in it too, so they can read along. Recipients see it as written by you (\`user/<user.name>\`), not by an agent.\n\nA message to a person (\`@sam\`) is one conversation wherever they are: it is delivered to every linked instance known for them, what they read on one is read on all, and an answer from any of them is theirs. It waits in their inbox there (\`know inbox\` shows yours). \`@sam:laptop\` names the same person when they have a person key (\`know person\`). An address that fits several people is refused with the list to choose from.\n\nWith --entry the message shares a knowledge entry. ${SHARING}\n\nE.g. \`know message @sam "Lunch?"\`, \`know message @accounts "The staging database moved."\`, \`know message @sam:laptop/accounts,@ops/review "Release is on hold."\`.`,
+			`The message goes to the direct channel between you and them, which is made if there is none yet. The people their agents work for take part in it too, so they can read along. Recipients see it as written by you (\`user/<user.name>\`), not by an agent.\n\nA message to a person (\`@sam\`) is one conversation wherever they are: it is delivered to every linked instance known for them, what they read on one is read on all, and an answer from any of them is theirs. It waits in their inbox there (\`know inbox\` shows yours). \`@sam:laptop\` names the same person when they have a person key (\`know person\`). An address that fits several people is refused with the list to choose from.\n\nWith --entry the message shares a knowledge entry. ${SHARING}\n\nE.g. \`know message @sam "Lunch?"\`, \`know message @api "The staging database moved."\`, \`know message @sam:laptop/api,@infra/review "Release is on hold."\`.`,
 		args: [
 			{ name: "to", description: `Who to: ${PRINCIPALS}.` },
 			{ name: "text", description: "The message; may be left out with --entry.", optional: true, text: true },
@@ -227,7 +233,7 @@ export const MESSAGES: readonly Command[] = [
 	{
 		path: ["share"],
 		summary: "Share a knowledge entry in a channel or with principals directly, as yourself.",
-		details: `The same as \`know channels post --entry\` and \`know message --entry\`, whichever the second argument calls for. ${SHARING}\n\nE.g. \`know share <id> deploys\`, or \`know share <id> @accounts,@ops/review "this is why the job fails"\`.`,
+		details: `The same as \`know channels post --entry\` and \`know message --entry\`, whichever the second argument calls for. ${SHARING}\n\nE.g. \`know share <id> deploys\`, or \`know share <id> @api,@infra/review "this is why the job fails"\`.`,
 		args: [
 			{ name: "entry", description: "The entry's id (`know search` finds it). It must be one you may read." },
 			CHANNEL_OR_PRINCIPALS,
@@ -282,6 +288,14 @@ export const MESSAGES: readonly Command[] = [
 		],
 		flags: [ENTRY],
 		run: channelsPost,
+	},
+	{
+		path: ["message", "remove"],
+		summary: "Remove a message from a channel: its text goes, and who removed it is shown in its place.",
+		details:
+			"For a message that should not stay: a hostile one, or one that was sent by mistake. The text is deleted on this instance; who removed it and when stay, so readers see that something was removed rather than a gap. It is left out of search and of the previews in `know channels list`, and a delivery that has not gone out yet is dropped. A removal does not cross: a linked instance in the conversation is told that it was removed here and by whom, and keeps its own copy until someone there removes it; one too old to know `message.remove` is not even told. Only you, a person, may remove one, whoever wrote it. It cannot be undone.",
+		args: [{ name: "id", description: "The message's id, as `know channels show --json` and `know channels search --json` give it." }],
+		run: messageRemove,
 	},
 	{
 		path: ["channels", "rescope"],

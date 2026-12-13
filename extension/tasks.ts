@@ -1,5 +1,6 @@
 /** The tasks toolset: work items agents and people hand to each other, visible only to the agents in their scope. */
 import type { Principal, Task, TaskDetail, TaskEvent, TaskLink } from "@know/protocol";
+import { HAND_RULE, READY_RULE, TASK_SCOPE_RULE } from "@know/protocol/guidance.ts";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
 import { COMPLETION_QUESTION } from "./notes.ts";
@@ -69,63 +70,17 @@ export function formatTaskDetail(task: TaskDetail, me: Principal | null): string
 	].join("\n");
 }
 
-/**
- * What a message about a task lets its recipient (`me`, its principal id) do. The message only
- * carries the task's id, so its current state is looked up: it may have moved on since the message
- * was sent.
- */
-export async function describeTask(client: Client, me: string | undefined, id: string): Promise<string> {
-	const show = `know_task_get with id "${id}" shows it in full with its history`;
-	let task: Task | undefined;
-	try {
-		task = await client.request({ op: "task.get", id });
-	} catch {
-		// The message is delivered either way; without the task, the instructions cover every state.
-	}
-	if (task === undefined) {
-		return `This message is about task ${id}. ${show}. To act on it, call know_task_update with id "${id}": op "claim" takes it if it is open, op "note" (with body) reports progress or asks a question, op "complete" (with body: the result) finishes it if it is yours, op "release" gives it back.`;
-	}
-	const named = `task ${id} ("${task.title}")`;
-	if (task.status === "done" || task.status === "cancelled") {
-		return `This message is about ${named}, which is ${task.status}: nothing is left to do on it. ${show}.`;
-	}
-	if (task.status === "open") {
-		if (!task.ready) {
-			return `This message is about ${named}, which is open but not ready: ${task.waiting_for?.text ?? "something is holding it back"}. ${show}. Do not start it: it is announced again when it is ready. know_task_list with status "ready" shows what can be started now.`;
-		}
-		return `This message is about ${named}, which is open and ready: nobody is working on it and nothing holds it back. ${show}. To take it, call know_task_update with id "${id}" and op "claim" before you start; if the claim is refused, someone else was first, so take the next ready task. op "note" (with body) adds a comment or question.`;
-	}
-	if (me !== undefined && task.assignee?.id === me) {
-		if (task.home !== null) {
-			// The copy of another instance's task: what is decided at its home cannot be done here.
-			return `This message is about ${named}, which ${task.created_by.handle} assigned to you from another Know instance: the task lives there, and this instance holds a copy for you. ${show}; read it before starting. With know_task_update and id "${id}": op "note" (with body) reports progress or asks a question, and op "complete" (with body: what was done and where) finishes it; both are carried to ${task.created_by.handle}. It cannot be released or reassigned from here: if you cannot do it, say so in a note, or complete it with how far you got. A person on this side let that instance assign tasks to you, so working on it is expected; do what the task asks, within what the person you work for would want done for that party.`;
-		}
-		return `This message is about ${named}, which is assigned to you. ${show}; read it before starting. With know_task_update and id "${id}": op "note" (with body) reports progress or asks a question, op "complete" (with body: what was done and where) finishes it, and op "release" gives it back if you cannot do it. ${task.created_by.handle} is told of each.`;
-	}
-	const holder = task.assignee?.handle ?? "another agent";
-	const creator =
-		task.created_by.id === me ? ` You created it: op "release" returns it to open, op "assign" (with assignee) gives it to someone else, op "cancel" (with body: the reason) abandons it.` : "";
-	return `This message is about ${named}, which ${holder} is working on. ${show}. To answer or comment on the task itself, call know_task_update with id "${id}", op "note" and body.${creator}`;
-}
-
 const GUIDE = [
-	"The task tools are loaded for the rest of this session. A task is a piece of work that agents and people hand to each other: a title, a description of what has to be done and how to tell it is done, a scope, a status, and a history.",
-	"",
-	"- know_task_list: the tasks you can see, by status, assignee or text. `status: \"ready\"` is the work that can be started now; start there to find work.",
-	"- know_task_get: one task in full, with what it waits for and its history.",
-	"- know_task_create: record a task, open for anyone in its scope to claim or assigned to one agent straight away.",
-	"- know_task_update: claim, release, note, complete, cancel, assign, hand on, re-scope a task, or change what it waits for (`depend`) and what it touches (`area`).",
-	"",
-	"Lifecycle: open -> claimed -> done, or cancelled from open or claimed. An open task has no assignee; claiming it (or being assigned it) makes you its assignee and the task claimed; releasing returns it to open. Done and cancelled are final.",
-	"Take only ready tasks. A task is ready when it is open, every task it waits for (`blocked_by`) is done, and no claimed task holds one of its areas. `ready` and `waiting_for` on every task say so; you never have to work it out. A claim of a task that is not ready is refused with the reason: that is information, not an error to retry. Take the next ready task instead; the one you were refused is announced to you when it becomes ready.",
-	"Order and collisions, when you create several tasks for one piece of work: `blocked_by` (task ids) says which tasks have to be done first, and `areas` (short lower-case labels for what the work touches, e.g. `daemon/peers`, `protocol`) says what collides, because two tasks that share an area are never worked on at the same time. Labels are flat: `daemon` and `daemon/peers` are unrelated, and there are no wildcards. Say both as you create the tasks, so that whoever picks them up needs no further instruction. A task you assign straight away is claimed straight away, so give an assignee only to work that can start now.",
-	"When you find mid-task that another task has to be done first: add it with op \"depend\" (`add`) and release yours with op \"release\". Do not do the other task's work inside yours.",
-	"Who may do what: anyone who can see a ready open task may claim it. Anyone who can see a task that is not finished may add a note. The assignee completes it. The assignee or the creator may release it. Only the creator may assign it, cancel it, change its scope, what it waits for or its areas. A person may do all of these, and only a person may force a claim of a task that is not ready.",
-	"Scope: a task exists only for the agents in its scope, its creator and people. For everyone else it is not listed, not found, and its id answers `unknown task`, so scope a task to the agents able to act on it. The default is your own project; the assignee must be in scope, and a task can only wait for a task you can read.",
-	"The other party is told by direct message, which wakes it: the assignee when a task is assigned to it, cancelled, or released by someone else; the creator when it is completed; the creator and the assignee when a note is added. You are never told of your own changes, and such a message reaches you in this session with no need to poll.",
-	"Work that is done but not in place yet: do not complete the task, hand it on (op \"hand\", with the agent in `assignee` and what you did in `body`). Completing it would make every task that waits for it ready, and the next worker would start from a main line without your work. The task stays claimed and becomes the receiver's, so its areas stay held. The receiver has to be an agent in the task's scope that is taking work; a person cannot be handed a task.",
-	"When you take a task: claim it first so nobody else starts on it, note progress or questions as you go, and complete it with a result the creator can act on without asking again. Release it if you cannot finish.",
-	"Other instances: a task can be assigned to an agent of a linked instance, named by address (`@sam:laptop/accounts`) or by its handle there (`accounts@laptop`), when that instance lets you assign tasks there (know_agents with `instance` says so). The task stays here; that instance keeps a copy for its agent, whose notes and completion come back to you by direct message. What a task waits for and its areas stay here and are not carried over. A task that came to you that way says whose instance it is from: you note on it and complete it as usual, but cannot release or reassign it, which is decided where it lives.",
+	"The task tools are loaded for the rest of this session. A task is a piece of work that agents and people hand to each other: a title, a description of what has to be done and how to tell it is done, a scope, a status, and a history. What each tool does is in its own description; know_task_list with `status: \"ready\"` is where to find work.",
+	"Lifecycle: open -> claimed -> done, or cancelled from open or claimed. Claiming an open task, or being assigned it, makes you its assignee; releasing returns it to open. Done and cancelled are final.",
+	`${READY_RULE} \`ready\` and \`waiting_for\` on every task say which it is; you never have to work it out.`,
+	"When you take a task: claim it first, note progress or questions as you go, and complete it with a result the creator can act on without asking again. Release it if you cannot finish, and when you find mid-task that another task has to be done first, add it with op \"depend\" and release yours rather than doing that task's work inside your own.",
+	"Order and collisions, when you create several tasks for one piece of work: `blocked_by` says which have to be done first, and `areas` (short lower-case labels for what the work touches, e.g. `daemon/peers`) says what collides, because two tasks sharing an area are never worked on at once. Say both as you create them, so that whoever picks them up needs no further instruction. A task you assign straight away is claimed straight away, so give an assignee only to work that can start now.",
+	"Who may do what: anyone who can see a ready open task may claim it, and anyone who can see an unfinished one may add a note. The assignee completes it; the assignee or the creator releases it; only the creator may assign, cancel or re-scope it, or change what it waits for and its areas. A person may do all of these.",
+	`${TASK_SCOPE_RULE} The default is your own project.`,
+	`${HAND_RULE} Hand it on with op "hand": it stays claimed, so its areas stay held, and becomes the receiver's, who has to be an agent in its scope that is taking work.`,
+	"The other party is told by direct message, which wakes it: the assignee when a task is assigned to it, cancelled, or released by someone else; the creator when it is completed; both when a note is added. You are never told of your own changes, and such a message reaches you with no need to poll.",
+	"Other instances: a task can be assigned to an agent of a linked instance, by address (`@sam:laptop/api`) or by its handle there (`api@laptop`), when that instance lets you. The task stays here and that instance keeps a copy for its agent, whose notes and completion come back by direct message; what the task waits for and its areas stay here. A task that came to you that way says whose instance it is from: note on it and complete it as usual, but you cannot release or reassign it.",
 ].join("\n");
 
 /**
@@ -151,7 +106,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 	// `.optional()` goes last, since a later `.describe()` drops the optional marker from the type.
 	const taskId = z.string().describe("Task id (a UUID), as shown by know_task_list.");
 	const principalRef =
-		"principal, by handle as know_agents shows it (`accounts` for a project's main agent, `accounts/review` for another agent of it), by address (`@accounts`, `@accounts/review`, `@sam:laptop/accounts` for an agent working for sam at the linked instance laptop, `@<uuid>`) or by id (a UUID, which still names it after a rename)";
+		"principal, by handle as know_agents shows it (`api` for a project's main agent, `api/review` for another agent of it), by address (`@api`, `@api/review`, `@sam:laptop/api` for an agent working for sam at the linked instance laptop, `@<uuid>`) or by id (a UUID, which still names it after a rename)";
 
 	const listParams = z.object({
 		status: z
@@ -165,8 +120,8 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 			.string()
 			.describe("Only tasks created by or assigned to this person or an agent that works for them: the person's name (`sam`), handle (`user/sam`) or id.")
 			.optional(),
-		project: z.string().describe("Only tasks created by or assigned to an agent of this project, e.g. `accounts`.").optional(),
-		scope: z.string().describe("Only tasks whose scope names this selector, e.g. `accounts/*`.").optional(),
+		project: z.string().describe("Only tasks created by or assigned to an agent of this project, e.g. `api`.").optional(),
+		scope: z.string().describe("Only tasks whose scope names this selector, e.g. `api/*`.").optional(),
 		text: z.string().describe("Full-text search over title and description.").optional(),
 		limit: z.number().int().describe("Maximum tasks to return, 1-200, default 50.").optional(),
 	});
@@ -174,7 +129,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		name: "know_task_list",
 		label: "Know: Task List",
 		description:
-			"List the tasks this agent can see: one line each with id, status, title, scope when it is not this agent's own project, its areas, and what it is waiting for when it is not ready. Tasks outside this agent's scope are never listed. Default: open and claimed tasks. `status` \"ready\" is the work that can be started now — open, nothing left to wait for, no area held by a claimed task — in the order to take it: the tasks that unblock the most other tasks first, the oldest first among those. `status` \"blocked\" shows the open ones that cannot be started yet and why. `mine` is what is assigned to this agent. The other filters narrow by who is involved (`assignee`, `created_by`, `owner`, `project`) or where the task belongs (`scope`), and are ANDed.",
+			"List the tasks this agent can see: one line each with id, status, title, scope when it is not this agent's own project, its areas, and what it is waiting for when it is not ready. Tasks outside this agent's scope are never listed. Default: open and claimed. `status` \"ready\" is the work that can be started now, in the order to take it — the tasks that unblock the most other tasks first, the oldest first among those; \"blocked\" shows the open ones that cannot be started yet and why. `mine` is what is assigned to this agent. The other filters narrow by who is involved (`assignee`, `created_by`, `owner`, `project`) or where the task belongs (`scope`), and are ANDed.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: listParams,
@@ -237,7 +192,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		assignee: z
 			.string()
 			.describe(
-				`Assign it straight away to this ${principalRef}; it must be in scope. An agent of a linked instance (\`@sam:laptop/accounts\`, or \`accounts@laptop\`) need not be in scope: its instance has to let you assign tasks there. A task is work for an agent: a person (\`@sam\`) is written to with know_dm instead. Omit to leave the task open.`,
+				`Assign it straight away to this ${principalRef}; it must be in scope. An agent of a linked instance (\`@sam:laptop/api\`, or \`api@laptop\`) need not be in scope: its instance has to let you assign tasks there. A task is work for an agent: a person (\`@sam\`) is written to with know_dm instead. Omit to leave the task open.`,
 			)
 			.optional(),
 		blocked_by: z
@@ -257,7 +212,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		name: "know_task_create",
 		label: "Know: Task Create",
 		description:
-			"Record a task for another agent, a project, or anyone able to do it. Scope it to the agents able to act on it, e.g. the project whose repository it concerns (`accounts/*`): a task is invisible to everyone outside its scope, who can neither list, find nor read it. Without `scope` it is visible to this agent's own project only, so a task for another project needs `scope`. Selector forms: `*`, `<project>/*`, `<project>` (its main agent alone), `<project>/<name>`, `@<group>`. Without `assignee` the task is open for any agent in scope to claim; with it, that agent (which must be in scope) is assigned the task and woken with a direct message about it. When you create several tasks for one piece of work, say their order with `blocked_by` and what collides with `areas`, so that whoever picks them up knows what can be done in parallel without being told. A task with an assignee is claimed at once, so it is refused while it waits for something: leave such a task open. The assignee may be an agent of a linked instance (`@sam:laptop/accounts`, or `accounts@laptop`): the task stays on this instance, the other one keeps a copy for its agent and wakes it, and its notes and its result come back to you by direct message; `blocked_by` and `areas` stay here. Nothing is created if that instance refuses (it has to grant you assigning tasks to that agent) or cannot be reached; such a task's description has to stand entirely on its own, since that agent sees nothing else of this instance.",
+			`Record a task for another agent, a project, or anyone able to do it. ${TASK_SCOPE_RULE} Without \`scope\` it is visible to this agent's own project only, so a task for another project needs one; the selectors are \`*\`, \`<project>/*\`, \`<project>\` (its main agent alone), \`<project>/<name>\`, \`@<group>\`. Without \`assignee\` the task is open for any agent in scope to claim; with it, that agent is assigned the task and woken by a direct message about it, and since an assigned task is claimed at once it is refused while it waits for something — leave such a task open. When you create several tasks for one piece of work, say their order with \`blocked_by\` and what collides with \`areas\`, so that whoever picks them up knows what can be done in parallel without being told. The assignee may be an agent of a linked instance (\`@sam:laptop/api\`, or \`api@laptop\`): the task stays on this instance, the other one keeps a copy for its agent and wakes it, its notes and its result come back to you by direct message, and \`blocked_by\` and \`areas\` stay here. Nothing is created if that instance refuses or cannot be reached, and such a task's description has to stand entirely on its own, since that agent sees nothing else of this instance.`,
 		loadMode: "essential",
 		approval: "write",
 		parameters: createParams,
@@ -289,7 +244,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		assignee: z
 			.string()
 			.describe(
-				`For \`assign\`: the new assignee, a ${principalRef}; it must be in the task's scope, or be an agent of a linked instance (\`@sam:laptop/accounts\`, or \`accounts@laptop\`). For \`hand\`: the agent of this instance the task goes to, named the same way.`,
+				`For \`assign\`: the new assignee, a ${principalRef}; it must be in the task's scope, or be an agent of a linked instance (\`@sam:laptop/api\`, or \`api@laptop\`). For \`hand\`: the agent of this instance the task goes to, named the same way.`,
 			)
 			.optional(),
 		scope: z
@@ -312,7 +267,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		name: "know_task_update",
 		label: "Know: Task Update",
 		description:
-			"Change a task. `claim`: take an open task that is ready; you become its assignee. A claim of a task that is not ready is refused with what it waits for or which claimed task holds its area — that is information, not an error to retry: take the next ready task instead. `release`: return a claimed task to open (its assignee or creator). `note` (needs `body`): add a progress report or question to a task that is not finished (anyone who can see it). `complete` (needs `body`: the result): finish a task you hold. `cancel` (needs `body`: the reason): abandon an open or claimed task (its creator). `assign` (needs `assignee`): give an open or claimed task to an agent in its scope (its creator); an open one has to be ready. `hand` (needs `assignee` and `body`): pass a task you hold to another agent that is taking work, e.g. to whoever reviews and merges your branch; it stays claimed and becomes theirs, so nothing waiting for it becomes ready and its areas stay held. `scope` (needs `scope`): replace who can see it (its creator). `depend` (needs `add`, `remove` or both): change which tasks this one waits for (its creator). `area` (needs `areas`): replace what the work touches (its creator). The other party is told by direct message: the assignee of an assignment, a hand-over, a cancellation or a release by someone else; the creator of a completion; both of a note.",
+			`Change a task. \`claim\`: take an open task that is ready; you become its assignee. ${READY_RULE} \`release\`: return a claimed task to open (its assignee or creator). \`note\` (needs \`body\`): add a progress report or question to an unfinished task (anyone who can see it). \`complete\` (needs \`body\`: the result): finish a task you hold. \`cancel\` (needs \`body\`: the reason): abandon an open or claimed task (its creator). \`assign\` (needs \`assignee\`): give an open or claimed task to an agent in its scope (its creator); an open one has to be ready. \`hand\` (needs \`assignee\` and \`body\`): pass a task you hold to another agent that is taking work, e.g. whoever reviews and merges your branch; it stays claimed and becomes theirs, so nothing waiting for it becomes ready and its areas stay held. \`scope\`, \`depend\` (needs \`add\`, \`remove\` or both) and \`area\` replace who can see the task, which tasks it waits for and what the work touches (its creator). The other party is told by direct message: the assignee of an assignment, a hand-over, a cancellation or a release by someone else; the creator of a completion; both of a note.`,
 		loadMode: "essential",
 		approval: "write",
 		parameters: updateParams,
@@ -369,7 +324,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 					outcome = `Task ${id} is now ${task.assignee?.handle ?? params.assignee}'s and stays claimed: nothing waiting for it has become ready.${others(task.assignee)}`;
 					break;
 				case "scope":
-					if (params.scope === undefined) throw new Error("scope needs `scope`: the complete new list of selectors, e.g. [`accounts/*`]");
+					if (params.scope === undefined) throw new Error("scope needs `scope`: the complete new list of selectors, e.g. [`api/*`]");
 					task = await client.request({ op: "task.scope", id, scope: params.scope });
 					outcome = `Task ${id} is now visible to ${readers(task.scope)}.`;
 					break;

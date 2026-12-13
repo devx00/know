@@ -81,7 +81,7 @@ function NewScope({ known, groups, agents }: { known: readonly ScopeInfo[]; grou
 					value={selector}
 					onChange={event => setSelector(event.target.value.toLowerCase())}
 					maxLength={SELECTOR_MAX}
-					placeholder="accounts/*, accounts, accounts/review or @reviewers"
+					placeholder="api/*, api, api/review or @reviewers"
 					spellCheck={false}
 					autoCapitalize="off"
 					autoComplete="off"

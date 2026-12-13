@@ -4,6 +4,7 @@
  * between, read only by its participants and by people, and never joined, left or re-scoped.
  */
 import type { ChannelSummary, Membership, Message, Principal, Request, Results } from "@know/protocol";
+import { KNOWD_HANDLE } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { MESSAGE_LOCK } from "./db.ts";
@@ -126,6 +127,7 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 	const text = q.text ?? null;
 	const name = q.name ?? null;
 	const kind = q.kind ?? null;
+	const hidesNotices = caller.principal.kind === "user";
 	// The substring test on the name is what lets a partial word (`dep`) find `deploys`;
 	// full-text search only matches whole (stemmed) words.
 	// Memberships are per session; `members` counts the principals behind them so that an agent
@@ -155,8 +157,14 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 			case when v.readable then (
 				select jsonb_build_object('id', m.id, 'seq', m.seq, 'body', m.body, 'session', m.session_id,
 					'created_at', m.created_at, 'request', m.request, 'task', m.task, 'entry', m.entry,
-					'created_by', know_principal(author))
-				from messages m join principals author on author.id = m.created_by
+					'system', m.system,
+					'created_by', know_principal(author),
+					'removed', case when m.removed_at is not null then jsonb_build_object('by', know_principal(rb), 'at', m.removed_at) end,
+					'removed_elsewhere', case when m.elsewhere_at is not null then jsonb_build_object('by', know_principal(eb), 'at', m.elsewhere_at) end)
+				from messages m
+					join principals author on author.id = m.created_by
+					left join principals rb on rb.id = m.removed_by
+					left join principals eb on eb.id = m.elsewhere_by
 				where m.channel = c.name
 				order by m.seq desc limit 1
 			) end as last_message,
@@ -174,7 +182,11 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 				select know_can_read_channel(c, ${me}::uuid) as readable,
 					exists (
 						select 1 from channel_participants cp where cp.channel = c.name and cp.principal_id = ${me}::uuid
-					) as takes_part
+					) as takes_part,
+					exists (
+						select 1 from principals k
+						where k.id = c.created_by and k.handle = ${KNOWD_HANDLE} and k.home is null
+					) as notices
 			) v
 			cross join lateral (
 				select count(*)::int as messages, max(created_at) as last_message_at
@@ -187,6 +199,18 @@ async function selectChannels(sql: SQL, caller: Caller, q: ChannelSelection): Pr
 					0) as read_seq
 			) r
 		where (c.kind = 'topic' or v.readable)
+			-- A person reads along in their agents' notice channels, where what knowd says is owed to
+			-- the agent; those belong to the agent and stay out of a person's list and unread counts.
+			-- Notices addressed to the person themselves, with no agent of theirs in the channel, are
+			-- theirs and are listed like any other conversation.
+			and not (${hidesNotices}::boolean and c.kind = 'direct' and v.notices and exists (
+				select 1 from channel_participants cp
+					join principals who on who.id = cp.principal_id
+					left join principals works_for on works_for.id = who.owner
+				where cp.channel = c.name and who.kind = 'agent'
+					and (who.owner = ${me}::uuid
+						or works_for.person = (select mine.person from principals mine where mine.id = ${me}::uuid))
+			))
 			and (${name}::text is null or c.name = ${name})
 			and (${kind}::text is null or c.kind = ${kind})
 			and (
@@ -270,9 +294,22 @@ export async function findDirect(sql: SQL, participants: string[]): Promise<Dire
  * there is none yet. Its name is derived from its parties alone, so every instance that agrees
  * on who takes part holds a channel of the same name. Principals given that an existing channel
  * lacks are added: another instance of a person who already takes part.
+ *
+ * knowd takes part only in the channels it opens itself. Were anyone else able to name it, they
+ * could put a conversation of their own in a channel a person reads along in rather than owns,
+ * and have it carry the warning that nothing there answers.
  */
 export async function ensureDirect(sql: SQL, creator: string, participants: string[]): Promise<DirectRow> {
 	const ids = sql.array([...new Set(participants)], "TEXT");
+	const named: { handle: string }[] = await sql`
+		select handle from principals
+		where id = any(${ids}::text[]::uuid[]) and id <> ${creator}::uuid
+			and handle = ${KNOWD_HANDLE} and home is null`;
+	if (named.length > 0) {
+		throw new KnowError(
+			`${KNOWD_HANDLE} is knowd itself, which writes the instance's own notices and reads nothing: it cannot be a party to a conversation you open. Name the principals you want to reach instead`,
+		);
+	}
 	await sql.begin(async tx => {
 		// Readers get a description generated from the participants (see `selectChannels`).
 		await tx`
@@ -413,6 +450,70 @@ export async function remoteHomes(sql: SQL, name: string): Promise<string[]> {
 	return rows.map(row => row.home);
 }
 
+/**
+ * Removes a message: its text is deleted and the row stays as a tombstone, so that readers see
+ * that something was removed and by whom. People only, whoever wrote it — this is how a person
+ * answers a message that should not stay, and an agent must not be able to erase what it or
+ * another agent said. Removing one twice changes nothing and returns the tombstone as it is.
+ */
+export async function removeMessage(sql: SQL, caller: Caller, id: string): Promise<Message> {
+	const found: { channel: string }[] = await sql`select channel from messages where id = ${id}::uuid`;
+	const [where] = found;
+	if (!where) throw new KnowError(`unknown message ${id}; the message listings (channel.history, channel.search) show the ids`);
+	await requireReadable(sql, caller, where.channel);
+	if (caller.principal.kind !== "user") {
+		throw new KnowError("only a person may remove a message: what an agent wrote is removed by the person it works for, so that nothing an agent said can be erased by an agent");
+	}
+	await sql.begin(async tx => {
+		// The links go with the text: a removed share must not keep showing the entry card, nor
+		// count among the places an entry was shared.
+		await tx`
+			update messages set body = '', entry = null, task = null, request = null,
+				removed_at = now(), removed_by = ${caller.principal.id}::uuid
+			where id = ${id}::uuid and removed_at is null`;
+		// A delivery that has not gone out yet is dropped: the other instance never receives the
+		// words at all. Blanking it instead would send a body the peer refuses as malformed, and
+		// the row would sit in the queue refused.
+		await tx`
+			delete from peer_outbox
+			where refused_at is null and req->>'op' = 'peer.message' and req->'message'->>'id' = ${id}`;
+	});
+	return await messageById(sql, id);
+}
+
+/**
+ * Notes that the instance `by` is of removed its copy of this message. Nothing of this instance's
+ * copy is touched: a removal never crosses, so what is recorded is only that the other side no
+ * longer holds the text, for the people here to act on as they see fit.
+ */
+export async function noteRemovedElsewhere(sql: SQL, channel: string, id: string, by: Principal, at: Date): Promise<Message | null> {
+	const rows: { id: string }[] = await sql`
+		update messages set elsewhere_at = ${at}, elsewhere_by = ${by.id}::uuid
+		where id = ${id}::uuid and channel = ${channel} and elsewhere_at is null
+		returning id`;
+	if (rows.length === 0) return null;
+	return await messageById(sql, id);
+}
+
+/** One message by id, whatever channel it is in. For what was just written here. */
+export async function messageById(sql: SQL, id: string): Promise<Message> {
+	const rows: MessageRow[] = await sql`
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
+			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
+			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+			p.home as principal_home,
+			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
+		from messages m
+			join principals p on p.id = m.created_by
+			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
+		where m.id = ${id}::uuid`;
+	const [row] = rows;
+	if (!row) throw new KnowError(`unknown message ${id}`);
+	return toMessage(row);
+}
+
 /** Replaces a topic channel's scope. Only its creator or a person may. */
 export async function setChannelScope(sql: SQL, caller: Caller, req: Req<"channel.scope">): Promise<ChannelSummary> {
 	const found = await findChannel(sql, caller, req.channel);
@@ -531,13 +632,16 @@ async function insertMessage(
 	const request = options.about?.request ?? null;
 	const task = options.about?.task ?? null;
 	const entry = options.entry ?? null;
+	// The instance's own words: knowd's agent here, whose handle is reserved, so nothing a client
+	// connects as can produce one.
+	const system = caller.principal.handle === KNOWD_HANDLE && caller.principal.home === null;
 	const rows: InsertedRow[] = await sql.begin(async tx => {
 		await tx`select pg_advisory_xact_lock(${MESSAGE_LOCK})`;
 		return tx`
 			with posted as (
-				insert into messages (id, channel, body, created_by, session_id, request, task, entry)
+				insert into messages (id, channel, body, created_by, session_id, request, task, entry, system)
 				values (coalesce(${options.id ?? null}::uuid, gen_random_uuid()), ${channel}, ${body}, ${me}::uuid,
-					${caller.session}, ${request}::uuid, ${task}::uuid, ${entry}::uuid)
+					${caller.session}, ${request}::uuid, ${task}::uuid, ${entry}::uuid, ${system}::boolean)
 				returning id, seq, created_at
 			), marked as (
 				insert into channel_reads (channel, principal_id, read_seq)
@@ -560,6 +664,12 @@ async function insertMessage(
 		request,
 		task,
 		entry,
+		// Recorded with the message: only knowd's own agent, whose handle no session may take and
+		// which is never renamed, writes the instance's own notices, and what one was when it was
+		// written it stays.
+		system,
+		removed: null,
+		removed_elsewhere: null,
 	};
 }
 
@@ -594,6 +704,11 @@ export async function receiveMessage(
 		request: null,
 		task,
 		entry: null,
+		// What another instance delivered is that instance's, never this one's own voice; its own
+		// notices reach us as messages of its knowd, which is a principal of another home here.
+		system: false,
+		removed: null,
+		removed_elsewhere: null,
 	};
 }
 
@@ -657,9 +772,26 @@ export async function sendDirect(sql: SQL, from: Caller, to: string, body: strin
 	};
 }
 
+/**
+ * Whether the direct channel `name` is one knowd opened: a notice channel, in which there is
+ * nobody to read an answer. Used to warn whoever posts into one. Who takes part does not say it
+ * — knowd is a party to no other conversation, and a channel someone else opened is theirs.
+ */
+export async function noticeChannel(sql: SQL, name: string | null): Promise<boolean> {
+	if (name === null) return false;
+	const rows: { name: string }[] = await sql`
+		select c.name from channels c join principals p on p.id = c.created_by
+		where c.name = ${name} and c.kind = 'direct' and p.handle = ${KNOWD_HANDLE} and p.home is null`;
+	return rows.length > 0;
+}
+
 /** Row shape of the message select lists below. */
 interface MessageRow extends PrincipalColumns {
 	id: string;
+	removed_at: Date | null;
+	removed_by: Principal | null;
+	elsewhere_at: Date | null;
+	elsewhere_by: Principal | null;
 	seq: string;
 	channel: string;
 	body: string;
@@ -668,20 +800,25 @@ interface MessageRow extends PrincipalColumns {
 	request: string | null;
 	entry: string | null;
 	task: string | null;
+	system: boolean;
 }
 
 function toMessage(r: MessageRow): Message {
+	const created_by = toPrincipal(r);
 	return {
 		id: r.id,
 		seq: Number(r.seq),
 		channel: r.channel,
 		body: r.body,
-		created_by: toPrincipal(r),
+		created_by,
 		session: r.session_id,
 		created_at: r.created_at.toISOString(),
 		request: r.request,
 		task: r.task,
 		entry: r.entry,
+		system: r.system,
+		removed: r.removed_at === null || r.removed_by === null ? null : { by: r.removed_by, at: r.removed_at.toISOString() },
+		removed_elsewhere: r.elsewhere_at === null || r.elsewhere_by === null ? null : { by: r.elsewhere_by, at: r.elsewhere_at.toISOString() },
 	};
 }
 
@@ -708,12 +845,16 @@ export async function messagesAfter(sql: SQL, q: MessageReplay): Promise<Message
 	const notSession = q.notSession ?? null;
 	const person = q.reader.kind === "user";
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
+			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by
+			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 			join channels c on c.name = m.channel
 		where m.seq > ${q.afterSeq}
 			and (c.kind = 'topic' or ${person}::boolean)
@@ -752,13 +893,17 @@ export interface InboxReplay {
  */
 export async function inboxAfter(sql: SQL, q: InboxReplay): Promise<Message[]> {
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
+			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from channel_participants cp
 			join messages m on m.channel = cp.channel
 			join principals p on p.id = m.created_by
+			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 		where cp.principal_id = ${q.principal}::uuid and m.created_by <> ${q.principal}::uuid
 			and m.seq > greatest(${q.afterSeq}::bigint, coalesce((
 				select cr.read_seq from channel_reads cr
@@ -780,12 +925,16 @@ export async function recentMessages(sql: SQL, reader: Principal, q: Recent): Pr
 	const before = q.when.before ?? null;
 	const instant = q.when.instant ?? null;
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
+			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by
+			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 			join channels c on c.name = m.channel
 		where know_can_read_channel(c, ${reader.id})
 			and (${before}::text is null or m.created_at < ${before}::text::timestamptz)
@@ -812,11 +961,16 @@ export async function channelHistory(sql: SQL, caller: Caller, req: Req<"channel
 	await requireReadable(sql, caller, req.channel);
 	const before = req.before ?? null;
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
+			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
-		from messages m join principals p on p.id = m.created_by
+		from messages m
+			join principals p on p.id = m.created_by
+			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 		where m.channel = ${req.channel} and (${before}::bigint is null or m.seq < ${before})
 		order by m.seq desc
 		limit ${req.limit}`;
@@ -840,26 +994,30 @@ export async function searchMessages(sql: SQL, caller: Caller, req: Req<"channel
 		), hits as (
 			select s.id, ts_rank(s.search, w.query) as rank
 			from messages s cross join wanted w
-			where s.search @@ w.query
+			where s.search @@ w.query and s.removed_at is null
 			union all
 			select s.id, ts_rank(to_tsvector('english', r.title), w.query) as rank
 			from messages s
 				cross join wanted w
 				join entries en on en.id = s.entry
 				join entry_revisions r on r.entry_id = en.id and r.current
-			where s.entry is not null
+			where s.entry is not null and s.removed_at is null
 				and to_tsvector('english', r.title) @@ w.query
 				and know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${me})
 		), best as (
 			select id, max(rank) as rank from hits group by id
 		)
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
+			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from best b
 			join messages m on m.id = b.id
 			join principals p on p.id = m.created_by
+			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 			join channels c on c.name = m.channel
 		where know_can_read_channel(c, ${me})
 			and (${channel}::text is null or m.channel = ${channel})
@@ -886,12 +1044,16 @@ export async function sharedMessages(
 	await entryAccess(sql, req.id, caller.principal);
 	const totals: TotalRow[] = await sql`select count(*)::int as total from messages where entry = ${req.id}`;
 	const rows: MessageRow[] = await sql`
-		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry,
+		select m.id, m.seq, m.channel, m.body, m.created_at, m.session_id, m.request, m.task, m.entry, m.system,
+			m.removed_at, know_principal(rb) as removed_by,
+			m.elsewhere_at, know_principal(eb) as elsewhere_by,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 			p.home as principal_home,
 			p.project as principal_project, p.name as principal_name, p.owner as principal_owner
 		from messages m
 			join principals p on p.id = m.created_by
+			left join principals rb on rb.id = m.removed_by
+			left join principals eb on eb.id = m.elsewhere_by
 			join channels c on c.name = m.channel
 		where m.entry = ${req.id} and know_can_read_channel(c, ${caller.principal.id})
 		order by m.seq desc

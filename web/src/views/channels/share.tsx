@@ -2,6 +2,7 @@
 import type { EntryDetail, EntryResult, Message, RequestInput } from "@know/protocol";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { preview } from "../../boundary.tsx";
 import { SHARED_LIMIT, useChannelChanged, useChannels, useEntry, useEntryShared, useHandles, usePrincipals } from "../../data.ts";
 import { count } from "../../format.ts";
 import { useConnectionState, useKnowd } from "../../knowd.tsx";
@@ -343,7 +344,7 @@ export function SharedIn({ id }: { id: string }) {
 								<a href={channelHref(message.channel)}>{summary ? conversationTitle(summary, me) : unknownTitle(message.channel)}</a>
 								<Time at={message.created_at} />
 							</span>
-							{message.body !== "" && <span className="share-message-text">{message.body}</span>}
+							{message.body !== "" && <span className="share-message-text">{preview(message.body)}</span>}
 						</li>
 					);
 				})}

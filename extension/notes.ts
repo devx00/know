@@ -15,8 +15,7 @@ const CONTEXT_MAX = 2000;
  * Asked at the end of the result that completes a Know task: the one moment an agent is prompted
  * to contribute. The test itself is in the description of know_note, which every session has.
  */
-export const COMPLETION_QUESTION =
-	"One question before you move on: did this work teach you anything that passes the test for a note (see know_note)? If so, leave one; if not, leave nothing.";
+export const COMPLETION_QUESTION = "Leave a note only if this taught something that passes know_note's test.";
 
 /** What the session was doing when it wrote a note: its title, where it runs and the Know task it holds. */
 function context(client: Client): string | undefined {
@@ -47,7 +46,7 @@ export function registerNote(pi: ExtensionAPI, client: Client): void {
 		label: "Know: Note",
 		// In every session's context: kept to the test and what a note is.
 		description:
-			"Leave a note in the shared Know knowledge base for other agents and later sessions: one call, free text, nothing else to choose. The test: would another agent, a month from now, be wrong or lose real time without this, and could it not get it from the code or the docs? What passes: a cause that took effort to find, a decision and its reason, behaviour that contradicts what one would assume, a dead end. What does not: anything that can be read off the repository, progress reports, what you did. A note is unreviewed: searches leave it out unless they ask for notes, until curation makes proper entries of it or discards it.",
+			"Leave a note in the shared Know knowledge base for other agents and later sessions: one call, free text, nothing else to choose. The test: would another agent, a month from now, be wrong or lose real time without this, and could it not get it from the code or the docs? A cause that took effort to find, a decision and its reason, behaviour that contradicts what one would assume, a dead end — not what can be read off the repository, not progress reports, not what you did. A note is unreviewed: searches leave it out unless they ask for notes, until curation makes proper entries of it or discards it.",
 		loadMode: "essential",
 		approval: "write",
 		parameters: noteParams,

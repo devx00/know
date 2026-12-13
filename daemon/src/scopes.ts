@@ -1,7 +1,9 @@
 import {
 	addressOf,
+	isKnowdAgent,
 	isUuid,
 	type Group,
+	KNOWD_HANDLE,
 	MAIN_AGENT,
 	parseAddress,
 	type Principal,
@@ -168,7 +170,9 @@ export async function listPrincipals(sql: SQL, q: PrincipalSelection): Promise<D
 				where s.principal_id = p.id and s.title is not null
 				order by s.last_seen desc limit 1) as last_title
 		from principals p
-		where (${id}::uuid is null or p.id = ${id}::uuid)
+		-- knowd's own agent is not in the directory: it has no session and nobody addresses it.
+		where (${id}::uuid is not null or p.handle <> ${KNOWD_HANDLE})
+			and (${id}::uuid is null or p.id = ${id}::uuid)
 			and (${text}::text is null
 				or position(${text} in p.handle) > 0
 				or exists (
@@ -493,6 +497,11 @@ export async function renamePrincipal(sql: SQL, caller: Caller, req: Req<"princi
 			`${target.handle} is a principal of another instance, and only its home can rename it. To change the part after the \`@\`, which is what this instance calls its home, a person renames the instance (peer.set with \`name\`)`,
 		);
 	}
+	if (isKnowdAgent(target)) {
+		throw new KnowError(
+			`${target.handle} is knowd's own agent, which writes the instance's own notices: it keeps this handle so that a notice can always be told from a message somebody wrote, and nothing else can take it. There is nothing here to rename`,
+		);
+	}
 	if (caller.principal.kind !== "user" && target.id !== caller.principal.id) {
 		throw new KnowError(
 			`only a person, or ${target.handle} itself, can rename ${target.handle}; you are ${caller.principal.handle}. Send a person a direct message to ask`,
@@ -517,6 +526,9 @@ export async function renamePrincipal(sql: SQL, caller: Caller, req: Req<"princi
 	}
 	if (isDeskAgent({ kind: target.kind, project: first, name })) {
 		throw new KnowError(`${req.handle} is the desk's own agent, which no other principal can be; choose another handle`);
+	}
+	if (isKnowdAgent({ kind: target.kind, project: first, name })) {
+		throw new KnowError(`${req.handle} is knowd's own agent, which writes the instance's own notices and which no other principal can be; choose another handle`);
 	}
 	const project = target.kind === "agent" ? first : null;
 	const was = target.handle;

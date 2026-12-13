@@ -11,11 +11,15 @@ const { list } = await instances(["alpha", "bravo", "charlie"], { sources: { cha
 const [A, , C] = list; // A: the working tree. C: the baseline of the compatibility window.
 const a = await connect(A.port, { kind: "user", name: "mia" });
 const c = await connect(C.port, { kind: "user", name: "sam" });
-const agentA = await connect(A.port, { kind: "agent", project: "accounts", name: "main" }, { owner: "mia" });
+const agentA = await connect(A.port, { kind: "agent", project: "api", name: "main" }, { owner: "mia" });
 const agentC = await connect(C.port, { kind: "agent", project: "work", name: "main" }, { owner: "sam" });
 
 section("the old client against the new daemon, and the other way");
-check("a hello without a client version is answered by the new daemon", a.helloResult.protocol?.version === 1, a.helloResult.protocol);
+// The client protocol is 2 since the `removal` push, which a client below it must not be sent.
+// A client that says nothing still counts as 1, is answered exactly as before, and is marked
+// stale so that it knows it is behind; nothing it does is refused for it.
+check("a hello without a client version is answered by the new daemon", a.helloResult.protocol?.version === 2 && a.helloResult.protocol?.client === 1, a.helloResult.protocol);
+check("and such a client is told it is behind, not refused", a.helloResult.protocol?.stale === true && a.helloResult.principal.handle === "user/mia", a.helloResult.protocol);
 const oldHello = c.helloResult;
 // The baseline is the tag, not a build from before the field: it answers what it speaks, and the
 // window holds as long as what it says is still what this build understands.
@@ -29,9 +33,10 @@ const aOnC = (await c.req({ op: "peer.list" })).find(p => p.id === A.id);
 check("the new side records the link", cOnA?.status === "accepted", cOnA?.status);
 check("the old side records it too", aOnC?.status === "accepted", aOnC?.status);
 check("the new side records what the baseline speaks", cOnA?.speaks?.protocol === 1 && cOnA.speaks.min === 1, cOnA?.speaks);
-// Every capability added since the baseline tag is one the baseline cannot report; `replication`
-// (the source's half of it) is the only one so far, and the flows below are what still works.
-check("and misses only what this build has added since the baseline", JSON.stringify(cOnA?.missing ?? []) === JSON.stringify(["replication"]), cOnA?.missing);
+// Every capability added since the baseline tag is one the baseline cannot report: `message.remove`
+// (a removal here is not sent to it and it keeps its copy) and `replication` (the source's half of
+// it). The flows below are what still works.
+check("and misses only what this build has added since the baseline", [...(cOnA?.missing ?? [])].sort().join(",") === "message.remove,replication", cOnA?.missing);
 check("the two are not outdated to each other", cOnA?.outdated === null, cOnA?.outdated);
 check("the old side ignores the fields it does not know", aOnC?.name === "alpha" && aOnC.given_name === "alpha", aOnC);
 

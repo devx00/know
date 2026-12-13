@@ -2,6 +2,7 @@
 import { type ChannelSummary, type Message, parties, type Principal } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Prose } from "../../boundary.tsx";
 import { conversation, useChannelChanged, useHistory, useMarkRead } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { useConnectionState, useKnowd, useLiveActivity } from "../../knowd.tsx";
@@ -317,6 +318,25 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 	);
 }
 
+/** Removes a message: the page acts as the person using it, and only a person may. */
+function Remove({ id }: { id: string }) {
+	const { connection } = useKnowd();
+	const remove = useMutation({ mutationFn: () => connection.request({ op: "message.remove", id }) });
+	return (
+		<button
+			type="button"
+			className="channels-remove"
+			title="Remove this message on this instance: its text goes and who removed it is shown in its place. The other party is told and keeps its own copy until someone there removes it."
+			disabled={remove.isPending}
+			onClick={() => {
+				if (window.confirm("Remove this message here? Its text goes on this instance and cannot be brought back. The other party keeps its copy until someone there removes it.")) remove.mutate();
+			}}
+		>
+			Remove
+		</button>
+	);
+}
+
 /** One sender's consecutive messages under one name. */
 function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at: string; messages: readonly Message[]; me: string | null }) {
 	return (
@@ -340,7 +360,16 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
 				</div>
 				{messages.map(message => (
 					<div key={message.id} className="channels-bubble" title={fullTime(message.created_at)}>
-						{message.body !== "" && <p className="channels-bubble-text">{message.body}</p>}
+						{message.removed != null ? (
+							<p className="channels-bubble-text channels-removed">Removed by {principalLabel(message.removed.by)}</p>
+						) : (
+							message.body !== "" && <Prose text={message.body} className="channels-bubble-text" />
+						)}
+						{/* The other instance removed its copy; this one keeps the text and says so. */}
+						{message.removed_elsewhere != null && (
+							<p className="channels-removed">Removed on their instance by {principalLabel(message.removed_elsewhere.by)}</p>
+						)}
+						{message.removed == null && <Remove id={message.id} />}
 						{message.entry !== null && <EntryCard id={message.entry} />}
 						{message.task !== null && (
 							<a className="channels-subject" href={taskHref(message.task)}>

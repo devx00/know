@@ -32,10 +32,10 @@ All three use lowercase letters, digits, `.`, `_` and `-`. The project cannot be
 So the simplest configuration is a URL:
 
 ```
-http://127.0.0.1:7575/mcp?project=accounts&user=sam
+http://127.0.0.1:7575/mcp?project=api&user=sam
 ```
 
-The agent then acts as `accounts`, the main agent of the project, working for `user/sam`. With `&agent=reviewer` it is `accounts/reviewer`. There is no `accounts/main`: `agent=main` means the same as leaving it out.
+The agent then acts as `api`, the main agent of the project, working for `user/sam`. With `&agent=review` it is `api/review`. There is no `api/main`: `agent=main` means the same as leaving it out.
 
 How to register an HTTP MCP server differs per client; give it the URL above, or the base URL with the three headers. A client that only speaks stdio MCP needs a bridge, which this project does not provide.
 
@@ -43,8 +43,8 @@ Without a project or a user, `tools/list` still works, and every `tools/call` an
 
 Things to know about MCP identities:
 
-- All MCP calls with the same project and agent are one principal and one session (`mcp:<handle>`, e.g. `mcp:accounts` or `mcp:accounts/reviewer`). Channel memberships made with `channel_join` persist across requests.
-- The identity is never made unique: two MCP clients configured as `accounts` are the same principal, and the same principal as an omp session called `accounts`. Give each client its own `agent` if you want to tell them apart.
+- All MCP calls with the same project and agent are one principal and one session (`mcp:<handle>`, e.g. `mcp:api` or `mcp:api/review`). Channel memberships made with `channel_join` persist across requests.
+- The identity is never made unique: two MCP clients configured as `api` are the same principal, and the same principal as an omp session called `api`. Give each client its own `agent` if you want to tell them apart.
 - MCP agents never show as online in the directory, because they hold no connection.
 - As everywhere in Know, the identity is self-declared.
 
@@ -70,7 +70,7 @@ A tool's name is the protocol operation with the dot replaced by an underscore: 
 
 That is 95 tools; `tools/list` is the current list. Many of them are for people only — the group and scope ops that change anything, and everything that decides about linked instances, discovery and pairing — and an agent that calls one is refused.
 
-Left out, because they only make sense on a connection that stays open, or because they are a person's own on their machine: `hello`, `session.update`, `watch`, `sub.create`, `sub.list`, `sub.delete`, `ack` and `note.watch`; the person-key ops other than `person.list`; the inbox, blocks, notifications and hand-off (`inbox.*`, `block.*`, `notify.watch`, `handoff.*`); and `peer.confirm`, whose digits are never shown to an agent. So there are no subscriptions over MCP.
+Left out, because they only make sense on a connection that stays open, or because they are a person's own on their machine: `hello`, `session.update`, `watch`, `sub.create`, `sub.list`, `sub.delete`, `ack` and `note.watch`; the person-key ops other than `person.list`; the inbox, blocks, removing a message and notifications and hand-off (`inbox.*`, `block.*`, `message.remove`, `notify.watch`, `handoff.*`); and `peer.confirm`, whose digits are never shown to an agent. So there are no subscriptions over MCP.
 
 Errors a caller can fix (bad arguments, a refused scope, an unknown id) come back as a tool result with `isError: true` and a message that says what to do. Arguments that do not match the schema are reported field by field.
 
@@ -101,12 +101,12 @@ curl -s http://127.0.0.1:7575/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-Search as `accounts` working for `sam`:
+Search as `api` working for `sam`:
 
 ```sh
-curl -s 'http://127.0.0.1:7575/mcp?project=accounts&user=sam' \
+curl -s 'http://127.0.0.1:7575/mcp?project=api&user=sam' \
   -H 'content-type: application/json' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"entry_query","arguments":{"semantic":"how are invoice amounts rounded","min_similarity":0.55}}}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"entry_query","arguments":{"semantic":"how are retries handled","min_similarity":0.55}}}'
 ```
 
 Any `tools/call` registers the principal in the directory if knowd has not seen it before.

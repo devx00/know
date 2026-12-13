@@ -1,6 +1,6 @@
 /** Channels, laid out like a messaging app: conversations on the left, the open one on the right. */
 import type { ChannelSummary, EntryDetail, EntryStub, Message } from "@know/protocol";
-import { count, partyNames, when, yaml } from "../../format.ts";
+import { count, elsewhereLine, partyNames, removedLine, when, yaml } from "../../format.ts";
 import { type App, type Committed, docFor, type Place, SCOPE_HINT, scopeOf, scopeProblem, View } from "../app.ts";
 import { Feed } from "../feed.ts";
 import { clock, day, entryLabel, NOTE_TYPE } from "../show.ts";
@@ -55,7 +55,7 @@ class ListPane extends Pane {
 				const last = channel.last_message;
 				const right = `${channel.unread > 0 ? `●${channel.unread} ` : ""}${last === null ? "" : clock(last.created_at)}`;
 				const name = `${channel.name === view.open ? "▸ " : ""}${channelName(channel, me)}`;
-				const preview = channel.restricted ? "restricted: not readable by you" : last === null ? "no messages yet" : `${last.created_by.handle}: ${last.body === "" && last.entry !== null ? "(shared an entry)" : oneLine(last.body)}`;
+				const preview = channel.restricted ? "restricted: not readable by you" : last === null ? "no messages yet" : `${last.created_by.handle}: ${last.removed != null ? removedLine(last) : last.body === "" && last.entry !== null ? "(shared an entry)" : oneLine(last.body)}`;
 				return [
 					[seg(padEnd(truncate(name, room - width(right) - 1), room - width(right)), channel.unread > 0 ? st.bold : st.plain), seg(right, channel.unread > 0 ? st.warn : st.dim)],
 					[seg(`  ${preview}`, st.dim)],
@@ -160,6 +160,11 @@ class ConversationPane extends Pane {
 		if (message.channel === this.#channel) this.#feed?.add(message);
 	}
 
+	/** The same message as it stands now: a tombstone, or one whose copy elsewhere was removed. */
+	replace(message: Message): void {
+		if (message.channel === this.#channel) this.#feed?.refresh();
+	}
+
 	summary(): ChannelSummary | undefined {
 		return this.view.app.channels().data?.find(channel => channel.name === this.#channel);
 	}
@@ -232,7 +237,10 @@ class ConversationPane extends Pane {
 						marked = true;
 					}
 					doc.line([seg(`${clock(message.created_at)} `, st.dim), seg(message.created_by.handle, st.who | st.bold)], undefined, `m:${message.id}`);
-					if (message.body !== "") doc.text(message.body, st.plain, 2);
+					if (message.removed != null) doc.text(removedLine(message), st.dim, 2);
+					else if (message.body !== "") doc.text(message.body, st.plain, 2);
+					const elsewhere = elsewhereLine(message);
+					if (elsewhere !== null) doc.text(elsewhere, st.dim, 2);
 					if (message.entry !== null) {
 						const card = this.#card(message.entry);
 						doc.link(card.line, card.action, `e:${message.id}`);
@@ -322,6 +330,30 @@ class ConversationPane extends Pane {
 		return true;
 	}
 
+	/** The id of the message the cursor is on, if it is on one. */
+	#under(): string | null {
+		const id = this.#doc.lines[this.#doc.cursor]?.id;
+		return typeof id === "string" && /^[a-z]:/.test(id) ? id.slice(2) : null;
+	}
+
+	/** Removes the message under the cursor, after the person has said so. */
+	#remove(): void {
+		const app = this.view.app;
+		const id = this.#under();
+		if (id === null) return;
+		app.confirm(
+			"Remove this message",
+			"Its text goes on this instance and cannot be brought back; who removed it stays in its place. The other party is told and keeps its own copy until someone there removes it.",
+			"Remove it",
+			async () => {
+				await app.request({ op: "message.remove", id });
+				this.#feed?.refresh();
+				app.store.invalidate("ch|");
+				return "The message was removed here.";
+			},
+		);
+	}
+
 	override click(_x: number, y: number): void {
 		const header = this.#header(this.summary()).length;
 		const area = this.area;
@@ -336,6 +368,12 @@ class ConversationPane extends Pane {
 		if (channel === null || summary?.restricted === true) return [];
 		const actions: Action[] = [
 			{ key: "i", label: "write", help: "Write a message: Enter sends it, Ctrl-J starts a new line, Esc leaves the box.", run: () => (this.#typing = true) },
+			{
+				key: "x",
+				label: "remove message",
+				help: "Remove the message the cursor is on: its text goes on this instance and who removed it is shown in its place. It asks first, and cannot be undone.",
+				run: () => this.#remove(),
+			},
 			{ key: "enter", label: "write / follow", help: "On a line marked ›, open what it names; otherwise write a message.", run: () => (this.#typing = true) },
 			{
 				key: "e",
@@ -405,7 +443,7 @@ class SearchPane extends Pane {
 			focused,
 			message => [
 				[seg(`${when(message.created_at)} `, st.dim), seg(message.created_by.handle, st.who), seg(` in ${message.channel}`, st.dim)],
-				[seg(`  ${oneLine(message.body)}`)],
+				[seg(`  ${message.removed != null ? removedLine(message) : oneLine(message.body)}`)],
 			],
 			result.error ?? (result.loading ? "Searching…" : "No message matches."),
 		);
@@ -482,7 +520,7 @@ export class ChannelsView extends View {
 			fields: [
 				{ kind: "choice", id: "kind", label: "Kind", options: [{ value: "direct", label: "direct: with principals you choose" }, { value: "topic", label: "topic channel: a name and a purpose" }] },
 				{ kind: "multi", id: "with", label: "With", options: app.principalChoices().filter(choice => choice.value !== app.me?.id), when: values => values.text("kind") === "direct", hint: "Up to 10. The person each agent works for takes part too. One of a linked instance is reached through that instance." },
-				{ kind: "text", id: "addresses", label: "Or addresses", when: values => values.text("kind") === "direct", hint: "Names knowd resolves, separated by spaces: @pat (a person or a project's main agent, wherever they are), @pat:laptop, @pat:laptop/accounts, accounts/review." },
+				{ kind: "text", id: "addresses", label: "Or addresses", when: values => values.text("kind") === "direct", hint: "Names knowd resolves, separated by spaces: @pat (a person or a project's main agent, wherever they are), @pat:laptop, @pat:laptop/api, api/review." },
 				{ kind: "text", id: "name", label: "Name", when: values => values.text("kind") === "topic", hint: "Lowercase letters, digits, `.`, `_` and `-`." },
 				{ kind: "area", id: "description", label: "Description", when: values => values.text("kind") === "topic", hint: "What the channel is for." },
 				{ kind: "text", id: "scope", label: "Scope", when: values => values.text("kind") === "topic", placeholder: "everyone", hint: `Who may join, read and search it. Empty: everyone. ${SCOPE_HINT}` },
@@ -522,6 +560,10 @@ export class ChannelsView extends View {
 			return true;
 		}
 		return false;
+	}
+
+	override removed(message: Message): void {
+		this.#conversation.replace(message);
 	}
 
 	override live(push: Committed): void {

@@ -3,6 +3,7 @@ import type { Handoff, InboxItem, RequestInput } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { AddressField, useResolved } from "../address.tsx";
+import { Prose } from "../boundary.tsx";
 import { useHandles, usePrincipals } from "../data.ts";
 import { count } from "../format.ts";
 import { nameProblem, SLUG_MAX } from "../identity.ts";
@@ -93,10 +94,16 @@ function ItemCard({ item, handoff }: { item: InboxItem; handoff: Handoff | undef
 				<Time at={item.updated_at} />
 				<span className={`status ${STATE_CLASSES[item.state]}`}>{STATE_LABELS[item.state]}</span>
 			</div>
-			<p className="prose inbox-last">
+			<div className="inbox-last">
 				{last.created_by.id !== from.id && <span className="who">{last.created_by.handle}: </span>}
-				{last.body !== "" ? last.body : last.entry !== null ? "Shared a knowledge entry." : "An empty message."}
-			</p>
+				{last.body !== "" ? (
+					<Prose text={last.body} />
+				) : last.entry !== null ? (
+					"Shared a knowledge entry."
+				) : (
+					"An empty message."
+				)}
+			</div>
 			{item.state === "handed" && <Handed item={item} handoff={handoff} />}
 			<div className="actions">
 				{waiting && (

@@ -48,7 +48,7 @@ export async function idByPrefix<T extends { id: string }>(ref: string, what: Li
 
 /** How an argument or flag may name a principal; knowd resolves each form, and `know resolve` shows what one names. */
 export const PRINCIPAL_FORMS =
-	"an address (`@sam`: a person, or the main agent of a project of that name; `@accounts/review`: another agent here; `@sam:laptop`: a person at a linked instance; `@sam:laptop/accounts`: an agent of theirs there), a handle (`accounts`, `accounts/review`, `user/sam`; `accounts@laptop` for one of a linked instance) or an id (a UUID; `know agents --ids`)";
+	"an address (`@sam`: a person, or the main agent of a project of that name; `@api/review`: another agent here; `@sam:laptop`: a person at a linked instance; `@sam:laptop/api`: an agent of theirs there), a handle (`api`, `api/review`, `user/sam`; `api@laptop` for one of a linked instance) or an id (a UUID; `know agents --ids`)";
 
 /** The linked instance a principal reference names, by the name it has here; null for one of this instance or an id. */
 export function instanceOf(ref: string): string | null {
@@ -108,7 +108,7 @@ export async function instanceNames(knowd: Client, ids: readonly (string | null 
 
 /**
  * Runs a request that names principals. A principal of a linked instance (`@sam:laptop`,
- * `accounts@laptop`) is known here only once that instance has shown it, so when knowd does not
+ * `api@laptop`) is known here only once that instance has shown it, so when knowd does not
  * know one, the instances named are asked for their directories and the request is made once more.
  */
 export async function seeing<T>(knowd: Client, refs: readonly string[], run: () => Promise<T>): Promise<T> {

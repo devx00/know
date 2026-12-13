@@ -1,6 +1,7 @@
 import {
 	CLIENT_PROTOCOL,
 	type Identity,
+	KNOWD_HANDLE,
 	MAIN_AGENT,
 	MIN_CLIENT_PROTOCOL,
 	NOTE_TYPE,
@@ -498,7 +499,12 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "channel.post": {
 			const { undelivered, ...posted } = await peering.postMessage(crossing, caller, req);
 			hub.publish({ kind: "message", ...posted });
-			const warning = unreadWarning(caller.principal.id, posted);
+			// A notice channel has no reader on knowd's side, so what is posted there is warned
+			// about rather than refused: the person reading along still sees it, and refusing would
+			// throw away words meant for them.
+			const warning = (await channels.noticeChannel(sql, posted.direct ? posted.message.channel : null))
+				? `${KNOWD_HANDLE} is knowd itself: this channel carries its notices and nothing there reads an answer. Your message is recorded for the person reading along; act on the task or the request the notice names instead.`
+				: unreadWarning(caller.principal.id, posted);
 			return {
 				id: posted.message.id,
 				seq: posted.message.seq,
@@ -506,6 +512,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 				...(warning === null ? {} : { warning }),
 			};
 		}
+		case "message.remove":
+			return peering.removeMessage(crossing, caller, req.id);
 		case "channel.history":
 			return channels.channelHistory(sql, caller, req);
 		case "channel.search":
@@ -578,8 +586,14 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			return discovery.look(crossing, req);
 		case "hub.set":
 			return discovery.setHub(crossing, caller, req);
-		case "hub.introduce":
-			return discovery.introduce(crossing, caller, req);
+		case "hub.introduce": {
+			const introduced = await discovery.introduce(crossing, caller, req);
+			// Told here rather than in discovery, which inbox imports: a person has to be asked for
+			// the digits, or the pairing cannot be completed at all. Whether anyone is watching is
+			// not part of it, as for a request made by URL.
+			if (introduced.confirm) void inbox.notifyCode(crossing, req.instance);
+			return introduced;
+		}
 		case "pairing.settings":
 			return discovery.pairing(sql);
 		case "pairing.configure":
@@ -773,7 +787,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
  */
 async function settleTask(caller: Caller, change: tasks.TaskChange): Promise<Task> {
 	for (const notice of change.notices) hub.publish({ kind: "message", ...notice });
-	for (const woken of await tasks.wakeReady(sql, caller, change.ready, hub.openQueues())) {
+	for (const woken of await tasks.wakeReady(sql, caller, change.ready, hub.openQueues(), change.cause)) {
 		hub.publish({ kind: "message", ...woken });
 	}
 	hub.announce({ push: "activity", kind: "task", task: change.task });

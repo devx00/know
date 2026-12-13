@@ -2,6 +2,7 @@
 import type { Assessment, EntryDetail, EntryHead, EntryResult, EntryStub, Verdict } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { Fragment, useMemo, useState } from "react";
+import { Prose } from "../../boundary.tsx";
 import {
 	useEntry,
 	useEntryChanged,
@@ -63,7 +64,7 @@ function StubBody({ entry }: { entry: EntryStub }) {
 		<>
 			<h2>Restricted entry</h2>
 			<BranchBanner entry={entry} />
-			{entry.summary !== null && <p className="prose knowledge-summary">{entry.summary}</p>}
+			{entry.summary !== null && <Prose text={entry.summary} className="knowledge-summary" />}
 			<EntryFacts entry={entry} />
 			{entry.home === null ? (
 				<AccessRequest id={entry.id} />
@@ -86,7 +87,7 @@ function EntryBody({ entry }: { entry: EntryDetail }) {
 			<ImportedBanner entry={entry} />
 			<RevisionBanner entry={entry} />
 			<BranchBanner entry={entry} />
-			{entry.summary !== null && <p className="prose knowledge-summary">{entry.summary}</p>}
+			{entry.summary !== null && <Prose text={entry.summary} className="knowledge-summary" />}
 			<EntryFacts entry={entry} />
 			<div className="knowledge-standing">
 				<Score score={entry} />
@@ -485,7 +486,7 @@ export function Assessments({ entry }: { entry: EntryDetail }) {
 								</span>
 								<Time at={assessment.at} />
 							</div>
-							<p className="prose">{assessment.evidence}</p>
+							<Prose text={assessment.evidence} className="knowledge-prose" />
 						</li>
 					))}
 				</ul>
@@ -533,7 +534,11 @@ export function RevisionHistory({ entry }: { entry: EntryDetail }) {
 							<Time at={revision.revised_at} />
 							<Confidence score={revision} />
 						</div>
-						<p className="prose">{revision.change ?? "First recorded."}</p>
+						{revision.change === null ? (
+							<p className="prose">First recorded.</p>
+						) : (
+							<Prose text={revision.change} className="knowledge-prose" />
+						)}
 						{revision.title !== null && revision.title !== entry.title && <p className="hint">Titled: {revision.title}</p>}
 					</li>
 				))}

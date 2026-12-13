@@ -1,6 +1,7 @@
 /** The left pane: every conversation, most recently active first, with what was last said in it. */
 import type { ChannelSummary, Message, Principal } from "@know/protocol";
 import { useMemo } from "react";
+import { preview } from "../../boundary.tsx";
 import { useHandles, usePrincipals } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { useLiveActivity } from "../../knowd.tsx";
@@ -198,7 +199,13 @@ function ConversationRow({ row, me, selected, to }: { row: Row; me: string | nul
 					{latest !== null ? (
 						<span className="channels-row-preview">
 							<span className="channels-row-sender">{sender(latest.created_by, me)}:</span>{" "}
-							{latest.body === "" && latest.entry !== null ? <SharedTitle id={latest.entry} /> : latest.body.slice(0, PREVIEW_MAX)}
+							{latest.removed != null ? (
+								`removed by ${latest.removed.by.handle}`
+							) : latest.body === "" && latest.entry !== null ? (
+								<SharedTitle id={latest.entry} />
+							) : (
+								preview(latest.body, PREVIEW_MAX)
+							)}
 						</span>
 					) : (
 						<span className="channels-row-preview channels-row-quiet">
