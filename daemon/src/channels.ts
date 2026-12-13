@@ -487,8 +487,11 @@ export async function removeMessage(sql: SQL, caller: Caller, id: string): Promi
  * longer holds the text, for the people here to act on as they see fit.
  */
 export async function noteRemovedElsewhere(sql: SQL, channel: string, id: string, by: Principal, at: Date): Promise<Message | null> {
+	// The other instance says when it removed its copy, and a clock ahead of this one — or a peer
+	// that simply says 2099 — must not date the notice into the future for every reader here.
+	const when = at.getTime() > Date.now() ? new Date() : at;
 	const rows: { id: string }[] = await sql`
-		update messages set elsewhere_at = ${at}, elsewhere_by = ${by.id}::uuid
+		update messages set elsewhere_at = ${when}, elsewhere_by = ${by.id}::uuid
 		where id = ${id}::uuid and channel = ${channel} and elsewhere_at is null
 		returning id`;
 	if (rows.length === 0) return null;
@@ -784,6 +787,13 @@ export async function noticeChannel(sql: SQL, name: string | null): Promise<bool
 		where c.name = ${name} and c.kind = 'direct' and p.handle = ${KNOWD_HANDLE} and p.home is null`;
 	return rows.length > 0;
 }
+
+/**
+ * What whoever writes into a notice channel is told, whether they post there (`channel.post`) or
+ * answer the inbox item the notice made (`inbox.respond`): the words are kept, and read by
+ * whoever reads along, but knowd is not listening for them.
+ */
+export const NOTICE_POST_WARNING = `${KNOWD_HANDLE} is knowd itself: this channel carries its notices and nothing there reads an answer. What you wrote is kept and whoever reads along sees it; act on the task or the request the notice names instead.`;
 
 /** Row shape of the message select lists below. */
 interface MessageRow extends PrincipalColumns {

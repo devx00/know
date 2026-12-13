@@ -3,7 +3,7 @@
  * set it aside (and block who wrote), or hand it to an agent — an existing one, or a new session
  * with an instruction.
  */
-import type { InboxItem, Message } from "@know/protocol";
+import { type InboxItem, isKnowdPrincipal, type Message, noticeTitle } from "@know/protocol";
 import { count, elapsed, removedLine, when } from "../../format.ts";
 import { type App, type Committed, docFor, type Place, View } from "../app.ts";
 import { clock, day } from "../show.ts";
@@ -30,6 +30,14 @@ const STATE_WORDS: Record<InboxItem["state"], string> = {
 	handed: "handed to an agent",
 };
 
+/**
+ * Whether the item is a notice of this instance's own: knowd writes it, nothing reads an answer
+ * to it, and it is named by what it says rather than by who wrote it.
+ */
+function isNotice(item: InboxItem): boolean {
+	return isKnowdPrincipal(item.from);
+}
+
 /** The items the person has not dealt with: what the Inbox tab counts. */
 export function openInbox(app: App): InboxItem[] {
 	return app.use("inbox|open", () => app.request({ op: "inbox.list", state: "open" })).data ?? [];
@@ -54,8 +62,8 @@ class ItemsPane extends Pane {
 			c,
 			focused,
 			(item): Line[] => [
-				[seg(item.state === "new" ? "● " : "  ", st.warn), seg(item.from.handle, st.who | st.bold), seg(`  ${elapsed(item.last.created_at)} ago`, st.dim)],
-				[seg(`  ${oneLine(item.last.body) || "(shared an entry)"}`, item.state === "new" ? st.plain : st.dim)],
+				[seg(item.state === "new" ? "● " : "  ", st.warn), seg(isNotice(item) ? noticeTitle(item.last.body) : item.from.handle, st.who | st.bold), seg(`  ${elapsed(item.last.created_at)} ago`, st.dim)],
+				[seg(`  ${item.last.removed != null ? removedLine(item.last) : oneLine(item.last.body) || "(shared an entry)"}`, item.state === "new" ? st.plain : st.dim)],
 			],
 			loaded.error ?? (loaded.loading ? "Loading…" : this.view.state === "open" ? "Nothing waits for you. t shows what was answered, set aside or handed on." : "Nothing has arrived for you yet."),
 		);
@@ -92,7 +100,8 @@ class ItemPane extends Pane {
 
 	title(): string {
 		const item = this.item;
-		return item === undefined ? "Item" : `From ${item.from.handle}`;
+		if (item === undefined) return "Item";
+		return isNotice(item) ? "A notice of this instance" : `From ${item.from.handle}`;
 	}
 
 	override typing(): boolean {
@@ -111,11 +120,12 @@ class ItemPane extends Pane {
 			return;
 		}
 		const messages = app.use(`inbox|history|${item.channel}`, () => app.request({ op: "channel.history", channel: item.channel, limit: HISTORY }));
-		const box = item.state === "new" || item.state === "answered" ? Math.max(1, Math.min(REPLY_ROWS, this.#reply.rows(c.w - 4))) : 1;
+		// Nothing reads an answer to a notice, so no answer is asked for and the box is left out.
+		const box = !isNotice(item) && (item.state === "new" || item.state === "answered") ? Math.max(1, Math.min(REPLY_ROWS, this.#reply.rows(c.w - 4))) : 1;
 		const body = c.sub(0, 0, c.w, c.h - box - 1);
 		this.#doc.set(
 			docFor(body.w - 2, doc => {
-				doc.line([seg(item.from.handle, st.who | st.bold), seg(`  ${STATE_WORDS[item.state]}`, item.state === "new" ? st.warn : st.dim)]);
+				doc.line([seg(isNotice(item) ? noticeTitle(item.last.body) : item.from.handle, st.who | st.bold), seg(`  ${STATE_WORDS[item.state]}`, item.state === "new" ? st.warn : st.dim)]);
 				const owner = app.handleOf(item.from.owner);
 				const where = item.from.home === null ? null : app.peerName(item.from.home);
 				doc.line([seg(`${owner === null ? "" : `an agent of ${owner} · `}${where === null ? "" : `on ${where} · `}${count(item.messages, "message")} · arrived ${when(item.created_at)}`, st.dim)]);
@@ -146,8 +156,11 @@ class ItemPane extends Pane {
 		this.#doc.render(body, focused && !this.#typing);
 		let y = c.h - box - 1;
 		c.line(y++, [seg("─".repeat(c.w), st.dim)]);
-		if (box === 1 && item.state !== "new" && item.state !== "answered") {
-			c.line(y, [seg(`${STATE_WORDS[item.state]}: nothing more is asked of you.`, st.dim)], 0, 1);
+		if (box === 1) {
+			const said = isNotice(item)
+				? "This instance wrote it; nothing reads an answer. d sets it aside."
+				: `${STATE_WORDS[item.state]}: nothing more is asked of you.`;
+			c.line(y, [seg(said, st.dim)], 0, 1);
 			return;
 		}
 		c.text(1, y, this.#sending ? "…" : ">", this.#typing ? st.accent | st.bold : st.dim);
@@ -187,15 +200,16 @@ class ItemPane extends Pane {
 	}
 
 	override click(_x: number, y: number): void {
+		const item = this.item;
 		const area = this.area;
-		if (area !== null && y >= area.h - REPLY_ROWS - 1) this.#typing = this.item !== undefined;
+		if (area !== null && y >= area.h - REPLY_ROWS - 1) this.#typing = item !== undefined && !isNotice(item);
 		else this.#doc.click(y);
 	}
 
 	override actions(): Action[] {
 		const item = this.item;
 		if (item === undefined) return [];
-		const answerable = item.state === "new" || item.state === "answered";
+		const answerable = !isNotice(item) && (item.state === "new" || item.state === "answered");
 		return [
 			...(answerable ? [{ key: "r", label: "answer", help: "Write an answer: Enter sends it into the conversation, Esc leaves the box.", run: () => (this.#typing = true) }] : []),
 			...this.view.itemActions(item),
@@ -247,25 +261,32 @@ export class InboxView extends View {
 
 	#dismiss(item: InboxItem): void {
 		const app = this.app;
+		// A notice is this instance's own word: there is no sender to refuse, so nothing is offered
+		// but setting it aside.
+		const notice = isNotice(item);
 		app.form({
-			title: `Set aside what ${item.from.handle} wrote`,
-			intro: "The item is set aside without an answer. Blocking also refuses what the sender asks of this instance from now on: it is refused at the door and logged.",
-			fields: [
-				{ kind: "toggle", id: "block", label: "Block the sender", value: false },
-				{
-					kind: "choice",
-					id: "what",
-					label: "Block",
-					options: [
-						{ value: "principal", label: `${item.from.handle} alone` },
-						{ value: "person", label: "the person, and the agents that work for them" },
-						{ value: "instance", label: "their whole instance" },
+			title: notice ? "Set aside this instance's notice" : `Set aside what ${item.from.handle} wrote`,
+			intro: notice
+				? "The notice is set aside. What it says happened stands; this only takes it off what waits for you."
+				: "The item is set aside without an answer. Blocking also refuses what the sender asks of this instance from now on: it is refused at the door and logged.",
+			fields: notice
+				? []
+				: [
+						{ kind: "toggle", id: "block", label: "Block the sender", value: false },
+						{
+							kind: "choice",
+							id: "what",
+							label: "Block",
+							options: [
+								{ value: "principal", label: `${item.from.handle} alone` },
+								{ value: "person", label: "the person, and the agents that work for them" },
+								{ value: "instance", label: "their whole instance" },
+							],
+							when: values => values.on("block"),
+						},
+						{ kind: "choice", id: "for", label: "For", options: BLOCK_FOR, when: values => values.on("block") },
+						{ kind: "text", id: "reason", label: "Reason", when: values => values.on("block"), hint: "Kept with the block; not told to the sender." },
 					],
-					when: values => values.on("block"),
-				},
-				{ kind: "choice", id: "for", label: "For", options: BLOCK_FOR, when: values => values.on("block") },
-				{ kind: "text", id: "reason", label: "Reason", when: values => values.on("block"), hint: "Kept with the block; not told to the sender." },
-			],
 			submit: "Set aside",
 			check: values => (values.on("block") && item.from.home === null && values.text("what") === "instance" ? "That principal is of this instance: there is no instance to block." : null),
 			run: async values => {
@@ -322,10 +343,17 @@ export class InboxView extends View {
 		const actions: Action[] = [];
 		if (item !== undefined) {
 			if (item.state === "new" || item.state === "answered") {
-				actions.push(
-					{ key: "d", label: "set aside", help: "Set the item aside without answering, and optionally block who wrote.", run: () => this.#dismiss(item) },
-					{ key: "h", label: "hand over", help: "Hand it to an agent: an existing one, or a new session, with an instruction.", run: () => this.#hand(item) },
-				);
+				actions.push({
+					key: "d",
+					label: "set aside",
+					help: isNotice(item) ? "Set the notice aside: it stops waiting for you." : "Set the item aside without answering, and optionally block who wrote.",
+					run: () => this.#dismiss(item),
+				});
+				// Handing a notice over would ask an agent to answer this instance; what the notice names
+				// is what an agent is given, under Tasks or by writing to it.
+				if (!isNotice(item)) {
+					actions.push({ key: "h", label: "hand over", help: "Hand it to an agent: an existing one, or a new session, with an instruction.", run: () => this.#hand(item) });
+				}
 			}
 			actions.push(
 				{ key: "m", label: "in channels", help: "Open the conversation under Channels.", quiet: true, run: () => app.go({ view: "channels", channel: item.channel }) },

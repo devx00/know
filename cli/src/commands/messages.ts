@@ -2,7 +2,7 @@
  * Agents and channels. Messaging is channels only: a topic channel has a name and a purpose, and a
  * direct channel is simply the one between some principals (and the people their agents work for).
  */
-import { type ChannelSummary, isUuid } from "@know/protocol";
+import { type ChannelSummary, isUuid, REMOVAL_PROTOCOL } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
@@ -181,6 +181,14 @@ async function share(ctx: Context, input: Input): Promise<void> {
 
 async function messageRemove(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
+	// A knowd that does not know the op answers with the shape its request union takes, which says
+	// nothing to a person: what is wrong is the daemon's age, so that is what is said.
+	const spoken = knowd.hello.protocol.version;
+	if (spoken < REMOVAL_PROTOCOL) {
+		throw new UsageError(
+			`This knowd speaks version ${spoken} of the client protocol and removing a message takes version ${REMOVAL_PROTOCOL}: it is too old for \`know message remove\`. Update knowd and try again.`,
+		);
+	}
 	const removed = await knowd.request({ op: "message.remove", id: input.arg("id") });
 	ctx.show(removed, () => `Removed. In its place readers see: ${removedLine(removed)}`);
 }

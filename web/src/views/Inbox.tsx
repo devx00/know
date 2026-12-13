@@ -1,5 +1,5 @@
 /** What arrived for the person and waits for them: `#/inbox[?state=all]`. One item per conversation in which someone wrote to them. */
-import type { Handoff, InboxItem, RequestInput } from "@know/protocol";
+import { type Handoff, type InboxItem, isKnowdPrincipal, noticeTitle, type RequestInput } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { AddressField, useResolved } from "../address.tsx";
@@ -77,13 +77,16 @@ function ItemCard({ item, handoff }: { item: InboxItem; handoff: Handoff | undef
 		onSuccess: changed,
 	});
 	const { from, last } = item;
+	// A notice is this instance speaking: nothing reads an answer to it, there is no sender to
+	// block, and handing it on would ask an agent to answer knowd.
+	const notice = isKnowdPrincipal(from);
 	const waiting = item.state === "new";
 	const toggle = (next: Act) => setAct(current => (current === next ? null : next));
 	return (
 		<article className="card inbox-item">
 			<div className="byline">
 				<Avatar principal={from} />
-				<span className="who mono">{from.handle}</span>
+				<span className={notice ? "who" : "who mono"}>{notice ? noticeTitle(last.body) : from.handle}</span>
 				<span>{principalRole(from, handles)}</span>
 				{item.for.id !== me && (
 					<span>
@@ -108,23 +111,33 @@ function ItemCard({ item, handoff }: { item: InboxItem; handoff: Handoff | undef
 			<div className="actions">
 				{waiting && (
 					<>
-						<button type="button" className="primary" aria-expanded={act === "respond"} onClick={() => toggle("respond")}>
-							Respond
-						</button>
-						<button type="button" aria-expanded={act === "hand"} onClick={() => toggle("hand")}>
-							Hand to an agent
-						</button>
+						{!notice && (
+							<button type="button" className="primary" aria-expanded={act === "respond"} onClick={() => toggle("respond")}>
+								Respond
+							</button>
+						)}
+						{!notice && (
+							<button type="button" aria-expanded={act === "hand"} onClick={() => toggle("hand")}>
+								Hand to an agent
+							</button>
+						)}
 						<button
 							type="button"
 							disabled={dismiss.isPending}
 							onClick={() => dismiss.mutate()}
-							title="Sets it aside without answering. The sender is not told. A later message from them opens a new item."
+							title={
+								notice
+									? "Sets the notice aside: it stops waiting for you. What it says happened stands."
+									: "Sets it aside without answering. The sender is not told. A later message from them opens a new item."
+							}
 						>
 							Dismiss
 						</button>
-						<button type="button" className="quiet" aria-expanded={act === "block"} onClick={() => toggle("block")}>
-							Block the sender
-						</button>
+						{!notice && (
+							<button type="button" className="quiet" aria-expanded={act === "block"} onClick={() => toggle("block")}>
+								Block the sender
+							</button>
+						)}
 					</>
 				)}
 				<a href={channelHref(item.channel)}>Open the conversation</a>

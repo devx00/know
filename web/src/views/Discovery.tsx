@@ -326,7 +326,13 @@ function FoundCard({ found, hubs }: { found: Found; hubs: readonly HubInfo[] }) 
 							onConfirm={() => introduce.mutate(through)}
 						/>
 					)}
-					{introduce.data && <span className="hint">{introduce.data.asked ? "Asked. Its owner has to accept." : "The hub could not pass the request on."}</span>}
+					{introduce.data && (
+						<span className="hint">
+							{introduce.data.asked
+								? `Asked. Its owner has to accept.${introduce.data.confirm === true ? " It asks for digits: its owner gives them to you, and the peer's card on Instances takes them." : ""}`
+								: "The hub could not pass the request on."}
+						</span>
+					)}
 				</div>
 			)}
 			<Problem error={introduce.error} />

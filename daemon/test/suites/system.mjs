@@ -86,6 +86,48 @@ check("both wait in their inbox, as the one conversation", item?.state === "new"
 check("whose last message is the completion", item?.last?.body.includes("completed") === true, item?.last);
 check("and is marked as the instance's own", item?.last?.system === true, item?.last);
 
+section("what the item of a notice is called, and what can be done to it");
+const told = completed.notification;
+const headline = told.body.split("\n").map(line => line.trim()).find(line => line !== "");
+check("the item is named by what the last notice says happened", told.title === headline, { title: told.title, headline });
+check("and not by knowd, which wrote every one of them", !told.title.includes("know/knowd"), told.title);
+const offered = told.actions.map(action => action.id);
+check("nothing is offered that would have knowd answer", !offered.includes("respond") && !offered.includes("hand"), offered);
+check("nor anything that would block this instance", !offered.includes("block"), offered);
+check("setting it aside and reading it are offered", offered.includes("dismiss") && offered.includes("open"), offered);
+
+section("knowd is not a sender one can block");
+const blockedFromItem = await refused(sam.req({ op: "inbox.dismiss", id: item.id, block: { what: "principal" } }));
+check("blocking the writer of a notice is refused", blockedFromItem !== null, blockedFromItem?.message);
+check("and says it would silence the person's own instance", blockedFromItem?.message.includes("silence your own instance") === true, blockedFromItem?.message);
+check("the item still waits for them", (await sam.req({ op: "inbox.list" })).some(entry => entry.id === item.id && entry.state === "new"), item?.id);
+const blockedByName = await refused(sam.req({ op: "block.create", principal: "know/knowd" }));
+check("blocking it by name is refused the same way", blockedByName?.message.includes("silence your own instance") === true, blockedByName?.message);
+check("and nothing was written down", (await sam.req({ op: "block.list" })).every(block => block.principal?.handle !== "know/knowd"), await sam.req({ op: "block.list" }));
+
+section("answering the item of a notice");
+const answeredItem = await sam.req({ op: "inbox.respond", id: item.id, body: "read, thank you" });
+check("the answer is warned about, as posting into the channel is", typeof answeredItem.warning === "string", answeredItem);
+check("and says nothing there reads it", answeredItem.warning?.includes("nothing there reads an answer") === true, answeredItem.warning);
+check("the item is answered all the same", answeredItem.state === "answered", answeredItem.state);
+
+section("handing a notice to an agent");
+const second = await sam.req({ op: "task.create", title: "renew the staging certificate", description: "renew it and say so here", assignee: "api" });
+await api.req({ op: "task.complete", id: second.id, result: "the certificate is renewed" });
+const fresh = await until(async () => (await sam.req({ op: "inbox.list" })).find(entry => entry.from?.handle === "know/knowd" && entry.state === "new") ?? null);
+await sam.req({ op: "inbox.hand", id: fresh.id, to: "webapp" });
+const brief = await until(async () => {
+	const open = await webapp.req({ op: "channel.list", kind: "direct" });
+	for (const channel of open) {
+		const said = (await webapp.req({ op: "channel.history", channel: channel.name })).find(message => message.body.startsWith("[hand-off]"));
+		if (said !== undefined) return said;
+	}
+	return null;
+});
+check("the agent is told it is a notice of this instance", brief?.body.includes("hands you a notice of this instance") === true, brief?.body);
+check("and is not told to answer knowd", brief?.body.includes("open your own conversation") === false, brief?.body);
+check("but to do what the notice asks and report back", brief?.body.includes("reads no answer") === true, brief?.body);
+
 section("a person's channels");
 const mine = await sam.req({ op: "channel.list" });
 check("their agent's notice channel is not in a person's list", !mine.some(channel => channel.name === notices.name), mine.map(channel => channel.name));

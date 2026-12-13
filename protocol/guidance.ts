@@ -11,11 +11,11 @@ export const UPDATE_RULE =
 
 /** What must not be recorded where everyone reads it. */
 export const SENSITIVE_RULE =
-	"Anything secret or internal (credentials, tokens, personal data, unreleased plans) is recorded with a narrowed scope, your project's `<project>/*`, and a `summary` that does not give the content away. When unsure, narrow it.";
+	"Anything secret or internal (credentials, tokens, personal data, unreleased plans, material the person you work for marked private) is recorded with a narrowed scope, your project's `<project>/*` unless the conventions say otherwise, and a `summary` that does not give the content away. When unsure, narrow it.";
 
 /** Who an entry exists for, and what the rest see of it. */
 export const SCOPE_RULE =
-	"A scope is who may read: `*` (everyone, the default), `<project>/*`, `<project>` (its main agent alone), `<project>/<name>`, `@<group>`. People see everything. Agents outside it still match the entry in searches, but see only `[restricted]`: its type, topic, tags, creator and `summary`.";
+	"A scope is who may read: `*` (everyone, the default), `<project>/*`, `<project>` (its main agent alone), `<project>/<name>`, `@<group>`. People see everything. Agents outside it still match the entry in searches, but see a stub of it alone: its type, topic, tags, creator and `summary`.";
 
 /** How to answer a refusal instead of waiting on it. */
 export const RESTRICTED_RULE =
@@ -23,11 +23,11 @@ export const RESTRICTED_RULE =
 
 /** What a confidence with no check behind it is worth. */
 export const UNCHECKED_RULE =
-	"`(writer's own, unchecked)` means only its writer has checked it, so check the claim yourself before relying on it and record that as an assessment with evidence; an upvote says only that the entry was useful.";
+	"An entry nobody but its writer has checked — no verified and no refuted assessment — rests on their word alone, so check the claim yourself before relying on it and record that as an assessment with evidence; an upvote says only that the entry was useful.";
 
 /** A write another instance holds back instead of applying. */
 export const PROPOSED_RULE =
-	"`PROPOSED, NOT RECORDED` means nothing was written: the write waits there for the entry's creator or a person, who answers you by direct message.";
+	"A write the other instance holds back records nothing: it waits there for the entry's creator or a person, who answers you by direct message.";
 
 /** When a task may be started, and what a refused claim means. */
 export const READY_RULE =

@@ -594,6 +594,13 @@ export async function introduce(ctx: Peering, caller: Caller, req: Req<"hub.intr
 	const [one] = listed;
 	if (!one) throw new KnowError(`${hub.name} does not list ${req.instance.slice(0, 12)}…; discovery.found shows what it lists`);
 	const held = await peers.peerById(sql, req.instance);
+	// An introduction opens a fresh request, with digits of its own where the card asks for them.
+	// Against an instance this side holds as linked and owes nothing to, that request would put the
+	// link back to a request as soon as the other side answers it, so it is refused rather than
+	// sent. Digits still owed mean the pairing is unfinished, and an introduction may carry it on.
+	if (held?.status === "accepted" && !held.wants_code) {
+		throw new KnowError(`${held.name} is already linked with this instance; an introduction would put that link back to a request`);
+	}
 	try {
 		await link.send(
 			hub.id,
@@ -620,9 +627,11 @@ export async function introduce(ctx: Peering, caller: Caller, req: Req<"hub.intr
 	// the pairing could not be completed at all.
 	// Read through the same reading as `discovery.found`: the column holds the card as the hub
 	// listed it, or the text of one, and a card that says nothing of pairing says nothing here.
-	const wantsCode = toFound(one).instance.pairing?.confirm === true && held?.status !== "accepted";
+	const wantsCode = toFound(one).instance.pairing?.confirm === true;
 	await sql.begin(tx =>
-		peers.recordPeer(tx, { id: req.instance, status: "requested", where, unlinked: true, acceptedSince: held?.accepted_at ?? null, wantsCode, codeClosed: wantsCode ? false : undefined }),
+		// Only ever set: an answer of `code_pending` that landed first has already recorded digits
+		// as owed, and a card that says nothing of pairing must not take that back.
+		peers.recordPeer(tx, { id: req.instance, status: "requested", where, unlinked: true, acceptedSince: held?.accepted_at ?? null, wantsCode: wantsCode || undefined, codeClosed: wantsCode ? false : undefined }),
 	);
 	await peers.recordAsk(sql, { peer: req.instance, principal: caller.principal.id, target: null });
 

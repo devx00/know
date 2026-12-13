@@ -503,7 +503,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			// about rather than refused: the person reading along still sees it, and refusing would
 			// throw away words meant for them.
 			const warning = (await channels.noticeChannel(sql, posted.direct ? posted.message.channel : null))
-				? `${KNOWD_HANDLE} is knowd itself: this channel carries its notices and nothing there reads an answer. Your message is recorded for the person reading along; act on the task or the request the notice names instead.`
+				? channels.NOTICE_POST_WARNING
 				: unreadWarning(caller.principal.id, posted);
 			return {
 				id: posted.message.id,
@@ -705,7 +705,11 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			const { undelivered: _, ...posted } = await peering.postMessage(crossing, caller, { op: "channel.post", channel: item.channel, body: req.body });
 			await inbox.arrived(crossing, posted);
 			hub.publish({ kind: "message", ...posted });
-			return inbox.itemOf(sql, item.id);
+			const answered = await inbox.itemOf(sql, item.id);
+			// A notice is warned about here as it is when posted into straight: the answer is kept and
+			// the item is done with, but knowd reads nothing of it.
+			const warning = (await channels.noticeChannel(sql, item.channel)) ? channels.NOTICE_POST_WARNING : undefined;
+			return { ...answered, ...(warning === undefined ? {} : { warning }) };
 		}
 		case "inbox.dismiss":
 			return inbox.dismiss(crossing, caller, req);

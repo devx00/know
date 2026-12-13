@@ -436,6 +436,19 @@ export interface PutAs {
 	acceptedBy?: Principal;
 }
 
+/** The data of the entry a revision will land on: the one named by `id`, else the one holding the type's key. */
+async function currentData(sql: SQL, type: TypeDef, id: string | undefined, data: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+	const rows: { data: Record<string, unknown> }[] =
+		id !== undefined
+			? await sql`select data from entry_revisions where entry_id = ${id}::uuid and current`
+			: type.key === null
+				? []
+				: await sql`
+					select r.data from entries en join entry_revisions r on r.entry_id = en.id and r.current
+					where en.type_name = ${type.name} and en.key = ${JSON.stringify(type.key.map(field => data[field]))}::text::jsonb`;
+	return rows[0]?.data;
+}
+
 /** The type and checked content of an `entry.put`; throws what makes it unrecordable whatever the database holds. */
 export async function putDraft(sql: SQL, req: Req<"entry.put">, as: PutAs = {}): Promise<{ type: TypeDef; draft: Draft }> {
 	if (req.type === NOTE_TYPE) throw notesHaveTheirOwnOps("recorded or revised");
@@ -461,12 +474,11 @@ export async function putDraft(sql: SQL, req: Req<"entry.put">, as: PutAs = {}):
 	if (req.update && req.id === undefined && type.key === null) {
 		throw new KnowError(`${type.name} has no key that could find the entry to update; name it with \`id\``);
 	}
-	// What the entry says now, when this revises one by id: the text it already holds is not this
+	// What the entry says now, when this revises one: the text it already holds is not this
 	// revision's doing, and an entry from before the limits must stay editable in its other fields.
-	const before =
-		req.update && req.id !== undefined
-			? ((await sql`select data from entry_revisions where entry_id = ${req.id}::uuid and current`) as { data: Record<string, unknown> }[])[0]?.data
-			: undefined;
+	// Found as the recording finds it, by `id` when one is given and otherwise by the type's key, so
+	// that a revision by key is allowed exactly as the same revision by id is.
+	const before = req.update ? await currentData(sql, type, req.id, req.data) : undefined;
 	return {
 		type,
 		draft: {

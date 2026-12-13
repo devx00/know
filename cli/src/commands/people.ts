@@ -12,7 +12,9 @@ import {
 	type InstanceId,
 	type InstanceInfo,
 	isKnowdAgent,
+	isKnowdPrincipal,
 	isUuid,
+	noticeTitle,
 	type PeerInfo,
 	type PersonInfo,
 	type PersonInstance,
@@ -24,7 +26,7 @@ import {
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
-import { bold, count, dim, indent, instanceDetail, listing, oneLine, PEOPLE_ACTIONS, peopleText, personDetail, shortInstance, when } from "../format.ts";
+import { bold, count, dim, indent, instanceDetail, listing, oneLine, PEOPLE_ACTIONS, peopleText, personDetail, removedLine, shortInstance, when } from "../format.ts";
 import { choice, INSTANCE_FORMS, limitFlag, PRINCIPAL_FORMS, seconds, seeing } from "./shared.ts";
 
 const BLOCK_KINDS = ["principal", "person", "instance"] as const;
@@ -205,9 +207,11 @@ function itemBlock(item: InboxItem): string {
 				? `handed to ${item.handed_to === null ? (item.handoff === null ? "an agent" : "a new session that has not started yet (`know handoff`)") : item.handed_to.handle}`
 				: item.state;
 	const last = item.last;
-	const body = last.body === "" && last.entry !== null ? `(shared entry ${last.entry})` : oneLine(last.body, 200);
+	const body = last.removed != null ? removedLine(last) : last.body === "" && last.entry !== null ? `(shared entry ${last.entry})` : oneLine(last.body, 200);
 	const lines = [
-		`${bold(item.from.handle)}  ${state} · ${count(item.messages, "message")} · ${when(item.updated_at)}`,
+		// A notice is named by what it says happened: every notice to a person gathers in one item,
+		// so knowd's handle at the head would read the same for all of them.
+		`${bold(isKnowdPrincipal(item.from) ? noticeTitle(last.body) : item.from.handle)}  ${state} · ${count(item.messages, "message")} · ${when(item.updated_at)}`,
 		`  ${dim(`${item.id} · ${item.channel}`)}`,
 		`  ${item.messages > 1 && last.created_by.id !== item.from.id ? `${last.created_by.handle}: ` : ""}${body}`,
 	];
@@ -231,8 +235,11 @@ async function inboxList(ctx: Context, input: Input): Promise<void> {
 	ctx.show(items, () =>
 		[
 			listing(items.map(itemBlock), all ? "Nothing has arrived for you yet." : "Nothing waits for you. `know inbox --all` shows what you answered, dismissed or handed on.", "\n"),
-			...(items.some(item => item.state === "new")
+			...(items.some(item => item.state === "new" && !isKnowdPrincipal(item.from))
 				? [dim("`know inbox respond <id> <text>` answers; `dismiss <id>` sets one aside (--block refuses the sender from then on); `hand <id>` gives it to an agent. The start of an id is enough. `know channels show <channel>` reads the whole conversation.")]
+				: []),
+			...(items.some(item => item.state === "new" && isKnowdPrincipal(item.from))
+				? [dim("A notice is this instance telling you something: nothing reads an answer to one and there is no sender to block or hand it to, so `know inbox dismiss <id>` sets it aside once you have acted on what it names.")]
 				: []),
 		].join("\n\n"),
 	);
@@ -241,7 +248,11 @@ async function inboxList(ctx: Context, input: Input): Promise<void> {
 async function inboxRespond(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
 	const item = await knowd.request({ op: "inbox.respond", id: await itemId(knowd, input.arg("id")), body: input.arg("text") });
-	ctx.show(item, () => `Answered ${item.from.handle} as ${item.for.handle}, in ${item.channel}. The item is answered on every instance of yours.\n${itemBlock(item)}`);
+	ctx.show(item, () => {
+		// knowd reads nothing of an answer to a notice; the daemon says so, and it is said here too.
+		const warned = item.warning === undefined ? "" : `\n${item.warning}`;
+		return `Answered ${item.from.handle} as ${item.for.handle}, in ${item.channel}. The item is answered on every instance of yours.${warned}\n${itemBlock(item)}`;
+	});
 }
 
 async function inboxDismiss(ctx: Context, input: Input): Promise<void> {

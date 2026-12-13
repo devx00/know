@@ -53,6 +53,40 @@ const huge = "x".repeat(60_000);
 await sql`update entry_revisions set data = jsonb_set(data, '{statement}', to_jsonb(${huge}::text)) where title = 'a plain fact'`;
 const read = await alice.req({ op: "entry.get", id: fits.id });
 check("it is still readable whole", read.data?.statement?.length === 60_000, read.data?.statement?.length);
+// The text the entry already holds is not this revision's doing: a field left exactly as it
+// stands is not measured, so the entry can still be corrected in its other fields.
+const beside = await alice.req({
+	op: "entry.put",
+	type: "fact",
+	topic: "limits.fits",
+	title: "a plain fact",
+	id: fits.id,
+	update: true,
+	change: "named where it comes from",
+	data: { statement: huge, source: "the handbook" },
+});
+check("a field left as it stands does not refuse the revision", beside.outcome === "updated", beside);
+// The same allowance for a type whose key finds the entry: nothing here names an id, and the
+// revision has to be read against what that key already holds.
+await alice.req({
+	op: "type.define",
+	name: "service",
+	description: "a service and what is noted about it",
+	schema: { type: "object", properties: { name: { type: "string" }, note: { type: "string" } }, required: ["name"] },
+	key: ["name"],
+});
+await alice.req({ op: "entry.put", type: "service", topic: "limits.keyed", title: "the api service", data: { name: "api", note: "runs in the cluster" }, scope: ["*"] });
+await sql`update entry_revisions set data = jsonb_set(data, '{note}', to_jsonb(${huge}::text)) where title = 'the api service'`;
+const byKey = await alice.req({
+	op: "entry.put",
+	type: "service",
+	topic: "limits.keyed",
+	title: "the api service, as it runs now",
+	update: true,
+	change: "a clearer title",
+	data: { name: "api", note: huge },
+});
+check("an entry over the cap is revised by its key, with no id", byKey.outcome === "updated", byKey);
 const revised = await alice.req({ op: "entry.put", type: "fact", topic: "limits.fits", title: "a plain fact", id: fits.id, update: true, change: "brought under the cap", data: { statement: "short again" } });
 check("and revising it under the cap works", revised.outcome === "updated", revised);
 await sql.end();
@@ -153,6 +187,27 @@ if (!REAL) {
 		principals: [{ id: bob.me.id, handle: "pb", kind: "agent", project: "pb", name: "main", owner: pat.me.id, home: B.id }],
 	});
 	check("a principal that is no person is refused", asAgent.ok === false, asAgent);
+	// The same agent in a conversation it does take part in: what refuses it there is the rule that
+	// only a person removes a message, and nothing else.
+	const withAgent = await bob.req({ op: "channel.direct", with: ["@ann:alpha"] });
+	const agentPost = await bob.req({ op: "channel.post", channel: withAgent.name, body: "the other instance's agent said something" });
+	await until(async () => (await ann.req({ op: "channel.history", channel: withAgent.name, limit: 20 })).find(m => m.id === agentPost.id));
+	const asParty = await A.link.inbound(B.id, "link", {
+		...asPat,
+		channel: withAgent.name,
+		id: agentPost.id,
+		as: bob.me.id,
+		principals: [{ id: bob.me.id, handle: "pb", kind: "agent", project: "pb", name: "main", owner: pat.me.id, home: B.id }],
+	});
+	check("a principal that takes part in the conversation but is no person is refused too", asParty.ok === false && /only a person/.test(asParty.error ?? ""), asParty);
+	// When the other instance says it removed its copy is its word, but a clock ahead of this one
+	// — or a peer that simply says 2099 — must not date the notice into the future for readers here.
+	const dated = await ann.req({ op: "channel.post", channel: direct.name, body: "something of its own time" });
+	await until(async () => (await pat.req({ op: "channel.history", channel: direct.name, limit: 20 })).find(m => m.id === dated.id));
+	const fromTheFuture = await A.link.inbound(B.id, "link", { ...asPat, channel: direct.name, id: dated.id, at: "2099-01-01T00:00:00.000Z" });
+	check("a notice dated in the future is taken", fromTheFuture.ok === true, fromTheFuture);
+	const noticed = (await ann.req({ op: "channel.history", channel: direct.name, limit: 20 })).find(m => m.id === dated.id);
+	check("and is recorded no later than now", noticed?.removed_elsewhere != null && Date.parse(noticed.removed_elsewhere.at) <= Date.now() + 1000, noticed?.removed_elsewhere);
 }
 
 // ───────────────────────────────────────────────────────────────────────────────────────────

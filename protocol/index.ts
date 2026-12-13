@@ -224,6 +224,30 @@ export function isKnowdAgent(identity: { kind: string; project?: string | null; 
 }
 
 /**
+ * Whether a principal is this instance's own knowd: what it writes is a notice, which nothing
+ * reads an answer to. A knowd of a linked instance (`home` set) is that instance speaking to
+ * ours, and is answered like any other principal of theirs.
+ */
+export function isKnowdPrincipal(principal: { handle: string; home: string | null }): boolean {
+	return principal.handle === KNOWD_HANDLE && principal.home === null;
+}
+
+/** How many characters of a notice's first line stand as its title. */
+const NOTICE_TITLE_CHARS = 120;
+
+/**
+ * What a notice is about, in one line: its first line, which is where knowd says what happened.
+ * Every notice to a person gathers in one inbox item, so this is what names the item rather than
+ * who wrote it, which is always knowd. Cut by code point, so a cut never splits a character.
+ */
+export function noticeTitle(body: string): string {
+	const line = body.split("\n").map(part => part.trim()).find(part => part !== "");
+	if (line === undefined) return `${KNOWD_HANDLE} wrote to you`;
+	const letters = [...line];
+	return letters.length > NOTICE_TITLE_CHARS ? `${letters.slice(0, NOTICE_TITLE_CHARS - 1).join("")}…` : line;
+}
+
+/**
  * Who a session acts as. Stable across sessions: every session of the same agent in the same
  * project is the same principal, and so is a person however often they reload the web UI.
  */
@@ -3400,7 +3424,8 @@ export interface Results {
 	"person.export": { secret: string };
 	"person.import": PersonInfo;
 	"inbox.list": InboxItem[];
-	"inbox.respond": InboxItem;
+	/** `warning`: as for `channel.post` — the answer was posted, but nothing there reads it. */
+	"inbox.respond": InboxItem & { warning?: string };
 	"inbox.dismiss": InboxItem;
 	"inbox.hand": InboxItem;
 	"block.create": Block;
