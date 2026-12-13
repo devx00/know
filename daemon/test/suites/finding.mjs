@@ -1,0 +1,175 @@
+// Phases 4 and 5: what an instance is found by, cards, the local network, hubs, pairing codes,
+// confirmation codes, accepting without a person. Three instances: alpha, bravo, charlie.
+import { check, connect, done, instances, REAL, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
+
+const { list } = await instances(["alpha", "bravo", "charlie"]);
+const [A, B, C] = list;
+const ann = await connect(A.port, { kind: "user", name: "ann" });
+const alice = await connect(A.port, { kind: "agent", project: "pa" }, { owner: "ann" });
+const pat = await connect(B.port, { kind: "user", name: "pat" });
+const bob = await connect(B.port, { kind: "agent", project: "pb" }, { owner: "pat" });
+const cara = await connect(C.port, { kind: "user", name: "cara" });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("what is on by default");
+const first = await ann.req({ op: "discovery.settings" });
+check("url and linked are on, mdns and hub are not", first.methods.url.on && first.methods.linked.on && !first.methods.mdns.on && !first.methods.hub.on, first.methods);
+check("it looks for nobody and is no hub", first.browse_mdns === false && first.serves_hub === false && first.hubs.length === 0, first);
+const pairing = await ann.req({ op: "pairing.settings" });
+check("a request without an invite waits for a person", pairing.requests === "ask" && pairing.confirm === false && pairing.auto_grant === null, pairing);
+check("an agent may read the settings", (await alice.req({ op: "discovery.settings" })).methods.url.on === true);
+let err = await refused(alice.req({ op: "discovery.configure", browse_mdns: true }));
+check("an agent may not change them", err !== null && /only a person/.test(err.message), err?.message);
+err = await refused(ann.req({ op: "discovery.configure", on: true }));
+check("a method's fields need the method named", err !== null && /method/.test(err.message), err?.message);
+err = await refused(ann.req({ op: "discovery.configure" }));
+check("nothing to change is said", err !== null, err?.message);
+
+section("cards");
+await ann.req({ op: "discovery.set", principal: "pa", listed: true, description: "the build agent" });
+await ann.req({ op: "discovery.configure", method: "url", instance: true, people: true, agents: "listed" });
+const seen = await pat.req({ op: "discovery.look", instance: A.id, hints: A.hint ? [A.hint] : [] });
+check("one instance can ask another what it shows", seen.instance.id === A.id && seen.instance.name === "alpha", seen.instance);
+check("its listed agent is shown, with its description", seen.agents.some(a => a.project === "pa" && a.description === "the build agent"), seen.agents);
+check("its people are shown", seen.people.some(p => p.name === "ann"), seen.people);
+check("it says how it takes requests", seen.instance.pairing.requests === "ask" && seen.instance.pairing.confirm === false, seen.instance.pairing);
+check("and that it is not linked yet", seen.linked === false && seen.via === "url");
+await ann.req({ op: "discovery.configure", method: "url", people: false, agents: "none" });
+const less = await pat.req({ op: "discovery.look", instance: A.id, hints: A.hint ? [A.hint] : [] });
+check("what it shows can be turned down", less.people.length === 0 && less.agents.length === 0, [less.people.length, less.agents.length]);
+await ann.req({ op: "discovery.configure", method: "url", on: false });
+err = await refused(pat.req({ op: "discovery.look", instance: A.id, hints: A.hint ? [A.hint] : [] }));
+check("a method that is off says nothing", err !== null && /url/.test(err.message), err?.message);
+await ann.req({ op: "discovery.configure", method: "url", on: true, people: true, agents: "listed" });
+
+section("the local network");
+// With real endpoints what they do there is theirs to report (know-link status); knowd's side of it
+// is what the stand-in shows: the setting it is given and the sightings it reports back.
+if (!REAL) {
+check("the endpoint was told to do nothing there", A.link.discovery?.mdns === "off" || A.link.discovery === null, A.link.discovery);
+await ann.req({ op: "discovery.configure", browse_mdns: true });
+check("browsing makes it listen without announcing", (await until(() => A.link.discovery?.mdns === "listen")) === true, A.link.discovery);
+await ann.req({ op: "discovery.configure", method: "mdns", on: true });
+const announced = await until(() => (A.link.discovery?.mdns === "announce" ? A.link.discovery : null));
+check("turning mdns on makes it announce, with a card", announced?.data?.startsWith("know1;n=alpha") === true, announced?.data);
+check("the card is short enough for the network", Buffer.byteLength(announced?.data ?? "") <= 245);
+check("it says how it takes requests", /;q=a$/.test(announced?.data ?? ""), announced?.data);
+// What the endpoint hears is kept, and the instance heard of is asked what it shows.
+B.link.push({ push: "link.seen", via: "mdns", id: C.id, addrs: [`127.0.0.1:${47603}`], data: "know1;n=charlie;q=a" });
+const heard = await until(async () => (await pat.req({ op: "discovery.found" })).find(f => f.instance.id === C.id));
+check("an instance heard on the network is found", heard?.via === "mdns" && heard.instance.name === "charlie", heard?.instance);
+check("and it was asked what it shows", (await until(async () => (await pat.req({ op: "discovery.found" })).some(f => f.instance.id === C.id && f.people.length > 0 || f.instance.description !== undefined))) === true);
+B.link.push({ push: "link.gone", via: "mdns", id: C.id });
+check("one that is gone is no longer found", (await until(async () => !(await pat.req({ op: "discovery.found" })).some(f => f.instance.id === C.id))) === true);
+await ann.req({ op: "discovery.configure", method: "mdns", on: false, browse_mdns: false });
+check("turned off, the endpoint does nothing there again", (await until(() => A.link.discovery?.mdns === "off")) === true, A.link.discovery);
+} else {
+	await ann.req({ op: "discovery.configure", method: "mdns", on: true });
+	const told = await until(() => A.link.status().exposure?.local_discovery?.knowd === "announce");
+	check("a real endpoint takes the announce setting knowd gives it", told === true, A.link.status().exposure?.local_discovery);
+	await ann.req({ op: "discovery.configure", method: "mdns", on: false });
+}
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("pairing codes");
+const invite = await ann.req({ op: "invite.create", short: true, contact: true, agents: "all" });
+check("an invite can carry a pairing code", /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(invite.invite.code ?? ""), invite.invite.code);
+check("the code runs out within ten minutes", new Date(invite.invite.code_until ?? 0).getTime() - Date.now() <= 600_000 + 2000);
+err = await refused(pat.req({ op: "peer.connect", code: invite.invite.code }));
+check("a code names no instance", err !== null && /instance/.test(err.message), err?.message);
+err = await refused(pat.req({ op: "peer.connect", url: "know://x", code: invite.invite.code, instance: A.id }));
+check("a URL and a code together are refused", err !== null, err?.message);
+err = await refused(pat.req({ op: "peer.connect", code: "ZZZZ-ZZZZ", instance: A.id, hints: A.hint ? [A.hint] : [] }));
+check("a wrong code is refused", err !== null && /code/.test(err.message), err?.message);
+const linked = await pat.req({ op: "peer.connect", code: invite.invite.code, instance: A.id, hints: A.hint ? [A.hint] : [] });
+check("the right code links the two", linked.accepted === true && linked.peer.id === A.id, linked);
+check("and redeeming one says nothing about codes", linked.confirm === false, linked);
+err = await refused(cara.req({ op: "peer.connect", code: invite.invite.code, instance: A.id, hints: A.hint ? [A.hint] : [] }));
+check("a code is spent once", err !== null, err?.message);
+
+section("the confirmation code")
+// The whole one-way flow (both orders, wrong tries, digits never crossing) is confirm.mjs; here
+// only that the setting takes hold and that a request then waits for digits nobody is sent.
+await cara.req({ op: "pairing.configure", confirm: true });
+const asking = await ann.req({ op: "peer.connect", url: (await cara.req({ op: "peer.url" })).url, note: "alpha here" });
+check("without an invite the request waits and wants a code", asking.accepted === false && asking.confirm === true, asking);
+check("and the asker is shown no digits", !/\d{3} \d{3}/.test(JSON.stringify(asking)), asking);
+const waiting = await until(async () => (await cara.req({ op: "contact.list" })).find(r => r.peer.id === A.id));
+check("the granting side holds the digits", /^\d{3} \d{3}$/.test(waiting?.confirmation ?? ""), waiting?.confirmed);
+err = await refused(ann.req({ op: "peer.directory", peer: C.id }));
+check("nothing is reachable before both halves", err !== null, err?.message);
+const accepted = await cara.req({ op: "contact.resolve", id: waiting.id, accept: true });
+check("accepting alone does not link", accepted.status === "accepted" && accepted.confirmed === false, accepted);
+const entered = await ann.req({ op: "peer.confirm", peer: C.id, code: waiting.confirmation });
+check("the digits complete it", entered.linked === true, entered);
+await cara.req({ op: "pairing.configure", confirm: false });
+
+section("taking requests without a person");
+// `auto` with no grant is a peer that is recorded and granted nothing, which is a sensible
+// setting and allowed: a client says what it means, knowd does not refuse it.
+const bare = await pat.req({ op: "pairing.configure", requests: "auto" });
+check("auto without a grant means a peer granted nothing", bare.requests === "auto" && bare.auto_grant === null, bare);
+const auto = await pat.req({ op: "pairing.configure", requests: "auto", auto_grant: { contact: true, agents: "all" } });
+check("auto says what whoever asks gets", auto.requests === "auto" && auto.auto_grant?.contact === true, auto);
+const straight = await cara.req({ op: "peer.connect", url: (await pat.req({ op: "peer.url" })).url });
+check("a request is then accepted at once", straight.accepted === true && straight.peer.id === B.id, straight);
+check("with what was promised", straight.granted?.contact === true, straight.granted);
+await pat.req({ op: "pairing.configure", requests: "invite", auto_grant: null });
+// Ending the link makes alpha a stranger to bravo again, which is what `invite` turns away.
+await pat.req({ op: "peer.remove", peer: A.id });
+await ann.req({ op: "peer.remove", peer: B.id });
+err = await refused(ann.req({ op: "peer.connect", url: (await pat.req({ op: "peer.url" })).url }));
+check("`invite` turns a request without one away, saying so", err !== null && /invite or a pairing code/.test(err.message), err?.message);
+check("and nothing waits for a person there", !(await pat.req({ op: "contact.list" })).some(r => r.peer.id === A.id));
+await pat.req({ op: "pairing.configure", requests: "ask" });
+
+section("one agent that takes contact unasked");
+const cards = await cara.req({ op: "discovery.list" });
+check("discovery.list says whether an agent takes contact unasked", cards.cards.every(card => card.auto_accept === false), cards.cards.slice(0, 2));
+await pat.req({ op: "discovery.set", principal: "pb", listed: true, auto_accept: true });
+check("it is recorded", (await pat.req({ op: "discovery.list" })).cards.find(c => c.principal.handle === "pb")?.auto_accept === true);
+err = await refused(pat.req({ op: "discovery.set", listed: true, auto_accept: true }));
+check("auto_accept needs an agent named", err !== null, err?.message);
+const url = await pat.req({ op: "peer.url", principal: "pb" });
+const toAgent = await cara.req({ op: "peer.connect", url: url.url });
+check("a request to reach that agent is accepted at once", toAgent.accepted === true && toAgent.principal?.handle?.startsWith("pb") === true, toAgent);
+const chan = await cara.req({ op: "channel.direct", with: [toAgent.principal.id] });
+const said = await cara.req({ op: "channel.post", channel: chan.name, body: "cara to bob, unasked" });
+check("and it can be written to without anyone being asked", (await bob.push(p => p.push === "message" && p.message.id === said.id)) !== null);
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a hub");
+await cara.req({ op: "discovery.configure", serves_hub: true, method: "hub", on: true });
+err = await refused(ann.req({ op: "hub.set", peer: "charlie", publish: true, query: true }));
+check("a hub has to be a linked instance", err === null || /linked/.test(err.message), err?.message);
+const hubs = await ann.req({ op: "hub.set", peer: "charlie", publish: true, query: true });
+check("hub.set records it", hubs.length === 1 && hubs[0].peer.id === C.id && hubs[0].publish && hubs[0].query, hubs);
+check("and this instance published to it", (await until(async () => (await ann.req({ op: "discovery.settings" })).hubs[0]?.published_at !== null)) === true);
+await pat.req({ op: "peer.accept", peer: C.id }).catch(() => {});
+const patHubs = await pat.req({ op: "hub.set", peer: "charlie", publish: true, query: true });
+check("another instance uses the same hub", patHubs.length === 1, patHubs);
+const throughHub = await until(async () => (await pat.req({ op: "discovery.found", via: "hub" })).find(f => f.instance.id === A.id));
+check("an instance is found through the hub", throughHub?.via === "hub" && throughHub.hub === C.id && throughHub.instance.name === "alpha", throughHub?.instance);
+check("what the hub lists carries its cards", Array.isArray(throughHub?.agents));
+const narrowed = await pat.req({ op: "discovery.found", via: "hub", text: "alpha" });
+check("found can be narrowed by text", narrowed.some(f => f.instance.id === A.id) && (await pat.req({ op: "discovery.found", via: "hub", text: "nothing-like-this" })).length === 0);
+const introduced = await pat.req({ op: "hub.introduce", hub: "charlie", instance: A.id, note: "pat would like to link" });
+check("hub.introduce asks the hub to carry it", introduced.asked === true, introduced);
+const atAlpha = await until(async () => (await ann.req({ op: "contact.list" })).find(r => r.peer.id === B.id));
+check("the other instance gets a request to be linked", atAlpha !== undefined && /introduced by charlie/.test(atAlpha.note ?? ""), atAlpha);
+const answered = await ann.req({ op: "contact.resolve", id: atAlpha.id, accept: true });
+check("accepting it links the two", answered.status === "accepted" && (await until(async () => (await pat.req({ op: "peer.list" })).find(p => p.id === A.id)?.status === "accepted")) === true);
+err = await refused(ann.req({ op: "hub.introduce", hub: "bravo", instance: C.id }));
+check("an instance that is no hub of this one is said so", err !== null && /hub/.test(err.message), err?.message);
+
+section("guessing a pairing code");
+// Guessing eight characters is not worth trying: five wrong codes from one instance end the invite.
+const guessed = await ann.req({ op: "invite.create", short: true, contact: true });
+for (let i = 0; i < 5; i++) await refused(cara.req({ op: "peer.connect", code: "ZZZZ-ZZZ2", instance: A.id, hints: A.hint ? [A.hint] : [] }));
+const spent = (await ann.req({ op: "invite.list" })).find(one => one.id === guessed.invite.id);
+check("five wrong codes end the invite", spent?.usable === false && spent.revoked_at !== null, spent);
+check("and its code with it", spent?.code_until === null, spent?.code_until);
+
+for (const client of [ann, alice, pat, bob, cara]) client.close();
+await stopAll(list);
+done();

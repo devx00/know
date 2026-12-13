@@ -4,7 +4,7 @@
  * forced claims, the order `task.list status=ready` returns, and the notice a work queue that
  * takes open tasks is woken with.
  *
- *   KNOWD=ws://127.0.0.1:7631 bun daemon/test/tasks.check.ts
+ *   KNOWD=ws://127.0.0.1:7631/ws bun daemon/test/tasks.check.ts
  *
  * It creates tasks under its own people and agents and never deletes anything: point it at a
  * scratch knowd, never at one in use.
