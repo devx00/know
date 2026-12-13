@@ -77,7 +77,7 @@ export function EntryCard({ id }: { id: string }) {
 			style={{
 				minWidth: "min(260px, 100%)",
 				maxWidth: 440,
-				borderLeft: "3px solid var(--mantine-primary-color-filled)",
+				borderLeft: "3px solid var(--mantine-color-anchor)",
 				overflowWrap: "anywhere",
 			}}
 		>
