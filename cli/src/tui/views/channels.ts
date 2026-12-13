@@ -1,5 +1,5 @@
 /** Channels, laid out like a messaging app: conversations on the left, the open one on the right. */
-import { type ChannelSummary, type Delivery, deliveryOf, delivers, type EntryDetail, type EntryStub, type Message } from "@know/protocol";
+import { type ChannelSummary, type Delivery, deliveryOf, delivers, type EntryDetail, type EntryStub, type Message, stoppedAsParty } from "@know/protocol";
 import { count, elsewhereLine, partyNames, removedLine, when, yaml } from "../../format.ts";
 import { type App, type Committed, docFor, type Place, SCOPE_HINT, scopeOf, scopeProblem, View } from "../app.ts";
 import { Feed } from "../feed.ts";
@@ -16,13 +16,23 @@ const SEARCH_LIMIT = 50;
 const SEEK_PAGES = 20;
 const COMPOSE_ROWS = 4;
 const KINDS = ["all", "topic", "direct"] as const;
+/**
+ * What "stopped" means, by whether the reader is a party to the conversation: one who takes part
+ * is still addressed by what is said there, and one who only reads along is not — the single
+ * sentence this replaces told the second that it was still a party to it, which it is not.
+ */
+export const STOPPED: Record<"party" | "reading", string> = {
+	party: "You stopped this conversation: you read it and nothing in it reaches you, though you are still a party to it. o takes it up again.",
+	reading: "You stopped this conversation of your agents: you read every word of it and nothing in it reaches you. o takes it up again.",
+};
 /** What a conversation is marked with in the list, by what it delivers to the reader. */
 const ALONG: Record<Delivery, string> = { party: "", observing: "observing · ", stopped: "stopped · ", reading: "your agents' · " };
 /** What the header says about it; nothing for a conversation that is simply the reader's own. */
 const SAYS: Record<Delivery, string | null> = {
 	party: null,
 	observing: "You are observing this conversation of your agents: what is posted here reaches you. o stops it.",
-	stopped: "You stopped this conversation: you read it and nothing in it reaches you, though you are still a party to it. o takes it up again.",
+	// Split by whether the reader takes part; see STOPPED.
+	stopped: "",
 	reading: "A conversation of your agents: you read it and are no party to it. Writing in it makes you observe it.",
 };
 
@@ -200,8 +210,9 @@ class ConversationPane extends Pane {
 		if (summary === undefined) return [];
 		if (summary.kind === "topic") return [[seg(`${oneLine(summary.description)} · scope ${summary.scope.join(", ")} · ${count(summary.messages, "message")}`, st.dim)]];
 		const lines: Line[] = [[seg(`Direct: ${partyNames(summary.participants).join(", ")}`, st.dim)]];
-		const says = SAYS[deliveryOf(summary)];
-		if (says !== null) lines.push([seg(says, st.accent)]);
+		const delivery = deliveryOf(summary);
+		const says = delivery === "stopped" ? STOPPED[stoppedAsParty(summary) ? "party" : "reading"] : SAYS[delivery];
+		if (says !== null && says !== "") lines.push([seg(says, st.accent)]);
 		const homes = [...new Set(summary.participants.flatMap(participant => (participant.home === null ? [] : [participant.home])))];
 		if (homes.length > 0) lines.push([seg(`Some take part from ${homes.map(home => this.view.app.peerName(home)).join(", ")}: what is posted is delivered there.`, st.accent)]);
 		return lines;
