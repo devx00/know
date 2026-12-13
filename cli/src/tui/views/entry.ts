@@ -1,6 +1,6 @@
 /** One entry, read in a pane: its data by its type's schema, what is known about it, and everything that can be done to it. */
 import type { EntryDetail, EntryResult, EntryStub, LinkedEntry, Note, TypeDef } from "@know/protocol";
-import { confidenceText, count, partyNames, when, yaml } from "../../format.ts";
+import { confidenceText, count, curatedMark, partyNames, when, yaml } from "../../format.ts";
 import { type App, docFor, SCOPE_HINT, scopeOf, scopeProblem } from "../app.ts";
 import type { Choice } from "../forms.ts";
 import { entryLabel, entryMarks, NOTE_TYPE } from "../show.ts";
@@ -201,7 +201,7 @@ export class EntryPane extends Pane {
 					seg(`${when(revision.revised_at)} `, st.dim),
 					seg(revision.revised_by.handle, st.who),
 					seg(`${revision.retired ? " retired it" : ""}: ${revision.change ?? "first recorded"}`),
-					seg(`  conf ${revision.confidence.toFixed(2)}${shown ? "  (shown)" : ""}`, st.dim),
+					seg(`  conf ${revision.confidence.toFixed(2)}${shown ? "  (shown)" : ""}${curatedMark(revision)}`, st.dim),
 				],
 				() => this.#navigate({ ...open, revision: revision.revision === entry.latest_revision ? null : revision.revision }),
 				`rev:${revision.revision}`,
@@ -296,6 +296,10 @@ export class EntryPane extends Pane {
 		if (entry.related_scopes.length > 0) doc.field("Related in", `${entry.related_scopes.join(", ")}: scopes that hold related knowledge`);
 		doc.field("Recorded", `by ${entry.created_by.handle}, ${when(entry.created_at)}`);
 		doc.field("Revised", `revision ${entry.revision} by ${entry.revised_by.handle}, ${when(entry.revised_at)}`);
+		// Whose knowledge it is comes first; the curator that adopted it from a note is beside it.
+		if (entry.curated_by !== undefined && entry.note !== undefined) {
+			doc.field("Curated", `by ${entry.curated_by.handle} from note ${entry.note}`);
+		}
 		if (entry.summary !== null) doc.field("Summary", `${entry.summary} (shown to readers outside its scope)`);
 		doc.line([seg(`id ${entry.id}`, st.dim)]);
 	}

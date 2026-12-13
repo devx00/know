@@ -19,6 +19,7 @@ import type {
 	Message,
 	Note,
 	NOTE_TYPE,
+	Principal,
 	RequestInput,
 	ScopeInfo,
 	Subscription,
@@ -35,6 +36,7 @@ import {
 	UPDATE_RULE,
 } from "@know/protocol/guidance.ts";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { curationNotes, fromNoteRefusal, OLDER_KNOWD } from "../config/index.ts";
 import { type Client, isPublic, readers, SCOPE_SELECTORS, text } from "./client.ts";
 import { formatAnswers, formatProposal, HERE, type Homes } from "./federation.ts";
 import { formatIngestLine } from "./project.ts";
@@ -89,6 +91,29 @@ function formatHints(hints: readonly VocabularyHint[], correct: string): string 
 			`- ${hint.kind} \`${hint.value}\` is new: no other entry uses it. Existing ${hint.kind}s it resembles, closest first: ${hint.similar.map(value => `\`${value}\``).join(", ")}.`,
 	);
 	return `\n\nVocabulary:\n${lines.join("\n")}\nIf you meant one of the existing values, ${correct}. If the new value is what you meant, leave it: nothing was refused.`;
+}
+
+/**
+ * Passes this session has already been told about an older knowd, by the notes they are bound to.
+ *
+ * Inside a curation pass the warning belongs to the pass, not to each write: a pass of twenty
+ * entries said it twenty times. Outside a pass there is nothing to scope it to and no report to
+ * carry it, so an ordinary agent is told every time — a write that was not attributed is news
+ * each time it happens when nobody is collecting it.
+ */
+const toldOlderKnowd = new Set<string>();
+
+/**
+ * The explanation that this instance's knowd is older, and the advice to update it: said once per
+ * pass and every time outside one. It is one fact about the instance, so a pass of twenty writes
+ * says it once; outside a pass there is no report collecting it, so it is said each time.
+ */
+function olderKnowdOnce(): string {
+	const pass = curationNotes(process.env).join(",");
+	if (pass === "") return ` ${OLDER_KNOWD}`;
+	if (toldOlderKnowd.has(pass)) return "";
+	toldOlderKnowd.add(pass);
+	return ` ${OLDER_KNOWD}`;
 }
 
 function formatFilter(filter: Filter): string {
@@ -154,7 +179,7 @@ export function formatEntry(entry: EntryResult, homes?: Homes): string {
 	const marks = `${instance === null ? "" : `[on ${instance}] `}${entry.type === NOTE ? "[unreviewed note] " : ""}${entry.retired ? "[retired] " : ""}`;
 	const head = [
 		`  id=${entry.id}${instance === null ? "" : ` instance=${instance}`} type=${entry.type}@${entry.version} topic=${entry.topic}${tags}`,
-		`  by ${entry.created_by.handle} at ${entry.created_at}${formatRevised(entry)}${scope}`,
+		`  by ${entry.created_by.handle} at ${entry.created_at}${formatRevised(entry)}${formatCurated(entry)}${scope}`,
 		`  ${formatScore(entry)}${similarity}`,
 		...formatPointers(entry, homes),
 	];
@@ -295,9 +320,17 @@ export function formatEntryDetail(entry: EntryDetail | EntryStub, homes?: Homes)
 	return [formatEntry(entry, homes), current, links, assessments].join("\n\n");
 }
 
+/**
+ * Who turned a note into this revision, beside whose knowledge it is: what a curator records from
+ * a note belongs to the note's writer, who is `revised_by`. Empty where nothing was curated.
+ */
+function formatCurated(revision: { curated_by?: Principal; note?: string }): string {
+	return revision.curated_by === undefined || revision.note === undefined ? "" : `; curated by ${revision.curated_by.handle} from note ${revision.note}`;
+}
+
 function formatRevision(revision: EntryRevision): string {
 	const what = revision.retired ? " (retired)" : "";
-	const lines = [`revision ${revision.revision}${what} by ${revision.revised_by.handle} at ${revision.revised_at}`];
+	const lines = [`revision ${revision.revision}${what} by ${revision.revised_by.handle} at ${revision.revised_at}${formatCurated(revision)}`];
 	if (revision.title !== null) lines.push(`  title: ${revision.title}`);
 	if (revision.change !== null) lines.push(`  change: ${revision.change}`);
 	lines.push(`  ${formatChecks(revision)}`);
@@ -843,6 +876,12 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				`Only when recording a new entry: other scopes that hold knowledge related to this one. Readers who find the entry are shown them as a pointer (\`related knowledge in: ...\`) and can add one to a query, e.g. on a public overview, the restricted scope that holds the details. One or more of: ${SCOPE_SELECTORS}. know_access op=relate changes them later.`,
 			)
 			.optional(),
+		from_note: z
+			.string()
+			.describe(
+				"Only when you are curating: the id of the pending note this entry comes from. What is recorded is then the note writer's knowledge, attributed to them, with you kept beside it as its curator; only a curator may pass it. In a curation pass it is required, and must be one of the notes of that pass.",
+			)
+			.optional(),
 		instance: z
 			.string()
 			.describe(
@@ -874,6 +913,11 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 					"`id` and `change` only apply with `update: true`. To revise an existing entry, read it with know_get first, then repeat this call with `update: true`; to record a new entry, leave both out",
 				);
 			}
+			// A curation pass binds its session to the notes it was given (`CURATION_NOTES_ENV`). The
+			// writes of such a session go from here straight to knowd, so this is where the pass's
+			// rule can hold at all: outside a pass nothing is bound and `from_note` stays optional.
+			const refusal = fromNoteRefusal(params.from_note, curationNotes(process.env));
+			if (refusal !== null) throw new Error(refusal);
 			const { homes } = client;
 			const named = params.instance === HERE ? undefined : params.instance;
 			const instance = params.update === true && params.id !== undefined ? homes.instanceFor(params.id, params.instance) : named;
@@ -906,7 +950,31 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				result.hints,
 				`correct entry ${result.id}: call know_put again with \`update: true\`, id "${result.id}", a \`change\` that says so, and the whole content with the intended topic or tags`,
 			);
-			return { ...text(`${outcome}${hints}`), details: result };
+			// What the entry now stands as, for a curator.
+			//
+			// Two things are said, and they are said on different schedules. The **outcome** — what
+			// this write recorded and whom it is attributed to — is news every time, because every
+			// write really did record or not record something. The **explanation** that this knowd
+			// is older, and the advice to update it, is one fact about the instance: it belongs to
+			// the pass, not to each of its twenty writes.
+			//
+			// The unchanged case is read before the older-knowd case, and that order is the point:
+			// an unchanged put made no revision, so there is nothing attributed either way, and a
+			// knowd that sends no `attributed_to` has told us nothing about who holds the revision
+			// that is there. Reading the missing field first made the reply say "no new revision"
+			// and then "it is recorded as yours" of an entry the owner wrote — an owner inferred
+			// from a field the server never sent. Where the server says nothing, so does the answer.
+			const attribution =
+				params.from_note === undefined
+					? ""
+					: result.outcome === "unchanged"
+						? result.attributed_to === undefined
+							? `\n\nNothing was recorded and nothing was attributed: revision ${result.revision} was already there, and whose it is was not said.${olderKnowdOnce()} What note ${params.from_note} says is in the knowledge base already; resolve it as merged into this entry.`
+							: `\n\nNothing was recorded and nothing was attributed: revision ${result.revision} stays ${result.attributed_to.handle}'s. What note ${params.from_note} says is in the knowledge base already; resolve it as merged into this entry.`
+						: result.attributed_to === undefined
+							? `\n\nIt is recorded as yours, not the note's writer's.${olderKnowdOnce()}`
+							: `\n\nRecorded as ${result.attributed_to.handle}'s knowledge, from note ${params.from_note}, with you as its curator.`;
+			return { ...text(`${outcome}${hints}${attribution}`), details: result };
 		},
 	});
 

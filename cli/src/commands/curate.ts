@@ -73,6 +73,8 @@ export interface PassResult {
 	problem: string | null;
 	/** Whether that was the inference service being unreachable, which `--watch` waits out. */
 	down: boolean;
+	/** What the pass had to say besides the outcomes, each line once; see `Pass.notices`. */
+	notices: string[];
 	/** What the person was told. */
 	report: string;
 }
@@ -86,7 +88,7 @@ function reportText(result: PassResult): string {
 	const pending = tally(result, "pending");
 	if (pending.length === result.notes.length) {
 		const why = result.problem === null ? "the model left every one of them pending" : `it stopped early: ${result.problem}`;
-		return `A curation pass over ${over} resolved nothing: ${why}. The notes stay pending.`.slice(0, REPORT_MAX);
+		return [`A curation pass over ${over} resolved nothing: ${why}. The notes stay pending.`, ...result.notices].join("\n").slice(0, REPORT_MAX);
 	}
 	const done = (["promoted", "merged", "discarded"] as const).map(outcome => `${tally(result, outcome).length} ${outcome}`).join(", ");
 	const lines = [`Curated ${over}: ${done}.`];
@@ -97,6 +99,7 @@ function reportText(result: PassResult): string {
 	if (pending.length > 0) lines.push(`Left pending: ${pending.length}${result.problem === null ? " (the model did not resolve them)" : ""}.`);
 	if (result.problem !== null) lines.push(`The pass stopped early: ${result.problem}.`);
 	lines.push("`know notes --resolved` shows each note with what became of it and why.");
+	lines.push(...result.notices);
 	return lines.join("\n").slice(0, REPORT_MAX);
 }
 
@@ -204,6 +207,7 @@ export async function runPass(ctx: Context, curator: Client, options: PassOption
 			notes: notes.map(note => ({ id: note.id, outcome: "pending" as const, entries: [], reason: null })),
 			problem: NO_TYPES,
 			down: false,
+			notices: [],
 			report: "",
 		};
 		result.report = reportText(result);
@@ -213,7 +217,17 @@ export async function runPass(ctx: Context, curator: Client, options: PassOption
 		`Pass over ${count(notes.length, "note")}${pending.length > notes.length ? ` of ${pending.length} pending` : ""} with ${provider}, as ${curator.hello.principal.handle}${instructions.path === null ? "" : `, by the instructions in ${instructions.path}`}.`,
 	);
 	await curator.request({ op: "session.update", state: { status: "working", detail: `curating ${count(notes.length, "note")}` } });
-	const pass: Pass = { curator, user: requireUser(ctx.loaded), inference: config.inference, home: paths.home, notes, instructions: instructions.text, signal: options.signal, log };
+	const pass: Pass = {
+		curator,
+		user: requireUser(ctx.loaded),
+		inference: config.inference,
+		home: paths.home,
+		notes,
+		instructions: instructions.text,
+		signal: options.signal,
+		notices: [],
+		log,
+	};
 	const problem = await PROVIDERS[provider](pass).catch((err: unknown) => {
 		// A lost connection is the caller's to deal with; anything else ends this pass and no more.
 		if (err instanceof Unreachable) throw err;
@@ -232,6 +246,7 @@ export async function runPass(ctx: Context, curator: Client, options: PassOption
 		}),
 		problem: problem === null ? null : problem.message,
 		down: problem !== null && problem.down,
+		notices: pass.notices,
 		report: "",
 	};
 	result.report = reportText(result);

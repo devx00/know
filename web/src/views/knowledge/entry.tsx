@@ -288,6 +288,16 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 				</Field>
 				<Field label="Revision by">{entry.revised_by.handle}</Field>
 				<Field label="Revision made">{fullTime(entry.revised_at)}</Field>
+				{entry.curated_by !== undefined && entry.note !== undefined && (
+					<Field label="Curated by">
+						<Group gap={6} align="baseline">
+							<Text size="sm">{entry.curated_by.handle}</Text>
+							<Anchor size="xs" href={nav.entry(entry.note)}>
+								from a note
+							</Anchor>
+						</Group>
+					</Field>
+				)}
 				<Field label={remote ? "Scope there" : "Scope"}>
 					<ScopeBadges scope={entry.scope} />
 				</Field>
@@ -630,6 +640,14 @@ export function RevisionHistory({ entry }: { entry: EntryDetail }) {
 							<Text size="xs" c="dimmed">
 								{revision.revised_by.handle}
 							</Text>
+							{revision.curated_by !== undefined && revision.note !== undefined && (
+								<Text size="xs" c="dimmed">
+									curated by {revision.curated_by.handle} from{" "}
+									<Anchor size="xs" href={nav.entry(revision.note)}>
+										a note
+									</Anchor>
+								</Text>
+							)}
 							<Time at={revision.revised_at} />
 							<Confidence score={revision} />
 						</Group>
