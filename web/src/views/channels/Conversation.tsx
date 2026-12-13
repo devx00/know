@@ -316,6 +316,28 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		height: 0,
 		placed: false,
 	});
+	/** The list ol, whose items are measured against the scroller. */
+	const list = useRef<HTMLOListElement>(null);
+	/**
+	 * The item at the top of the view when older messages were asked for, and how far below the top
+	 * of the view it was. Measuring the item itself rather than the height the chain grew by is what
+	 * keeps the message being read in place: the growth is known only after a layout the page may
+	 * already have taken (a shared entry's card, an image), and then the correction is wrong by it.
+	 */
+	const anchor = useRef<{ key: string; top: number } | null>(null);
+	const holdPosition = () => {
+		const element = scroller.current;
+		if (!element || !list.current) return;
+		for (const item of list.current.children) {
+			if (!(item instanceof HTMLElement)) continue;
+			const key = item.dataset.item;
+			if (key !== undefined && item.offsetTop + item.offsetHeight > element.scrollTop) {
+				anchor.current = { key, top: item.offsetTop - element.scrollTop };
+				return;
+			}
+		}
+		anchor.current = null;
+	};
 	/** Messages by others that arrived below while the user was reading further up. */
 	const [unseen, setUnseen] = useState(0);
 	useLayoutEffect(() => {
@@ -337,14 +359,17 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 			element.scrollTop = element.scrollHeight;
 			pinned.current = true;
 		} else if (first?.id !== before.first) {
-			// Older messages were added above: keep the ones being read where they are.
-			element.scrollTop += element.scrollHeight - before.height;
+			// Older messages were added above: keep the one being read where it is.
+			const held = anchor.current;
+			const item = held === null ? null : list.current?.querySelector<HTMLElement>(`[data-item="${CSS.escape(held.key)}"]`);
+			if (held !== null && item) element.scrollTop = Math.max(item.offsetTop - held.top, 0);
+			else element.scrollTop += element.scrollHeight - before.height;
+			anchor.current = null;
 		}
 		shown.current = { first: first?.id, last: lastSeq, height: element.scrollHeight, placed: before.placed || last !== undefined };
 	}, [messages, first, last, me]);
 
 	// A shared entry's card gets its height once the entry has arrived, long after the message did.
-	const list = useRef<HTMLOListElement>(null);
 	useEffect(() => {
 		const element = scroller.current;
 		if (!element || !list.current) return;
@@ -381,7 +406,10 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 					const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
 					pinned.current = scrollHeight - scrollTop - clientHeight < PINNED_WITHIN_PX;
 					if (pinned.current) setUnseen(0);
-					if (scrollTop < OLDER_WITHIN_PX && shown.current.placed && hasNextPage && !isFetchingNextPage) void fetchNextPage();
+					if (scrollTop < OLDER_WITHIN_PX && shown.current.placed && hasNextPage && !isFetchingNextPage) {
+						holdPosition();
+						void fetchNextPage();
+					}
 				}}
 			>
 				{hasNextPage ? (
@@ -392,7 +420,10 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 						mx="auto"
 						mb="xs"
 						disabled={isFetchingNextPage}
-						onClick={() => void fetchNextPage()}
+						onClick={() => {
+							holdPosition();
+							void fetchNextPage();
+						}}
 					>
 						{isFetchingNextPage ? "Loading older messages." : "Load older messages"}
 					</Button>
@@ -415,13 +446,13 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 						switch (item.kind) {
 							case "day":
 								return (
-									<li key={item.key}>
+									<li key={item.key} data-item={item.key}>
 										<Divider label={dayLabel(item.at)} labelPosition="center" />
 									</li>
 								);
 							case "unread":
 								return (
-									<li key={item.key} ref={divider}>
+									<li key={item.key} data-item={item.key} ref={divider}>
 										<Divider label="New messages" labelPosition="center" color="indigo" c="indigo" />
 									</li>
 								);
@@ -429,6 +460,7 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 								return (
 									<Group
 										key={item.key}
+										data-item={item.key}
 										component="li"
 										gap="xs"
 										align="flex-start"
@@ -468,7 +500,9 @@ function Remove({ id }: { id: string }) {
 	return (
 		<UnstyledButton
 			className="channels-remove"
-			style={{ alignSelf: "flex-end", color: "inherit" }}
+			// Laid out by `channels.css`: it hangs over the corner of the bubble it belongs to rather
+			// than taking a row of its own, which a one-line message was three lines tall for.
+			style={{ color: "inherit" }}
 			title="Remove this message on this instance: its text goes and who removed it is shown in its place. The other party is told and keeps its own copy until someone there removes it."
 			disabled={remove.isPending}
 			onClick={() => {
@@ -481,7 +515,7 @@ function Remove({ id }: { id: string }) {
 				}
 			}}
 		>
-			<Text size="xs" inherit>
+			<Text size="xs" c="inherit">
 				Remove
 			</Text>
 		</UnstyledButton>
@@ -528,6 +562,8 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
 						bg={mine ? "var(--accent)" : "var(--mantine-color-body)"}
 						c={mine ? "var(--on-accent)" : undefined}
 						style={{
+							// The control that removes it hangs over its corner.
+							position: "relative",
 							display: "flex",
 							flexDirection: "column",
 							alignItems: "flex-start",

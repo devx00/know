@@ -1,7 +1,8 @@
 /**
- * What arrived for the person and waits for them: `#/inbox[?state=all]`. One item per conversation
- * in which someone wrote to them. Mantine throughout, so it wears no `.legacy` wrapper and needs no
- * stylesheet of its own.
+ * The inbox as Messaging shows it: the right pane, chosen from the top of the conversation list, at
+ * `#/inbox[?state=all]`. One item per conversation in which someone wrote to the person and waits
+ * for an answer. Mantine throughout, so it wears no `.legacy` wrapper and needs no stylesheet of
+ * its own.
  */
 import { type Handoff, type InboxItem, isKnowdPrincipal, noticeTitle, type RequestInput } from "@know/protocol";
 import {
@@ -23,19 +24,20 @@ import {
 import { IconDotsVertical } from "@tabler/icons-react";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { useResolved } from "../address.tsx";
-import { Prose } from "../boundary.tsx";
-import { useHandles, usePrincipals } from "../data.ts";
-import { count } from "../format.ts";
-import { nameProblem, SLUG_MAX } from "../identity.ts";
-import { useConnectionState, useKnowd } from "../knowd.tsx";
-import { channelHref, placeHref, usePlace } from "../route.ts";
-import { homeName, principalRole, Time } from "../ui.tsx";
-import { Avatar } from "./channels/people.tsx";
-import { useHandoffs, useInbox, useInboxChanged } from "./inbox/queries.ts";
-import { type BlockTerms, BlockTermsFields, DAY_BLOCK, termsRequest } from "./inbox/terms.tsx";
+import { useResolved } from "../../address.tsx";
+import { Prose } from "../../boundary.tsx";
+import { useHandles, usePrincipals } from "../../data.ts";
+import { count } from "../../format.ts";
+import { nameProblem, SLUG_MAX } from "../../identity.ts";
+import { useConnectionState, useKnowd } from "../../knowd.tsx";
+import { channelHref } from "../../route.ts";
+import { homeName, principalRole, Time } from "../../ui.tsx";
+import { Avatar } from "../channels/people.tsx";
+import { type ChannelsPlace, inboxHref } from "../channels/place.ts";
 // The Mantine pieces step 2 built for the Tasks view; shared rather than written twice.
-import { AssigneeField, Fault, QueryState } from "./tasks/parts.tsx";
+import { AssigneeField, Fault, QueryState } from "../tasks/parts.tsx";
+import { useHandoffs, useInbox, useInboxChanged } from "./queries.ts";
+import { type BlockTerms, BlockTermsFields, DAY_BLOCK, termsRequest } from "./terms.tsx";
 
 type DismissRequest = Extract<RequestInput, { op: "inbox.dismiss" }>;
 type HandRequest = Extract<RequestInput, { op: "inbox.hand" }>;
@@ -54,43 +56,54 @@ const STATE_LABELS: Record<InboxItem["state"], string> = {
 /** The colour each state is shown in, the one the other statuses of the page use. */
 const STATE_COLOURS: Record<InboxItem["state"], string> = { new: "yellow", answered: "teal", dismissed: "gray", handed: "teal" };
 
-export function Inbox() {
-	const { params } = usePlace();
-	const all = params.get("state") === "all";
+/** `waiting`: how many items wait for an answer, the count the conversation list and the sidebar show. */
+export function InboxPane({ place, waiting }: { place: ChannelsPlace; waiting: number }) {
+	const all = place.inboxAll;
 	const inbox = useInbox(all ? "all" : "open");
 	const items = inbox.data ?? [];
 	const handoffs = useHandoffs(items.some(item => item.handoff !== null));
 	return (
-		<Stack h="100%" gap="md" p="md" style={{ minHeight: 0 }}>
-			<Group justify="space-between" align="center" wrap="nowrap">
-				<Title order={2}>Inbox</Title>
+		<Stack h="100%" gap={0} style={{ minHeight: 0 }}>
+			<Group
+				component="header"
+				gap="sm"
+				px="md"
+				py="xs"
+				wrap="nowrap"
+				style={{ flex: "none", borderBottom: "1px solid var(--mantine-color-default-border)" }}
+			>
+				<Title order={3} fz="md" style={{ flex: "none" }}>
+					Inbox
+				</Title>
+				{waiting > 0 && (
+					<Badge size="sm" circle={waiting < 10} title={count(waiting, "conversation")}>
+						{waiting > 99 ? "99+" : waiting}
+					</Badge>
+				)}
 				{/* Links rather than a segmented control: each state is an address of its own. */}
-				<Group gap={0} role="navigation" aria-label="Which items">
-					<Button variant={all ? "default" : "filled"} size="compact-sm" radius={0} component="a" href={placeHref("inbox")}>
+				<Group gap={0} role="navigation" aria-label="Which items" ml="auto" wrap="nowrap">
+					<Button variant={all ? "default" : "filled"} size="compact-sm" radius={0} component="a" href={inboxHref(place, false)}>
 						Waiting
 					</Button>
-					<Button
-						variant={all ? "filled" : "default"}
-						size="compact-sm"
-						radius={0}
-						component="a"
-						href={placeHref("inbox", [], { state: "all" })}
-					>
+					<Button variant={all ? "filled" : "default"} size="compact-sm" radius={0} component="a" href={inboxHref(place, true)}>
 						All
 					</Button>
 				</Group>
 			</Group>
-			<Text size="sm" c="dimmed" maw="80ch">
-				When someone writes to you directly, the conversation waits here until you answer it, set it aside or hand it to an agent. A
-				message sent to you as a person arrives on every instance of yours; what you do with it on one is done on all of them.
-			</Text>
-			<QueryState query={inbox} empty={items.length === 0 && (all ? "Nothing has arrived for you yet." : "Nothing waits for you.")} />
-			<ScrollArea flex={1} style={{ minHeight: 0 }}>
-				{/* What the last request answered, while the next one is on its way. */}
-				<Stack gap="md" maw={900} opacity={inbox.isPlaceholderData ? 0.55 : 1}>
-					{items.map(item => (
-						<ItemCard key={item.id} item={item} handoff={handoffs.data?.find(known => known.id === item.handoff)} />
-					))}
+			<ScrollArea flex={1} p="md" style={{ minHeight: 0 }}>
+				<Stack gap="md" maw={900}>
+					<Text size="sm" c="dimmed" maw="80ch">
+						When someone writes to you directly, the conversation waits here until you answer it, set it aside or hand it to an
+						agent. A message sent to you as a person arrives on every instance of yours; what you do with it on one is done on
+						all of them.
+					</Text>
+					<QueryState query={inbox} empty={items.length === 0 && (all ? "Nothing has arrived for you yet." : "Nothing waits for you.")} />
+					{/* What the last request answered, while the next one is on its way. */}
+					<Stack gap="md" opacity={inbox.isPlaceholderData ? 0.55 : 1}>
+						{items.map(item => (
+							<ItemCard key={item.id} item={item} handoff={handoffs.data?.find(known => known.id === item.handoff)} />
+						))}
+					</Stack>
 				</Stack>
 			</ScrollArea>
 		</Stack>
@@ -124,6 +137,13 @@ function ItemCard({ item, handoff }: { item: InboxItem; handoff: Handoff | undef
 					<Text size="xs" c="dimmed">
 						{principalRole(from, handles)}
 					</Text>
+					{/* `principalRole` names the instance only where it does not name an owner, and who wrote
+					    from where is what decides whether an item is answered at all. */}
+					{homeName(from) !== null && (
+						<Badge size="xs" variant="light" color="indigo" tt="none">
+							on {homeName(from)}
+						</Badge>
+					)}
 					{item.for.id !== me && (
 						<Text size="xs" c="dimmed">
 							to{" "}

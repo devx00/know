@@ -1,7 +1,7 @@
-/** The left pane: every conversation, most recently active first, with what was last said in it. */
+/** The left pane of Messaging: the inbox pinned at the top, then every conversation, most recently active first, with what was last said in it. */
 import type { ChannelSummary, Message, Principal } from "@know/protocol";
 import { Anchor, Badge, Box, Button, Group, NavLink, ScrollArea, Stack, Text, TextInput, Tooltip } from "@mantine/core";
-import { IconPlus, IconSearch } from "@tabler/icons-react";
+import { IconInbox, IconPlus, IconSearch } from "@tabler/icons-react";
 import { useMemo } from "react";
 import { preview } from "../../boundary.tsx";
 import { useHandles, usePrincipals } from "../../data.ts";
@@ -12,7 +12,7 @@ import { isPublic } from "../../scope.tsx";
 import { refersTo } from "../../ui.tsx";
 import { QueryState } from "../tasks/parts.tsx";
 import { ConversationAvatar, conversationMatches, conversationTitle, counterparts, partyTitle, principalLabel, RoleText } from "./people.tsx";
-import { type ChannelsPlace, channelsHref, conversationHref, KINDS, type Kind } from "./place.ts";
+import { type ChannelsPlace, channelsHref, conversationHref, inboxHref, KINDS, type Kind } from "./place.ts";
 import { SharedTitle } from "./share.tsx";
 import { listTime } from "./time.ts";
 
@@ -56,6 +56,7 @@ export function ChannelList({
 	me,
 	filter,
 	onFilter,
+	waiting,
 }: {
 	channels: { data: ChannelSummary[] | undefined; isPending: boolean; error: Error | null };
 	place: ChannelsPlace;
@@ -63,6 +64,8 @@ export function ChannelList({
 	/** What is typed in the filter box. */
 	filter: string;
 	onFilter(text: string): void;
+	/** How many conversations wait for the person's answer: what the pinned inbox row shows. */
+	waiting: number;
 }) {
 	const live = useLiveActivity();
 	const handles = useHandles();
@@ -110,7 +113,8 @@ export function ChannelList({
 						leftSection={<IconSearch size={16} />}
 						value={filter}
 						onChange={event => onFilter(event.currentTarget.value)}
-						placeholder="Filter by name, description or participant"
+						placeholder="Filter conversations"
+						title="Matches a conversation's name, its description and who takes part in it"
 						aria-label="Filter conversations"
 					/>
 					<Tooltip label="Start a direct conversation or create a topic channel" withArrow openDelay={400}>
@@ -137,7 +141,8 @@ export function ChannelList({
 									variant={current ? "filled" : "default"}
 									aria-current={current ? "true" : undefined}
 									component="a"
-									href={channelsHref({ ...place, kind: shownKind, involving: null })}
+									// The inbox address carries no kind, so narrowing the list shows the conversations.
+									href={channelsHref({ ...place, kind: shownKind, involving: null, inbox: false })}
 								>
 									{KIND_LABELS[shownKind]}
 								</Button>
@@ -163,12 +168,40 @@ export function ChannelList({
 								{" · "}
 							</>
 						)}
-						<Anchor inherit href={channelsHref({ ...place, involving: null })}>
+						<Anchor inherit href={channelsHref({ ...place, involving: null, inbox: false })}>
 							Show all
 						</Anchor>
 					</Text>
 				)}
 			</Stack>
+			{/* Pinned above the scroller: what waits for an answer stays in view however far the
+			    conversations are scrolled. */}
+			<NavLink
+				component="a"
+				href={inboxHref(place, place.inboxAll)}
+				active={place.inbox}
+				aria-current={place.inbox ? "true" : undefined}
+				py={9}
+				style={{ flex: "none", borderBottom: "1px solid var(--mantine-color-default-border)" }}
+				leftSection={<IconInbox size={22} stroke={1.6} />}
+				label={
+					<Text size="sm" fw={waiting > 0 ? 700 : 500}>
+						Inbox
+					</Text>
+				}
+				description={
+					<Group gap={6} wrap="nowrap" align="center">
+						<Text size="xs" c="dimmed" truncate="end" flex={1} style={{ minWidth: 0 }}>
+							{waiting > 0 ? count(waiting, "conversation") + " waiting for your answer" : "Nothing waits for you"}
+						</Text>
+						{waiting > 0 && (
+							<Badge size="sm" circle={waiting < 10} title={count(waiting, "conversation")} style={{ flex: "none" }}>
+								{waiting > 99 ? "99+" : waiting}
+							</Badge>
+						)}
+					</Group>
+				}
+			/>
 			<ScrollArea flex={1} style={{ minHeight: 0 }}>
 				<Box p={channels.isPending || channels.error || empty ? "sm" : 0}>
 					<QueryState query={channels} empty={empty} />
