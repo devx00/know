@@ -133,7 +133,19 @@
 	color: var(--md-accent);
 }
 
-/* A link whose scheme is not followed, and an image, which is never loaded. */
+/*
+ * Another party's text may still carry a bidirectional override; each piece of it is its own
+ * isolate so that the words of a link cannot reorder the host shown beside them, or the text after
+ * them. The characters themselves are taken out in `markdown.tsx`; this is what holds if one is
+ * ever missed.
+ */
+.md-link-text,
+.md-host,
+.md-dead-link {
+	unicode-bidi: isolate;
+}
+
+/* A link whose scheme is not followed, one into this app, and an image, which is never loaded. */
 .md-dead-link {
 	text-decoration: underline dotted;
 	color: var(--md-muted);

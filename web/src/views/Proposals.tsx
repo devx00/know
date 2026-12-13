@@ -1,10 +1,10 @@
 import type { Proposal } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
+import { Prose } from "../boundary.tsx";
 import { useEntry } from "../data.ts";
 import { count } from "../format.ts";
 import { useKnowd } from "../knowd.tsx";
-import { Markdown } from "../markdown.tsx";
 import { entryHref, placeHref, usePlace } from "../route.ts";
 import { ScopeChips } from "../scope.tsx";
 import { Problem, QueryNote, Time } from "../ui.tsx";
@@ -122,7 +122,7 @@ function RevisionCard({ proposal, base }: { proposal: Proposal; base: number }) 
 				<Time at={proposal.created_at} />
 				<StatusPill status={proposal.status} />
 			</div>
-			{proposal.put.change !== null && <Markdown text={proposal.put.change} />}
+			{proposal.put.change !== null && <Prose text={proposal.put.change} />}
 			{revised && (
 				<p className="proposals-stale">
 					The entry was revised since this proposal was written: it was written against revision {base}, and the entry
@@ -165,7 +165,7 @@ function NewEntryCard({ proposal }: { proposal: Proposal }) {
 				<Time at={proposal.created_at} />
 				<StatusPill status={proposal.status} />
 			</div>
-			{put.change !== null && <Markdown text={put.change} />}
+			{put.change !== null && <Prose text={put.change} />}
 			<div className="byline">
 				<span>type {put.type}</span>
 				{put.scope !== null && <ScopeChips scope={put.scope} />}
@@ -260,7 +260,7 @@ function Resolution({ proposal, at = null }: { proposal: Proposal; at?: string |
 					</>
 				)}
 			</p>
-			{proposal.reason !== null && <Markdown text={proposal.reason} />}
+			{proposal.reason !== null && <Prose text={proposal.reason} />}
 		</>
 	);
 }
@@ -291,7 +291,7 @@ function SentCard({ proposal }: { proposal: Proposal }) {
 					<span>{put.type}</span>
 				</span>
 			</div>
-			{put.change !== null && <Markdown text={put.change} />}
+			{put.change !== null && <Prose text={put.change} />}
 			{proposal.status !== "pending" && <Resolution proposal={proposal} at={proposal.peer.name} />}
 			<details className="proposals-content">
 				<summary>What it would record</summary>

@@ -2,6 +2,7 @@
 import type { PrincipalInfo, Task, TaskStatus, TaskWait } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { type DragEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { preview } from "../../boundary.tsx";
 import { useTaskChanged } from "../../data.ts";
 import { useKnowd } from "../../knowd.tsx";
 import { go } from "../../route.ts";
@@ -331,7 +332,7 @@ function Card({
 				</span>
 			)}
 			{task.waiting_for !== null && <Waiting wait={task.waiting_for} links={links} />}
-			<span className="tasks-card-text">{task.description.slice(0, EXCERPT_CHARS)}</span>
+			<span className="tasks-card-text">{preview(task.description, EXCERPT_CHARS)}</span>
 			<span className="tasks-card-people">
 				<span className="tasks-card-line">
 					<span className="tasks-label">for</span>

@@ -6,9 +6,9 @@
  */
 import type { EntryDetail, EntryResult } from "@know/protocol";
 import { type ReactNode, useMemo } from "react";
+import { Prose } from "../../boundary.tsx";
 import { useType } from "../../data.ts";
 import { fullTime } from "../../format.ts";
-import { Markdown } from "../../markdown.tsx";
 import { Problem } from "../../ui.tsx";
 import { useNav } from "./place.ts";
 import { entryLabel, useOutLinks } from "./queries.ts";
@@ -103,8 +103,9 @@ function Value({ value, schema, path, refs }: { value: unknown; schema: Schema |
 			);
 		}
 		if (schema?.format === "date-time" && !Number.isNaN(Date.parse(value))) return <time dateTime={value}>{fullTime(value)}</time>;
+		// A short field is a value, not prose: an underscore or a star in it is part of the value, so it is shown as written.
 		if (!isBlock(value)) return <>{value === "" ? <span className="knowledge-none">empty</span> : value}</>;
-		return <Markdown text={value} className="knowledge-prose" />;
+		return <Prose text={value} className="knowledge-prose" />;
 	}
 	if (typeof value === "boolean") return <>{value ? "yes" : "no"}</>;
 	if (Array.isArray(value)) {

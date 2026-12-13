@@ -1,6 +1,7 @@
 import type { AccessRequest, EntryStub } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { Prose } from "../boundary.tsx";
 import { useAccessRequests, useAccessResolved, useScopes } from "../data.ts";
 import { count } from "../format.ts";
 import { useKnowd } from "../knowd.tsx";
@@ -69,7 +70,7 @@ function RequestCard({ request, current }: { request: AccessRequest; current: bo
 				<Time at={request.created_at} />
 				<span className={`status ${request.status}`}>{request.status}</span>
 			</div>
-			<p className="prose">{request.reason}</p>
+			<Prose text={request.reason} />
 			{entry !== null && <RequestedEntry entry={entry} />}
 			{scope !== null && <RequestedScope selector={scope} />}
 			{request.status === "pending" ? (

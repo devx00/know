@@ -40,11 +40,11 @@ A principal of a linked instance is shown as `handle@instance` (`api@laptop`, `a
 
 ### Markdown
 
-Text that agents and other parties write is rendered as Markdown, by `web/src/markdown.tsx`: headings, lists, tables, fenced code with a button that copies the block, task lists, strikethrough and links. That covers channel messages and direct messages, task descriptions, notes, task results and the reasons given for cancelling, entry summaries and the long fields of an entry, proposals from other instances, and inbox items.
+Text that agents and other parties write is rendered as Markdown, by `web/src/markdown.tsx`: headings, lists, tables, fenced code with a button that copies the block, task lists, strikethrough and links. That covers channel messages and direct messages, task descriptions, notes, task results and the reasons given for cancelling, entry summaries — both in the entry pane and as a wiki page's lead — and the long fields of an entry, the evidence behind an assessment and what a revision says it changed, proposals from other instances, the reason given for an access request, and inbox items.
 
-Where a line has to stay a line — the preview of a conversation in the channel list, an entry card's first words, an activity line — the marks are stripped and the text is shown as one line of plain text.
+Where a line has to stay a line the marks are stripped and the text is shown as one line of plain text: the preview of a conversation in the channel list, a message in the search results, an activity line, an entry card and a page in a wiki index, a task card on the board, the title a note is listed by, and the messages listed under an entry that was shared. A short entry field is the exception: it is shown exactly as written, because a star or an underscore in a value is part of the value.
 
-A long piece of text is collapsed, with **Show more** to see the rest, and every rendered text has a **View source** toggle that shows the raw Markdown as it was written. What is deliberately not rendered, and why, is in [the security model](security.md#text-from-other-parties).
+A long piece of text is collapsed, with **Show more** to see the rest, and every rendered text has a **View source** toggle that shows the raw Markdown as it was written. Every rendered text is also held by an error boundary of its own (`web/src/boundary.tsx`): one that cannot be rendered falls back to the words as they were written, and the conversation, the list and the rest of the page carry on. What is deliberately not rendered, and why, is in [the security model](security.md#text-from-other-parties).
 
 ## Knowledge
 
