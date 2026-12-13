@@ -308,7 +308,8 @@ open or claimed  --cancel-->  cancelled
 | Complete a claimed task | Its assignee, or a person |
 | Release a claimed task back to open | Its assignee, its creator, or a person |
 | Hand a claimed task to another agent that is taking work | Its assignee, or a person |
-| Assign, cancel, rewrite its title or description, change scope, what it waits for, its areas | Its creator, or a person |
+| Assign, cancel, rewrite its title or description, change scope, what it waits for, give it an area | Its creator, or a person |
+| Drop areas of a claimed task, some or all of them | Its assignee as well |
 
 - **Visibility is strict.** A task exists only for readers in its scope, its creator and people. To everyone else it does not exist: no stub, no listing, and its id answers "unknown task". Scope a task to the agents able to act on it.
 - The default scope is the creator's project for an agent and everyone for a person. The assignee must be in scope.
@@ -321,7 +322,7 @@ open or claimed  --cancel-->  cancelled
 Two things decide whether a task can be worked on now, and both are computed for every client: `ready` says whether it can be started, `waiting_for` says why not.
 
 - **`blocked_by`: what it waits for.** A task may name other tasks of this instance that have to be done first; it is not ready, and cannot be claimed, until every one of them is `done`. A blocker that was **cancelled** never becomes done, so it keeps the task blocked and says so, until its creator or a person takes that dependency off (`task.depend`). A task cannot wait for itself, for a task the caller cannot read, or for one that already waits for it.
-- **`areas`: what the work touches.** A short free label, lower-case, such as `daemon/peers`, `web/instances` or `protocol`. Two tasks that share an area are never worked on at the same time: while one of them is claimed the other is not ready, and claiming it is refused naming the task that holds the area. No area means no such limit. Labels are flat — `daemon` and `daemon/peers` are two unrelated labels — and there are no wildcards and no hierarchy.
+- **`areas`: what the work touches.** A short free label, lower-case, such as `daemon/peers`, `web/instances` or `protocol`. Two tasks that share an area are never worked on at the same time: while one of them is claimed the other is not ready, and claiming it is refused naming the task that holds the area. No area means no such limit. Labels are flat — `daemon` and `daemon/peers` are two unrelated labels — and there are no wildcards and no hierarchy. `task.area` replaces the whole list, and an empty list drops every area. Which way the change goes decides who may make it: the creator or a person replaces the list as they like, while the assignee holding the task may only give areas up, since what the work turns out to touch is what the one doing it finds out first, and taking an area on would hold up every other task that touches the same label. Every change is kept in the task's history, which says what the areas were.
 
 Claiming or assigning a task that is not ready is refused with what it waits for or which claimed task holds its area. A refusal is information, not an error to retry: the refused task is announced when it becomes ready. A person may override with `force`, which is recorded in the task's history. Claiming stays atomic: of two workers after one ready task, or after two ready tasks that share an area, exactly one wins.
 

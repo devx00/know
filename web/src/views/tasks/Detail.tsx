@@ -407,16 +407,18 @@ function EditForm({ task, onDone }: { task: Task; onDone(): void }) {
 	const changed = useTaskChanged();
 	const [title, setTitle] = useState(task.title);
 	const [description, setDescription] = useState(task.description);
-	const sameTitle = title.trim() === task.title;
-	const sameDescription = description.trim() === task.description;
+	// Against the text as the task holds it, character for character: a field nobody opened is
+	// left out of the request, so editing one never rewrites the other into a tidier version.
+	const sameTitle = title === task.title;
+	const sameDescription = description === task.description;
 	const ready = title.trim() !== "" && description.trim() !== "" && !(sameTitle && sameDescription);
 	const edit = useMutation({
 		mutationFn: () =>
 			connection.request({
 				op: "task.edit",
 				id: task.id,
-				title: sameTitle ? undefined : title.trim(),
-				description: sameDescription ? undefined : description.trim(),
+				title: sameTitle ? undefined : title,
+				description: sameDescription ? undefined : description,
 			}),
 		onSuccess: task => {
 			changed(task);

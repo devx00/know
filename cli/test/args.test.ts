@@ -4,7 +4,7 @@
  *   bun test cli/test/args.test.ts
  */
 import { describe, expect, test } from "bun:test";
-import { commandLine } from "../src/args.ts";
+import { commandLine, parseInput } from "../src/args.ts";
 import { findCommand } from "../src/commands/index.ts";
 
 const PRELOAD = "--preload=/tmp/omp/_omp_preload.cjs";
@@ -50,5 +50,21 @@ describe("commandLine", () => {
 		expect(commandLine(["--preload", "/tmp/a b.ts", "status"], '--preload "/tmp/a b.ts"').words).toEqual(["status"]);
 		expect(commandLine(["--preload", "/tmp/a b.ts", "status"], "--preload '/tmp/a b.ts'").words).toEqual(["status"]);
 		expect(commandLine(["--preload", "/tmp/a b.ts", "status"], "--preload /tmp/a\\ b.ts").words).toEqual(["status"]);
+	});
+});
+
+describe("know tasks area", () => {
+	const found = findCommand(["tasks", "area"]);
+	if ("group" in found) throw new Error(`a group: ${found.group}`);
+	const { command } = found;
+
+	test("takes every label after the task as the new list", async () => {
+		const input = await parseInput(command, ["4f2a9c", "daemon/peers", "protocol"]);
+		expect(input.rest).toEqual(["daemon/peers", "protocol"]);
+	});
+
+	test("no labels at all is the list the task is to have, not a line that is missing one", async () => {
+		const input = await parseInput(command, ["4f2a9c"]);
+		expect(input.rest).toEqual([]);
 	});
 });

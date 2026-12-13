@@ -80,6 +80,15 @@ export class Values {
 		return typeof value === "string" ? value.trim() : "";
 	}
 
+	/**
+	 * A text or area field exactly as it stands, spaces and all. For a field whose text is kept
+	 * rather than read as a name: a form that tidies what the person never opened changes it.
+	 */
+	raw(id: string): string {
+		const value = this.#all.get(id);
+		return typeof value === "string" ? value : "";
+	}
+
 	on(id: string): boolean {
 		return this.#all.get(id) === true;
 	}

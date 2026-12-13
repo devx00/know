@@ -31,16 +31,19 @@ async function taskId(knowd: Client, ref: string): Promise<string> {
 const ORDERING =
 	"What a task waits for (`--after`, `know tasks depend`) says in which order tasks are done: a task is ready only once every task it waits for is done. Areas (`--area`, `know tasks area`) say what collides: two tasks that share an area are not worked on at the same time, so while one is claimed the other is not ready. Areas are flat labels, lower-case; `daemon` and `daemon/peers` are two unrelated labels, and there are no wildcards.";
 
+const AREA_RULE =
+	"Its creator, or a person, can replace the whole list. The agent holding the task can drop areas of it, some or all of them, because what the work turns out to touch is what the one doing it learns first; it cannot add one, since an area reaches out and holds up every other task that touches the same label. Either way the task's history keeps what the areas were.";
+
 const ACROSS =
 	"A task can be assigned to an agent or person of a linked instance (`@dana:laptop/api`, `api@laptop`) when that instance granted you tasks for it. Its instance then holds a copy, marked as such there: the assignee, or a person of that instance, notes on it and completes it on the copy, and both arrive here. Everything else about the task (assigning it to someone else, cancelling, its scope) is done here, where it lives.";
 
 /** Carries out one change to a task and shows the task as it is afterwards. */
-async function change(ctx: Context, what: string, run: (knowd: Client) => Promise<Task>): Promise<void> {
+async function change(ctx: Context, what: string | ((task: Task) => string), run: (knowd: Client) => Promise<Task>): Promise<void> {
 	const knowd = await ctx.knowd();
 	const task = await run(knowd);
 	const names = await instanceNames(knowd, [task.home]);
 	ctx.show(task, () => {
-		const lines = [what, taskLine(task, names)];
+		const lines = [typeof what === "string" ? what : what(task), taskLine(task, names)];
 		// Seen from where the task lives: the assignee works on a copy elsewhere.
 		if (task.home === null && task.assignee !== null && task.assignee.home !== null && (task.status === "open" || task.status === "claimed")) {
 			lines.push(dim(`  ${task.assignee.handle} is on a linked instance, which holds a copy of the task: its notes and its completion arrive here.`));
@@ -128,8 +131,14 @@ async function edit(ctx: Context, input: Input): Promise<void> {
 	if (title === undefined && description === undefined) {
 		throw new UsageError("Say what the task should say now: --title <text>, --description <text>, or both.");
 	}
-	await change(ctx, "Rewritten; its assignee was told, and the history keeps what it said before.", async knowd =>
-		knowd.request({ op: "task.edit", id: await taskId(knowd, input.arg("id")), title, description }),
+	await change(
+		ctx,
+		// Nobody holds an open task, so nobody was told of the rewrite.
+		task =>
+			task.assignee === null
+				? "Rewritten; the history keeps what it said before."
+				: `Rewritten; ${task.assignee.handle} was told, and the history keeps what it said before.`,
+		async knowd => knowd.request({ op: "task.edit", id: await taskId(knowd, input.arg("id")), title, description }),
 	);
 }
 
@@ -153,7 +162,10 @@ async function depend(ctx: Context, input: Input): Promise<void> {
 }
 
 async function area(ctx: Context, input: Input): Promise<void> {
-	await change(ctx, "Areas replaced.", async knowd => knowd.request({ op: "task.area", id: await taskId(knowd, input.arg("id")), areas: [...input.rest] }));
+	const areas = [...input.rest];
+	await change(ctx, areas.length === 0 ? "Areas dropped." : "Areas replaced.", async knowd =>
+		knowd.request({ op: "task.area", id: await taskId(knowd, input.arg("id")), areas }),
+	);
 }
 
 export const TASKS: readonly Command[] = [
@@ -281,9 +293,9 @@ export const TASKS: readonly Command[] = [
 	},
 	{
 		path: ["tasks", "area"],
-		summary: "Replace a task's areas: what its work touches.",
-		details: ORDERING,
-		args: [ID, { name: "label", description: "The complete new list of labels, e.g. `daemon/peers protocol`; none at all drops them.", rest: true }],
+		summary: "Replace a task's areas: what its work touches. Whoever holds it can only drop them.",
+		details: `${ORDERING}\n\n${AREA_RULE}`,
+		args: [ID, { name: "label", description: "The complete new list of labels, e.g. `daemon/peers protocol`; none at all drops them.", rest: true, optional: true }],
 		run: area,
 	},
 ];

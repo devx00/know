@@ -222,7 +222,10 @@ export async function answerTask(ctx: Peering, me: peers.Instance, peer: PeerRow
 			const status = event.kind === "cancelled" ? "cancelled" : event.kind === "completed" ? "done" : undefined;
 			// The home owns the text: an `edited` carries the new one, and any other event brings the
 			// copy back in line with it, in case an edit did not get through while this peer was older.
-			task = await tasks.applyRemote(sql, local, actor, event, { status, title, description });
+			// A rewrite carries the text it replaced as fields of its own; the copy's history reads
+			// the sentence its home reads, written here from them so that neither field can be cut.
+			const recorded = event.was === undefined ? event : { ...event, body: tasks.textBefore(event.was) };
+			task = await tasks.applyRemote(sql, local, actor, recorded, { status, title, description });
 		}
 	} else if (local.home === null && local.assignee?.home === peer.id) {
 		// The assignee's instance says what was done to its copy, which there the assignee and

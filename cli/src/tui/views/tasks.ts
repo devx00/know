@@ -136,11 +136,23 @@ function taskActions(view: TasksView, task: Task | undefined): Action[] {
 							? "Give the task a title."
 							: values.text("description") === ""
 								? "Describe what has to be done."
-								: values.text("title") === task.title && values.text("description") === task.description
+								: values.raw("title") === task.title && values.raw("description") === task.description
 									? "Nothing is changed: edit the title or the description."
 									: null,
-					run: values =>
-						app.request({ op: "task.edit", id: task.id, title: values.text("title"), description: values.text("description") }).then(done("says something else now")),
+					run: values => {
+						// What the person left as the task holds it is left out of the request, down to its
+						// spaces: rewriting a title is not a reason to tidy a description nobody opened.
+						const title = values.raw("title");
+						const description = values.raw("description");
+						return app
+							.request({
+								op: "task.edit",
+								id: task.id,
+								title: title === task.title ? undefined : title,
+								description: description === task.description ? undefined : description,
+							})
+							.then(done("says something else now"));
+					},
 				}),
 		},
 		{
@@ -185,7 +197,7 @@ function taskActions(view: TasksView, task: Task | undefined): Action[] {
 			run: () =>
 				app.form({
 					title: "Replace the task's areas",
-					intro: "Free labels for what the work touches, e.g. daemon/peers protocol. Flat: daemon and daemon/peers are unrelated. Empty drops them.",
+					intro: "Free labels for what the work touches, e.g. daemon/peers protocol. Flat: daemon and daemon/peers are unrelated. Empty drops them. The agent holding the task can only drop areas of it; giving it one is its creator's, or a person's.",
 					fields: [{ kind: "text", id: "areas", label: "Areas", value: task.areas.join(" ") }],
 					submit: "Replace",
 					run: values =>

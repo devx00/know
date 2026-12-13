@@ -120,8 +120,9 @@ export const MIN_PEER_PROTOCOL = holdWindow("MIN_PEER_PROTOCOL", PEER_PROTOCOL, 
  * `instance.name`: reports what it calls itself in `peer.identity`, so the other side can keep
  * its `given_name` current. `confirm.code`: the one-way confirmation code. `desk`, `hub`:
  * `desk.*` and `hub.*`. `tasks`, `proposals`, `entries`: `peer.task`, `peer.proposal`,
- * `peer.entry`. `task.edit`: the `edited` event of `peer.task`, which an instance without it
- * would refuse as a kind it does not know, leaving its copy saying what the task no longer says.
+ * `peer.entry`. `task.edit`: the `edited` event of `peer.task`, which carries the title and the
+ * description it replaced as fields of their own (`was`) and which an instance without it would
+ * refuse as a kind it does not know, leaving its copy saying what the task no longer says.
  * `inbox.read`: `peer.read`. `replication`: `peer.feed`, the entries a subscription of the asking
  * instance is to copy.
  */
@@ -1733,7 +1734,13 @@ export const Request = z.discriminatedUnion("op", [
 		add: z.array(z.uuid()).max(50).optional(),
 		remove: z.array(z.uuid()).max(50).optional(),
 	}),
-	/** Replaces a task's areas (the complete list, empty to drop them). Its creator or a person may. */
+	/**
+	 * Replaces a task's areas (the complete list, empty to drop them). Which way the change goes
+	 * decides who may make it: the creator or a person replaces the list as they like, while the
+	 * assignee holding the task may only give areas up — it is the one finding out what the work
+	 * really touches, and taking an area on would hold up every other task touching that label.
+	 * The task's history keeps what the areas were.
+	 */
 	z.object({ op: z.literal("task.area"), id: z.uuid(), areas: z.array(TaskArea).max(20) }),
 
 	/**
@@ -2754,9 +2761,9 @@ export interface TaskEvent {
 	by: Principal;
 	/**
 	 * The note, result or reason; what was handed over (`handed`); the title and description as
-	 * they stood before the change (`edited`); what was added to or removed from `blocked_by`
-	 * (`depends`) or the areas as they now stand (`area`); why a claim was forced. Null for the
-	 * other kinds.
+	 * they stood before the change (`edited`, both whole); what was added to or removed from
+	 * `blocked_by` (`depends`), or the areas as they now stand and as they were (`area`); why a
+	 * claim was forced. Null for the other kinds.
 	 */
 	body: string | null;
 	/** `assigned`, `handed`: whom the task was given to. Null for the other kinds. */
@@ -4194,6 +4201,12 @@ export const PeerRequest = z.discriminatedUnion("op", [
 			id: z.uuid(),
 			kind: z.enum(["assigned", "note", "completed", "cancelled", "edited"]),
 			body: z.string().max(8000).nullable(),
+			/**
+			 * `edited`: the title and the description as they stood, each a field of its own and
+			 * whole, with `body` null. The receiver writes them into the history of its copy as the
+			 * home does, so that no bound on a body can cut a title or the tail of a description.
+			 */
+			was: z.object({ title: z.string().min(1).max(300), description: z.string().min(1).max(8000) }).optional(),
 			at: z.iso.datetime({ offset: true }),
 		}),
 		notice: Notice.nullable(),

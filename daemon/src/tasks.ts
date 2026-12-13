@@ -15,7 +15,14 @@ type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 export interface TaskRelay {
 	/** The instance to tell, by id. */
 	peer: string;
-	event: { id: string; kind: "assigned" | "note" | "completed" | "cancelled" | "edited"; body: string | null; at: string };
+	event: {
+		id: string;
+		kind: "assigned" | "note" | "completed" | "cancelled" | "edited";
+		body: string | null;
+		at: string;
+		/** `edited`: the text the rewrite replaced, each field of its own, so that neither can be cut. */
+		was?: { title: string; description: string };
+	};
 	/** The message that tells the principal over there, when the change owed it one. */
 	notice: Message | null;
 	/** The task was just given to a principal of that instance: it is asked before the change, not told after. */
@@ -222,6 +229,27 @@ function requireCreator(caller: Caller, task: Task, doing: string): void {
 	if (isPerson(caller) || creator.id === caller.principal.id) return;
 	throw new KnowError(
 		`task ${task.id} was created by ${creator.handle}; only ${creator.handle} or a person can ${doing}. Add a note to the task asking ${creator.handle} to`,
+	);
+}
+
+/**
+ * Who may change what a task collides with. The rule is the direction of the change, not who is
+ * asking: a change that only gives areas up narrows the task to what the work turned out to
+ * touch, which whoever is doing it learns first, so the assignee holding it may make that one; a
+ * change that takes an area on reaches out and holds up every other task touching it, so it stays
+ * with the creator. A person may do either.
+ */
+function requireAreas(caller: Caller, task: Task, areas: readonly string[]): void {
+	const creator = task.created_by;
+	const me = caller.principal;
+	if (isPerson(caller) || creator.id === me.id) return;
+	const added = areas.filter(area => !task.areas.includes(area));
+	const holding = task.status === "claimed" && task.assignee?.id === me.id;
+	if (holding && added.length === 0) return;
+	throw new KnowError(
+		holding
+			? `task ${task.id} is yours to narrow, not to widen: while you hold it you can drop areas of it, but ${added.join(", ")} would hold up every other task that touches that, so only its creator ${creator.handle} or a person can give it one. Add a note to the task asking ${creator.handle} to`
+			: `task ${task.id} was created by ${creator.handle}; only ${creator.handle} or a person can change its areas, and its assignee can only drop areas of a task it holds. Add a note to the task asking ${creator.handle} to`,
 	);
 }
 
@@ -460,7 +488,12 @@ interface Plan {
 function relaysOf(before: Task, after: Task, event: { id: string; kind: TaskEvent["kind"]; body: string | null; at: string }, told: Told[]): TaskRelay[] {
 	const relay = (peer: string, kind: TaskRelay["event"]["kind"], party: string, asked: boolean): TaskRelay => ({
 		peer,
-		event: { id: event.id, kind, body: event.body, at: event.at },
+		// A rewrite sends the text it replaced as two fields rather than as the sentence the history
+		// here reads, so that no bound on one body can cut a title or a description short over a link.
+		event:
+			kind === "edited"
+				? { id: event.id, kind, body: null, at: event.at, was: { title: before.title, description: before.description } }
+				: { id: event.id, kind, body: event.body, at: event.at },
 		notice: told.find(notice => notice.to === party)?.posted.message ?? null,
 		asked,
 	});
@@ -582,8 +615,17 @@ function requireHome(task: Task, doing: string): void {
 	);
 }
 
+/**
+ * A title as a notice carries it. A notice is one line, where its body is a pointer to the task
+ * and the rest of the message follows it, while a title may legally run over several lines, so
+ * every break in it is folded away here.
+ */
+function oneLine(title: string): string {
+	return title.replace(/\s+/g, " ").trim();
+}
+
 function label(task: Task): string {
-	return `task ${task.id} "${task.title}"`;
+	return `task ${task.id} "${oneLine(task.title)}"`;
 }
 
 /** "task <id> is claimed by <assignee>" and the like: the state every refusal starts from. */
@@ -1165,15 +1207,13 @@ export async function cancelTask(sql: SQL, caller: Caller, req: Req<"task.cancel
 }
 
 /**
- * How long the text an `edited` event keeps may be: `peer.task` takes an event body of no more
- * than this, and a body a copy's instance would refuse would leave it with the old text.
+ * What the history keeps of a rewrite: the text as it stood, to read the new one against. Both
+ * fields go in whole and neither is ever cut — over a link they travel as fields of their own
+ * (`peer.task`, `was`), and the copy's instance writes the same sentence from them, so a bound on
+ * one body cannot eat a title or the tail of a description.
  */
-const EVENT_BODY = 8000;
-
-/** What the history keeps of a rewrite: the text as it stood, to read the new one against. */
-function textBefore(task: Task): string {
-	const head = `Title was: ${task.title}\n\nDescription was:\n`;
-	return `${head}${clip(task.description, EVENT_BODY - head.length)}`;
+export function textBefore(was: { title: string; description: string }): string {
+	return `Title was: ${was.title}\n\nDescription was:\n${was.description}`;
 }
 
 export async function editTask(sql: SQL, caller: Caller, req: Req<"task.edit">): Promise<TaskChange> {
@@ -1202,7 +1242,7 @@ export async function editTask(sql: SQL, caller: Caller, req: Req<"task.edit">):
 				{
 					to: [task.assignee?.id],
 					// Not the new text: the assignee reads the task, where the history says what it said before.
-					text: `${me.handle} rewrote task ${task.id} "${title}": what it asks for has changed since you took it on. Read it again (know_task_get, or know tasks show) before going on.`,
+					text: `${me.handle} rewrote task ${task.id} "${oneLine(title)}": what it asks for has changed since you took it on. Read it again (know_task_get, or know tasks show) before going on.`,
 				},
 			],
 		};
@@ -1347,7 +1387,7 @@ export async function setTaskAreas(sql: SQL, caller: Caller, req: Req<"task.area
 	const areas = normalizeAreas(req.areas);
 	return change(sql, caller, req.id, async task => {
 		requireHome(task, "changing its areas");
-		requireCreator(caller, task, "change its areas");
+		requireAreas(caller, task, areas);
 		if (isFinished(task)) {
 			throw new KnowError(`${standing(task)}; a finished task holds no areas. Create a new task if more work is needed`);
 		}
@@ -1360,9 +1400,12 @@ export async function setTaskAreas(sql: SQL, caller: Caller, req: Req<"task.area
 				);
 			}
 		}
+		// The history has to say what the areas were, so that a narrowing can be read against them.
+		const now = areas.length === 0 ? "no areas" : areas.join(", ");
+		const before = task.areas.length === 0 ? "no areas" : task.areas.join(", ");
 		return {
 			areas,
-			event: { kind: "area", body: areas.length === 0 ? "no areas" : areas.join(", ") },
+			event: { kind: "area", body: `${now} (was ${before})` },
 			notices: [],
 		};
 	});

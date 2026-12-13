@@ -247,7 +247,7 @@ const DESCRIPTIONS: Record<ToolOp, string> = {
 	"task.depend":
 		"Change what a task waits for: `add` the tasks it has to wait for, `remove` those it no longer does. Only its creator may, or a person. Use `add` when you find mid-task that another task has to be done first: add it and release this one rather than doing that task's work. A task cannot wait for itself, for a task you cannot read, or for one that already waits for it. A cancelled blocker is never done, so it keeps this task blocked until you take it off here.",
 	"task.area":
-		"Replace a task's areas, the complete list of short lower-case labels for what its work touches (`daemon/peers`, `protocol`); empty drops them. Only its creator may, or a person. Two tasks that share a label are not worked on at the same time. Labels are flat and have no wildcards.",
+		"Replace a task's areas, the complete list of short lower-case labels for what its work touches (`daemon/peers`, `protocol`); empty drops them. Its creator may replace the list, or a person; while you hold a task you can drop areas of it, all of them or some, but not add one, since an area holds up every other task that touches the same label. Two tasks that share a label are not worked on at the same time. Labels are flat and have no wildcards. The task's history keeps what the areas were.",
 	"instance.get":
 		"What this Know instance is to others: its `id` (a public key; null until its link endpoint has attached once), its `name`, whether the endpoint is attached right now (`linked`; without it nothing reaches or leaves this instance) and where it can be dialled.",
 	"peer.list":
