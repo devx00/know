@@ -73,6 +73,12 @@
 :root:root[data-mantine-color-scheme="dark"] {
 	--mantine-color-red-filled: #b02525;
 	--mantine-color-red-filled-hover: #991f1f;
+	/* The same for the primary: Mantine fills it with indigo at the primary shade and writes white
+	   on it, which measured 4.32:1 in light and 2.97:1 in dark. Only the filled variant moves —
+	   links, borders and the light variants keep the accent, which carries dark text or sits
+	   behind it. */
+	--mantine-primary-color-filled: #3b5bdb;
+	--mantine-primary-color-filled-hover: #364fc7;
 }
 
 :root[data-mantine-color-scheme="dark"] {
