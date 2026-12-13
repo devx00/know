@@ -33,7 +33,7 @@ These are the owner's, and this design follows them rather than reopening them:
   default.
 - Direct writes versus proposals is configured per system: a shared instance may let authorised
   parties write directly, a peer-to-peer link may require acceptance. Grants already carry
-  `write_mode: "direct" | "proposed"` (`protocol/index.ts:2577`).
+  `write_mode: "direct" | "proposed"` (`Grant.write_mode` in `protocol/index.ts`).
 - Entries are versioned and history is kept (`entry_revisions`, migration `009_revisions.sql`).
 - Scope follows content.
 - Sensitive entries are filtered at query time, not at storage.
@@ -108,7 +108,7 @@ limit)` requests, not one per entry.
 ### What the receiver stores
 
 A replicated entry is an imported entry: same id, `entry_origins` row naming the instance and the
-source revision, `home`/`imported` as `entry.import` sets them today (`protocol/index.ts:2110`).
+source revision, `home`/`imported` as `entry.import` sets them today (`EntryHead.home` and `EntryHead.imported` in `protocol/index.ts`).
 Replication adds the subscription it came from, so that the owner can see why a copy is here and
 stop it in one place.
 
