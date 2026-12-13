@@ -718,10 +718,6 @@ body {
 	white-space: nowrap;
 }
 
-.pill.working {
-	background: var(--accent-soft);
-	color: var(--accent);
-}
 
 .pill.waiting {
 	background: var(--warn-soft);
@@ -1292,98 +1288,6 @@ body {
 
 .status.denied {
 	color: var(--bad);
-}
-
-/* Agents */
-
-.agents-grid {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
-	align-items: start;
-	gap: 10px;
-	margin: 0;
-	padding: 4px 12px 16px;
-	list-style: none;
-}
-
-.agents-card {
-	gap: 8px;
-}
-
-.agents-head {
-	display: flex;
-	align-items: center;
-	gap: 9px;
-}
-
-.agents-name {
-	display: grid;
-	flex: 1;
-	min-width: 0;
-	overflow-wrap: anywhere;
-}
-
-.agents-role {
-	color: var(--muted);
-	font-size: 12px;
-}
-
-.agents-sessions {
-	display: grid;
-	gap: 8px;
-	margin: 0;
-	padding: 0;
-	list-style: none;
-}
-
-:where(.legacy) .agents-sessions li {
-	display: grid;
-	gap: 3px;
-	padding-left: 10px;
-	border-left: 2px solid var(--line);
-}
-
-.agents-state,
-.agents-facts {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: baseline;
-	gap: 2px 10px;
-	overflow-wrap: anywhere;
-}
-
-.agents-detail {
-	font-weight: 600;
-}
-
-.agents-facts {
-	color: var(--muted);
-	font-size: 12px;
-}
-
-.agents-facts > :first-child:not(.kind, .agents-untitled) {
-	color: var(--text);
-	font-size: 13px;
-}
-
-.agents-id {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: baseline;
-	gap: 2px 8px;
-	margin: 0;
-	color: var(--muted);
-	font-size: 11px;
-}
-
-:where(.legacy) .agents-id code {
-	overflow-wrap: anywhere;
-	user-select: all;
-}
-
-.agents-rename {
-	display: grid;
-	gap: 8px;
 }
 
 /* Stands for an entry's type where the entry is a note: not established knowledge. */

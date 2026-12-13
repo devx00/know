@@ -148,7 +148,15 @@ function CurrentView({ view }: { view: View }) {
 	// rendered in it alone; one still hand-written also wears `.legacy`, which is what the old
 	// stylesheet's bare-element rules hang on. The two are separate classes because only the frame
 	// is a frame: `.legacy` is worn by anything that wants those rules.
-	if (view === "tasks" || view === "channels" || view === "inbox" || view === "knowledge" || view === "activity") {
+	if (
+		view === "tasks" ||
+		view === "channels" ||
+		view === "inbox" ||
+		view === "knowledge" ||
+		view === "activity" ||
+		view === "people" ||
+		view === "agents"
+	) {
 		return (
 			<div className="page-frame">
 				{view === "tasks" && <Tasks />}
@@ -156,20 +164,13 @@ function CurrentView({ view }: { view: View }) {
 				{view === "activity" && <Activity />}
 				{/* The conversations and the inbox are one page; `#/inbox` opens it with the inbox shown. */}
 				{(view === "channels" || view === "inbox") && <Messaging />}
-			</div>
-		);
-	}
-	// People is built in Mantine from the start, so it is rendered the same way.
-	if (view === "people") {
-		return (
-			<div className="page-frame">
-				<People />
+				{view === "people" && <People />}
+				{view === "agents" && <Agents />}
 			</div>
 		);
 	}
 	return (
 		<div className="legacy page-frame">
-			{view === "agents" && <Agents />}
 			{view === "config" && <Config />}
 		</div>
 	);
