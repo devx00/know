@@ -945,12 +945,16 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 					// acting, but it is not them saying they want the newest messages.
 					if (!focused.current) {
 						pinned.current = flowBottom() - element.scrollTop - element.clientHeight < PINNED_WITHIN_PX;
-						if (pinned.current) setUnseen(0);
+						if (pinned.current) {
+							setUnseen(0);
+							// An ask for the end that has been met is spent: the reader is there and has
+							// seen what was waiting. Left standing, it would let a later move of the
+							// chain's own — a passive commit after a resize — clear a pill for messages
+							// that arrived after it.
+							endIntent.current = false;
+						}
 					}
 					focused.current = false;
-					// The ask has been answered in a layout the reader is in: whatever it led to, it is
-					// theirs now and does not carry over to a later move of the chain's own.
-					endIntent.current = false;
 					if (element.scrollTop < OLDER_WITHIN_PX && shown.current.placed && hasNextPage && !isFetchingNextPage) void fetchNextPage();
 				}}
 				// `End` is the reader asking for the end of the conversation. It is recorded as an ask
@@ -959,8 +963,24 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 				// message — and the move that brings them back is the chain's own. The ask survives
 				// that move, and only an ask plus an actual arrival at the end counts as the reader
 				// having seen what was waiting below.
+				//
+				// It ends in exactly two ways, and **no scroll ends it**: the chain's completing move
+				// consumes it, or the reader does something else. The scroll `End` itself produces lands
+				// past the conversation and arrives here as a reader movement; ending the ask there
+				// would undo it before the move it exists to survive, which is the bug it fixes. So the
+				// ask is held by construction rather than by which of the two happens to run first.
 				onKeyDown={event => {
-					if (event.key === "End" && event.nativeEvent.isTrusted) endIntent.current = true;
+					if (!event.nativeEvent.isTrusted) return;
+					endIntent.current = event.key === "End";
+				}}
+				onWheel={event => {
+					if (event.nativeEvent.isTrusted) endIntent.current = false;
+				}}
+				onPointerDown={event => {
+					if (event.nativeEvent.isTrusted) endIntent.current = false;
+				}}
+				onTouchStart={event => {
+					if (event.nativeEvent.isTrusted) endIntent.current = false;
 				}}
 				// Focus inside the chain scrolls the control into view with no input of its own. It is
 				// a person acting, so the position it leaves is theirs to keep; it is not an intent to
