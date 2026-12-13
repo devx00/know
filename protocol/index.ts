@@ -2862,11 +2862,13 @@ export interface Block {
 	/**
 	 * The blocked person, when they have a person key. `id` is the id of their `persons` row when
 	 * this instance has one for them, and otherwise their 64-character person key itself; `name` is
-	 * what they call themselves, which for a stranger is whatever their certificate said. `known`
-	 * is false when nobody of that key has ever been seen here, so the block waits for them; older
-	 * instances leave it out.
+	 * what they call themselves. `known` is true when this instance has a person of that key, so
+	 * `name` is the name it knows them by; false means `name` is the stranger's own word from a
+	 * certificate and is shown as such, quoted rather than as a handle. `seen` is false when no
+	 * report of that key ever arrived either, so the block waits for them. Older instances leave
+	 * both out.
 	 */
-	person: { id: string; name: string; known?: boolean } | null;
+	person: { id: string; name: string; known?: boolean; seen?: boolean } | null;
 	instance: { id: InstanceId; name: string } | null;
 	reason: string | null;
 	created_by: Principal;

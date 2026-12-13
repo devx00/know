@@ -362,6 +362,9 @@ check("it was taken while the key was admitted", catsOpen.status === "open", cat
 // By the start of the key, as `know desk admit --person` takes it.
 const blockedCat = await owner.request({ op: "block.create", person: cat.key.slice(0, 16), reason: "the check blocks cat" });
 check("a person is blocked by the start of their key alone", blockedCat.what === "person" && blockedCat.person?.id === cat.key, blockedCat);
+// No `persons` row for cat here: the name on the block is what its certificate said, which is the
+// stranger's own word, so clients quote it rather than print it as a handle of this instance.
+check("the block says the name is not one this instance gave", blockedCat.person?.known === false && blockedCat.person.seen === true, blockedCat.person);
 const whileBlocked = await refusal("the desk refuses their report although the key is admitted", () => file(outsider, "while blocked"), /blocked/);
 check("nothing of it was recorded", (await sql(psqlA, "select count(*) from desk_reports where subject = 'while blocked'")) === "0", whileBlocked);
 // A block has to stop everything about a report, not only filing one: the report cat filed
