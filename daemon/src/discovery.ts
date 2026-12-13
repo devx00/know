@@ -598,8 +598,12 @@ export async function introduce(ctx: Peering, caller: Caller, req: Req<"hub.intr
 	// Against an instance this side holds as linked and owes nothing to, that request would put the
 	// link back to a request as soon as the other side answers it, so it is refused rather than
 	// sent. Digits still owed mean the pairing is unfinished, and an introduction may carry it on.
+	// The other side may have removed this instance since; that is told apart by reaching it
+	// (`peer.connect`), not by an introduction, and what is held here goes with `peer.remove`.
 	if (held?.status === "accepted" && !held.wants_code) {
-		throw new KnowError(`${held.name} is already linked with this instance; an introduction would put that link back to a request`);
+		throw new KnowError(
+			`${held.name} is already linked with this instance; an introduction would put that link back to a request. Reach it with peer.connect, or, if the link is gone on its side, remove the peer here first (peer.remove) and then ask for an introduction`,
+		);
 	}
 	try {
 		await link.send(
@@ -629,9 +633,11 @@ export async function introduce(ctx: Peering, caller: Caller, req: Req<"hub.intr
 	// listed it, or the text of one, and a card that says nothing of pairing says nothing here.
 	const wantsCode = toFound(one).instance.pairing?.confirm === true;
 	await sql.begin(tx =>
-		// Only ever set: an answer of `code_pending` that landed first has already recorded digits
-		// as owed, and a card that says nothing of pairing must not take that back.
-		peers.recordPeer(tx, { id: req.instance, status: "requested", where, unlinked: true, acceptedSince: held?.accepted_at ?? null, wantsCode: wantsCode || undefined, codeClosed: wantsCode ? false : undefined }),
+		// `wantsCode` is only ever set: an answer of `code_pending` that landed first has already
+		// recorded digits as owed, and a card that says nothing of pairing must not take that back.
+		// `codeClosed` is cleared either way: the request this opens is a fresh one, and a card
+		// saying nothing of digits is no word that a request closed before is still closed.
+		peers.recordPeer(tx, { id: req.instance, status: "requested", where, unlinked: true, acceptedSince: held?.accepted_at ?? null, wantsCode: wantsCode || undefined, codeClosed: false }),
 	);
 	await peers.recordAsk(sql, { peer: req.instance, principal: caller.principal.id, target: null });
 

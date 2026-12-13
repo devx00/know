@@ -37,10 +37,12 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
  * and a reviewer could trust neither a green set nor a red one. The tag is the time the run began
  * in base 36 followed by four random characters; the time is what the sweep in `sweepStale` reads
  * to tell a database of a run that is long over from one of a run going on now. `KNOW_TEST_RUN`
- * pins it where a run has to be found again (CI logs, a debugger), and a pinned tag carries no
- * time, so the sweep leaves it alone whatever its age.
+ * pins it where a run has to be found again (CI logs, a debugger); a pinned tag may be anything,
+ * including something shaped like a generated one, so the databases of a pinned run are marked
+ * (`know_t_pin_…`) and the sweep's pattern cannot reach them whatever the tag says.
  */
-export const RUN = process.env.KNOW_TEST_RUN ?? `${Date.now().toString(36)}${randomBytes(2).toString("hex")}`;
+const PINNED_RUN = process.env.KNOW_TEST_RUN;
+export const RUN = PINNED_RUN ?? `${Date.now().toString(36)}${randomBytes(2).toString("hex")}`;
 
 /** A run of four instances plus their endpoints: a block that is free from end to end. */
 const PORTS_PER_RUN = 8;
@@ -101,12 +103,35 @@ const LINK_HOME = process.env.KNOW_TEST_LINK_HOME ?? join(tmpdir(), `know-test-l
 const LINK_BIN = process.env.KNOW_TEST_LINK_BIN ?? join(ROOT, "link/target/release/know-link");
 /** The Postgres the run makes its databases in. The suites never touch a database that was there. */
 const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://know:know@127.0.0.1:5432/postgres";
+/** The database `DATABASE_URL` names: this harness makes none that it could be read as part of. */
+const LIVE_DB = decodeURIComponent(new URL(DATABASE_URL).pathname.slice(1)) || "postgres";
+
 /**
  * Prefix of the databases a run creates, so that two runs on one Postgres do not share one. The
  * runner pins it per suite from this very value, so that `KNOW_TEST_DB_PREFIX` names the databases
  * of a whole run as well as of a suite run on its own.
+ *
+ * A pinned prefix is checked, because the end of a run drops everything matching `<prefix>_%`:
+ * `know` would take every `know_*` database on a shared Postgres with it, and so would any prefix
+ * the live database's own name begins with. A mixed-case one is folded, since Postgres folds the
+ * unquoted identifier a database is created under and the run would then look for names it never
+ * made.
  */
-export const DB_PREFIX = process.env.KNOW_TEST_DB_PREFIX ?? `know_t_${RUN}`;
+function testPrefix(given) {
+	if (given === undefined) return `know_t_${PINNED_RUN === undefined ? RUN : `pin_${RUN}`}`;
+	const prefix = given.toLowerCase();
+	if (!/^[a-z_][a-z0-9_]*$/.test(prefix)) {
+		throw new Error(`KNOW_TEST_DB_PREFIX has to read as a database name (letters, digits and underscores, not opening with a digit): ${given}`);
+	}
+	if (prefix === "know" || LIVE_DB.startsWith(prefix)) {
+		throw new Error(
+			`KNOW_TEST_DB_PREFIX ${prefix} is refused: a run ends by dropping every database matching ${prefix}_%, which would take live databases of this Postgres (${LIVE_DB}) with it. Pin something of this harness's own, such as know_t_${prefix}`,
+		);
+	}
+	return prefix;
+}
+
+export const DB_PREFIX = testPrefix(process.env.KNOW_TEST_DB_PREFIX);
 
 let passed = 0;
 const failures = [];
@@ -248,7 +273,8 @@ const STALE_MS = 24 * 60 * 60 * 1000;
 /**
  * What a database of this harness looks like and nothing else: the `know_t_` prefix, the time the
  * run began in base 36, four random characters, then the suite and the instance letter. The live
- * `know`, a database of anybody's instance and a pinned `KNOW_TEST_RUN` all fail to match.
+ * `know` and a database of anybody's instance fail to match, and so does a pinned run, whose
+ * databases carry the `pin_` mark where the time would be.
  */
 const HARNESS_DB = /^know_t_([0-9a-z]{8})[0-9a-z]{4}(?:_[0-9a-z]+)+$/;
 
