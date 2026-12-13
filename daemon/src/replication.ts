@@ -42,6 +42,16 @@ const RETRY_MIN_MS = 30_000;
 const RETRY_MAX_MS = 30 * 60_000;
 /** What `know replicas` shows of what a subscription could not bring. */
 const SKIPPED_SHOWN = 20;
+/**
+ * How deep a chain of references a pass follows, and how many targets it fetches in all.
+ *
+ * Both are bounds against the source, not against the data: a source that answers every
+ * `entry.get` with an entry referencing another one could otherwise keep a receiver fetching for
+ * ever. An honest chain is a handful deep; past that the item is skipped and listed, and a person
+ * widens the subscription instead.
+ */
+const REFERENCE_DEPTH = 4;
+const FETCHES_PER_PASS = 200;
 
 /** Row shape of the lookups below; `bigint` comes back as text. */
 interface ReplicaRow {
@@ -356,13 +366,14 @@ async function walk(ctx: Peering, row: ReplicaRow): Promise<number> {
 		on conflict (id) do update set principal_id = excluded.principal_id, last_seen = now()`;
 	const caller: Caller = { session, principal: owner };
 	const types = new Map<string, TypeDef | null>();
+	const budget: Budget = { fetches: 0, later: [] };
 	let since = Number(row.cursor);
 	let brought = 0;
 	for (let page = 0; page < PAGES_PER_PASS; page++) {
 		const answer = await askFeed(ctx, caller, row, since);
 		for (const id of answer.withdrawn) await withdraw(ctx, caller, row, id);
 		for (const entry of answer.entries) {
-			const kept = await apply(ctx, caller, row, entry, types);
+			const kept = await apply(ctx, caller, row, entry, types, budget);
 			if (kept) brought++;
 		}
 		since = answer.cursor;
@@ -417,11 +428,16 @@ async function withdraw(ctx: Peering, caller: Caller, row: ReplicaRow, id: strin
 		where en.id = ${id}::uuid and o.replica = ${row.id}::uuid`;
 	const copy = mine[0];
 	if (!copy || copy.retired) return;
-	const { entry, notify } = await store.retireEntry(sql, caller, {
-		op: "entry.retire",
-		id,
-		reason: `no longer served by ${row.peer_name} to this subscription: either it is out of its scopes there, or this instance may no longer read it`,
-	});
+	const { entry, notify } = await store.retireEntry(
+		sql,
+		caller,
+		{
+			op: "entry.retire",
+			id,
+			reason: `no longer served by ${row.peer_name} to this subscription: either it is out of its scopes there, or this instance may no longer read it`,
+		},
+		true,
+	);
 	if (notify) hub.publish({ kind: "entry", entry });
 }
 
@@ -442,13 +458,18 @@ async function unskip(sql: SQL, row: ReplicaRow, id: string): Promise<void> {
  * Writes one entry of the feed as a copy. Returns whether it was stored; a per-item failure is
  * recorded against the subscription and false, never a throw, so that the cursor moves on.
  */
-async function apply(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry, types: Map<string, TypeDef | null>): Promise<boolean> {
+async function apply(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry, types: Map<string, TypeDef | null>, budget: Budget): Promise<boolean> {
 	const { sql } = ctx;
 	if (row.types !== null && !row.types.includes(entry.type)) return false;
 	try {
 		const type = await typeFor(ctx, caller, row, entry, types);
 		if (type === null) return false;
-		await write(ctx, caller, row, entry, type, false);
+		await write(ctx, caller, row, entry, type, false, budget, new Set());
+		// A pair that references each other is written in two steps: the one written first went in
+		// without the reference that was not here yet, and now that the other is, it is written
+		// again with it. One extra revision on the copy, which says what it is.
+		const pending = budget.later.splice(0);
+		for (const again of pending) await write(ctx, caller, row, again.entry, again.type, true, budget, new Set());
 		await unskip(sql, row, entry.id);
 		return true;
 	} catch (err) {
@@ -492,10 +513,11 @@ async function typeFor(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Ent
  * `snapshot` marks a target fetched because something referenced it: it is outside the
  * subscription's scopes, so no later pass refreshes it, and `know replicas` says so.
  */
-async function write(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry, type: TypeDef, snapshot: boolean): Promise<void> {
+async function write(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry, type: TypeDef, snapshot: boolean, budget: Budget, writing: Set<string>): Promise<void> {
 	const { sql, hub } = ctx;
-	const copies: { instance: string | null; replica: string | null }[] = await sql`
-		select o.instance, o.replica from entries en left join entry_origins o on o.entry_id = en.id where en.id = ${entry.id}::uuid`;
+	const copies: { instance: string | null; replica: string | null; source_scope: string[] | null; scope: string[] }[] = await sql`
+		select o.instance, o.replica, o.source_scope, en.scope
+		from entries en left join entry_origins o on o.entry_id = en.id where en.id = ${entry.id}::uuid`;
 	const [here] = copies;
 	if (here && here.instance !== row.peer) {
 		throw new KnowError(
@@ -505,12 +527,25 @@ async function write(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry
 		);
 	}
 	const update = here !== undefined;
-	await bringReferences(ctx, caller, row, entry, type);
+	// Written before its references are followed, so that a pair pointing at each other is stored
+	// rather than chased: the second of the two finds the first here already. Its own links are
+	// applied by `record` below, which is where a target that is still missing would be refused —
+	// hence the fetching first, with this entry marked as being written.
+	writing.add(entry.id);
+	try {
+		await bringReferences(ctx, caller, row, entry, type, budget, writing);
+	} finally {
+		writing.delete(entry.id);
+	}
 	const scope = update ? [] : row.tier === "mine" ? entry.scope : row.local_scope;
+	// A reference to an entry further up this chain cannot be stored yet: that entry is not in the
+	// database until its own write finishes. The field is left out of this revision and the entry
+	// is written again at the end of the chain, when it is there.
+	const data = await withoutPending(type, entry, writing, budget);
 	const draft = {
 		...store.toDraft(type, 0, "", update ? entry.id : null, {
 			title: entry.title,
-			data: entry.data,
+			data,
 			topic: entry.topic,
 			tags: entry.tags,
 			summary: entry.summary,
@@ -548,14 +583,50 @@ async function write(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry
 	// A retirement at the source has to reach the copy; import refuses a retired entry outright,
 	// which is why replication writes the content first and retires afterwards.
 	if (entry.retired) {
-		const retired = await store.retireEntry(sql, caller, { op: "entry.retire", id: entry.id, reason: `retired on ${row.peer_name}` });
+		const retired = await store.retireEntry(sql, caller, { op: "entry.retire", id: entry.id, reason: `retired on ${row.peer_name}` }, true);
 		if (retired.notify) hub.publish({ kind: "entry", entry: retired.entry });
 		return;
 	}
+	await followScope(ctx, caller, row, entry, here);
 	if (type.notify && written.outcome !== "unchanged") {
 		const [fresh] = await store.readableRevisions(sql, caller.principal, [written.seq]);
 		if (fresh) hub.publish({ kind: "entry", entry: fresh });
 	}
+}
+
+/**
+ * A `mine` copy follows the source's scope: a restriction made there after the copy was taken has
+ * to reach it, or an entry locked down at the source stays readable here for ever. What makes that
+ * safe is `entry_origins.source_scope`, the scope the entry had at the source when it was last
+ * pulled: when the copy still carries exactly that, nobody here has re-scoped it and the source's
+ * new scope is applied; when it carries something else, a person re-scoped it on this instance and
+ * that stands — which is the one local change to a copy the design allows.
+ *
+ * A `peer` copy keeps `local_scope`: the source's selectors name its own agents and mean nothing
+ * here, so there is nothing to follow.
+ */
+async function followScope(
+	ctx: Peering,
+	caller: Caller,
+	row: ReplicaRow,
+	entry: Entry,
+	before: { source_scope: string[] | null; scope: string[] } | undefined,
+): Promise<void> {
+	if (row.tier !== "mine") return;
+	const { sql } = ctx;
+	const same = (one: readonly string[], other: readonly string[]): boolean =>
+		one.length === other.length && [...one].sort().join("\u0000") === [...other].sort().join("\u0000");
+	if (before !== undefined) {
+		const last = before.source_scope;
+		// Without a recorded source scope the copy predates this and nothing can be told apart:
+		// its scope is left alone, and the next pull after this one has the record to work from.
+		if (last === null || !same(before.scope, last) || same(before.scope, entry.scope)) {
+			await sql`update entry_origins set source_scope = ${sql.array(entry.scope, "TEXT")}::text[] where entry_id = ${entry.id}::uuid`;
+			return;
+		}
+		await store.setEntryScope(sql, caller, { op: "entry.scope", id: entry.id, scope: entry.scope });
+	}
+	await sql`update entry_origins set source_scope = ${sql.array(entry.scope, "TEXT")}::text[] where entry_id = ${entry.id}::uuid`;
 }
 
 /**
@@ -567,14 +638,28 @@ async function write(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry
  * would not carry — and stored as a snapshot. A target that is itself a copy at the source is not
  * fetched: a copy is never replicated onward, and the entry that needs it is skipped instead.
  */
-async function bringReferences(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry, type: TypeDef): Promise<void> {
+async function bringReferences(ctx: Peering, caller: Caller, row: ReplicaRow, entry: Entry, type: TypeDef, budget: Budget, writing: Set<string>): Promise<void> {
 	const { sql } = ctx;
+	if (writing.size > REFERENCE_DEPTH) {
+		throw new KnowError(
+			`the entries it references are a chain more than ${REFERENCE_DEPTH} deep on ${row.peer_name}; the subscription does not follow it that far. Widen its scopes so that what it points at arrives in the feed itself`,
+		);
+	}
 	const draft = store.toDraft(type, 0, "", null, { title: entry.title, data: entry.data, topic: entry.topic, tags: entry.tags, summary: entry.summary });
 	const referenced = [...new Set(draft.links.map(link => link.target))].filter(id => id !== entry.id);
 	if (referenced.length === 0) return;
 	const present: { id: string }[] = await sql`select id from entries where id = any(${sql.array(referenced, "TEXT")}::text[]::uuid[])`;
 	const missing = referenced.filter(id => !present.some(one => one.id === id));
 	for (const id of missing) {
+		// Being written further up this chain: the pair references each other, and the one that
+		// started it is in the database by the time its own links are applied.
+		if (writing.has(id)) continue;
+		if (budget.fetches >= FETCHES_PER_PASS) {
+			throw new KnowError(
+				`this pass has already fetched ${FETCHES_PER_PASS} entries that the feed did not carry; the rest wait for the next pass. If this repeats, widen the subscription's scopes so that what it points at arrives in the feed itself`,
+			);
+		}
+		budget.fetches++;
 		const target = await fetch(ctx, caller, row, id);
 		if (target.restricted) {
 			throw new KnowError(`it references ${id}, which ${row.peer_name} shows this instance only as a stub: ask for access to it there, and the next pass brings both`);
@@ -586,8 +671,38 @@ async function bringReferences(ctx: Peering, caller: Caller, row: ReplicaRow, en
 		if (targetType === null) throw new KnowError(`it references ${id}, whose type \`${target.type}\` is defined here with a different schema`);
 		// Fetched because something referenced it, so outside the scopes this subscription asks
 		// for: a snapshot, which no later pass refreshes.
-		await write(ctx, caller, row, target, targetType, true);
+		await write(ctx, caller, row, target, targetType, true, budget, writing);
 	}
+}
+
+/**
+ * The entry's data without the reference fields pointing at entries that are still being written
+ * further up the chain, and a note to write it again once they are there. A field the type
+ * requires cannot be left out, so such an entry is refused and listed instead of stored half-way.
+ */
+async function withoutPending(type: TypeDef, entry: Entry, writing: Set<string>, budget: Budget): Promise<Record<string, unknown>> {
+	if (writing.size === 0) return entry.data;
+	const draft = store.toDraft(type, 0, "", null, { title: entry.title, data: entry.data, topic: entry.topic, tags: entry.tags, summary: entry.summary });
+	const fields = [...new Set(draft.links.filter(link => writing.has(link.target)).map(link => link.field))];
+	if (fields.length === 0) return entry.data;
+	const required = Array.isArray(type.schema.required) ? (type.schema.required as string[]) : [];
+	const stuck = fields.find(field => required.includes(field.split(".")[0] ?? field));
+	if (stuck !== undefined) {
+		throw new KnowError(
+			`it and the entry its \`${stuck}\` names reference each other, and \`${stuck}\` is required by \`${type.name}\`, so neither can be written before the other: define that field as optional, or break the circle at the source`,
+		);
+	}
+	const data = { ...entry.data };
+	for (const field of fields) delete data[field.split(".")[0] ?? field];
+	budget.later.push({ entry, type });
+	return data;
+}
+
+/** What one pass has already fetched beyond its feed, so that no source can make it dig for ever. */
+interface Budget {
+	fetches: number;
+	/** Entries written without a reference that was not here yet, to be written again once it is. */
+	later: { entry: Entry; type: TypeDef }[];
 }
 
 /** The referenced entry as the source serves it to this subscriber, or why it cannot be had. */

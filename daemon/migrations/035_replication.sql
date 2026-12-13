@@ -64,3 +64,8 @@ alter table entry_origins add column source_reviser text;
 -- A target fetched on its own because an entry referenced it: outside the subscription's scopes,
 -- so no later pass refreshes it. It stays at the revision it arrived with.
 alter table entry_origins add column snapshot boolean not null default false;
+-- The scope the entry had at the source when it was last pulled. It is what tells "the source
+-- changed the scope" from "someone here re-scoped the copy": without it a restriction made at the
+-- source after copying never reaches the copy, and an entry that was public when it was first
+-- pulled stays readable here after it has been locked down there.
+alter table entry_origins add column source_scope text[];

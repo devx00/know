@@ -225,7 +225,11 @@ a pass now (`--run`), and `know replicas remove <id>` stops it; [cli.md](cli.md)
 
 ### Writing to a copy
 
-A copy is **read-only here** for content, in every mode the first build has. `entry.put`,
+A copy is **read-only here** for content, in every mode the first build has, and that is enforced
+in `store.ts` where the ops are, not in the replication path: `entry.put` with `update`,
+`entry.retire` and `entry.relate` on an entry with an `entry_origins` row are refused and name the
+instance it came from. The subscription retires its own copies through the same function with the
+check turned off, which is the only caller that may. `entry.put`,
 `entry.retire` and `entry.relate` against a copy are refused with the entry's source named, and an
 agent that wants to change it writes to the source instead — `entry.put { instance }` already does
 that from here, so nothing is lost but a redirect in an error message.
@@ -376,6 +380,18 @@ reader to discover:
   Every revision names the session that wrote it (`entry_revisions.session_id`), so a label is not
   enough, and one session per subscription is what makes a copy's history say which subscription
   brought it.
+- **A pair that references each other is written in two steps, not fetched in a circle.** Writing
+  the first one without the reference that is not here yet and writing it again once the other is
+  costs one extra revision on the copy; fetching the other first instead is a loop neither entry
+  ends, and a source can make that loop on purpose. A pass follows a chain of references four deep
+  and fetches at most two hundred entries the feed did not carry; past either bound the item is
+  skipped and listed. A field the type *requires* cannot be left out, so a circle through a
+  required reference field is refused and listed rather than stored half-way.
+- **A `mine` copy follows the source's scope on every pull, not only the first.** The scope the
+  entry had at the source when it was last pulled is kept in `entry_origins.source_scope`: when the
+  copy still carries exactly that, the source's new scope is applied, and when it carries something
+  else, a person re-scoped it here and that stands. Without the record a restriction made at the
+  source after copying never reaches the copy, which is the one way this design could leak.
 - **A run asked for while a pass is going is kept, not dropped.** A nudge, or a person pressing
   run, usually arrives while the pass it belongs to is still finishing; dropping it would lose that
   write until the interval came round, which for a subscription set to a day is a day.

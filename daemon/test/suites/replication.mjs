@@ -153,7 +153,60 @@ const history = await sam.req({ op: "entry.history", id: leaving.id }).catch(() 
 check("and its history is kept", (history?.revisions ?? history ?? []).length >= 1, Array.isArray(history) ? history.length : history);
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
-section("what a subscription refuses");
+section("two entries that reference each other");
+// Each is a missing target of the other, so a receiver that fetches before it writes asks for the
+// pair for ever. The first is written without the reference and written again once the second is
+// here, which is one extra revision and no second request.
+const first = await put(api, { type: "finding", topic: "api.pair", title: "The gateway drops the trailing slash", data: { observation: "It rewrites the path." } });
+const second = await put(api, { type: "finding", topic: "api.pair", title: "The client adds the trailing slash", data: { observation: "It appends one.", about: first.id } });
+await api.req({ op: "entry.put", update: true, id: first.id, type: "finding", topic: "api.pair", title: "The gateway drops the trailing slash", data: { observation: "It rewrites the path.", about: second.id }, change: "points at the other half" });
+await sam.req({ op: "replica.set", id: mine.id, run: true });
+const pair = await until(async () => {
+	const one = await sam.req({ op: "entry.get", id: first.id }).catch(() => null);
+	const other = await sam.req({ op: "entry.get", id: second.id }).catch(() => null);
+	return one !== null && other !== null && one.restricted !== true && other.restricted !== true && one.data.about === second.id ? { one, other } : null;
+}, 25000);
+check("both are stored, each pointing at the other", pair !== null, pair === null ? (await sam.req({ op: "replica.list" })).find(r => r.id === mine.id) : { one: pair.one.data.about, other: pair.other.data.about });
+const afterPair = (await sam.req({ op: "replica.list" })).find(one => one.id === mine.id);
+check("and the subscription is not stuck on them", afterPair?.state !== "running" && afterPair?.last_error === null, { state: afterPair?.state, error: afterPair?.last_error });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a restriction made after the copy was taken");
+// The copy was public when it arrived; the source narrows it afterwards. A `mine` copy follows,
+// or an entry locked down at the source stays readable here for ever.
+const narrowed = await put(api, { type: "finding", topic: "api.late", title: "The staging token is in the log", data: { observation: "It is printed on start-up." } });
+await sam.req({ op: "replica.set", id: mine.id, run: true });
+await copy(narrowed.id);
+await dana.req({ op: "entry.scope", id: narrowed.id, scope: ["api/*"] });
+await api.req({ op: "entry.put", update: true, id: narrowed.id, type: "finding", topic: "api.late", title: "The staging token is in the log", data: { observation: "It is printed on start-up, and on every reload." }, change: "it is worse than that" });
+await sam.req({ op: "replica.set", id: mine.id, run: true });
+const followed = await until(async () => {
+	const got = await sam.req({ op: "entry.get", id: narrowed.id }).catch(() => null);
+	return got !== null && got.restricted !== true && JSON.stringify(got.scope) === JSON.stringify(["api/*"]) ? got : null;
+}, 25000);
+check("the copy follows a scope narrowed at the source", followed !== null, (await sam.req({ op: "entry.get", id: narrowed.id }).catch(() => null))?.scope);
+const forWeb = await web.req({ op: "entry.get", id: narrowed.id }).catch(err => err);
+check("and an agent outside that scope can no longer read the copy", forWeb instanceof Error || forWeb.restricted === true, forWeb?.message ?? forWeb);
+
+// A copy re-scoped here is the owner's statement about this instance and is not undone by the
+// next pull: that is the one local change to a copy the design allows.
+await sam.req({ op: "entry.scope", id: narrowed.id, scope: ["*"] });
+await api.req({ op: "entry.put", update: true, id: narrowed.id, type: "finding", topic: "api.late", title: "The staging token is in the log", data: { observation: "Printed on start-up, on every reload, and in the crash report." }, change: "and in the crash report" });
+await sam.req({ op: "replica.set", id: mine.id, run: true });
+await until(async () => (await sam.req({ op: "entry.get", id: narrowed.id })).revision >= 3, 25000);
+check("a copy re-scoped here keeps what a person gave it", JSON.stringify((await sam.req({ op: "entry.get", id: narrowed.id })).scope) === JSON.stringify(["*"]));
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a copy is read-only here");
+err = await refused(sam.req({ op: "entry.put", update: true, id: narrowed.id, type: "finding", topic: "api.late", title: "Mine now", data: { observation: "Rewritten here." }, change: "rewriting the copy" }));
+check("a person cannot revise a copy", err !== null && /copy of alpha/.test(err.message), err?.message);
+err = await refused(web.req({ op: "entry.put", update: true, id: narrowed.id, type: "finding", topic: "api.late", title: "Mine now", data: { observation: "Rewritten here." }, change: "rewriting the copy" }));
+check("nor can an agent", err !== null, err?.message);
+err = await refused(sam.req({ op: "entry.retire", id: narrowed.id, reason: "retiring the copy here" }));
+check("a copy cannot be retired here", err !== null && /copy of alpha/.test(err.message), err?.message);
+err = await refused(web.req({ op: "entry.relate", id: narrowed.id, scopes: ["webapp/*"] }));
+check("nor related to other scopes here", err !== null, err?.message);
+check("and the subscription itself still retires its own copies", (await sam.req({ op: "entry.get", id: gone.id }))?.retired === true);
 err = await refused(sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["*"] }));
 check("a peer subscription may not scope its copies `*`", err !== null && /may not be/.test(err.message), err?.message);
 err = await refused(sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"] }));

@@ -436,6 +436,24 @@ export interface PutAs {
 	acceptedBy?: Principal;
 }
 
+/**
+ * Refuses a write to a copy, naming where the original is. A copy is read-only here for content in
+ * every mode replication has: the entry belongs to the instance it came from, a local revision
+ * would be overwritten by the next pull without a word, and a local retirement would be undone by
+ * it. `entry.scope` is the exception and is not checked here: re-scoping a copy is how the owner
+ * fixes one that names a project this instance does not have, and the import path keeps it.
+ */
+export async function refuseWriteToCopy(sql: SQL, id: string | undefined, doing: string): Promise<void> {
+	if (id === undefined) return;
+	const rows: { name: string }[] = await sql`
+		select pe.name from entry_origins o join peers pe on pe.id = o.instance where o.entry_id = ${id}::uuid`;
+	const copy = rows[0];
+	if (copy === undefined) return;
+	throw new KnowError(
+		`entry ${id} is a copy of ${copy.name}'s, kept up to date by a subscription, so ${doing} here would be undone by the next pull: write it on ${copy.name} instead (the entry ops take \`instance\`), or change what this instance holds with entry.scope`,
+	);
+}
+
 /** The data of the entry a revision will land on: the one named by `id`, else the one holding the type's key. */
 async function currentData(sql: SQL, type: TypeDef, id: string | undefined, data: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
 	const rows: { data: Record<string, unknown> }[] =
@@ -516,6 +534,7 @@ export async function putEntry(
 	req: Req<"entry.put">,
 	as: PutAs = {},
 ): Promise<{ entry: Entry; outcome: Outcome; notify: boolean; hints: VocabularyHint[] }> {
+	if (req.update) await refuseWriteToCopy(sql, req.id, "revising it");
 	const { type, draft } = await putDraft(sql, req, as);
 	// A single update never creates, so it needs neither.
 	const scope = req.update ? [] : await normalizeScope(sql, req.scope ?? ["*"]);
@@ -1498,7 +1517,10 @@ export async function retireEntry(
 	sql: SQL,
 	caller: Caller,
 	req: Req<"entry.retire">,
+	/** The subscription that keeps a copy: it retires its own copies, for a retirement or a withdrawal at the source. */
+	bySubscription = false,
 ): Promise<{ entry: Entry; notify: boolean }> {
+	if (!bySubscription) await refuseWriteToCopy(sql, req.id, "retiring it");
 	const retired: Retirement = await sql.begin(async tx => {
 		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
 		const current = await currentRevision(tx, req.id, caller.principal);
@@ -1642,6 +1664,7 @@ export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.sc
  * about what those scopes hold, so anyone who can read the entry may set them.
  */
 export async function relateEntry(sql: SQL, caller: Caller, req: Req<"entry.relate">): Promise<Entry> {
+	await refuseWriteToCopy(sql, req.id, "saying what it relates to");
 	const { readable } = await entryAccess(sql, req.id, caller.principal);
 	if (!readable) throw outsideScope(req.id, "saying what it relates to");
 	const related = await normalizeRelated(sql, req.scopes);
