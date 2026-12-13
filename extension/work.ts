@@ -14,6 +14,7 @@
  * compaction, and in every pushed message about a task they cover.
  */
 import type { MessagePush, PrincipalInfo, TaskDetail } from "@know/protocol";
+import { READY_RULE } from "@know/protocol/guidance.ts";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { describePrincipals, indent, oneLine } from "./channels.ts";
 import type { Client } from "./client.ts";
@@ -130,24 +131,21 @@ function queuePrompt(me: string, queue: Queue, replaced: boolean): string {
 		replaced
 			? `The instructions of the Know work queue you run as ${me} have changed. These replace the earlier ones, from the next task on:`
 			: open
-				? `You now run a Know work queue as ${me}: you take work off the board — the ready open tasks in your scope — as well as the tasks assigned to ${me}, and work on them as they arrive. My instructions for every task in this queue:`
+				? `You now run a Know work queue as ${me}: you take the ready open tasks in your scope as well as the tasks assigned to ${me}, and work on them as they arrive. My instructions for every task in this queue:`
 				: `You now run a Know work queue as ${me}: other agents and people assign tasks to ${me}, and you work on them as they arrive. My instructions for every task in this queue:`,
 		"",
 		indent(instructions),
 		"",
 		"How to run the queue:",
-		"- The task tools are loaded. Look at the tasks already assigned to you (know_task_list with mine: true) and work through them oldest first; the list shows the most recently updated first.",
+		"- The task tools are loaded. Work through the tasks already assigned to you (know_task_list with mine: true), oldest first.",
 		...(open
 			? [
-					'- You also take tasks nobody holds: know_task_list with status "ready" lists what can be started now, in the order to take it. Claim one with know_task_update op "claim" before you start on it; others may be after the same task, and a claim that is refused means someone was first, so take the next ready task instead. It is not an error to retry.',
-					"- Only ready tasks. One that waits for another task, or that shares an area with a task someone is working on, is not yours to start: it is announced to you when it becomes ready.",
-					'- If a task you hold turns out to need another task done first, add that with know_task_update op "depend" (`add`) and give yours back with op "release", instead of doing the other task\'s work inside yours.',
+					`- You also take tasks nobody holds: know_task_list with status "ready" lists what can be started now, in the order to take it. ${READY_RULE}`,
+					'- If a task you hold turns out to need another task done first, add that with know_task_update op "depend" and give yours back with op "release", instead of doing the other task\'s work inside yours.',
 				]
 			: []),
-		"- New assignments arrive on their own, as messages in the direct channel you share with whoever assigned them, and wake you. Do not poll and do not wait in a loop.",
-		...(open ? ["- A task in your scope that becomes ready is announced the same way and wakes you: claim it, do it, complete it, then look for the next ready one."] : []),
-		'- For each task: read it in full with know_task_get, do the work under the instructions above, use know_task_update with op "note" for progress worth reporting or a question to its creator, and finish with op "complete" and a result that says what was done and where to find it. If you cannot do a task, say why in a note and give it back with op "release".',
-		"- Finish one task before starting the next, unless the instructions above say otherwise.",
+		`- New assignments arrive on their own and wake you${open ? ", and so does a task in your scope that becomes ready" : ""}. Do not poll and do not wait in a loop.`,
+		'- For each task: read it with know_task_get, do the work under the instructions above, use op "note" for progress worth reporting or a question to its creator, and finish with op "complete" and a result that says what was done and where to find it. If you cannot do a task, say why in a note and give it back with op "release". Finish one before starting the next, unless the instructions above say otherwise.',
 		open
 			? "- When no ready task is left, say so in a sentence and stop. The next assignment, and the next task that becomes ready, wakes you."
 			: "- When no task is left, say so in a sentence and stop. The next assignment wakes you.",
@@ -166,9 +164,9 @@ function delegationPrompt(target: PrincipalInfo, what: string, replaced: boolean
 				: `${to} is offline (last seen ${target.last_seen}); a task assigned to it waits and wakes its next session.`;
 	const guidance =
 		target.home !== null
-			? `Whether ${to} runs a work queue is not known here, and it sees nothing of this instance, neither its entries nor its files: each task has to say everything.`
+			? `Whether ${to} runs a work queue is not known here, and it sees nothing of this instance, neither its entries nor its files.`
 			: queues[0] === undefined
-				? `${to} does not run a work queue: it has no standing guidance, so each task has to say everything, and it is worked on when ${to} gets to it.`
+				? `${to} does not run a work queue, so it has no standing guidance and works on a task when it gets to it.`
 				: `${to} runs a work queue: it works on the tasks assigned to it as they arrive. What it says it takes:\n${indent(queues[0])}`;
 	return [
 		`From now on, delegate this work to the Know agent ${to} instead of doing it yourself${replaced ? " (this replaces what I delegated to it before)" : ""}:`,
@@ -179,9 +177,8 @@ function delegationPrompt(target: PrincipalInfo, what: string, replaced: boolean
 		"",
 		"How to delegate:",
 		`- The task tools are loaded. Create one task per separable piece of work with know_task_create and assignee "${to}". ${to} has none of this conversation's context: every description must stand on its own, with the repository, files, ids and facts it needs, and how to tell that the task is done.`,
-		`- You are told by a message in the direct channel you share with ${to} when it completes a task, adds a note to it or releases it. The message wakes you, so do not poll. On completion, read the result with know_task_get, check it, and use it. Answer its questions with know_task_update op "note".`,
-		`- Do not do delegated work yourself unless ${to} releases or refuses it.`,
-		"- This stays in force for the rest of this session, until I end it.",
+		`- A message in the direct channel you share with ${to} tells you when it completes a task, notes on it or releases it, and wakes you, so do not poll. On completion, read the result with know_task_get, check it, and use it.`,
+		`- Do not do delegated work yourself unless ${to} releases or refuses it. This stays in force for the rest of this session, until I end it.`,
 		"",
 		"Create the tasks for any such work that is already due now. If none is, say so and carry on.",
 	].join("\n");
