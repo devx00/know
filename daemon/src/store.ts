@@ -12,6 +12,8 @@ import {
 	type EntryRevision,
 	type EntryScore,
 	type EntryStub,
+	ENTRY_MAX,
+	FIELD_MAX,
 	type Filter,
 	isKnowdAgent,
 	KNOWD_HANDLE,
@@ -320,8 +322,39 @@ async function recordingType(sql: SQL, name: string, version?: number): Promise<
 	return type;
 }
 
+/**
+ * Refuses text no client can be expected to render. Checked on every write, local or carried from
+ * a linked instance; an entry recorded before the limits existed stays readable, and a revision of
+ * it only has to come under them.
+ */
+export function checkSize(where: string, content: Content): void {
+	const walk = (value: unknown, path: string): void => {
+		if (typeof value === "string") {
+			if (value.length > FIELD_MAX) {
+				throw new KnowError(
+					`${where}${path} is ${value.length} characters; a field of an entry takes at most ${FIELD_MAX}. Record the long text where it belongs (a file, a link) and keep in the entry what a reader needs`,
+				);
+			}
+			return;
+		}
+		if (Array.isArray(value)) {
+			value.forEach((item, index) => walk(item, `${path}[${index}]`));
+			return;
+		}
+		if (value !== null && typeof value === "object") {
+			for (const [key, item] of Object.entries(value)) walk(item, path === "data" ? `data.${key}` : `${path}.${key}`);
+		}
+	};
+	walk(content.data, "data");
+	const total = JSON.stringify(content.data).length;
+	if (total > ENTRY_MAX) {
+		throw new KnowError(`${where}the entry's data is ${total} characters of JSON; one entry takes at most ${ENTRY_MAX}. Record it as several entries, or keep the bulk outside the knowledge base`);
+	}
+}
+
 /** Checks one entry of a recording request against its type; `where` starts the error when it does not fit. */
 export function toDraft(type: TypeDef, index: number, where: string, id: string | null, content: Content): Draft {
+	checkSize(where, content);
 	const validate = validatorFor(type);
 	if (!validate(content.data)) {
 		const problems = (validate.errors ?? []).map(e => `${e.instancePath || "/"} ${e.message}`).join("; ");

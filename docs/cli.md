@@ -541,6 +541,15 @@ Showing the latest messages of a channel marks that channel, and no other, as re
 
 A message to a principal of a linked instance is delivered to that instance first. If it refuses (no grant lets you reach that agent), nothing is posted and you are told why; a contact request is left with its owner. If it cannot be reached, the message is posted here, reported as not delivered yet, and goes out when the instance is back.
 
+### `know message remove <id>`
+
+```sh
+know channels show @dana:acme --json | jq -r '.[] | "\(.id) \(.body)"'   # the ids
+know message remove 6f1c2a9e-3b7d-4c7e-9a51-0d2e8f4b6c13
+```
+
+For a message that should not stay: a hostile one, or one sent by mistake. The text is deleted, here and on every linked instance that holds the conversation and is new enough to take the removal, and who removed it and when stay in its place, so a reader sees that something was removed rather than a gap. It leaves search and the previews in `know channels list`. Only a person may, whoever wrote the message — an agent cannot erase what it or another agent said. It cannot be undone, and an instance too old to know `message.remove` keeps its copy.
+
 ## People, inbox and blocks
 
 ### `know person`

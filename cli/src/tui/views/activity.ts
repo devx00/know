@@ -1,6 +1,6 @@
 /** Activity: everything committed, newest first, with what happens added at the top as it happens. */
 import type { Activity, RequestInput } from "@know/protocol";
-import { when } from "../../format.ts";
+import { removedLine, when } from "../../format.ts";
 import { type Committed, type Place, View } from "../app.ts";
 import { Feed } from "../feed.ts";
 import { entryLabel, entryMarks, narrowed, noWho, type Who, whoFields, whoFrom, whoParts, whoRequest } from "../show.ts";
@@ -71,7 +71,7 @@ class StreamPane extends Pane {
 					case "message":
 						return [
 							[at, seg("message  ", st.accent), seg(item.message.created_by.handle, st.who), seg(` in ${item.message.channel}`, st.dim)],
-							[seg(`  ${item.message.body === "" && item.message.entry !== null ? "(shared an entry)" : oneLine(item.message.body)}`)],
+							[seg(`  ${item.message.removed !== null ? removedLine(item.message) : item.message.body === "" && item.message.entry !== null ? "(shared an entry)" : oneLine(item.message.body)}`)],
 						];
 					case "task":
 						return [

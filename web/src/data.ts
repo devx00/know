@@ -617,6 +617,20 @@ export function followDaemon(connection: Connection, live: LiveFeed, queryClient
 		void queryClient.invalidateQueries({ queryKey: keys.entries });
 		void queryClient.invalidateQueries({ queryKey: keys.entryDetails });
 	});
+	connection.onRemoval(push => {
+		// The message is a tombstone now: whatever shows it, shows that instead of its text.
+		const { message } = push;
+		queryClient.setQueryData<History>(keys.history(message.channel), history =>
+			history === undefined
+				? history
+				: { ...history, pages: history.pages.map(page => ({ ...page, messages: page.messages.map(m => (m.id === message.id ? message : m)) })) },
+		);
+		patchChannels(queryClient, list =>
+			list.map(channel => (channel.last_message?.id === message.id ? { ...channel, last_message: message } : channel)),
+		);
+		live.replace(message);
+		void queryClient.invalidateQueries({ queryKey: keys.inbox });
+	});
 	connection.onActivity(push => {
 		if (push.kind === "presence") {
 			presenceChanged(queryClient, push.principal);

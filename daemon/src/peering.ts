@@ -22,6 +22,7 @@ import {
 	type LinkCode,
 	LinkRequest,
 	type LinkResults,
+	type Message,
 	type Outdated,
 	outOfRange,
 	PEER_PROTOCOL,
@@ -218,6 +219,8 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 			return direct(ctx, me, peer, req);
 		case "peer.message":
 			return message(ctx, me, peer, req);
+		case "peer.message.remove":
+			return removal(ctx, peer, req);
 		case "peer.entry":
 			return federation.answerEntry(ctx, me, peer, req);
 		case "peer.proposal":
@@ -624,6 +627,58 @@ async function message(ctx: Peering, me: peers.Instance, peer: PeerRow, req: Pee
 		grant,
 	});
 	if (stored !== null) hub.publish({ kind: "message", message: stored, direct: true, participants: channel.participants.map(participant => participant.id) });
+	return {};
+}
+
+/**
+ * A person removes a message here, and every linked instance that holds the conversation is told
+ * so that its copy goes too. An instance too old to know `message.remove` keeps its copy: it is
+ * told nothing, since there is nothing it could do with it, and the removal here still stands.
+ */
+export async function removeMessage(ctx: Peering, caller: Caller, id: string): Promise<Message> {
+	const { sql, hub, link } = ctx;
+	const message = await channels.removeMessage(sql, caller, id);
+	const state = await channels.directState(sql, message.channel);
+	hub.removed({ push: "removal", channel: message.channel, message }, state?.participants.map(participant => participant.id) ?? []);
+	const homes = await channels.remoteHomes(sql, message.channel);
+	if (homes.length > 0) {
+		const own = await peers.requireInstance(sql);
+		for (const home of homes) {
+			const peer = await peers.peerById(sql, home);
+			if (!peer || peer.status !== "accepted" || !peers.speaksOf(peer).capabilities.includes("message.remove")) continue;
+			const req: PeerReq<"peer.message.remove"> = {
+				op: "peer.message.remove",
+				channel: message.channel,
+				id: message.id,
+				as: caller.principal.id,
+				principals: await peers.describePrincipals(sql, own.id, [caller.principal.id], true),
+			};
+			try {
+				await link.send(peer.id, "link", req, peer);
+			} catch (err) {
+				// The removal here stands; the other side keeps its copy until someone tells it again.
+				console.warn(`could not tell ${peer.name} that a message was removed:`, err instanceof Error ? err.message : err);
+			}
+		}
+	}
+	return message;
+}
+
+/** A removal that reached this instance from the one whose person did it. */
+async function removal(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.message.remove">): Promise<PeerResults["peer.message.remove"]> {
+	const { sql, hub } = ctx;
+	requireActor(req);
+	await peers.seePrincipals(sql, peer, req.principals);
+	const actors = await peers.principalsById(sql, [req.as]);
+	const [by] = actors;
+	if (!by) throw new PeerError("bad_request", "the principal that removed the message is unknown here");
+	if (by.kind !== "user") throw new PeerError("refused", "only a person removes a message");
+	const channel = (await channels.directState(sql, req.channel)) ?? null;
+	const removed = channel === null ? null : await channels.receiveRemoval(sql, req.channel, req.id, by);
+	await peers.logUse(sql, { peer: peer.id, principal: req.as, op: req.op, detail: `#${req.channel}${removed === null ? " (nothing held)" : ""}`, allowed: true });
+	if (removed !== null && channel !== null) {
+		hub.removed({ push: "removal", channel: req.channel, message: removed }, channel.participants.map(participant => participant.id));
+	}
 	return {};
 }
 

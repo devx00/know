@@ -115,7 +115,7 @@ export const MIN_PEER_PROTOCOL = holdWindow("MIN_PEER_PROTOCOL", PEER_PROTOCOL, 
  * `desk.*` and `hub.*`. `tasks`, `proposals`, `entries`: `peer.task`, `peer.proposal`,
  * `peer.entry`. `inbox.read`: `peer.read`.
  */
-export const CAPABILITIES = ["instance.name", "confirm.code", "desk", "hub", "tasks", "proposals", "entries", "inbox.read"] as const;
+export const CAPABILITIES = ["instance.name", "confirm.code", "desk", "hub", "tasks", "proposals", "entries", "inbox.read", "message.remove"] as const;
 /** A name of {@link CAPABILITIES}, or one a newer instance has that this build does not know. */
 export type Capability = (typeof CAPABILITIES)[number] | (string & {});
 /**
@@ -171,6 +171,19 @@ export const ChannelName = z
 	.regex(/^[a-z0-9][a-z0-9_-]*$/, "expected a lowercase channel name, e.g. deploys or api-v2");
 
 const JsonObject = z.record(z.string(), z.unknown());
+
+/**
+ * How much text one entry may carry. A string anywhere in `data` is capped at {@link FIELD_MAX}
+ * characters and the whole of `data` at {@link ENTRY_MAX}, counted as the JSON it is stored as.
+ * Both are far above anything written by hand — the largest field of a real knowledge base of
+ * 3,235 revisions was 2,766 characters and its largest `data` 5,098 — and exist so that no sender,
+ * local or linked, can hand a reader text no client can render. They are checked when an entry is
+ * written; an entry recorded before they existed stays readable, and revising it only has to bring
+ * it under them.
+ */
+export const FIELD_MAX = 20_000;
+/** @see {@link FIELD_MAX} */
+export const ENTRY_MAX = 100_000;
 const Seq = z.number().int().nonnegative();
 
 /** One path segment of a principal's handle; also a group name. */
@@ -1403,6 +1416,15 @@ export const Request = z.discriminatedUnion("op", [
 		text: z.string().min(1).max(500).optional(),
 		kind: z.enum(["topic", "direct"]).optional(),
 	}),
+	/**
+	 * Removes a message from a channel the caller can read: its text is deleted and the message
+	 * stays as a tombstone naming who removed it and when, which is what clients show in its place.
+	 * It is left out of search and of what previews show. People only, whoever wrote it: an agent
+	 * cannot remove what it or anyone else wrote, since this is how a person answers a message that
+	 * should not stay. A linked instance that holds a copy of the message is told and removes its
+	 * own; one that is too old to know `message.remove` keeps its copy.
+	 */
+	z.object({ op: z.literal("message.remove"), id: z.uuid() }),
 	/** Topic channels only: starts pushing its future messages to the caller's session; joining again changes `deliver`. */
 	z.object({ op: z.literal("channel.join"), channel: ChannelName, deliver: Deliver.default("aside") }),
 	/** Topic channels only. */
@@ -2417,6 +2439,8 @@ export interface Message {
 	 * nothing may be concluded from its absence.
 	 */
 	system: boolean;
+	/** Who removed it and when, if a person did: `body` is then empty and the message is a tombstone. */
+	removed: { by: Principal; at: string } | null;
 }
 
 /** A connected session of a principal. */
@@ -3271,6 +3295,8 @@ export interface Results {
 	 * instead. It is never a refusal: what was posted stays, and is read if someone connects.
 	 */
 	"channel.post": { id: string; seq: number; undelivered?: InstanceId[]; warning?: string };
+	/** The message as it stands after removal: a tombstone with an empty body. */
+	"message.remove": Message;
 	"channel.history": Message[];
 	"channel.search": Message[];
 	"channel.ack": Record<string, never>;
@@ -3404,6 +3430,17 @@ export interface MessagePush {
 	message: Message;
 }
 
+/**
+ * A message of a channel this session is in was removed by a person: it is a tombstone now, and
+ * whatever shows it has to show that instead of its text.
+ */
+export interface RemovalPush {
+	push: "removal";
+	channel: string;
+	/** The message, as it stands now: `body` empty and `removed` set. */
+	message: Message;
+}
+
 /** One committed thing, with when it happened: an entry revision, a channel message, a task's latest change. */
 export type Activity =
 	| { kind: "entry"; at: string; entry: Entry }
@@ -3421,7 +3458,7 @@ export type ActivityPush =
 	| { push: "activity"; kind: "presence"; principal: PrincipalInfo };
 
 /** What a session is pushed without asking for more than its subscriptions, channels and `watch`. */
-export type ServerPush = EventPush | MessagePush | ActivityPush;
+export type ServerPush = EventPush | MessagePush | ActivityPush | RemovalPush;
 export type ServerFrame = ResponseFrame | ServerPush;
 
 /**
@@ -3819,6 +3856,12 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		...acting,
 	}),
 	/**
+	 * A message of a direct channel both instances hold was removed by a person on the sender's
+	 * side: the receiver removes its own copy, keeping the tombstone. Nothing happens when it holds
+	 * no such message. Needs the `message.remove` capability.
+	 */
+	z.object({ op: z.literal("peer.message.remove"), channel: ChannelName, id: z.uuid(), ...acting }),
+	/**
 	 * Reading, rating and recording entries on the receiver, as the remote principal `as`.
 	 * `request` is one request of the client protocol, exactly as a client of the receiver would
 	 * send it, limited to the ops in {@link PEER_ENTRY_OPS} and without `instance`: nothing is
@@ -4024,6 +4067,7 @@ export interface PeerResults {
 	"peer.directory": { principals: PeerCard[]; owners: PeerPrincipal[]; granted: PeerGranted | null };
 	"peer.direct": { channel: string; participants: PeerPrincipal[] };
 	"peer.message": Record<string, never>;
+	"peer.message.remove": Record<string, never>;
 	/**
 	 * `result`: what the carried op answers on the receiver, as one of its own clients would get it
 	 * (its principals with `home: null`, its entries likewise). `principals` describes every

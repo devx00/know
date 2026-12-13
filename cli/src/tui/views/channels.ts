@@ -1,6 +1,6 @@
 /** Channels, laid out like a messaging app: conversations on the left, the open one on the right. */
 import type { ChannelSummary, EntryDetail, EntryStub, Message } from "@know/protocol";
-import { count, partyNames, when, yaml } from "../../format.ts";
+import { count, partyNames, removedLine, when, yaml } from "../../format.ts";
 import { type App, type Committed, docFor, type Place, SCOPE_HINT, scopeOf, scopeProblem, View } from "../app.ts";
 import { Feed } from "../feed.ts";
 import { clock, day, entryLabel, NOTE_TYPE } from "../show.ts";
@@ -55,7 +55,7 @@ class ListPane extends Pane {
 				const last = channel.last_message;
 				const right = `${channel.unread > 0 ? `●${channel.unread} ` : ""}${last === null ? "" : clock(last.created_at)}`;
 				const name = `${channel.name === view.open ? "▸ " : ""}${channelName(channel, me)}`;
-				const preview = channel.restricted ? "restricted: not readable by you" : last === null ? "no messages yet" : `${last.created_by.handle}: ${last.body === "" && last.entry !== null ? "(shared an entry)" : oneLine(last.body)}`;
+				const preview = channel.restricted ? "restricted: not readable by you" : last === null ? "no messages yet" : `${last.created_by.handle}: ${last.removed !== null ? removedLine(last) : last.body === "" && last.entry !== null ? "(shared an entry)" : oneLine(last.body)}`;
 				return [
 					[seg(padEnd(truncate(name, room - width(right) - 1), room - width(right)), channel.unread > 0 ? st.bold : st.plain), seg(right, channel.unread > 0 ? st.warn : st.dim)],
 					[seg(`  ${preview}`, st.dim)],
@@ -232,7 +232,8 @@ class ConversationPane extends Pane {
 						marked = true;
 					}
 					doc.line([seg(`${clock(message.created_at)} `, st.dim), seg(message.created_by.handle, st.who | st.bold)], undefined, `m:${message.id}`);
-					if (message.body !== "") doc.text(message.body, st.plain, 2);
+					if (message.removed !== null) doc.text(removedLine(message), st.dim, 2);
+					else if (message.body !== "") doc.text(message.body, st.plain, 2);
 					if (message.entry !== null) {
 						const card = this.#card(message.entry);
 						doc.link(card.line, card.action, `e:${message.id}`);
@@ -405,7 +406,7 @@ class SearchPane extends Pane {
 			focused,
 			message => [
 				[seg(`${when(message.created_at)} `, st.dim), seg(message.created_by.handle, st.who), seg(` in ${message.channel}`, st.dim)],
-				[seg(`  ${oneLine(message.body)}`)],
+				[seg(`  ${message.removed !== null ? removedLine(message) : oneLine(message.body)}`)],
 			],
 			result.error ?? (result.loading ? "Searching…" : "No message matches."),
 		);

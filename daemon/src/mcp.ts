@@ -37,6 +37,7 @@ const EXCLUDED = [
 	"inbox.respond",
 	"inbox.dismiss",
 	"inbox.hand",
+	"message.remove",
 	"block.create",
 	"block.list",
 	"block.lift",

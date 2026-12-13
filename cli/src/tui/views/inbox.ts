@@ -4,7 +4,7 @@
  * with an instruction.
  */
 import type { InboxItem, Message } from "@know/protocol";
-import { count, elapsed, when } from "../../format.ts";
+import { count, elapsed, removedLine, when } from "../../format.ts";
 import { type App, type Committed, docFor, type Place, View } from "../app.ts";
 import { clock, day } from "../show.ts";
 import type { KeyEvent } from "../term/input.ts";
@@ -132,7 +132,8 @@ class ItemPane extends Pane {
 						shownDay = on;
 					}
 					doc.line([seg(`${clock(message.created_at)} `, st.dim), seg(message.created_by.handle, st.who)], undefined, `m:${message.id}`);
-					if (message.body !== "") doc.text(message.body, st.plain, 2);
+					if (message.removed !== null) doc.text(removedLine(message), st.dim, 2);
+					else if (message.body !== "") doc.text(message.body, st.plain, 2);
 					if (message.entry !== null) {
 						const entry = message.entry;
 						doc.link("The entry it shares", () => app.go({ view: "knowledge", entry: { id: entry, instance: null } }), `e:${message.id}`);

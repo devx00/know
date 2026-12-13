@@ -53,7 +53,9 @@ export function formatMessage(message: Message, withChannel: boolean, titles?: M
 	const task = message.task === null ? "" : ` [task ${message.task}]`;
 	const head = `seq=${message.seq}${where} ${message.created_at} ${message.created_by.handle}${request}${task}:`;
 	const lines = [head];
-	if (message.body !== "") lines.push(indent(message.body));
+	// Removed by a person: the text is gone, and saying so is what stands in its place.
+	if (message.removed !== null) lines.push(indent(`(removed by ${message.removed.by.handle})`));
+	else if (message.body !== "") lines.push(indent(message.body));
 	if (message.entry !== null) {
 		const title = titles?.get(message.entry);
 		lines.push(`  [shares entry ${message.entry}${title === undefined ? "" : `: ${oneLine(title, PREVIEW)}`}; know_get shows it]`);

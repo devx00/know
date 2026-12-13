@@ -6,7 +6,7 @@ import { type ChannelSummary, isUuid } from "@know/protocol";
 import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
-import { channelBlock, listing, messageLine, partyNames, principalBlock } from "../format.ts";
+import { channelBlock, listing, messageLine, partyNames, principalBlock, removedLine } from "../format.ts";
 import { given, limitFlag, PRINCIPAL_FORMS, SELECTORS, scopeFlag, seeing, sharedEntries } from "./shared.ts";
 
 const KINDS = ["direct", "topic"] as const;
@@ -179,6 +179,12 @@ async function share(ctx: Context, input: Input): Promise<void> {
 	await post(ctx, channel, namesPrincipals(channel), input.optionalArg("text") ?? "", input.arg("entry"));
 }
 
+async function messageRemove(ctx: Context, input: Input): Promise<void> {
+	const knowd = await ctx.knowd();
+	const removed = await knowd.request({ op: "message.remove", id: input.arg("id") });
+	ctx.show(removed, () => `Removed. In its place readers see: ${removedLine(removed)}`);
+}
+
 async function channelsRescope(ctx: Context, input: Input): Promise<void> {
 	const knowd = await ctx.knowd();
 	const channel = await knowd.request({ op: "channel.scope", channel: input.arg("channel"), scope: [...input.rest] });
@@ -282,6 +288,14 @@ export const MESSAGES: readonly Command[] = [
 		],
 		flags: [ENTRY],
 		run: channelsPost,
+	},
+	{
+		path: ["message", "remove"],
+		summary: "Remove a message from a channel: its text goes, and who removed it is shown in its place.",
+		details:
+			"For a message that should not stay: a hostile one, or one that was sent by mistake. The text is deleted here and on every linked instance that holds the conversation and is new enough to take the removal; who removed it and when stay, so readers see that something was removed rather than a gap. It is left out of search and of the previews in `know channels list`. Only you, a person, may remove one, whoever wrote it. It cannot be undone.",
+		args: [{ name: "id", description: "The message's id, as `know channels show --json` and `know channels search --json` give it." }],
+		run: messageRemove,
 	},
 	{
 		path: ["channels", "rescope"],

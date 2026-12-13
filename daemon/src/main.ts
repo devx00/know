@@ -512,6 +512,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 				...(warning === null ? {} : { warning }),
 			};
 		}
+		case "message.remove":
+			return peering.removeMessage(crossing, caller, req.id);
 		case "channel.history":
 			return channels.channelHistory(sql, caller, req);
 		case "channel.search":
