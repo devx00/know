@@ -20,7 +20,8 @@ create unique index entries_scope_seq_idx on entries (scope_seq) where scope_seq
 create table peer_feeds (
 	id uuid primary key default gen_random_uuid(),
 	peer text not null references peers (id) on delete cascade,
-	-- The remote principal the feed is served to: what it may read decides what it gets.
+	-- The remote principal the feed is served to: what it may read decides what it gets, and the
+	-- subscription stays that principal's — another of the same instance naming its id is refused.
 	principal_id uuid not null references principals (id) on delete cascade,
 	-- The receiver's id for the subscription.
 	subscription uuid not null,
@@ -28,9 +29,7 @@ create table peer_feeds (
 	scopes text[],
 	-- How far it has been served, as a feed position.
 	cursor bigint not null default 0,
-	-- A grant of this peer changed: narrowing one moves no position, so the next request checks
-	-- what was served against what the asker may read now instead of waiting for a pass to find it.
-	recheck boolean not null default false,
+	-- When it last asked, which is also what the cap on records per peer prunes by.
 	asked_at timestamptz,
 	created_at timestamptz not null default now()
 );

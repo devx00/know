@@ -644,7 +644,6 @@ export async function insertGrant(sql: SQL, g: NewGrant): Promise<string> {
 		returning id`;
 	const [row] = rows;
 	if (!row) throw new Error(`grant for ${g.peer} was not read back`);
-	await recheckFeeds(sql, g.peer);
 	return row.id;
 }
 
@@ -703,7 +702,6 @@ export async function revokeGrant(sql: SQL, caller: Caller, id: string): Promise
 	await sql`
 		update peer_grants set revoked_at = now(), revoked_by = ${caller.principal.id}::uuid
 		where id = ${id}::uuid and revoked_at is null`;
-	await sql`update peer_feeds f set recheck = true from peer_grants g where g.id = ${id}::uuid and f.peer = g.peer`;
 	const [grant] = await selectGrants(sql, { id });
 	if (!grant) throw new KnowError(`unknown grant ${id}; list the linked instances (peer.list) to see their grants and ids`);
 	return grant;
@@ -711,57 +709,87 @@ export async function revokeGrant(sql: SQL, caller: Caller, id: string): Promise
 
 // ─── Feeds ──────────────────────────────────────────────────────────────────────────────────
 
-/** A subscription of a peer as the source holds it: what it asked for and how far it was served. */
+/** How many subscriptions of one peer the source keeps a record of; the least recently asked goes. */
+const FEEDS_PER_PEER = 50;
+
+/** A subscription of a peer as the source holds it: how far it was served. */
 export interface FeedRecord {
 	id: string;
 	cursor: number;
-	/** A grant changed since the last request: what was served has to be weighed again. */
-	recheck: boolean;
 }
 
 /** Row shape of the lookups below; `bigint` comes back as text. */
 interface FeedRow {
 	id: string;
 	cursor: string;
-	recheck: boolean;
+	/** Whether this request made the record, rather than finding it: `xmax` is zero on an insert. */
+	fresh: boolean;
 }
 
 /**
  * The record of a subscription, made on its first request. The scopes asked for are kept with it:
  * the nudge has to know what a subscriber wants before anything is served to it.
+ *
+ * A subscription id belongs to the principal that first used it. The id is the receiver's and the
+ * source cannot tell a new one from another principal's, so letting a second principal of the
+ * same instance name it would hand that principal the first one's served record: `withdrawn`
+ * naming entries it may not read, and the rightful subscriber's record forgotten under it.
  */
 export async function feedRecord(sql: SQL, peer: string, principal: string, subscription: string, scopes: string[] | null): Promise<FeedRecord> {
 	const rows: FeedRow[] = await sql`
 		insert into peer_feeds (peer, principal_id, subscription, scopes, asked_at)
 		values (${peer}, ${principal}::uuid, ${subscription}::uuid, ${scopes === null ? null : sql.array(scopes, "TEXT")}::text[], now())
 		on conflict (peer, subscription) do update
-			set principal_id = excluded.principal_id, scopes = excluded.scopes, asked_at = now()
-		returning id, cursor::text as cursor, recheck`;
+			set scopes = excluded.scopes, asked_at = now()
+			where peer_feeds.principal_id = excluded.principal_id
+		returning id, cursor::text as cursor, xmax = 0 as fresh`;
 	const [row] = rows;
-	if (!row) throw new Error(`feed record for subscription ${subscription} was not read back`);
-	return { id: row.id, cursor: Number(row.cursor), recheck: row.recheck };
+	if (!row) {
+		throw new PeerError(
+			"bad_request",
+			`subscription ${subscription} belongs to another principal of your instance: a subscription is one principal's, and the record of what it was served is kept under the principal that opened it. Use an id of your own for this one. Nothing was served`,
+		);
+	}
+	if (row.fresh) await pruneFeeds(sql, peer);
+	return { id: row.id, cursor: Number(row.cursor) };
 }
 
 /**
- * Of the entries served to this subscription, those the principal may no longer read. For the case
- * no pass can find: narrowing a grant moves no entry's position, so nothing would bring it past
- * the cursor again.
+ * Keeps one peer's feed records to {@link FEEDS_PER_PEER}, oldest ask first. A receiver that
+ * sends a new subscription uuid on every request would otherwise grow a row here and a served row
+ * per entry for each, and nothing short of unlinking the peer would clear them. A subscription
+ * dropped this way is one the peer stopped asking for; if it comes back it starts from its
+ * `since` with nothing recorded as served, which withdraws nothing it still holds — the reason
+ * the cap is this far above what a receiver has any reason to run.
  */
-export async function servedUnreadable(sql: SQL, feed: string, reader: string): Promise<string[]> {
-	const rows: { id: string }[] = await sql`
-		select en.id from peer_feed_served s join entries en on en.id = s.entry_id
-		where s.feed = ${feed}::uuid
-			and not know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${reader}::uuid)`;
-	return rows.map(row => row.id);
+async function pruneFeeds(sql: SQL, peer: string): Promise<void> {
+	await sql`
+		delete from peer_feeds
+		where peer = ${peer} and id not in (
+			select id from peer_feeds where peer = ${peer}
+			order by asked_at desc nulls last, created_at desc
+			limit ${FEEDS_PER_PEER})`;
 }
 
-/** Of `ids`, those this subscription was served: only what a receiver holds can be withdrawn from it. */
-export async function servedAmong(sql: SQL, feed: string, ids: string[]): Promise<string[]> {
-	if (ids.length === 0) return [];
-	const rows: { entry_id: string }[] = await sql`
-		select entry_id from peer_feed_served
-		where feed = ${feed}::uuid and entry_id = any(${sql.array(ids, "TEXT")}::text[]::uuid[])`;
-	return rows.map(row => row.entry_id);
+/**
+ * Of the entries this subscription holds, those it may no longer read or no longer asked for:
+ * what the next answer withdraws.
+ *
+ * It is weighed on every request rather than when a grant changes, because access is lost in ways
+ * no write announces: a grant reaching its `expires_at` by the clock alone, a group losing a
+ * member, a scope grant revoked, a curator standing down. A flag set where grants change catches
+ * the first of those and misses the rest, and the receiver keeps a copy it may not read until
+ * someone replays the subscription from the start. The bound is the subscription's own served set
+ * — what the receiver already holds — read once per request.
+ */
+export async function servedLost(sql: SQL, feed: string, reader: string, scopes: string[] | null): Promise<string[]> {
+	const wanted = scopes === null ? null : sql.array(scopes, "TEXT");
+	const rows: { id: string }[] = await sql`
+		select en.id from peer_feed_served s join entries en on en.id = s.entry_id
+		where (not know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${reader}::uuid)
+				or not (${wanted}::text[] is null or en.scope && ${wanted}::text[]))
+			and s.feed = ${feed}::uuid`;
+	return rows.map(row => row.id);
 }
 
 /** Records what a page served, so that it can be withdrawn later. */
@@ -779,17 +807,9 @@ export async function forgetServed(sql: SQL, feed: string, ids: string[]): Promi
 	await sql`delete from peer_feed_served where feed = ${feed}::uuid and entry_id = any(${sql.array(ids, "TEXT")}::text[]::uuid[])`;
 }
 
-/** Moves the subscription's record on: how far it was served, and that its grants were weighed. */
+/** Moves the subscription's record on: how far it was served. */
 export async function feedServed(sql: SQL, feed: string, cursor: number): Promise<void> {
-	await sql`update peer_feeds set cursor = greatest(cursor, ${cursor}), recheck = false where id = ${feed}::uuid`;
-}
-
-/**
- * Marks every feed of a peer for a recheck of what it was served. Called where a grant changes:
- * a narrower grant takes entries out of the asker's reach without moving them in the log.
- */
-export async function recheckFeeds(sql: SQL, peer: string): Promise<void> {
-	await sql`update peer_feeds set recheck = true where peer = ${peer}`;
+	await sql`update peer_feeds set cursor = greatest(cursor, ${cursor}) where id = ${feed}::uuid`;
 }
 
 /** What a request from a peer needs a grant for. */

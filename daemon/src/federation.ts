@@ -56,6 +56,8 @@ interface Asker {
 	me: peers.Instance;
 	peer: PeerRow;
 	actor: Principal;
+	/** The peer op being answered, which is what a refusal of it is logged as. */
+	wire: PeerRequest["op"];
 	/** The client op carried, for the log. */
 	op: string;
 }
@@ -70,7 +72,7 @@ async function requireGrant(sql: SQL, asker: Asker, need: peers.Need, what: stri
 	await peers.logUse(sql, {
 		peer: peer.id,
 		principal: actor.id,
-		op: "peer.entry",
+		op: asker.wire,
 		detail: asker.op,
 		allowed: false,
 		reason: expired ? `the grant to ${what} expired at ${at}` : `no grant to ${what}`,
@@ -89,7 +91,7 @@ async function hidden(sql: SQL, asker: Asker, id: string): Promise<never> {
 	await peers.logUse(sql, {
 		peer: asker.peer.id,
 		principal: asker.actor.id,
-		op: "peer.entry",
+		op: asker.wire,
 		detail: `${asker.op} ${id}`,
 		allowed: false,
 		reason: "no such entry in the granted scopes",
@@ -161,7 +163,7 @@ async function requireGrantedScopes(sql: SQL, asker: Asker, named: string[]): Pr
 	await peers.logUse(sql, {
 		peer: peer.id,
 		principal: actor.id,
-		op: "peer.entry",
+		op: asker.wire,
 		detail: `${asker.op} in ${missing.join(", ")}`,
 		allowed: false,
 		reason: "scopes outside the grant",
@@ -266,7 +268,7 @@ export async function answerEntry(ctx: Peering, me: peers.Instance, peer: PeerRo
 	if ("instance" in r && r.instance !== undefined) {
 		throw new PeerError("bad_request", "a carried request is answered by the instance it is sent to and names no `instance`: nothing is forwarded on");
 	}
-	const asker: Asker = { me, peer, actor, op: r.op };
+	const asker: Asker = { me, peer, actor, wire: req.op, op: r.op };
 	const caller: Caller = { session: peers.remoteSession(actor.id), principal: actor };
 	const writes = r.op === "entry.put";
 	let grant = writes ? null : (await requireGrant(sql, asker, { read: true }, "read its entries")).grant;
@@ -350,6 +352,13 @@ export async function answerEntry(ctx: Peering, me: peers.Instance, peer: PeerRo
  * Answers `peer.feed`: the next page of this instance's entry log for one subscription of the
  * asking instance, in one order over new revisions and scope changes alike.
  *
+ * A page holds up to `limit` entries the asker gets. It is empty only when nothing it may read is
+ * left behind its cursor, and then `more` is false; `more: true` says the next request carries at
+ * least one entry. A withdrawal is content of a page like an entry is, so a page may carry
+ * nothing but `withdrawn` ids. When nothing readable changed the cursor stays where it was:
+ * moving it over changes the asker may not read would tell it that they happened, and at which
+ * position.
+ *
  * The feed narrows the read filter itself rather than inheriting a search's, and the first part of
  * that is what made the design's first draft unsafe:
  *
@@ -366,11 +375,12 @@ export async function answerEntry(ctx: Peering, me: peers.Instance, peer: PeerRo
  * - a copy (an entry with an `entry_origins` row) is never served on: two subscriptions pointing
  *   each way would otherwise feed an entry back to the instance it came from, where the import
  *   path refuses it for ever.
+ * - a note is not served at all: notes do not replicate (`docs/replication.md`).
  */
 export async function answerFeed(ctx: Peering, me: peers.Instance, peer: PeerRow, req: PeerReq<"peer.feed">): Promise<PeerResults["peer.feed"]> {
 	const { sql } = ctx;
 	const actor = await actorOf(sql, peer, req);
-	const asker: Asker = { me, peer, actor, op: req.op };
+	const asker: Asker = { me, peer, actor, wire: req.op, op: req.op };
 	// A feed is a standing arrangement, not one read: the source keeps a record of what it served
 	// this subscription and will nudge the instance that asked. It serves one only to an instance
 	// that reports it does replication, and says which capability is missing when it does not.
@@ -386,33 +396,35 @@ export async function answerFeed(ctx: Peering, me: peers.Instance, peer: PeerRow
 	// `scopes` left out is everything the asker may read, which is what the filter below answers
 	// anyway; naming scopes outside the grant is refused as it is for a search.
 	if (peer.tier !== "mine") await requireGrantedScopes(sql, asker, req.scopes ?? []);
-	const feed = await peers.feedRecord(sql, peer.id, actor.id, req.subscription, req.scopes ?? null);
+	const scopes = req.scopes ?? null;
 	const since = req.since ?? 0;
-	// One more than asked for, to tell whether anything is behind the page.
-	const window = await store.feedWindow(sql, { reader: actor, scopes: req.scopes, since, limit: req.limit + 1 });
-	const more = window.length > req.limit;
-	const page = more ? window.slice(0, req.limit) : window;
-	const cursor = page.at(-1)?.position ?? since;
-	const serve = page.filter(row => row.readable && row.wanted);
-	// A scope change moves an entry's position, so this pass meets one that left the subscription;
-	// a grant narrowed since the last request moves nothing, which is what the recheck is for.
-	const left = page.filter(row => !(row.readable && row.wanted)).map(row => row.id);
-	const withdrawn = [
-		...new Set([...(await peers.servedAmong(sql, feed.id, left)), ...(feed.recheck ? await peers.servedUnreadable(sql, feed.id, actor.id) : [])]),
-	];
-	await peers.forgetServed(sql, feed.id, withdrawn);
-	await peers.recordServed(sql, feed.id, serve.map(row => row.id));
-	await peers.feedServed(sql, feed.id, cursor);
-	// A note is an entry like any other here: what a subscription keeps of what it is served is
-	// the receiver's to decide.
-	const found =
-		serve.length === 0
-			? []
-			: await store.selectEntries(sql, { reader: actor, readableOnly: true, notes: "include", seqs: serve.map(row => row.seq), order: "newest", limit: serve.length });
-	const order = new Map(serve.map((row, at) => [row.id, at]));
-	const entries = found
-		.filter((entry): entry is Entry => !entry.restricted)
-		.sort((one, other) => (order.get(one.id) ?? 0) - (order.get(other.id) ?? 0));
+	// One answer is one transaction: what the page serves, what it withdraws and where the cursor
+	// lands are read and written under one snapshot, so a grant changing while this runs is
+	// weighed whole by this answer or whole by the next.
+	const served = await sql.begin(async tx => {
+		const feed = await peers.feedRecord(tx, peer.id, actor.id, req.subscription, scopes);
+		// One more than asked for, to tell whether anything is behind the page.
+		const window = await store.feedWindow(tx, { reader: actor, scopes: req.scopes, since, limit: req.limit + 1 });
+		const more = window.length > req.limit;
+		const page = more ? window.slice(0, req.limit) : window;
+		const cursor = page.at(-1)?.position ?? since;
+		// What the subscription holds and may no longer read, or no longer asks for: a scope change
+		// moves a position and a grant ending moves none, so the served set is weighed, not the log.
+		const withdrawn = await peers.servedLost(tx, feed.id, actor.id, scopes);
+		await peers.forgetServed(tx, feed.id, withdrawn);
+		await peers.recordServed(tx, feed.id, page.map(row => row.id));
+		await peers.feedServed(tx, feed.id, cursor);
+		const found =
+			page.length === 0
+				? []
+				: await store.selectEntries(tx, { reader: actor, readableOnly: true, seqs: page.map(row => row.seq), order: "newest", limit: page.length });
+		const order = new Map(page.map((row, at) => [row.id, at]));
+		const entries = found
+			.filter((entry): entry is Entry => !entry.restricted)
+			.sort((one, other) => (order.get(one.id) ?? 0) - (order.get(other.id) ?? 0));
+		return { entries, withdrawn, cursor, more };
+	});
+	const { entries, withdrawn, cursor, more } = served;
 	const named = entries.flatMap(entry => [entry.created_by.id, entry.revised_by.id]);
 	await peers.logUse(sql, {
 		peer: peer.id,
