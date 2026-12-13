@@ -17,7 +17,7 @@
  */
 import { closeSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import type { Block, ContactRequest, InboxItem, Message, Notification, NotifyAction, RequestInput, ResponseFrame, Results } from "@know/protocol";
+import { CLIENT_PROTOCOL, type Block, type ContactRequest, type InboxItem, type Message, type Notification, type NotifyAction, type RequestInput, type ResponseFrame, type Results } from "@know/protocol";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ExtensionUIContext } from "@oh-my-pi/pi-coding-agent";
 import { durationMs, globalDir } from "../config/index.ts";
 import { formatMessage, indent, oneLine } from "./channels.ts";
@@ -146,7 +146,8 @@ class PersonLink {
 		ws.onopen = () =>
 			this.#guard(() => {
 				// A session id of its own: knowd keeps the agent's session and the person's apart.
-				this.#send({ op: "hello", session: `${session}/person`, identity: { kind: "user", name: owner } } satisfies RequestInput)
+				// The person's own watcher, not the agent's: what arrives here reaches them.
+				this.#send({ op: "hello", session: `${session}/person`, identity: { kind: "user", name: owner }, client: { kind: "extension", protocol: CLIENT_PROTOCOL, role: "person" } } satisfies RequestInput)
 					.then(async () => {
 						this.#retryMs = RECONNECT_MIN_MS;
 						resolve();

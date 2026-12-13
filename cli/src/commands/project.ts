@@ -33,6 +33,7 @@ import type { AccessRequest, InstanceInfo, NoteStatus, PeerInfo, Principal, Sear
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import { Unreachable } from "../client.ts";
 import type { Context } from "../context.ts";
+import { failingText, readFailing } from "../curate/pass.ts";
 import { bold, count, dim, indent, listing, partyNames, requestBlock, searchStatusLine, table, when, yaml } from "../format.ts";
 import { checkout, mainBranch, projectName, topLevel } from "../git.ts";
 import { syncBranches, syncSummary, syncText } from "./branches.ts";
@@ -396,7 +397,10 @@ async function status(ctx: Context): Promise<void> {
 		daemon = { connected: false, error: err.message };
 	}
 	const routines = listRoutines(loaded);
+	const failing = readFailing(loaded.paths.home);
 	const report = {
+		/** Why curation is failing on this machine, as the curator left it behind; null when it is not. */
+		curation: failing === null ? null : failingText(failing),
 		user: config.user.name === null ? null : `user/${config.user.name}`,
 		daemon: { url: config.daemon.url, ...daemon },
 		project: {
@@ -452,6 +456,9 @@ async function status(ctx: Context): Promise<void> {
 					? "Notes: none pending"
 					: `Notes: ${daemon.notes.pending} pending${daemon.notes.oldest === null ? "" : `, the oldest since ${when(daemon.notes.oldest)}`} (\`know notes\` lists them; \`know curate\` turns them into entries)`,
 			);
+			// Curation failing is a state of this machine, not of knowd: it is in the file the
+			// curator leaves behind, which is why it is read here and not asked of the daemon.
+			if (report.curation !== null) lines.push(`  ${report.curation}`);
 			const { instance, peers } = daemon;
 			lines.push(
 				"",
