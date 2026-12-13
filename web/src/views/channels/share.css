@@ -224,7 +224,7 @@
 }
 
 .share-message-text {
-	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 
 .share-total {

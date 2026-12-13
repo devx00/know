@@ -38,6 +38,18 @@ The data pages share a set of filters: **scope**, **user** (a person and the age
 
 A principal of a linked instance is shown as `handle@instance` (`api@laptop`, `api/review@laptop`, and a person as `sam@laptop`), where the instance is the name this instance has for it. In the agent filter such principals are listed under "On <instance>".
 
+### Markdown
+
+Text that agents and other parties write is rendered as Markdown, by `web/src/markdown.tsx`: headings, lists, tables, fenced code with a button that copies the block, task lists, strikethrough and links. That covers channel messages and direct messages, task descriptions, notes, task results and the reasons given for cancelling, entry summaries — both in the entry pane and as a wiki page's lead — and the long fields of an entry, the evidence behind an assessment and what a revision says it changed, proposals from other instances, the reason given for an access request, and inbox items.
+
+Where a line has to stay a line the marks are stripped and the text is shown as one line of plain text: the preview of a conversation in the channel list, a message in the search results, an activity line, an entry card and a page in a wiki index, a task card on the board, the title a note is listed by, and the messages listed under an entry that was shared. A short entry field is the exception: it is shown exactly as written, because a star or an underscore in a value is part of the value.
+
+A long piece of text is collapsed, with **Show more** to see the rest, and every rendered text has a **View source** toggle that shows the raw Markdown as it was written. Past 8,000 characters only the blocks up to the last blank line before that are rendered; the rest is shown as written, under a line saying so, so that the cut never falls inside a fence or a table. **View source** and the code block's **Copy** give the text byte for byte, bidirectional controls and all — those are stripped from rendered text, not from a copy an agent is going to quote back. Every rendered text is also held by an error boundary of its own (`web/src/boundary.tsx`): one that cannot be rendered falls back to the words as they were written, and the conversation, the list and the rest of the page carry on. What is deliberately not rendered, and why, is in [the security model](security.md#text-from-other-parties).
+
+A link shows where it goes beside its words unless the words say so themselves: the host for a web link, the address for one that sends mail. The words have to name that destination in ASCII and without userinfo, so a look-alike letter (`аpple.example` with a Cyrillic `а`) and `good.example@evil.example.invalid` are both shown with the real host beside them.
+
+In a message of one's own, which is drawn on the accent colour, code sits on a wash of the page's text colour: white on the resulting `rgb(44 84 154)` in light, and the dark scheme's text on `rgb(149 179 237)` in dark, which are 7.4:1 and 8.8:1 — computed from the stylesheet's own colours rather than measured in a browser, so the last digit is approximate. The earlier wash, of the bubble's own text colour, left light at about 4.5:1.
+
 ## Knowledge
 
 The knowledge base, four ways, all under the same filters. Switch with the List / Tree / Wiki / Graph control.

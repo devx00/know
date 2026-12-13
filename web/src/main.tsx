@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
+import { Boundary } from "./boundary.tsx";
 import { Connection } from "./connection.ts";
 import { followDaemon } from "./data.ts";
 import { KnowdContext } from "./knowd.tsx";
@@ -25,14 +26,29 @@ const queryClient = new QueryClient({
 followDaemon(connection, live, queryClient);
 const knowd = { connection, live };
 
+/** In place of the whole page when a render failed outside the boundaries around the texts. */
+function Lost() {
+	return (
+		<div className="scroll">
+			<p className="problem">This page could not be shown. Reloading may bring it back; what failed is in the browser's console.</p>
+			<button type="button" onClick={() => window.location.reload()}>
+				Reload
+			</button>
+		</div>
+	);
+}
+
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");
 createRoot(root).render(
 	<StrictMode>
-		<QueryClientProvider client={queryClient}>
-			<KnowdContext value={knowd}>
-				<App />
-			</KnowdContext>
-		</QueryClientProvider>
+		{/* Without this a render that throws anywhere leaves an empty window, and a reload finds the same text again. */}
+		<Boundary fallback={<Lost />}>
+			<QueryClientProvider client={queryClient}>
+				<KnowdContext value={knowd}>
+					<App />
+				</KnowdContext>
+			</QueryClientProvider>
+		</Boundary>
 	</StrictMode>,
 );

@@ -1,6 +1,7 @@
 /** The right pane while messages are searched: in every conversation, or in the open one. */
 import type { ChannelSummary } from "@know/protocol";
 import { useState } from "react";
+import { preview } from "../../boundary.tsx";
 import { useMessageSearch } from "../../data.ts";
 import { count, fullTime, shortTime } from "../../format.ts";
 import { accessHref, entryHref, go, taskHref } from "../../route.ts";
@@ -104,7 +105,7 @@ function Results({ place, channels, me }: { place: ChannelsPlace; channels: read
 								)}
 							</p>
 							<p className="channels-result-text channels-result-body">
-								{message.body === "" && message.entry !== null ? <SharedTitle id={message.entry} /> : message.body}
+								{message.body === "" && message.entry !== null ? <SharedTitle id={message.entry} /> : preview(message.body)}
 							</p>
 							<p className="channels-result-links">
 								<a href={conversationHref(place, message.channel)}>Open the conversation</a>

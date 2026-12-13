@@ -1,6 +1,7 @@
 /** What the modes share: a result list, the entry beside it, and the topic tree. */
 import type { EntryResult } from "@know/protocol";
 import type { ReactNode } from "react";
+import { preview } from "../../boundary.tsx";
 import { isPublic, ScopeChips } from "../../scope.tsx";
 import { BranchMark, isNote, NoteMark, QueryNote, Score, Time } from "../../ui.tsx";
 import { instanceLabel, usePeers } from "../instances/queries.ts";
@@ -25,7 +26,7 @@ function EntryRow({ entry, selected, to, where }: { entry: EntryResult; selected
 					<Time at={entry.revised_at} />
 				</span>
 			</span>
-			{entry.summary !== null && <span className="knowledge-excerpt">{entry.summary}</span>}
+			{entry.summary !== null && <span className="knowledge-excerpt">{preview(entry.summary)}</span>}
 			<span className="row-meta">
 				{where !== null && (
 					<span className="pill remote" title={`Kept on the linked instance ${where} and read there`}>

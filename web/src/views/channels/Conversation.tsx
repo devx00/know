@@ -2,6 +2,7 @@
 import { type ChannelSummary, type Message, parties, type Principal } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Prose } from "../../boundary.tsx";
 import { conversation, useChannelChanged, useHistory, useMarkRead } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { useConnectionState, useKnowd, useLiveActivity } from "../../knowd.tsx";
@@ -340,7 +341,7 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
 				</div>
 				{messages.map(message => (
 					<div key={message.id} className="channels-bubble" title={fullTime(message.created_at)}>
-						{message.body !== "" && <p className="channels-bubble-text">{message.body}</p>}
+						{message.body !== "" && <Prose text={message.body} className="channels-bubble-text" />}
 						{message.entry !== null && <EntryCard id={message.entry} />}
 						{message.task !== null && (
 							<a className="channels-subject" href={taskHref(message.task)}>

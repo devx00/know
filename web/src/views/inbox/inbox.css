@@ -4,14 +4,9 @@
 	max-width: 900px;
 }
 
-/* The latest message, as much of it as a glance takes in. */
+/* The latest message, as Markdown, which spaces its own blocks and collapses a long one itself. */
 .inbox-last {
-	display: -webkit-box;
-	overflow: hidden;
-	margin: 0;
-	white-space: pre-wrap;
-	-webkit-line-clamp: 6;
-	-webkit-box-orient: vertical;
+	overflow-wrap: anywhere;
 }
 
 /* What an action asks for, under the buttons that opened it. */

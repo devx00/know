@@ -1,0 +1,218 @@
+/*
+ * What rendered Markdown looks like. Everything here is in terms of a handful of variables, with
+ * the current stylesheet's names as the fallback, so that this component moves to another
+ * component library by setting the variables and nothing else.
+ */
+.md {
+	--md-text: var(--text);
+	--md-muted: var(--muted);
+	--md-line: var(--line);
+	--md-code-bg: var(--code);
+	--md-accent: var(--accent);
+	--md-mono: var(--mono);
+	--md-radius: var(--radius);
+	--md-gap: 0.5rem;
+	--md-clip: 22rem;
+	color: var(--md-text);
+}
+
+.md-body > :first-child {
+	margin-top: 0;
+}
+
+.md-body > :last-child {
+	margin-bottom: 0;
+}
+
+.md-body p,
+.md-body ul,
+.md-body ol,
+.md-body blockquote {
+	margin: var(--md-gap) 0;
+}
+
+.md-body h3,
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+	margin: calc(var(--md-gap) * 1.5) 0 var(--md-gap);
+	line-height: 1.3;
+}
+
+.md-body ul,
+.md-body ol {
+	padding-left: 1.4em;
+}
+
+.md-body li {
+	margin: 0.15rem 0;
+}
+
+.md-body li.md-task {
+	list-style: none;
+	margin-left: -1.2em;
+}
+
+.md-body li.md-task > input {
+	margin-right: 0.4em;
+}
+
+.md-body li.md-task > .md-body,
+.md-body li > p {
+	display: inline;
+}
+
+.md-body blockquote {
+	border-left: 3px solid var(--md-line);
+	padding-left: 0.75rem;
+	color: var(--md-muted);
+}
+
+.md-body hr {
+	border: none;
+	border-top: 1px solid var(--md-line);
+}
+
+.md-code {
+	font-family: var(--md-mono);
+	font-size: 0.9em;
+	background: var(--md-code-bg);
+	border-radius: 4px;
+	padding: 0.05em 0.3em;
+}
+
+/* A code block and a table scroll inside their own box, never taking the page with them. */
+.md-pre {
+	position: relative;
+	margin: var(--md-gap) 0;
+}
+
+.md-pre pre {
+	margin: 0;
+	overflow-x: auto;
+	background: var(--md-code-bg);
+	border-radius: var(--md-radius);
+	padding: 0.6rem 0.75rem;
+	font-family: var(--md-mono);
+	font-size: 0.9em;
+	line-height: 1.45;
+}
+
+.md-copy {
+	position: absolute;
+	top: 0.3rem;
+	right: 0.3rem;
+	font-size: 0.75rem;
+	opacity: 0.6;
+}
+
+.md-pre:hover .md-copy,
+.md-copy:focus-visible {
+	opacity: 1;
+}
+
+.md-table {
+	overflow-x: auto;
+	margin: var(--md-gap) 0;
+	max-width: 100%;
+}
+
+.md-table table {
+	border-collapse: collapse;
+	font-size: 0.95em;
+}
+
+.md-table th,
+.md-table td {
+	border: 1px solid var(--md-line);
+	padding: 0.25rem 0.5rem;
+	vertical-align: top;
+}
+
+.md-body a {
+	color: var(--md-accent);
+}
+
+/*
+ * Another party's text may still carry a bidirectional override; each piece of it is its own
+ * isolate so that the words of a link cannot reorder the host shown beside them, or the text after
+ * them. The characters themselves are taken out in `markdown.tsx`; this is what holds if one is
+ * ever missed.
+ */
+.md-link-text,
+.md-host,
+.md-dead-link {
+	unicode-bidi: isolate;
+}
+
+/* A link whose scheme is not followed, one into this app, and an image, which is never loaded. */
+.md-dead-link {
+	text-decoration: underline dotted;
+	color: var(--md-muted);
+}
+
+.md-host {
+	color: var(--md-muted);
+	font-size: 0.9em;
+}
+
+.md-image-link {
+	font-style: italic;
+}
+
+/* Raw HTML in the source, shown as the text it is. */
+.md-raw {
+	font-family: var(--md-mono);
+	font-size: 0.9em;
+	color: var(--md-muted);
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.md-source {
+	margin: 0;
+	white-space: pre-wrap;
+	word-break: break-word;
+	font-family: var(--md-mono);
+	font-size: 0.9em;
+}
+
+/* The source is shown with the overrides still in it, so the drawing order is fixed here instead:
+   an isolated override reorders nothing outside itself and nothing inside it either. */
+.md-verbatim {
+	unicode-bidi: isolate-override;
+	direction: ltr;
+}
+
+/* Why the text below it is not rendered. */
+.md-note {
+	margin: var(--md-gap) 0 0.25rem;
+	font-size: 0.85em;
+	color: var(--md-muted);
+}
+
+.md-clipped {
+	max-height: var(--md-clip);
+	overflow: hidden;
+	mask-image: linear-gradient(to bottom, black calc(var(--md-clip) - 3rem), transparent);
+}
+
+.md-tools {
+	display: flex;
+	gap: 0.75rem;
+	margin-top: 0.25rem;
+}
+
+.md-tools .md-more {
+	background: none;
+	border: none;
+	padding: 0;
+	font: inherit;
+	font-size: 0.85em;
+	color: var(--md-muted);
+	cursor: pointer;
+}
+
+.md-tools .md-more:hover {
+	color: var(--md-accent);
+}

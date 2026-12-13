@@ -714,6 +714,11 @@ h3 {
 	white-space: pre-wrap;
 }
 
+/* A text the renderer could not get through: the words themselves, which always show. */
+.unrendered-text {
+	overflow-wrap: anywhere;
+}
+
 .mono,
 .topic,
 .json {

@@ -4,6 +4,7 @@
  */
 import type { EntryDetail, EntryResult, EntryStub } from "@know/protocol";
 import { Fragment, useMemo, useRef, useState } from "react";
+import { preview, Prose } from "../../boundary.tsx";
 import { useEntry, useEntryHistory } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
 import { typeHref } from "../../route.ts";
@@ -114,7 +115,7 @@ function PageItem({ entry }: { entry: EntryResult }) {
 				{entry.similarity !== undefined && <Similarity value={entry.similarity} />}
 				<Time at={entry.revised_at} />
 			</span>
-			{entry.summary !== null && <span className="knowledge-excerpt">{entry.summary}</span>}
+			{entry.summary !== null && <span className="knowledge-excerpt">{preview(entry.summary)}</span>}
 		</li>
 	);
 }
@@ -240,7 +241,7 @@ function StubPage({ entry, topicLink }: { entry: EntryStub; topicLink: TopicLink
 			<Crumbs topic={entry.topic} topicLink={topicLink} />
 			<h1>Restricted entry</h1>
 			<BranchBanner entry={entry} />
-			{entry.summary !== null && <p className="knowledge-lead">{entry.summary}</p>}
+			{entry.summary !== null && <Prose text={entry.summary} className="knowledge-lead" />}
 			<EntryFacts entry={entry} />
 			<AccessRequest id={entry.id} />
 		</>
@@ -275,7 +276,7 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 			<ImportedBanner entry={entry} />
 			<RevisionBanner entry={entry} />
 			<BranchBanner entry={entry} />
-			{entry.summary !== null && <p className="knowledge-lead">{entry.summary}</p>}
+			{entry.summary !== null && <Prose text={entry.summary} className="knowledge-lead" />}
 
 			<EntryData entry={entry} layout="document" />
 
