@@ -14,6 +14,7 @@ import { nameProblem, ownerIs } from "../../identity.ts";
 import { useKnowd } from "../../knowd.tsx";
 import { channelHref, directHref, go, placeHref, taskHref } from "../../route.ts";
 import { homeName, principalInitials } from "../../ui.tsx";
+import { DiscoveryEditor } from "./DiscoveryEditor.tsx";
 import { Fault, MONO_INPUT } from "./parts.tsx";
 
 /** What each state of a session is told apart by. */
@@ -38,6 +39,7 @@ function handleProblem(handle: string, principal: PrincipalInfo): string | null 
  */
 export function PrincipalCard({ principal, own, role, now }: { principal: PrincipalInfo; own: boolean; role: string; now: number }) {
 	const [renaming, setRenaming] = useState(false);
+	const [editingDiscovery, setEditingDiscovery] = useState(false);
 	const { connection } = useKnowd();
 	const changed = useChannelChanged();
 	const updated = usePrincipalChanged();
@@ -140,6 +142,9 @@ export function PrincipalCard({ principal, own, role, now }: { principal: Princi
 								</>
 							)}
 							{home === null && agent && (
+								<Menu.Item onClick={() => setEditingDiscovery(true)}>Discovery…</Menu.Item>
+							)}
+							{home === null && agent && (
 								<Menu.Item
 									disabled={curate.isPending}
 									onClick={() => curate.mutate()}
@@ -160,6 +165,9 @@ export function PrincipalCard({ principal, own, role, now }: { principal: Princi
 				<Fault error={curate.error} />
 				{/* Keyed by the handle, so the form starts from the new one after a rename by anyone. */}
 				{renaming && <RenameForm key={principal.handle} principal={principal} own={own} onDone={() => setRenaming(false)} />}
+				{editingDiscovery && agent && home === null && (
+					<DiscoveryEditor principal={principal} onClose={() => setEditingDiscovery(false)} />
+				)}
 				<PrincipalId id={principal.id} home={principal.home} />
 			</Stack>
 		</Card>

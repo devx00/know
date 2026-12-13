@@ -1,17 +1,11 @@
-/** What other instances may discover of this one: which principals are listed, and their cards. */
-import { Badge, Button, Card, Group, NativeSelect, Radio, Stack, Text, Textarea } from "@mantine/core";
-import type { DiscoveryCard } from "@know/protocol";
+/** The default for agents without their own discovery setting. */
+import { Radio, Stack, Text } from "@mantine/core";
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
 import { useKnowd } from "../../knowd.tsx";
-import { AddressButton, Part } from "../config/parts.tsx";
+import { Part } from "../config/parts.tsx";
 import { Failure } from "../people/parts.tsx";
 import { QueryState } from "../tasks/parts.tsx";
 import { useDiscovery, useInstancesChanged } from "./queries.ts";
-
-const DESCRIPTION_MAX = 500;
-
-type Setting = "default" | "listed" | "hidden";
 
 export function Discovery() {
 	const { connection } = useKnowd();
@@ -22,7 +16,6 @@ export function Discovery() {
 		onSuccess: () => changed(),
 	});
 	const listedDefault = discovery.data?.listed_default;
-	const cards = discovery.data?.cards ?? [];
 	return (
 		<Part
 			title="Discoverable agents"
@@ -41,80 +34,10 @@ export function Discovery() {
 				</Radio.Group>
 			)}
 			<Failure error={setDefault.error} />
-			<QueryState query={discovery} empty={cards.length === 0 && "This instance has no principals to list yet."} />
-			<Stack gap="sm">
-				{cards.map(card => (
-					// Keyed by what is stored, so the fields start from it again once a change is saved.
-					<CardRow
-						key={`${card.principal.id} ${card.listed} ${card.description ?? ""}`}
-						card={card}
-						listedDefault={listedDefault ?? false}
-					/>
-				))}
-			</Stack>
+			<QueryState query={discovery} />
+			<Text size="sm" c="dimmed">
+				Change an individual local agent's listing and description from its menu in the Directory.
+			</Text>
 		</Part>
-	);
-}
-
-function CardRow({ card, listedDefault }: { card: DiscoveryCard; listedDefault: boolean }) {
-	const { connection } = useKnowd();
-	const changed = useInstancesChanged();
-	const stored: Setting = card.listed === null ? "default" : card.listed ? "listed" : "hidden";
-	const [setting, setSetting] = useState<Setting>(stored);
-	const [description, setDescription] = useState(card.description ?? "");
-	const save = useMutation({
-		mutationFn: () =>
-			connection.request({
-				op: "discovery.set",
-				principal: card.principal.id,
-				listed: setting === "default" ? null : setting === "listed",
-				description: description.trim(),
-			}),
-		onSuccess: () => changed(),
-	});
-	const unchanged = setting === stored && description.trim() === (card.description ?? "");
-	const listed = card.listed ?? listedDefault;
-	return (
-		<Card withBorder padding="sm">
-			<Stack gap="xs">
-				<Group gap="xs">
-					<Text size="sm" fw={700} ff="monospace">
-						{card.principal.handle}
-					</Text>
-					<Badge size="sm" color={listed ? "green" : "gray"}>
-						{listed ? "listed" : "hidden"}
-					</Badge>
-				</Group>
-				<NativeSelect
-					label="Linked instances see it"
-					w={320}
-					value={setting}
-					data={[
-						{ value: "default", label: `As the default says (${listedDefault ? "listed" : "hidden"})` },
-						{ value: "listed", label: "Listed" },
-						{ value: "hidden", label: "Hidden" },
-					]}
-					onChange={event =>
-						setSetting(event.currentTarget.value === "listed" ? "listed" : event.currentTarget.value === "hidden" ? "hidden" : "default")
-					}
-				/>
-				<Textarea
-					label="Description on its card"
-					autosize
-					minRows={2}
-					maxLength={DESCRIPTION_MAX}
-					value={description}
-					placeholder="What this agent does and what to ask it, for someone on another instance."
-					onChange={event => setDescription(event.currentTarget.value)}
-				/>
-				<Group gap="xs" align="flex-start">
-					<Button size="xs" disabled={unchanged} loading={save.isPending} onClick={() => save.mutate()}>
-						Save
-					</Button>
-					<AddressButton principal={card.principal.id} label="Copy address" />
-				</Group>
-				<Failure error={save.error} />
-			</Stack>
-		</Card>
 	);
 }

@@ -40,6 +40,7 @@ import "@mantine/core/styles/Card.css";
 // Checkbox lays its box and its label out with the shared inline-input rules.
 import "@mantine/core/styles/InlineInput.css";
 import "@mantine/core/styles/Checkbox.css";
+import "@mantine/core/styles/Chip.css";
 import "@mantine/core/styles/Code.css";
 import "@mantine/core/styles/Drawer.css";
 import "@mantine/core/styles/Indicator.css";
