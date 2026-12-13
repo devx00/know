@@ -1,9 +1,15 @@
 // Seeds a scratch instance with invented data for the README screenshots: people sam and dana,
-// projects api, webapp and infra, a few entries, a channel, tasks with a dependency, and a second
-// instance linked to this one. Nothing here is real: no name, host, path or id of anyone's
-// machine. Run against a scratch daemon only (docs/images/README says how).
-const A = process.env.A ?? "ws://know-shot-a:7575/ws";
-const B = process.env.B ?? "ws://know-shot-b:7575/ws";
+// projects api, webapp and infra, entries with references, messages and tasks with a dependency.
+// B optionally names a second scratch instance with a link endpoint; omit it for a local-only
+// fixture. Never point this at a live daemon.
+const A = process.env.A;
+const B = process.env.B;
+if (!A) throw new Error("Set A to the scratch daemon WebSocket URL");
+for (const value of [A, B].filter(Boolean)) {
+	const url = new URL(value);
+	if (url.port === "7575")
+		throw new Error("Refusing port 7575; choose an explicitly isolated scratch port");
+}
 
 function client(url) {
 	let next = 1;
@@ -103,19 +109,21 @@ const done = await sam.req({ op: "task.create", title: "Deploy one service at a 
 await infra.req({ op: "task.claim", id: done.id });
 await infra.req({ op: "task.complete", id: done.id, result: "The deploy rolls one service at a time and stops on the first failure." });
 
-// The second instance: dana's, linked to this one, so that People has somebody to show.
-const dana = client(B);
-await dana.ready;
-await dana.req({ op: "hello", session: "seed-dana", identity: { kind: "user", name: "dana" }, client: { kind: "seed", protocol: 2 } });
-const theirApi = client(B);
-await theirApi.ready;
-await theirApi.req({ op: "hello", session: "seed-their-api", identity: { kind: "agent", project: "api" }, owner: "dana", client: { kind: "seed", protocol: 2 } });
-await theirApi.req({ op: "session.update", title: "acme api", state: { status: "working", detail: "the shared retry schema" } });
-// Both instances have a real link endpoint, named laptop and acme by the script that starts them.
-const invite = await sam.req({ op: "invite.create", contact: true, agents: "all", read: "all" });
-const linked = await dana.req({ op: "peer.connect", url: invite.url });
-// The invite granted dana's instance what it may do here; this is the other direction.
-await dana.req({ op: "peer.grant", peer: linked.peer.id, contact: true, agents: "all" });
+// An instance has exactly one local owner. Only create Dana when a second scratch daemon
+// was supplied; a single-daemon capture still shows Sam's real directory of invented agents.
+let dana, theirApi, linked;
+if (B) {
+	dana = client(B);
+	await dana.ready;
+	await dana.req({ op: "hello", session: "seed-dana", identity: { kind: "user", name: "dana" }, client: { kind: "seed", protocol: 2 } });
+	theirApi = client(B);
+	await theirApi.ready;
+	await theirApi.req({ op: "hello", session: "seed-their-api", identity: { kind: "agent", project: "design" }, owner: "dana", client: { kind: "seed", protocol: 2 } });
+	await theirApi.req({ op: "session.update", title: "design review", state: { status: "working", detail: "reviewing the shared retry schema" } });
+	const invite = await sam.req({ op: "invite.create", contact: true, agents: "all", read: "all" });
+	linked = await dana.req({ op: "peer.connect", url: invite.url });
+	await dana.req({ op: "peer.grant", peer: linked.peer.id, contact: true, agents: "all" });
+}
 
 // Messages addressed to sam, so that the inbox has something waiting in it: the Messaging page
 // pins the inbox at the top of the conversation list with that count.
@@ -127,5 +135,10 @@ for (const [who, body] of [
 	await who.req({ op: "channel.post", channel: direct.name, body });
 }
 
-console.log(JSON.stringify({ seeded: true, linked: linked.accepted }));
-for (const one of [sam, api, review, webapp, infra, dana, theirApi]) one.close();
+console.log(JSON.stringify({ seeded: true, linked: linked?.accepted ?? false }));
+// Keep the invented agents online while photographing the directory. Bound the lifetime even
+// when the capture operator forgets to stop the seed process.
+if (process.env.HOLD_SECONDS) {
+	await new Promise(resolve => setTimeout(resolve, Number(process.env.HOLD_SECONDS) * 1000));
+}
+for (const one of [sam, api, review, webapp, infra, dana, theirApi]) one?.close();
