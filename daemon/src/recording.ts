@@ -3,7 +3,7 @@
  * turns requests into drafts and calls {@link record}; nothing else inserts into `entries`,
  * `entry_revisions` or `entry_links`, except a retirement, which repeats a revision.
  */
-import { ANY_TYPE, type Origin, type Results, type TypeDef } from "@know/protocol";
+import { ANY_TYPE, NOTE_TYPE, type Origin, type Results, type TypeDef } from "@know/protocol";
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import { ENTRY_LOCK } from "./db.ts";
@@ -65,6 +65,13 @@ export interface Recording {
 	trusted?: boolean;
 	/** The subscription writing its own copies, which is the only writer a copy accepts. */
 	ontoCopies?: boolean;
+	/**
+	 * Curation: what is recorded is the knowledge of whoever wrote `note`, and the caller is kept
+	 * as the curator of every revision made. An entry that already exists keeps its creator: only
+	 * the revision is the note writer's. The writer is read from the note by {@link record}
+	 * itself, under the lock that keeps the note from being resolved meanwhile.
+	 */
+	curated?: { note: string };
 	drafts: Draft[];
 }
 
@@ -230,6 +237,57 @@ function decide(rec: Recording, draft: Draft, named: ExistingRow | undefined, ke
 	};
 }
 
+/** Row shape of the lookup in {@link curationAuthor}: the caller's standing, and the note if it has one it may read. */
+interface CuratedNoteRow {
+	curator: boolean;
+	writer: string | null;
+	retired: boolean | null;
+	readable: boolean | null;
+}
+
+/**
+ * Who a write with `from_note` is attributed to: the writer of that note. Only a curator may ask
+ * for it, and only for a pending note the caller may read, so that the field cannot be used to
+ * record anything in another principal's name — the author is read from the note here, never
+ * taken from the request.
+ *
+ * A note the caller may not read is answered as an unknown one, before the caller's standing is
+ * considered, so that a principal that is no curator learns nothing about what notes exist.
+ * `know_curates` lets every curator read every note, so what this turns away is an id that is no
+ * pending note's, and anyone who is not a curator yet.
+ *
+ * Called with the transaction of {@link record}, which holds ENTRY_LOCK: `note.resolve` takes the
+ * same lock, so the note cannot be resolved between this reading it as pending and the revision
+ * that names it being written. Read outside, it was a snapshot the write no longer stood on, and
+ * an entry could be attributed to a note that had just been discarded.
+ */
+async function curationAuthor(tx: SQL, caller: Caller, note: string): Promise<string> {
+	const [row]: CuratedNoteRow[] = await tx`
+		select p.curator, n.writer, n.retired, n.readable
+		from principals p
+		left join lateral (
+			select en.created_by as writer, r.retired,
+				know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, p.id) as readable
+			from entries en join entry_revisions r on r.entry_id = en.id and r.current
+			where en.id = ${note}::uuid and en.type_name = ${NOTE_TYPE}
+		) n on true
+		where p.id = ${caller.principal.id}::uuid`;
+	if (row === undefined || row.writer === null || row.readable !== true) {
+		throw new KnowError(`unknown note ${note}; \`from_note\` names the note you are curating, as note.list with \`status: "pending"\` gives it. Nothing was recorded`);
+	}
+	if (!row.curator) {
+		throw new KnowError(
+			"`from_note` records an entry in the name of the note's writer, and only a curator does that. Leave it out to record this as your own, or ask the person this instance belongs to to make you a curator (note.curator). Nothing was recorded",
+		);
+	}
+	if (row.retired === true) {
+		throw new KnowError(
+			`note ${note} is resolved already, and \`from_note\` is for the note being curated, which has to be pending: record the entry without it, or name the pending note it comes from. Nothing was recorded`,
+		);
+	}
+	return row.writer;
+}
+
 /**
  * Records the drafts in one transaction: all of them or, with the error of the first draft that
  * may neither create nor revise, none. Each draft creates an entry, adds a revision to one, or
@@ -238,6 +296,7 @@ function decide(rec: Recording, draft: Draft, named: ExistingRow | undefined, ke
 export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<Recorded[]> {
 	const { type, drafts } = rec;
 	const me = caller.principal.id;
+	const curator = rec.curated === undefined ? null : me;
 	await checkReferences(sql, drafts);
 	const lookup = drafts.map(d => ({
 		i: d.index,
@@ -255,6 +314,9 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 		// Besides ordering the log, this makes the decisions hold until they are written: nothing
 		// else records in between.
 		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
+		// Whose knowledge this is. The curator writes, the note's writer is the author: read under
+		// the lock, with the revision that names the note, so that both hold of the same note.
+		const author = rec.curated === undefined ? me : await curationAuthor(tx, caller, rec.curated.note);
 		const existing: ExistingRow[] = await tx`
 			with v as materialized (
 				select * from jsonb_to_recordset(${JSON.stringify(lookup)}::text::jsonb)
@@ -310,7 +372,7 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 			await tx`
 				insert into entries (id, type_name, key, scope, related_scopes, created_by)
 				select v.id, ${type.name}::text, v.key, ${sql.array(rec.scope, "TEXT")}::text[],
-					${sql.array(rec.relatedScopes, "TEXT")}::text[], ${me}::uuid
+					${sql.array(rec.relatedScopes, "TEXT")}::text[], ${author}::uuid
 				from jsonb_to_recordset(${JSON.stringify(created)}::text::jsonb) as v (id uuid, key jsonb)`;
 		}
 		const written = decided.filter(d => d.outcome !== "unchanged");
@@ -330,9 +392,10 @@ export async function record(sql: SQL, caller: Caller, rec: Recording): Promise<
 			}));
 			const inserted: InsertedRow[] = await tx`
 				insert into entry_revisions (entry_id, revision, type_name, type_version, topic, tags, title, data, summary,
-					change, revised_by, session_id, embed, notify, branch_project, branch_name, branch_commit, stated)
+					change, revised_by, curated_by, note_id, session_id, embed, notify, branch_project, branch_name, branch_commit, stated)
 				select v.id, v.revision, ${type.name}::text, ${type.version}::int, v.topic, v.tags, v.title, v.data, v.summary,
-					case when v.revision > 1 then ${rec.change}::text end, ${me}::uuid, ${caller.session}::text,
+					case when v.revision > 1 then ${rec.change}::text end, ${author}::uuid, ${curator}::uuid,
+					${rec.curated?.note ?? null}::uuid, ${caller.session}::text,
 					${type.embed}::boolean, ${type.notify}::boolean,
 					${origin?.project ?? null}::text, ${origin?.branch ?? null}::text, ${origin?.commit ?? null}::text,
 					${stated}::float8
