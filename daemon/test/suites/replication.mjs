@@ -653,29 +653,35 @@ const drifting = await ops.req({ op: "entry.put", type: "drift", topic: "ops.dri
 await sam.req({ op: "replica.set", id: aba.id, run: true });
 await copy(drifting.id);
 const revise = (text, change) => ops.req({ op: "entry.put", update: true, id: drifting.id, type: "drift", topic: "ops.drift", title: "Revised while a page waits", data: { text }, change });
+// The page held is the one that carries revision 2, whichever pass asks for it: one still owed
+// from the first copy, or one the source's nudge starts, can ask before the pass below does, and
+// holding the first page of the subscription instead would let revision 2 through unheld.
+const carriesTwo = answer => answer.ok && answer.result.entries.some(entry => entry.id === drifting.id && entry.data?.text === "two");
+const atPage = C.link.hold((one, answer) => one.op === "peer.feed" && one.subscription === aba.id && carriesTwo(answer), "answer");
 await revise("two", "the second");
-const atPage = C.link.hold(one => one.op === "peer.feed" && one.subscription === aba.id, "answer");
 await sam.req({ op: "replica.set", id: aba.id, run: true });
 await Promise.race([atPage.reached, sleep(20000)]);
 check("a pass is holding a page the source answered before the stop", atPage.taken === true);
 await revise("three", "the third");
+// Each answers once it has settled the copies, so the page goes on only after the stop is done.
 await sam.req({ op: "replica.set", id: aba.id, stopped: true });
 await sam.req({ op: "replica.set", id: aba.id, stopped: false });
+// Exactly one page carried revision 2, and it is the one held: without this the row below passes
+// just as well when the hold never caught anything, or when a second page carried revision 2 past it.
+check("the held page is the only one that carried revision 2", atPage.taken === true && atPage.matched === 1, { taken: atPage.taken, matched: atPage.matched });
 atPage.open();
-// What the copy is at from one moment to the next is not the question — the page that was let
-// through may land before the newer one or after it. A page that was written leaves a revision of
-// the copy behind either way, and the copy has two to come: the one it arrived with and the one
-// the pass after the resume brings. A third is the old generation having written.
-const wroteAgain = await until(async () => {
-	const got = await sam.req({ op: "entry.get", id: drifting.id }).catch(() => null);
-	return got !== null && got.revision >= 3 ? got : null;
-}, 8000);
-check("the page held from before the stop writes no revision of the copy", wroteAgain === null, { revisions: wroteAgain?.revision, imported: wroteAgain?.imported?.revision, text: wroteAgain?.data?.text });
+// The pass after the resume is what says the held page has been dealt with: passes of one
+// subscription run one at a time, and a stop does not drop the one that is running (`stop` in
+// replication.ts), so that pass begins only once the pass holding the page has written it or been
+// fenced off. When the copy is at revision 3 the held page is behind it.
 const newest = await until(async () => {
 	const got = await sam.req({ op: "entry.get", id: drifting.id }).catch(() => null);
 	return got?.imported?.revision === 3 && got.data?.text === "three" ? got : null;
 }, 20000);
-check("and the pass after the resume has it at the source's newest", newest !== null, { revision: newest?.imported?.revision, text: newest?.data?.text });
+check("the pass after the resume has it at the source's newest", newest !== null, { revision: newest?.imported?.revision, text: newest?.data?.text });
+// Two revisions of the copy are written: the one it arrived with and the one that pass brought. A
+// third is the old generation having written its page.
+check("the page held from before the stop writes no revision of the copy", newest?.revision === 2, { revisions: newest?.revision, imported: newest?.imported?.revision, text: newest?.data?.text });
 await sam.req({ op: "replica.set", id: aba.id, stopped: true });
 
 // ───────────────────────────────────────────────────────────────────────────────────────────

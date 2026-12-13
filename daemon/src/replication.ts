@@ -370,15 +370,15 @@ async function holdersOf(sql: SQL, id: string): Promise<Holder[]> {
 }
 
 /**
- * The stopped holder whose promise decides what becomes of the copy; none while one of them is
- * still running, and none when nothing holds it at all.
+ * The stopped holder whose promise decides what becomes of the copy, of holders that have all
+ * stopped: while one of them is running no promise decides anything, and `settleOne` brings the
+ * copy back instead of asking. None when nothing holds it at all.
  *
  * Ties are broken by the later stop and then by the subscription's id — not because either is
  * meaningful, but because two holders promising the same thing must not leave the owner's handle
  * on the copy and the reason shown to its readers to a query plan.
  */
 function deciding(holders: readonly Holder[]): Holder | undefined {
-	if (holders.some(one => one.state !== "stopped")) return undefined;
 	const strongest = [...holders].sort(
 		(one, other) =>
 			PROMISE[other.on_revoke] - PROMISE[one.on_revoke] ||
@@ -436,6 +436,7 @@ async function settleOne(ctx: Peering, id: string): Promise<void> {
 	const mark = marks[0];
 	// No origin row is no copy: the entry is this instance's own, and nothing here is about it.
 	if (mark !== undefined) {
+		// A running holder outranks every stopped one's promise, so it is asked about first.
 		const running = holders.find(one => one.state !== "stopped");
 		if (running !== undefined) await bringBack(ctx, running, id, mark);
 		else {

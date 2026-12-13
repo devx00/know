@@ -55,7 +55,9 @@ export class FakeLink {
 
 	/**
 	 * Holds the next inbound request this instance is asked that `match` answers true for, so that
-	 * a check can act while the other side waits on it. Answers the {@link Held}.
+	 * a check can act while the other side waits on it. Answers the {@link Held}. A hold at
+	 * "answer" is given the answer too, so that it can wait for the one page that carries what the
+	 * check is about rather than for whichever page is asked for first.
 	 */
 	hold(match, when = "ask") {
 		const held = new Held(match, when);
@@ -96,9 +98,11 @@ export class FakeLink {
 
 	/** A request frame arrived from another instance: hand it to knowd, return the response frame without id. */
 	async inbound(from, alpn, req) {
-		const held = this.held.find(one => !one.taken && one.match(req));
-		if (held) held.taken = true;
-		if (held?.when === "ask") await held.reach(req);
+		const asked = this.held.find(one => !one.taken && one.when === "ask" && one.match(req));
+		if (asked) {
+			asked.taken = true;
+			await asked.reach(req);
+		}
 		let answer;
 		try {
 			answer = { ok: true, result: await this.request({ op: "link.request", from, alpn, req }) };
@@ -107,7 +111,14 @@ export class FakeLink {
 		}
 		// Held on the way back: knowd answered from what it had when it was asked, and the answer
 		// waits here while the check makes that answer stale.
-		if (held?.when === "answer") await held.reach(req);
+		// Every answer a hold matches is counted, the one it takes and any after it, so that a check
+		// can tell a page it held from the same page having gone past unheld.
+		for (const one of this.held) if (one.when === "answer" && one.match(req, answer)) one.matched += 1;
+		const answered = asked ? undefined : this.held.find(one => !one.taken && one.when === "answer" && one.match(req, answer));
+		if (answered) {
+			answered.taken = true;
+			await answered.reach(req);
+		}
 		return answer;
 	}
 }
@@ -123,7 +134,7 @@ export class FakeLink {
  */
 class Held {
 	constructor(match, when) {
-		Object.assign(this, { match, when, taken: false, req: null });
+		Object.assign(this, { match, when, taken: false, req: null, matched: 0 });
 		this.reached = new Promise(resolve => {
 			this.arrive = resolve;
 		});
