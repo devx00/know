@@ -394,8 +394,10 @@ export interface Principal {
 	/**
 	 * The person this principal is, when they hold a person key: the same id on every instance of
 	 * theirs, so the principals of one person across instances share it. Null for a person without
-	 * a key and for agents; absent where the answer predates the field. Presentation only: who may
-	 * read what is still decided per principal.
+	 * a key and for agents. Absent is unknown, not "no key": an answer that predates the field omits
+	 * it, and so do many current ones. A channel's participants carry it, which is what grouping
+	 * them needs; rely on it nowhere else. Presentation only: who may read what is still decided per
+	 * principal.
 	 */
 	person?: string | null;
 }

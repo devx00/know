@@ -20,7 +20,7 @@ One person runs several Know instances (laptop, workstation, a server) and wants
 - **Principal.** Every agent and person known to an instance has a UUID, issued by its home instance, that never changes. `<project>` (a project's main agent), `<project>/<name>` (its other agents) and `user/<name>` (people) are the **handle**: human-readable, unique within the home instance, and renameable. Everything stored refers to the UUID.
 - **Global address.** `<instance id>/<principal uuid>`. A remote instance can only vouch for principals it is home to.
 
-On the wire a principal is `{ id: <uuid>, handle, kind, project, name, owner: <uuid or null>, home: <instance id or null for local>, person: <uuid for a person with a key, null otherwise> }`. Wherever a client names a principal it may give the UUID, a local handle, `handle@instance-name` for a principal of a linked instance, or an address (`@<user>:<instance>/<project>`; see "People, addresses and the inbox as built").
+On the wire a principal is `{ id: <uuid>, handle, kind, project, name, owner: <uuid or null>, home: <instance id or null for local>, person: <uuid for a person with a key, null otherwise> }`; `person` is carried by a channel's participants and is absent from many other answers: absent means unknown, not that the person has no key. Wherever a client names a principal it may give the UUID, a local handle, `handle@instance-name` for a principal of a linked instance, or an address (`@<user>:<instance>/<project>`; see "People, addresses and the inbox as built").
 
 ## Links
 
