@@ -1,44 +1,43 @@
+/** What this instance is for linking, and the invites and the log that belong to it: `#/config/instances[/<part>]`. */
+import { Badge, Code, Group, SegmentedControl, Stack, Text, Title } from "@mantine/core";
 import type { InstanceInfo } from "@know/protocol";
-import { placeHref, usePlace } from "../route.ts";
-import { QueryNote } from "../ui.tsx";
-import "./instances/instances.css";
+import { go, placeHref, usePlace } from "../route.ts";
+import { CopyAction, Link, Mono, Warning } from "./config/parts.tsx";
 import { Invites } from "./instances/invites.tsx";
 import { Log } from "./instances/log.tsx";
-import { CopyButton } from "./instances/parts.tsx";
 import { useInstance } from "./instances/queries.ts";
+import { QueryState } from "./tasks/parts.tsx";
 
 const PARTS = [
-	{ id: "invites", label: "Invites" },
-	{ id: "log", label: "Request log" },
+	{ value: "invites", label: "Invites" },
+	{ value: "log", label: "Request log" },
 ] as const;
-type Part = (typeof PARTS)[number]["id"];
+type Part = (typeof PARTS)[number]["value"];
 
-/** What this instance is for linking, and the invites and the log that belong to it: `#/config/instances[/<part>]`. */
 export function Instances() {
 	const { path } = usePlace();
-	const part: Part = PARTS.find(known => known.id === path[1])?.id ?? "invites";
+	const part: Part = PARTS.find(known => known.value === path[1])?.value ?? "invites";
 	const instance = useInstance();
 	const info = instance.data;
 	return (
-		<section className="stream">
-			<QueryNote query={instance} />
+		<Stack gap="md">
+			<QueryState query={instance} />
 			{info && <InstanceHead info={info} />}
 			{/* Without an id there is nothing to link, invite to or list. */}
 			{info && info.id !== null && (
 				<>
-					<div className="toolbar">
-						<nav className="segmented" aria-label="Parts of Instances">
-							{PARTS.map(({ id, label }) => (
-								<a key={id} href={placeHref("config", ["instances", id])} aria-current={id === part ? "true" : undefined}>
-									{label}
-								</a>
-							))}
-						</nav>
-					</div>
+					<SegmentedControl
+						size="xs"
+						w="fit-content"
+						aria-label="Parts of Instances"
+						value={part}
+						data={PARTS.map(known => ({ value: known.value, label: known.label }))}
+						onChange={value => go(placeHref("config", ["instances", value]))}
+					/>
 					{part === "invites" ? <Invites /> : <Log />}
 				</>
 			)}
-		</section>
+		</Stack>
 	);
 }
 
@@ -46,57 +45,55 @@ function InstanceHead({ info }: { info: InstanceInfo }) {
 	const { id } = info;
 	if (id === null) {
 		return (
-			<div className="instances-head">
-				<h2>{info.name ?? "This instance"}</h2>
-				<p>
+			<Stack gap="xs">
+				<Title order={3} size="h5">
+					{info.name ?? "This instance"}
+				</Title>
+				<Text size="sm">
 					This instance has no link endpoint yet, so it has no id and cannot be linked with other instances. Everything else
 					in Know works as before.
-				</p>
-				<p className="hint">
-					To enable it, run <code>know-link run</code> on the host and give knowd the secret it creates (
-					<code>KNOW_LINK_SECRET_FILE</code>). The steps are in <code>docs/collaboration.md</code>, under "Running a linked
+				</Text>
+				<Text size="sm" c="dimmed">
+					To enable it, run <Code>know-link run</Code> on the host and give knowd the secret it creates (
+					<Code>KNOW_LINK_SECRET_FILE</Code>). The steps are in <Code>docs/collaboration.md</Code>, under "Running a linked
 					instance".
-				</p>
-			</div>
+				</Text>
+			</Stack>
 		);
 	}
 	return (
-		<div className="instances-head">
-			<div className="actions">
-				<h2>{info.name ?? "This instance"}</h2>
-				<span className={info.linked ? "pill online" : "pill waiting"}>{info.linked ? "link endpoint attached" : "link endpoint detached"}</span>
-			</div>
-			<div className="actions">
-				<span className="hint">Instance id</span>
-				<span className="mono instances-id">{id}</span>
-				<CopyButton text={id} label="Copy id" />
-			</div>
-			<p className="hint">
-				{info.hints.length > 0 ? (
-					<>
-						Dialled directly at <span className="mono">{info.hints.join(", ")}</span>.
-					</>
-				) : (
-					"No direct address reported."
-				)}{" "}
-				{info.relays.length > 0 ? (
-					<>
-						Relays: <span className="mono">{info.relays.join(", ")}</span>.
-					</>
-				) : (
-					"No relay reported."
-				)}
-			</p>
-			<p className="hint">
+		<Stack gap="xs">
+			<Group gap="xs">
+				<Title order={3} size="h5">
+					{info.name ?? "This instance"}
+				</Title>
+				<Badge size="sm" color={info.linked ? "green" : "yellow"}>
+					{info.linked ? "link endpoint attached" : "link endpoint detached"}
+				</Badge>
+			</Group>
+			<Group gap="xs">
+				<Text size="sm" c="dimmed">
+					Instance id
+				</Text>
+				<Text size="sm" ff="monospace" style={{ overflowWrap: "anywhere" }}>
+					{id}
+				</Text>
+				<CopyAction text={id} label="Copy id" />
+			</Group>
+			<Text size="sm" c="dimmed">
+				{info.hints.length > 0 ? <>Dialled directly at <Mono>{info.hints.join(", ")}</Mono>.</> : "No direct address reported."}{" "}
+				{info.relays.length > 0 ? <>Relays: <Mono>{info.relays.join(", ")}</Mono>.</> : "No relay reported."}
+			</Text>
+			<Text size="sm" c="dimmed">
 				The instances this one is linked with, what each may do here and the requests waiting for an answer are on{" "}
-				<a href={placeHref("people")}>People</a>.
-			</p>
+				<Link href={placeHref("people")}>People</Link>.
+			</Text>
 			{!info.linked && (
-				<p className="instances-warning" role="status">
+				<Warning>
 					The link endpoint is not attached. Nothing reaches or leaves this instance until it is back (
-					<code>know-link status</code> on the host says why). Everything below can still be set up in the meantime.
-				</p>
+					<Code>know-link status</Code> on the host says why). Everything below can still be set up in the meantime.
+				</Warning>
 			)}
-		</div>
+		</Stack>
 	);
 }

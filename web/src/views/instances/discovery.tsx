@@ -1,10 +1,12 @@
 /** What other instances may discover of this one: which principals are listed, and their cards. */
+import { Badge, Button, Card, Group, NativeSelect, Radio, Stack, Text, Textarea } from "@mantine/core";
 import type { DiscoveryCard } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useKnowd } from "../../knowd.tsx";
-import { Problem, QueryNote } from "../../ui.tsx";
-import { AddressButton } from "./parts.tsx";
+import { AddressButton, Part } from "../config/parts.tsx";
+import { Failure } from "../people/parts.tsx";
+import { QueryState } from "../tasks/parts.tsx";
 import { useDiscovery, useInstancesChanged } from "./queries.ts";
 
 const DESCRIPTION_MAX = 500;
@@ -22,61 +24,35 @@ export function Discovery() {
 	const listedDefault = discovery.data?.listed_default;
 	const cards = discovery.data?.cards ?? [];
 	return (
-		<div className="instances-part">
-			<section>
-				<h3>Addresses</h3>
-				<p className="hint">
-					An address grants nothing: whoever uses it asks, and you decide under Linked instances. Each agent below has an
-					address of its own; for a link that carries access, create an invite.
-				</p>
-				<div className="actions">
-					<AddressButton label="Copy this instance's address" />
-				</div>
-			</section>
-			<section>
-				<h3>Discoverable agents</h3>
-				<p className="hint">
-					Being listed lets linked instances see an agent's card (its handle, the description here, whether it is connected and
-					what it is doing) and ask to contact it. It grants nothing: contact still needs a grant or your answer. One of your
-					own instances sees every agent whatever is set here.
-				</p>
-				{listedDefault !== undefined && (
-					<fieldset>
-						<legend>Agents without a setting of their own are</legend>
-						<label className="choice">
-							<input
-								type="radio"
-								name="instances-listed-default"
-								checked={!listedDefault}
-								disabled={setDefault.isPending}
-								onChange={() => setDefault.mutate(false)}
-							/>
-							hidden from linked instances unless set otherwise
-						</label>
-						<label className="choice">
-							<input
-								type="radio"
-								name="instances-listed-default"
-								checked={listedDefault}
-								disabled={setDefault.isPending}
-								onChange={() => setDefault.mutate(true)}
-							/>
-							listed unless set otherwise
-						</label>
-					</fieldset>
-				)}
-				<Problem error={setDefault.error} />
-				<QueryNote query={discovery} empty={cards.length === 0 && "This instance has no principals to list yet."} />
-				<ul className="cards">
-					{cards.map(card => (
-						<li key={card.principal.id}>
-							{/* Keyed by what is stored, so the fields start from it again once a change is saved. */}
-							<CardRow key={`${card.listed} ${card.description ?? ""}`} card={card} listedDefault={listedDefault ?? false} />
-						</li>
-					))}
-				</ul>
-			</section>
-		</div>
+		<Part
+			title="Discoverable agents"
+			intro="Being listed lets linked instances see an agent's card (its handle, the description here, whether it is connected and what it is doing) and ask to contact it. It grants nothing: contact still needs a grant or your answer. One of your own instances sees every agent whatever is set here."
+		>
+			{listedDefault !== undefined && (
+				<Radio.Group
+					label="Agents without a setting of their own are"
+					value={listedDefault ? "listed" : "hidden"}
+					onChange={value => setDefault.mutate(value === "listed")}
+				>
+					<Stack gap={4} mt={4}>
+						<Radio value="hidden" label="hidden from linked instances unless set otherwise" disabled={setDefault.isPending} />
+						<Radio value="listed" label="listed unless set otherwise" disabled={setDefault.isPending} />
+					</Stack>
+				</Radio.Group>
+			)}
+			<Failure error={setDefault.error} />
+			<QueryState query={discovery} empty={cards.length === 0 && "This instance has no principals to list yet."} />
+			<Stack gap="sm">
+				{cards.map(card => (
+					// Keyed by what is stored, so the fields start from it again once a change is saved.
+					<CardRow
+						key={`${card.principal.id} ${card.listed} ${card.description ?? ""}`}
+						card={card}
+						listedDefault={listedDefault ?? false}
+					/>
+				))}
+			</Stack>
+		</Part>
 	);
 }
 
@@ -99,39 +75,46 @@ function CardRow({ card, listedDefault }: { card: DiscoveryCard; listedDefault: 
 	const unchanged = setting === stored && description.trim() === (card.description ?? "");
 	const listed = card.listed ?? listedDefault;
 	return (
-		<article className="card">
-			<div className="byline">
-				<span className="who mono">{card.principal.handle}</span>
-				<span className={listed ? "pill online" : "pill offline"}>{listed ? "listed" : "hidden"}</span>
-			</div>
-			<label>
-				Linked instances see it
-				<select
+		<Card withBorder padding="sm">
+			<Stack gap="xs">
+				<Group gap="xs">
+					<Text size="sm" fw={700} ff="monospace">
+						{card.principal.handle}
+					</Text>
+					<Badge size="sm" color={listed ? "green" : "gray"}>
+						{listed ? "listed" : "hidden"}
+					</Badge>
+				</Group>
+				<NativeSelect
+					label="Linked instances see it"
+					w={320}
 					value={setting}
-					onChange={event => setSetting(event.target.value === "listed" ? "listed" : event.target.value === "hidden" ? "hidden" : "default")}
-				>
-					<option value="default">As the default says ({listedDefault ? "listed" : "hidden"})</option>
-					<option value="listed">Listed</option>
-					<option value="hidden">Hidden</option>
-				</select>
-			</label>
-			<label>
-				Description on its card
-				<textarea
-					rows={2}
+					data={[
+						{ value: "default", label: `As the default says (${listedDefault ? "listed" : "hidden"})` },
+						{ value: "listed", label: "Listed" },
+						{ value: "hidden", label: "Hidden" },
+					]}
+					onChange={event =>
+						setSetting(event.currentTarget.value === "listed" ? "listed" : event.currentTarget.value === "hidden" ? "hidden" : "default")
+					}
+				/>
+				<Textarea
+					label="Description on its card"
+					autosize
+					minRows={2}
 					maxLength={DESCRIPTION_MAX}
 					value={description}
-					onChange={event => setDescription(event.target.value)}
 					placeholder="What this agent does and what to ask it, for someone on another instance."
+					onChange={event => setDescription(event.currentTarget.value)}
 				/>
-			</label>
-			<div className="actions">
-				<button type="button" disabled={unchanged || save.isPending} onClick={() => save.mutate()}>
-					Save
-				</button>
-				<AddressButton principal={card.principal.id} label="Copy address" />
-			</div>
-			<Problem error={save.error} />
-		</article>
+				<Group gap="xs" align="flex-start">
+					<Button size="xs" disabled={unchanged} loading={save.isPending} onClick={() => save.mutate()}>
+						Save
+					</Button>
+					<AddressButton principal={card.principal.id} label="Copy address" />
+				</Group>
+				<Failure error={save.error} />
+			</Stack>
+		</Card>
 	);
 }

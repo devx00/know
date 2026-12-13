@@ -60,6 +60,13 @@ import "@mantine/core/styles/Flex.css";
 import "@mantine/core/styles/SimpleGrid.css";
 import "@mantine/core/styles/Stack.css";
 import "@mantine/core/styles/Title.css";
+// Settings: the number of times an invite can be used, and the policy editor's grouped fields and
+// its selects (a Select is a Combobox, whose dropdown has no look of its own without this).
+import "@mantine/core/styles/NumberInput.css";
+import "@mantine/core/styles/Fieldset.css";
+import "@mantine/core/styles/Combobox.css";
+import "@mantine/core/styles/Pill.css";
+import "@mantine/core/styles/PillsInput.css";
 import "@mantine/spotlight/styles.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";

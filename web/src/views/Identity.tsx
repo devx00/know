@@ -1,14 +1,18 @@
-/** The person key: what makes someone one person on all their instances. `#/config/identity`. */
+/**
+ * The person key: what makes someone one person on all their instances. `#/config/identity`.
+ * The instances themselves, and the people known by their key, are listed on People; what is
+ * kept here is the key and what is done with it.
+ */
+import { Badge, Button, Card, Group, NativeSelect, Stack, Text, Textarea, TextInput } from "@mantine/core";
 import type { PersonInfo, PersonInstance, PersonStatus, RequestInput } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { count } from "../format.ts";
 import { useKnowd } from "../knowd.tsx";
-import { placeHref } from "../route.ts";
-import { Problem, QueryNote, Time } from "../ui.tsx";
-import "./instances/instances.css";
-import { Confirmed, CopyButton, durationWords, shortId } from "./instances/parts.tsx";
-import { useInstancesChanged, usePeers, usePeople, usePersonStatus } from "./instances/queries.ts";
+import { CopyAction, Copyable, MONO, Mono, Part, Result, Warning } from "./config/parts.tsx";
+import { durationWords, shortId } from "./instances/parts.tsx";
+import { useInstancesChanged, usePeers, usePersonStatus } from "./instances/queries.ts";
+import { ConfirmButton, Failure, MONO_INPUT, When } from "./people/parts.tsx";
+import { QueryState } from "./tasks/parts.tsx";
 
 type CertifyRequest = Extract<RequestInput, { op: "person.certify" }>;
 
@@ -23,24 +27,19 @@ export function Identity() {
 	const status = usePersonStatus();
 	const data = status.data;
 	return (
-		<section className="stream">
-			<div className="instances-part">
-				<section>
-					<h3>Your person key</h3>
-					<p className="hint">
-						A person key makes you one person on every instance you own. Each of your instances holds a certificate signed with
-						it, so others can check that an instance is yours instead of taking its word. A message sent to you then arrives on
-						all of them as one conversation, and what you read or answer on one is read or answered on all.
-					</p>
-					<QueryNote query={status} />
-					{data && (data.person === null ? <NoKey /> : <Key person={data.person} />)}
-				</section>
-				{data?.person?.holds_key && <Certify person={data.person} />}
-				{data && <Adopt status={data} />}
-				{data && <Secret person={data.person} />}
-				<People own={data?.person?.id ?? null} />
-			</div>
-		</section>
+		<Stack gap="lg">
+			<Part
+				title="Your person key"
+				intro="A person key makes you one person on every instance you own. Each of your instances holds a certificate signed with it, so others can check that an instance is yours instead of taking its word. A message sent to you then arrives on all of them as one conversation, and what you read or answer on one is read or answered on all."
+			>
+				<QueryState query={status} />
+				{data && (data.person === null ? <NoKey /> : <Key person={data.person} />)}
+			</Part>
+			{data?.person && <Certificates person={data.person} />}
+			{data?.person?.holds_key && <Certify person={data.person} />}
+			{data && <Adopt status={data} />}
+			{data && <Secret person={data.person} />}
+		</Stack>
 	);
 }
 
@@ -53,24 +52,22 @@ function NoKey() {
 	});
 	return (
 		<>
-			<p className="note">
+			<Text size="sm">
 				You have no person key on this instance. Other instances know you only as a person of this one, and your own instances
 				are "yours" on your word alone.
-			</p>
-			<p className="hint">
+			</Text>
+			<Text size="sm" c="dimmed">
 				If this is your first instance, create the key here. If you have a key on another instance, do not create a second
 				one: certify this instance there and adopt the certificate below, or import the secret key.
-			</p>
-			<div className="actions">
-				<Confirmed
-					label="Create my person key"
-					consequence="A new key pair is made. Its secret stays on this instance, which is certified as yours. A second key would make you a second person."
-					confirm="Create the key"
-					pending={create.isPending}
-					onConfirm={() => create.mutate()}
-				/>
-			</div>
-			<Problem error={create.error} />
+			</Text>
+			<ConfirmButton
+				label="Create my person key"
+				consequence="A new key pair is made. Its secret stays on this instance, which is certified as yours. A second key would make you a second person."
+				confirm="Create the key"
+				pending={create.isPending}
+				onConfirm={() => create.mutate()}
+			/>
+			<Failure error={create.error} />
 		</>
 	);
 }
@@ -78,79 +75,147 @@ function NoKey() {
 function Key({ person }: { person: PersonInfo }) {
 	return (
 		<>
-			<div className="byline">
-				<span className="who mono">{person.name}</span>
-				<span className={person.holds_key ? "pill online" : "pill"}>{person.holds_key ? "secret key held here" : "secret key not here"}</span>
-			</div>
-			<div className="actions">
-				<span className="hint">Person key</span>
-				<span className="mono instances-id">{person.key}</span>
-				<CopyButton text={person.key} label="Copy key" />
-			</div>
-			<p className="hint">
+			<Group gap="xs">
+				<Text size="sm" fw={700} ff="monospace">
+					{person.name}
+				</Text>
+				<Badge size="sm" color={person.holds_key ? "green" : "gray"}>
+					{person.holds_key ? "secret key held here" : "secret key not here"}
+				</Badge>
+			</Group>
+			<Group gap="xs">
+				<Text size="sm" c="dimmed">
+					Person key
+				</Text>
+				<Text size="sm" ff="monospace" style={{ overflowWrap: "anywhere" }}>
+					{person.key}
+				</Text>
+				<CopyAction text={person.key} label="Copy key" />
+			</Group>
+			<Text size="sm" c="dimmed">
 				{person.holds_key
 					? "This instance holds the secret key: here you can certify and revoke your instances."
-					: "This instance holds a certificate, not the secret key: certify and revoke on an instance that holds it, or import the secret key below."}
-			</p>
-			<h4 className="instances-direction">Your instances</h4>
-			<ul className="instances-agents">
-				{person.instances.map(instance => (
-					<li key={instance.instance}>
-						<InstanceRow instance={instance} holdsKey={person.holds_key} />
-					</li>
-				))}
-			</ul>
+					: "This instance holds a certificate, not the secret key: certify and revoke on an instance that holds it, or import the secret key below."}{" "}
+				Each certificate of your key is listed below, with what it was made for and when.
+			</Text>
 		</>
 	);
 }
 
-function InstanceRow({ instance, holdsKey }: { instance: PersonInstance; holdsKey: boolean }) {
+/**
+ * Every certificate of the key, as `person.status` knows them: the linked instances, the ones
+ * that are not linked, and the ones already taken back. This is the only place a certificate of
+ * an unlinked instance, or of a linked one that is not one of your own, can be revoked.
+ */
+function Certificates({ person }: { person: PersonInfo }) {
+	return (
+		<Part
+			title="Certificates of your key"
+			intro="Every instance your key has certified. Revoking one takes that instance out of your person: nothing sent to you reaches it any more, and no instance believes it when it speaks as you."
+		>
+			{person.instances.length === 0 ? (
+				<Text size="sm" c="dimmed">
+					No instance holds a certificate of your key.
+				</Text>
+			) : (
+				<Stack gap="sm">
+					{person.instances.map(known => (
+						<Certificate key={known.instance} known={known} holdsKey={person.holds_key} />
+					))}
+				</Stack>
+			)}
+		</Part>
+	);
+}
+
+function Certificate({ known, holdsKey }: { known: PersonInstance; holdsKey: boolean }) {
 	const { connection } = useKnowd();
 	const changed = useInstancesChanged();
 	const revoke = useMutation({
-		mutationFn: () => connection.request({ op: "person.revoke", instance: instance.instance }),
+		mutationFn: () => connection.request({ op: "person.revoke", instance: known.instance }),
 		onSuccess: () => changed(true),
 	});
+	const ranOut = known.expires !== null && Date.parse(known.expires) <= Date.now();
+	const whose = known.name ?? (known.linked ? "A linked instance" : "An instance not linked here");
 	return (
-		<>
-			<div className="byline">
-				<span className="who mono">{instance.here ? "this instance" : (instance.name ?? "not linked here")}</span>
-				<span className="mono" title={instance.instance}>
-					{shortId(instance.instance)}
-				</span>
-				{instance.revoked !== null ? (
-					<span className="status denied">
-						revoked <Time at={instance.revoked} />
-					</span>
+		<Card withBorder padding="sm">
+			<Stack gap="xs">
+				<Group gap="xs">
+					<Text size="sm" fw={700}>
+						{whose}
+					</Text>
+					<Mono title={known.instance}>{shortId(known.instance)}</Mono>
+					<CopyAction text={known.instance} label="Copy id" />
+					{known.here ? (
+						<Badge size="sm" color="blue">
+							this instance
+						</Badge>
+					) : (
+						<Badge size="sm" color={known.linked ? "green" : "gray"}>
+							{known.linked ? "linked" : "not linked"}
+						</Badge>
+					)}
+					{known.revoked !== null && (
+						<Badge size="sm" color="red">
+							revoked
+						</Badge>
+					)}
+					{known.revoked === null && ranOut && (
+						<Badge size="sm" color="orange">
+							ran out
+						</Badge>
+					)}
+				</Group>
+				<Group gap="xs">
+					<Text size="sm" c="dimmed">
+						Certified
+					</Text>
+					<When at={known.issued} />
+					<Text size="sm" c="dimmed">
+						{known.expires === null ? "· until revoked" : ranOut ? "· ran out" : "· until"}
+					</Text>
+					{known.expires !== null && <When at={known.expires} />}
+					{known.principal !== null && (
+						<Text size="sm" c="dimmed" ff="monospace">
+							{known.principal.handle}
+						</Text>
+					)}
+				</Group>
+				{known.revoked !== null ? (
+					<Group gap="xs">
+						<Text size="sm" c="dimmed">
+							Revoked
+						</Text>
+						<When at={known.revoked} />
+					</Group>
+				) : known.here ? (
+					<Text size="sm" c="dimmed">
+						This is the instance you are on. Revoke it from another instance that holds your key.
+					</Text>
+				) : holdsKey ? (
+					<Group gap="xs">
+						<ConfirmButton
+							label="Revoke"
+							consequence={`${whose} is then no instance of yours to anyone who hears of it: it gets nothing sent to you and is not believed when it speaks as you. This cannot be undone; to have it back you certify it anew.`}
+							confirm="Revoke this certificate"
+							destructive
+							pending={revoke.isPending}
+							onConfirm={() => revoke.mutate()}
+						/>
+					</Group>
 				) : (
-					<span className={instance.here || instance.linked ? "pill online" : "pill offline"}>
-						{instance.here ? "here" : instance.linked ? "linked: your messages are delivered there" : "not linked with this instance"}
-					</span>
+					<Group gap="xs">
+						<Button size="xs" variant="default" disabled>
+							Revoke
+						</Button>
+						<Text size="sm" c="dimmed">
+							Only an instance that holds your secret key can revoke a certificate.
+						</Text>
+					</Group>
 				)}
-				<span>
-					certified <Time at={instance.issued} />
-				</span>
-				{instance.expires !== null && instance.revoked === null && (
-					<span>
-						until <Time at={instance.expires} />
-					</span>
-				)}
-			</div>
-			{holdsKey && !instance.here && instance.revoked === null && (
-				<div className="actions">
-					<Confirmed
-						label="Revoke"
-						consequence="For an instance that was lost or given away. It stops being you everywhere this is heard: no messages of yours go there and it is not believed when it speaks as you. It cannot be undone; you would certify it anew."
-						confirm="Revoke this instance"
-						destructive
-						quiet
-						pending={revoke.isPending}
-						onConfirm={() => revoke.mutate()}
-					/>
-				</div>
-			)}
-			<Problem error={revoke.error} />
-		</>
+				<Failure error={revoke.error} />
+			</Stack>
+		</Card>
 	);
 }
 
@@ -179,74 +244,80 @@ function Certify({ person }: { person: PersonInfo }) {
 		onSuccess: () => changed(),
 	});
 	return (
-		<section>
-			<h3>Certify another instance as yours</h3>
-			<p className="instances-warning">
+		<Part title="Certify another instance as yours">
+			<Warning>
 				Only certify an instance you control. It will be treated as you: your messages are delivered there, and what it does
 				counts as done by you.
-			</p>
+			</Warning>
 			<form
-				className="instances-form"
 				onSubmit={event => {
 					event.preventDefault();
 					if (problem === null && !certify.isPending) certify.mutate();
 				}}
 			>
-				<label>
-					A linked instance
-					<select value={instance} onChange={event => setInstance(event.target.value)}>
-						<option value="">None of these</option>
-						{peers.map(peer => (
-							<option key={peer.id} value={peer.id}>
-								{peer.name}
-								{mine.has(peer.id) ? " (certified already)" : ""}
-							</option>
-						))}
-					</select>
-				</label>
-				{instance === "" && (
-					<label>
-						Or the full id of one that is not linked (shown there under Config, Instances)
-						<input className="mono" value={typed} onChange={event => setTyped(event.target.value)} maxLength={64} spellCheck={false} autoComplete="off" />
-					</label>
-				)}
-				<label>
-					The certificate holds
-					<select value={lasts} onChange={event => setLasts(event.target.value)}>
-						<option value="">Until you revoke it</option>
-						{CERTIFICATE_LASTS.map(seconds => (
-							<option key={seconds} value={String(seconds)}>
-								For {durationWords(seconds)}
-							</option>
-						))}
-					</select>
-				</label>
-				<div className="actions">
-					<button type="submit" disabled={problem !== null || certify.isPending}>
-						Certify
-					</button>
-					{problem !== null && (instance !== "" || typed !== "") && <span className="problem">{problem}</span>}
-				</div>
-				<Problem error={certify.error} />
+				<Stack gap="sm" maw={640}>
+					<NativeSelect
+						label="A linked instance"
+						value={instance}
+						data={[
+							{ value: "", label: "None of these" },
+							...peers.map(peer => ({ value: peer.id, label: `${peer.name}${mine.has(peer.id) ? " (certified already)" : ""}` })),
+						]}
+						onChange={event => setInstance(event.currentTarget.value)}
+					/>
+					{instance === "" && (
+						<TextInput
+							label="Or the full id of one that is not linked (shown there under Config, Instances)"
+							value={typed}
+							styles={MONO_INPUT}
+							maxLength={64}
+							spellCheck={false}
+							autoComplete="off"
+							onChange={event => setTyped(event.currentTarget.value)}
+						/>
+					)}
+					<NativeSelect
+						label="The certificate holds"
+						value={lasts}
+						data={[
+							{ value: "", label: "Until you revoke it" },
+							...CERTIFICATE_LASTS.map(seconds => ({ value: String(seconds), label: `For ${durationWords(seconds)}` })),
+						]}
+						onChange={event => setLasts(event.currentTarget.value)}
+					/>
+					<Group gap="xs">
+						<Button type="submit" size="xs" disabled={problem !== null} loading={certify.isPending}>
+							Certify
+						</Button>
+						{problem !== null && (instance !== "" || typed !== "") && (
+							<Text size="sm" c="red">
+								{problem}
+							</Text>
+						)}
+					</Group>
+					<Failure error={certify.error} />
+				</Stack>
 			</form>
 			{certify.data && (
-				<div className="instances-result" role="status">
-					<p>
+				<Result>
+					<Text size="sm">
 						{certify.data.sent
 							? "The certificate was offered to that instance over the link. It takes effect when you adopt it there: Config, Identity, Adopt a certificate."
 							: "The instance is not linked, so the certificate was not sent. Carry it there and paste it under Config, Identity, Adopt a certificate."}
-					</p>
-					<input className="instances-url" readOnly value={certify.data.certificate} aria-label="The certificate" onFocus={event => event.target.select()} />
-					<p className="hint">A certificate is not a secret: it says that instance is yours and only works there.</p>
-					<div className="actions">
-						<CopyButton text={certify.data.certificate} label="Copy certificate" />
-						<button type="button" className="quiet" onClick={() => certify.reset()}>
+					</Text>
+					<Copyable value={certify.data.certificate} label="The certificate" />
+					<Text size="sm" c="dimmed">
+						A certificate is not a secret: it says that instance is yours and only works there.
+					</Text>
+					<Group gap="xs">
+						<CopyAction text={certify.data.certificate} label="Copy certificate" />
+						<Button size="xs" variant="subtle" onClick={() => certify.reset()}>
 							Dismiss
-						</button>
-					</div>
-				</div>
+						</Button>
+					</Group>
+				</Result>
 			)}
-		</section>
+		</Part>
 	);
 }
 
@@ -266,56 +337,59 @@ function Adopt({ status }: { status: PersonStatus }) {
 	const consequence = (name: string) =>
 		`On this instance you become ${name}: what is sent to them arrives here too, and what you do here counts as theirs. Adopt only a certificate you made yourself.`;
 	return (
-		<section>
-			<h3>Adopt a certificate</h3>
-			<p className="hint">
-				A certificate made for this instance on the instance that holds your secret key. Adopting it is what makes this
-				instance yours{status.person !== null && "; you can only adopt one of the key you already have"}.
-			</p>
+		<Part
+			title="Adopt a certificate"
+			intro={
+				<>
+					A certificate made for this instance on the instance that holds your secret key. Adopting it is what makes this
+					instance yours{status.person !== null && "; you can only adopt one of the key you already have"}.
+				</>
+			}
+		>
 			{status.offers.length === 0 ? (
-				<p className="note">No linked instance has offered this one a certificate.</p>
+				<Text size="sm" c="dimmed">
+					No linked instance has offered this one a certificate.
+				</Text>
 			) : (
-				<ul className="cards">
+				<Stack gap="sm">
 					{status.offers.map(offer => (
-						<li key={offer.certificate}>
-							<article className="card">
-								<div className="byline">
-									<span>
-										Instance <span className="who mono">{offer.from.name}</span> offers to make this instance one of
-									</span>
-									<span className="who mono">{offer.person.name}</span>
-									<span className="mono" title={offer.person.key}>
+						<Card key={offer.certificate} withBorder padding="sm">
+							<Stack gap="xs">
+								<Group gap="xs">
+									<Text size="sm">
+										Instance <Mono>{offer.from.name}</Mono> offers to make this instance one of <Mono>{offer.person.name}</Mono>
+									</Text>
+									<Text size="sm" ff="monospace" c="dimmed" title={offer.person.key}>
 										key {offer.person.key.slice(0, KEY_SHOWN)}…
-									</span>
-									<Time at={offer.at} />
-								</div>
-								<div className="actions">
-									<Confirmed
-										label="Adopt"
-										consequence={consequence(offer.person.name)}
-										confirm={`Become ${offer.person.name} here`}
-										pending={adopt.isPending}
-										onConfirm={() => adopt.mutate(offer.certificate)}
-									/>
-								</div>
-							</article>
-						</li>
+									</Text>
+									<When at={offer.at} />
+								</Group>
+								<ConfirmButton
+									label="Adopt"
+									consequence={consequence(offer.person.name)}
+									confirm={`Become ${offer.person.name} here`}
+									pending={adopt.isPending}
+									onConfirm={() => adopt.mutate(offer.certificate)}
+								/>
+							</Stack>
+						</Card>
 					))}
-				</ul>
+				</Stack>
 			)}
-			<form
-				className="instances-form"
-				onSubmit={event => {
-					event.preventDefault();
-				}}
-			>
-				<label>
-					Or paste a certificate carried here by hand
-					<textarea className="mono" rows={3} value={pasted} onChange={event => setPasted(event.target.value)} maxLength={2000} spellCheck={false} />
-				</label>
-				<div className="actions">
+			<Stack gap="sm" maw={640}>
+				<Textarea
+					label="Or paste a certificate carried here by hand"
+					styles={{ input: { fontFamily: MONO } }}
+					autosize
+					minRows={3}
+					maxLength={2000}
+					value={pasted}
+					spellCheck={false}
+					onChange={event => setPasted(event.currentTarget.value)}
+				/>
+				<Group gap="xs">
 					{problem === null ? (
-						<Confirmed
+						<ConfirmButton
 							label="Adopt"
 							consequence={consequence("the person it names")}
 							confirm="Adopt this certificate"
@@ -323,15 +397,19 @@ function Adopt({ status }: { status: PersonStatus }) {
 							onConfirm={() => adopt.mutate(certificate)}
 						/>
 					) : (
-						<button type="button" disabled>
+						<Button size="xs" variant="default" disabled>
 							Adopt
-						</button>
+						</Button>
 					)}
-					{problem !== null && certificate !== "" && <span className="problem">{problem}</span>}
-				</div>
-			</form>
-			<Problem error={adopt.error} />
-		</section>
+					{problem !== null && certificate !== "" && (
+						<Text size="sm" c="red">
+							{problem}
+						</Text>
+					)}
+				</Group>
+			</Stack>
+			<Failure error={adopt.error} />
+		</Part>
 	);
 }
 
@@ -351,115 +429,74 @@ function Secret({ person }: { person: PersonInfo | null }) {
 	// The limits of `person.import`.
 	const problem = secret.trim().length < 40 || secret.trim().length > 400 ? "That is not a secret key as Export shows it." : null;
 	return (
-		<section>
-			<h3>The secret key</h3>
-			<p className="instances-warning">
+		<Part title="The secret key">
+			<Warning>
 				Whoever has the secret key is you, on every instance, and can certify instances of their own as yours. Keep a copy
 				somewhere safe, and show it nowhere else.
-			</p>
+			</Warning>
 			{person?.holds_key && (
 				<>
-					<div className="actions">
-						{exported.data ? (
-							<button type="button" onClick={() => exported.reset()}>
-								Hide the secret key
-							</button>
-						) : (
-							<Confirmed
-								label="Export the secret key"
-								consequence="It is shown on this screen in full. Make sure nobody else can see it, and that the page is not being recorded or shared."
-								confirm="Show the secret key"
-								destructive
-								pending={exported.isPending}
-								onConfirm={() => exported.mutate()}
-							/>
-						)}
-					</div>
-					{exported.data && (
-						<div className="instances-result" role="status">
-							<input className="instances-url" readOnly value={exported.data.secret} aria-label="The secret key" onFocus={event => event.target.select()} />
-							<div className="actions">
-								<CopyButton text={exported.data.secret} label="Copy secret key" />
-								<span className="hint">It is hidden again when you leave this page.</span>
-							</div>
-						</div>
+					{exported.data ? (
+						<Button size="xs" variant="default" w="fit-content" onClick={() => exported.reset()}>
+							Hide the secret key
+						</Button>
+					) : (
+						<ConfirmButton
+							label="Export the secret key"
+							consequence="It is shown on this screen in full. Make sure nobody else can see it, and that the page is not being recorded or shared."
+							confirm="Show the secret key"
+							destructive
+							pending={exported.isPending}
+							onConfirm={() => exported.mutate()}
+						/>
 					)}
-					<Problem error={exported.error} />
+					{exported.data && (
+						<Result>
+							<Copyable value={exported.data.secret} label="The secret key" />
+							<Group gap="xs">
+								<CopyAction text={exported.data.secret} label="Copy secret key" />
+								<Text size="sm" c="dimmed">
+									It is hidden again when you leave this page.
+								</Text>
+							</Group>
+						</Result>
+					)}
+					<Failure error={exported.error} />
 				</>
 			)}
 			{!person?.holds_key && (
 				<form
-					className="instances-form"
 					onSubmit={event => {
 						event.preventDefault();
 						if (problem === null && !imported.isPending) imported.mutate();
 					}}
 				>
-					<label>
-						Import your secret key, as another of your instances exports it
-						<input
+					<Stack gap="sm" maw={640}>
+						<TextInput
+							label="Import your secret key, as another of your instances exports it"
 							type="password"
-							className="mono"
+							styles={MONO_INPUT}
 							value={secret}
-							onChange={event => setSecret(event.target.value)}
 							maxLength={400}
 							spellCheck={false}
 							autoComplete="off"
+							onChange={event => setSecret(event.currentTarget.value)}
+							description="This instance is then certified as yours and can certify and revoke your other instances. Import it only on an instance you control: whoever runs this instance can read the key. To make this instance yours without bringing the key here, adopt a certificate instead."
 						/>
-					</label>
-					<p className="hint">
-						This instance is then certified as yours and can certify and revoke your other instances. Import it only on an
-						instance you control: whoever runs this instance can read the key. To make this instance yours without bringing
-						the key here, adopt a certificate instead.
-					</p>
-					<div className="actions">
-						<button type="submit" className="destructive" disabled={problem !== null || imported.isPending}>
-							Import the secret key
-						</button>
-						{problem !== null && secret !== "" && <span className="problem">{problem}</span>}
-					</div>
-					<Problem error={imported.error} />
+						<Group gap="xs">
+							<Button type="submit" size="xs" color="red" disabled={problem !== null} loading={imported.isPending}>
+								Import the secret key
+							</Button>
+							{problem !== null && secret !== "" && (
+								<Text size="sm" c="red">
+									{problem}
+								</Text>
+							)}
+						</Group>
+						<Failure error={imported.error} />
+					</Stack>
 				</form>
 			)}
-		</section>
-	);
-}
-
-/** Everyone with a person key this instance knows of, besides the person using the page. */
-function People({ own }: { own: string | null }) {
-	const people = usePeople();
-	const others = (people.data ?? []).filter(person => person.id !== own);
-	return (
-		<section>
-			<h3>People known by their key</h3>
-			<p className="hint">
-				People of this instance and of linked ones who showed a person key, with the instances certified for each. What is
-				sent to such a person goes to every one of their instances this instance is linked with. Who is linked is under{" "}
-				<a href={placeHref("config", ["instances"])}>Instances</a>.
-			</p>
-			<QueryNote query={people} empty={others.length === 0 && "Nobody else has shown a person key yet."} />
-			<ul className="cards">
-				{others.map(person => {
-					const live = person.instances.filter(instance => instance.revoked === null);
-					return (
-						<li key={person.id}>
-							<article className="card">
-								<div className="byline">
-									<span className="who mono">{person.name}</span>
-									{person.local !== null && <span className="pill">a person of this instance</span>}
-									<span className="mono" title={person.key}>
-										key {person.key.slice(0, KEY_SHOWN)}…
-									</span>
-									<span>
-										{count(live.length, "instance")}:{" "}
-										{live.map(instance => (instance.here ? "this one" : (instance.name ?? `${shortId(instance.instance)} (not linked)`))).join(", ")}
-									</span>
-								</div>
-							</article>
-						</li>
-					);
-				})}
-			</ul>
-		</section>
+		</Part>
 	);
 }

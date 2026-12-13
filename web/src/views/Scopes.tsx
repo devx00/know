@@ -1,3 +1,5 @@
+/** Which scopes are open, and who was granted access to one: `#/config/scopes`. */
+import { Anchor, Badge, Button, Card, Code, Group as Row, NativeSelect, Stack, Text, Textarea, TextInput } from "@mantine/core";
 import type { Group, Principal, PrincipalInfo, ScopeInfo } from "@know/protocol";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
@@ -5,7 +7,9 @@ import { useGroups, usePrincipals, useScopes, useScopesChanged } from "../data.t
 import { useKnowd } from "../knowd.tsx";
 import { placeHref } from "../route.ts";
 import { restrictableProblem } from "../scope.tsx";
-import { Problem, QueryNote } from "../ui.tsx";
+import { MONO, Part } from "./config/parts.tsx";
+import { Failure, MONO_INPUT } from "./people/parts.tsx";
+import { QueryState } from "./tasks/parts.tsx";
 
 const DESCRIPTION_MAX = 2000;
 const SELECTOR_MAX = 170;
@@ -19,29 +23,31 @@ export function Scopes() {
 	// cannot be granted to a principal of a linked instance, whose access is that instance's grants.
 	const agents = principals.data?.filter(principal => principal.kind !== "user" && principal.home === null) ?? [];
 	return (
-		<section className="stream">
-			<p className="hint">
-				A scope is a place knowledge is kept and a rule for who may read it: <code>project/*</code>, <code>project/name</code>{" "}
-				or <code>@group</code>. By default a scope is restricted: only the readers it names can search it or read what is
-				there. <strong>Opening</strong> a scope lets anyone who names it in a search read what is there; it is still not
-				searched by default, so its content stays out of a session until that session goes looking. A{" "}
-				<strong>grant</strong> admits one principal to a restricted scope it is not named by: the scope then counts as one
-				of its own, searched by default and readable. Only people can open, restrict, grant and revoke. Listed here are the
-				scopes that are open or have grants; every other scope is restricted.
-			</p>
+		<Part
+			title="Scopes"
+			intro={
+				<>
+					A scope is a place knowledge is kept and a rule for who may read it: <Code>project/*</Code>,{" "}
+					<Code>project/name</Code> or <Code>@group</Code>. By default a scope is restricted: only the readers it names can
+					search it or read what is there. <strong>Opening</strong> a scope lets anyone who names it in a search read what is
+					there; it is still not searched by default, so its content stays out of a session until that session goes looking.
+					A <strong>grant</strong> admits one principal to a restricted scope it is not named by: the scope then counts as
+					one of its own, searched by default and readable. Only people can open, restrict, grant and revoke. Listed here are
+					the scopes that are open or have grants; every other scope is restricted.
+				</>
+			}
+		>
 			<NewScope known={list} groups={groups.data} agents={agents} />
-			<Problem error={principals.error} />
-			<Problem error={groups.error} />
-			<QueryNote query={scopes} empty={list.length === 0 && "No scope is open or has grants: every scope admits only the readers it names."} />
-			<ul className="cards">
+			<Failure error={principals.error} />
+			<Failure error={groups.error} />
+			<QueryState query={scopes} empty={list.length === 0 && "No scope is open or has grants: every scope admits only the readers it names."} />
+			<Stack gap="sm">
 				{list.map(scope => (
-					<li key={scope.selector}>
-						{/* Keyed by what is stored, so the description starts from it again once a change is saved. */}
-						<ScopeCard key={`${scope.open} ${scope.description ?? ""}`} scope={scope} agents={agents} />
-					</li>
+					// Keyed by what is stored, so the description starts from it again once a change is saved.
+					<ScopeCard key={`${scope.selector} ${scope.open} ${scope.description ?? ""}`} scope={scope} agents={agents} />
 				))}
-			</ul>
-		</section>
+			</Stack>
+		</Part>
 	);
 }
 
@@ -68,45 +74,49 @@ function NewScope({ known, groups, agents }: { known: readonly ScopeInfo[]; grou
 		},
 	});
 	return (
-		<form
-			className="scope-set"
-			onSubmit={event => {
-				event.preventDefault();
-				if (problem === null) open.mutate();
-			}}
-		>
-			<label>
-				Selector
-				<input
-					value={selector}
-					onChange={event => setSelector(event.target.value.toLowerCase())}
-					maxLength={SELECTOR_MAX}
-					placeholder="api/*, api, api/review or @reviewers"
-					spellCheck={false}
-					autoCapitalize="off"
-					autoComplete="off"
-				/>
-			</label>
-			<label>
-				Description, when opening it
-				<textarea
-					className="plain"
-					rows={2}
-					maxLength={DESCRIPTION_MAX}
-					value={description}
-					onChange={event => setDescription(event.target.value)}
-					placeholder="What belongs in this scope, so a reader knows whether to look there."
-				/>
-			</label>
-			<div className="actions">
-				<button type="submit" disabled={problem !== null || open.isPending}>
-					Open this scope
-				</button>
-				{name !== "" && problem !== null && <span className="problem">{problem}</span>}
-			</div>
-			<Problem error={open.error} />
-			<GrantControl selector={name} problem={restrictableProblem(name, groups)} granted={listed?.grants ?? []} agents={agents} />
-		</form>
+		<Card withBorder padding="sm">
+			<form
+				onSubmit={event => {
+					event.preventDefault();
+					if (problem === null) open.mutate();
+				}}
+			>
+				<Stack gap="sm">
+					<TextInput
+						label="Selector"
+						value={selector}
+						styles={MONO_INPUT}
+						maxLength={SELECTOR_MAX}
+						placeholder="api/*, api, api/review or @reviewers"
+						spellCheck={false}
+						autoCapitalize="off"
+						autoComplete="off"
+						onChange={event => setSelector(event.currentTarget.value.toLowerCase())}
+					/>
+					<Textarea
+						label="Description, when opening it"
+						autosize
+						minRows={2}
+						maxLength={DESCRIPTION_MAX}
+						value={description}
+						placeholder="What belongs in this scope, so a reader knows whether to look there."
+						onChange={event => setDescription(event.currentTarget.value)}
+					/>
+					<Row gap="xs">
+						<Button type="submit" size="xs" disabled={problem !== null} loading={open.isPending}>
+							Open this scope
+						</Button>
+						{name !== "" && problem !== null && (
+							<Text size="sm" c="red">
+								{problem}
+							</Text>
+						)}
+					</Row>
+					<Failure error={open.error} />
+					<GrantControl selector={name} problem={restrictableProblem(name, groups)} granted={listed?.grants ?? []} agents={agents} />
+				</Stack>
+			</form>
+		</Card>
 	);
 }
 
@@ -125,58 +135,69 @@ function ScopeCard({ scope, agents }: { scope: ScopeInfo; agents: readonly Princ
 	});
 	const unchanged = description.trim() === (scope.description ?? "");
 	return (
-		<article className="card">
-			<div className="byline">
-				<span className="who mono">{selector}</span>
-				<span className={scope.open ? "status open" : "status"}>{scope.open ? "open" : "restricted"}</span>
-				<span>
-					{scope.open ? "anyone who names it in a search may read what is there" : "only the readers it names, and those granted access"}
-				</span>
-				<a href={placeHref("knowledge", [], { scope: selector })}>
-					Search this scope
-				</a>
-			</div>
-			<label>
-				Description
-				<textarea
-					rows={2}
+		<Card withBorder padding="sm">
+			<Stack gap="xs">
+				<Row gap="xs">
+					<Text size="sm" fw={700} ff="monospace">
+						{selector}
+					</Text>
+					<Badge size="sm" color={scope.open ? "green" : "gray"}>
+						{scope.open ? "open" : "restricted"}
+					</Badge>
+					<Text size="sm" c="dimmed">
+						{scope.open ? "anyone who names it in a search may read what is there" : "only the readers it names, and those granted access"}
+					</Text>
+					<Anchor href={placeHref("knowledge", [], { scope: selector })} size="sm">
+						Search this scope
+					</Anchor>
+				</Row>
+				<Textarea
+					label="Description"
+					autosize
+					minRows={2}
 					maxLength={DESCRIPTION_MAX}
 					value={description}
-					onChange={event => setDescription(event.target.value)}
 					placeholder="What belongs in this scope."
+					onChange={event => setDescription(event.currentTarget.value)}
 				/>
-			</label>
-			<div className="actions">
-				<button type="button" disabled={unchanged || set.isPending} onClick={() => set.mutate(scope.open)}>
-					Save description
-				</button>
-				<button type="button" disabled={set.isPending} onClick={() => set.mutate(!scope.open)}>
-					{scope.open ? "Restrict again" : "Open this scope"}
-				</button>
-				{scope.open && scope.grants.length === 0 && (
-					<span className="hint">Restricted and without grants, it leaves this list.</span>
-				)}
-			</div>
-			<Problem error={set.error} />
-			<div className="byline">
-				<span>Granted access:</span>
-				{scope.grants.length === 0 && <span>nobody</span>}
-			</div>
-			{scope.grants.length > 0 && (
-				<ul className="grants">
+				<Row gap="xs">
+					<Button size="xs" variant="default" disabled={unchanged} loading={set.isPending} onClick={() => set.mutate(scope.open)}>
+						Save description
+					</Button>
+					<Button size="xs" variant="default" loading={set.isPending} onClick={() => set.mutate(!scope.open)}>
+						{scope.open ? "Restrict again" : "Open this scope"}
+					</Button>
+					{scope.open && scope.grants.length === 0 && (
+						<Text size="sm" c="dimmed">
+							Restricted and without grants, it leaves this list.
+						</Text>
+					)}
+				</Row>
+				<Failure error={set.error} />
+				<Row gap="xs">
+					<Text size="sm" c="dimmed">
+						Granted access:
+					</Text>
+					{scope.grants.length === 0 && (
+						<Text size="sm" c="dimmed">
+							nobody
+						</Text>
+					)}
 					{scope.grants.map(principal => (
-						<li key={principal.id}>
-							<span className="who mono">{principal.handle}</span>
-							<button type="button" className="quiet" disabled={revoke.isPending} onClick={() => revoke.mutate(principal.id)}>
+						<Row key={principal.id} gap={4}>
+							<Text size="sm" ff="monospace" fw={600}>
+								{principal.handle}
+							</Text>
+							<Button size="compact-xs" variant="subtle" loading={revoke.isPending} onClick={() => revoke.mutate(principal.id)}>
 								Revoke
-							</button>
-						</li>
+							</Button>
+						</Row>
 					))}
-				</ul>
-			)}
-			<Problem error={revoke.error} />
-			<GrantControl selector={selector} problem={null} granted={scope.grants} agents={agents} />
-		</article>
+				</Row>
+				<Failure error={revoke.error} />
+				<GrantControl selector={selector} problem={null} granted={scope.grants} agents={agents} />
+			</Stack>
+		</Card>
 	);
 }
 
@@ -209,21 +230,23 @@ function GrantControl({
 	const candidates = agents.filter(agent => !granted.some(holder => holder.id === agent.id));
 	return (
 		<>
-			<div className="actions">
-				<select value={principal} onChange={event => setPrincipal(event.target.value)} aria-label="Principal to grant access">
-					<option value="">Choose an agent</option>
-					{candidates.map(agent => (
-						<option key={agent.id} value={agent.id}>
-							{agent.handle}
-						</option>
-					))}
-				</select>
-				<button type="button" disabled={problem !== null || principal === "" || grant.isPending} onClick={() => grant.mutate()}>
+			<Row gap="xs" align="flex-end">
+				<NativeSelect
+					aria-label="Principal to grant access"
+					w={260}
+					value={principal}
+					styles={{ input: { fontFamily: MONO } }}
+					data={[{ value: "", label: "Choose an agent" }, ...candidates.map(agent => ({ value: agent.id, label: agent.handle }))]}
+					onChange={event => setPrincipal(event.currentTarget.value)}
+				/>
+				<Button type="button" size="xs" variant="default" disabled={problem !== null || principal === ""} loading={grant.isPending} onClick={() => grant.mutate()}>
 					Grant access
-				</button>
-				<span className="hint">It will search this scope by default and read what is there. People read everything already.</span>
-			</div>
-			<Problem error={grant.error} />
+				</Button>
+				<Text size="sm" c="dimmed">
+					It will search this scope by default and read what is there. People read everything already.
+				</Text>
+			</Row>
+			<Failure error={grant.error} />
 		</>
 	);
 }

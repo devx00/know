@@ -13,7 +13,7 @@ import { useNow } from "../../ui.tsx";
 import { GrantedSummary } from "../instances/grant.tsx";
 import { shortId } from "../instances/parts.tsx";
 import { useDiscoverySettings, useFound, useInstancesChanged } from "../instances/queries.ts";
-import { ConfirmButton, Elsewhere, Failure, Legacy, Message, MONO_INPUT, Note, When } from "./parts.tsx";
+import { ConfirmButton, Elsewhere, Failure, Message, MONO_INPUT, Note, When } from "./parts.tsx";
 
 type ConnectRequest = Extract<RequestInput, { op: "peer.connect" }>;
 
@@ -259,9 +259,7 @@ function ConnectForm() {
 							<Text size="sm" c="dimmed">
 								What it lets this instance do there right now:
 							</Text>
-							<Legacy>
-								<GrantedSummary granted={answer.granted} now={now} />
-							</Legacy>
+							<GrantedSummary granted={answer.granted} now={now} />
 						</>
 					)}
 					{answer.principal !== null && (
