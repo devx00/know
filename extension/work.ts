@@ -11,7 +11,7 @@
  * Both outlive the turn that set them up, so they are session state: recorded as a session entry
  * and rebuilt from the branch like the state of `toolsets.ts` and `commands.ts`. The agent is
  * reminded of them wherever its context may have lost them: when the session is resumed, after a
- * compaction, and in every pushed message about a task they cover.
+ * compaction. Task pushes carry only the current task state, not these instructions again.
  */
 import type { MessagePush, PrincipalInfo, TaskDetail } from "@know/protocol";
 import { READY_RULE } from "@know/protocol/guidance.ts";
@@ -598,22 +598,20 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 			try {
 				task = await client.request({ op: "task.get", id: message.task });
 			} catch {
-				// The message is delivered either way; without the task, the queue's instructions go with it in case it is an assignment.
+				// Preserve delivery; a missing task cannot establish assignment or completion.
 			}
 			const lines = [text];
 			const mine = task !== null && task.status === "claimed" && task.assignee?.id === me.id;
 			// A queue that takes open tasks is told of each that becomes ready: it has to claim it first.
 			const takeable = queue?.open === true && task !== null && task.status === "open" && task.ready;
-			// The agent may have compacted or resumed since the instructions were given: they travel with each task.
+			if (task !== null) lines.push(`Task ${task.id}: ${task.status}${task.assignee === null ? "" : `; assignee=${task.assignee.handle}`}.`);
 			if (queue !== undefined && (task === null || mine || takeable)) {
 				lines.push(
-					`${
-						task === null
-							? `If this task is assigned to you, it is in the work queue you run as ${me.handle}.`
-							: takeable
-								? `This task is open and ready, and the work queue you run as ${me.handle} takes open tasks: claim it (know_task_update op "claim") before you start, and if the claim is refused someone else was first, so look for the next ready task.`
-								: `This task is in the work queue you run as ${me.handle}.`
-					} The user's standing instructions for every task in it:\n${indent(queue.instructions)}\nFinish the task you are on before starting this one, unless those instructions say otherwise.`,
+					task === null
+						? "Work queue: task unavailable; applies only if assigned to you."
+						: takeable
+							? 'Work queue: ready; claim before starting (know_task_update op "claim"); a refused claim means another worker took it.'
+							: "Work queue: assigned to you.",
 				);
 			}
 			const assignee = task?.assignee ?? null;
@@ -634,7 +632,7 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 				const held = actors.find(actor => goesTo(delegation, actor));
 				const to = held === undefined ? delegation.handle : held.handle;
 				lines.push(
-					`This task is part of the work the user has you delegate to ${to}:\n${indent(delegation.what)}\nIf it was completed, check the result (know_task_get) and use it. If it was released or refused, reassign it or do it yourself. Keep delegating such work to ${to}.`,
+					`Delegated to ${to}.${task?.status === "done" ? " Check and use the result (know_task_get)." : task?.status === "open" && task.assignee === null ? " Unassigned." : ""}`,
 				);
 			}
 			return lines.join("\n");
