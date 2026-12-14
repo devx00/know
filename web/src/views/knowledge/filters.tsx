@@ -153,6 +153,8 @@ export function KnowledgeFilters() {
 							value={find.instances}
 							// Nothing ticked would search nowhere.
 							onChange={next => narrow({ instances: next.length === 0 ? ["here"] : next })}
+							// The rail and the drawer scroll already: a list of its own inside one is a scroller in a scroller.
+							scroll={false}
 						/>
 						<Text size="xs" c="dimmed">
 							Each instance answers from what it holds, as far as it lets you read.
@@ -177,6 +179,7 @@ export function KnowledgeFilters() {
 					onChange={next => narrow({ who: { ...who, [field]: next } })}
 					// A scope can also be typed: no list holds every selector that may exist.
 					free={field === "scope" ? selector => selectorsProblem([selector], undefined) : undefined}
+					scroll={false}
 				/>
 			))}
 
@@ -196,6 +199,7 @@ export function KnowledgeFilters() {
 				choices={types.data?.filter(type => !isNote({ type: type.name })).map(type => ({ value: type.name })) ?? []}
 				value={find.type}
 				onChange={type => narrow({ type })}
+				scroll={false}
 			/>
 
 			<FilterGroup
@@ -205,6 +209,7 @@ export function KnowledgeFilters() {
 				value={find.tags}
 				onChange={chosen => narrow({ tags: chosen })}
 				free={tagProblem}
+				scroll={false}
 			/>
 			<Text size="xs" c="dimmed" mt={-12}>
 				An entry must carry every tag ticked.

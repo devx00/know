@@ -681,7 +681,8 @@ export function Retire({ id }: { id: string }) {
 				if (missing <= 0) retire.mutate();
 			}}
 		>
-			<Alert variant="light" color="red" icon={<IconAlertTriangle size={18} />} title="Retire this entry">
+			{/* Red, but a tint of it rather than a block: a control met while reading, not a warning raised. */}
+			<Alert variant="light" color="red" className="knowledge-retire" icon={<IconAlertTriangle size={18} />} title="Retire this entry">
 				<Stack gap="sm">
 					<Text size="xs">
 						For an entry whose subject no longer exists or holds. Retiring adds a revision: the entry leaves default query

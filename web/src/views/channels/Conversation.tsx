@@ -27,6 +27,7 @@ import { useConnectionState, useKnowd, useLiveActivity } from "../../knowd.tsx";
 import { accessHref, placeHref, taskHref } from "../../route.ts";
 import { scopeProblem, splitLines } from "../../scope.tsx";
 import { Fault, QueryState, ScopeBadges, ScopeInput } from "../tasks/parts.tsx";
+import { chooseHeld, type Rendered } from "./anchor.ts";
 import {
 	Avatar,
 	ConversationAvatar,
@@ -47,6 +48,33 @@ const BODY_MAX = 8000;
 const PINNED_WITHIN_PX = 32;
 /** How close to the start of what is loaded asks for the messages before it. */
 const OLDER_WITHIN_PX = 120;
+/**
+ * How many frames in a row the chain tries to put the message being read back where it belongs
+ * before it gives up on reaching it. Each try is a layout, so the chase is bounded; giving up keeps
+ * the reading position and the debt, and any further layout or input starts the tries again.
+ */
+const RECONCILE_TRIES = 8;
+/**
+ * How far around the view the snapshot of the last valid render reaches, as a multiple of the view.
+ * Enough that a page of older messages landing, or a reader scrolling a screen while the layout is
+ * between widths, still finds the message they were reading in it.
+ */
+const SNAPSHOT_SCREENS = 1;
+/**
+ * How far the range the scroller exposes may stand from the range the chain holds before that is a
+ * failure of the extent rather than rounding. The extent's height is stated in whole pixels and the
+ * scroller's own padding is outside the percentage it is worked out from, so a few pixels either
+ * way mean nothing; anything more means the extent is not what the chain said it was.
+ */
+const RANGE_SLACK_PX = 16;
+
+/** What the chain measured and corrected, and then accepted as the layout the reader is seeing. */
+interface Accepted {
+	width: number;
+	clientHeight: number;
+	flowHeight: number;
+}
+
 /** Messages from one sender further apart than this are not shown as one run. */
 const RUN_GAP_MS = 10 * 60_000;
 const NO_HOMES: ReadonlyMap<string, string> = new Map();
@@ -383,38 +411,379 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 	const scroller = useRef<HTMLDivElement>(null);
 	const divider = useRef<HTMLLIElement>(null);
 	const pinned = useRef(true);
-	const shown = useRef<{ first: string | undefined; last: number; height: number; placed: boolean }>({
-		first: undefined,
-		last: -1,
-		height: 0,
-		placed: false,
-	});
+	const shown = useRef<{ first: string | undefined; last: number; placed: boolean }>({ first: undefined, last: -1, placed: false });
 	/** The list ol, whose items are measured against the scroller. */
 	const list = useRef<HTMLOListElement>(null);
 	/**
-	 * The item at the top of the view when older messages were asked for, and how far below the top
-	 * of the view it was. Measuring the item itself rather than the height the chain grew by is what
-	 * keeps the message being read in place: the growth is known only after a layout the page may
-	 * already have taken (a shared entry's card, an image), and then the correction is wrong by it.
+	 * The reading position, as two things that keep their meaning across any layout: **which**
+	 * message is being read, by its id, and **how far into that message** the top of the view sits.
+	 * Neither is a document offset, so neither goes stale when the chain re-wraps: the message is
+	 * found again by id in the settled layout and the view put back that far into it. Measuring the
+	 * message rather than the height the chain grew by is what keeps it in place to begin with — the
+	 * growth is known only after a layout the page may already have taken (a shared entry's card, an
+	 * image), and a correction by that height is then wrong by it.
 	 */
-	const anchor = useRef<{ key: string; top: number } | null>(null);
+	const anchor = useRef<{ key: string; within: number } | null>(null);
 	/**
-	 * Remembers where the message being read sits, before older ones are loaded above it. The
-	 * anchor is a **message id**: an item's key is not one, since the day divider at the top is
-	 * keyed by the first loaded message of that day and a run by its first message, both of which
-	 * change the moment older messages arrive, leaving nothing to find afterwards.
+	 * The messages around the view as the last accepted layout rendered them. A new reading position
+	 * is chosen from this and never from a layout that has reflowed and not been accepted: the
+	 * message at the top of a chain 41px wide is not the one anybody is reading.
 	 */
-	const holdPosition = () => {
+	const snapshot = useRef<Rendered[]>([]);
+	/** The geometry the chain has measured, corrected and accepted as the one the reader is seeing. */
+	const accepted = useRef<Accepted | null>(null);
+	/** Where the chain itself last put the view, read back from the scroller rather than assumed. */
+	const believed = useRef<number | null>(null);
+	/**
+	 * The debt, kept apart from the accepted geometry: a correction the reading position is owed
+	 * that the layout would not take. The geometry can be accepted — it is what the reader is
+	 * looking at — while the position it asks for is out of reach. The tries are bounded; giving up
+	 * keeps the reading position, and a further layout or any input starts them again. Later real
+	 * input supersedes the debt, because then the reader has said where they are themselves.
+	 */
+	const owed = useRef(false);
+	const tries = useRef(0);
+	const suspended = useRef(false);
+	/**
+	 * The range the chain is holding: the furthest `scrollTop` the view has reached or been sent to.
+	 * It is published as `--chain-lease` on the extent wrapper, whose height is that range **plus
+	 * the view's own height, in CSS** — so the range follows `clientHeight` during the layout that
+	 * changes it, rather than being installed from a callback after that layout has already clamped.
+	 * Range is not height: this number is a scroll range, and the wrapper's height is what provides
+	 * it. It is raised before a correction is applied, and given back only once the position is
+	 * legal without it.
+	 */
+	const reach = useRef(0);
+	/**
+	 * Times the view moved while the scroller's range was below the lease. The lease is what makes a
+	 * clamp impossible, so this is not a state to recover from by reclassifying the movement: it is
+	 * the premise failing, counted where the falsification run can read it (`data-chain-breaches`).
+	 */
+	const breaches = useRef(0);
+	/**
+	 * The geometry the last reconcile saw. Two readings that agree are what "settled" means here: a
+	 * layout still moving says nothing, and movement taken from one of those passes was being
+	 * credited to the reader and moving the reading position with it.
+	 */
+	const measured = useRef<Accepted | null>(null);
+	/**
+	 * How many movements the chain has put down to the reader. Published as `data-chain-reader`
+	 * beside the corrections it made (`data-chain-holds`), so that every scroll event a run observes
+	 * can be named from outside: the chain moved it, the reader moved it, or the layout did.
+	 */
+	const attributed = useRef(0);
+	/** How many times the chain has moved the view itself; published as `data-chain-holds`. */
+	const holds = useRef(0);
+	/** A reconcile asked for before the next frame. */
+	const pending = useRef(0);
+	/** Whether what moved the view last was focus landing in the chain rather than reading. */
+	const focused = useRef(false);
+	/**
+	 * Whether the reader has asked for the end of the conversation with a trusted `End`, and the ask
+	 * is not yet answered. It outlives the move the chain makes to complete it, which is the only
+	 * way to tell that move apart from the chain tidying its own range at rest.
+	 */
+	const endIntent = useRef(false);
+	/** The extent wrapper, which owns the scroll range the flow inside it does not always provide. */
+	const extent = useRef<HTMLDivElement>(null);
+
+	// A different conversation is a different reading position: nothing of the last one, and no work
+	// scheduled for it, may land in this one.
+	const keyed = useRef(name);
+	if (keyed.current !== name) {
+		keyed.current = name;
+		anchor.current = null;
+		snapshot.current = [];
+		accepted.current = null;
+		believed.current = null;
+		owed.current = false;
+		tries.current = 0;
+		suspended.current = false;
+		reach.current = 0;
+		focused.current = false;
+		endIntent.current = false;
+		measured.current = null;
+		pinned.current = true;
+		shown.current = { first: undefined, last: -1, placed: false };
+		if (pending.current !== 0) {
+			cancelAnimationFrame(pending.current);
+			pending.current = 0;
+		}
+		// Back to the state of a chain that has not been measured: no range stated, and nothing
+		// clipped, so the next conversation scrolls over all of itself before its first hold.
+		extent.current?.style.removeProperty("--chain-lease");
+		extent.current?.style.removeProperty("--chain-clip");
+	}
+
+	/** Where the conversation ends, which is never where the lease ends. */
+	const flowBottom = () => {
+		const flow = list.current;
+		return flow === null ? 0 : flow.offsetTop + flow.offsetHeight;
+	};
+	/** What the layout is, to be compared with what was accepted. */
+	const geometryOf = (element: HTMLElement): Accepted => ({
+		width: element.clientWidth,
+		clientHeight: element.clientHeight,
+		flowHeight: list.current?.offsetHeight ?? 0,
+	});
+	/** The range the scroller is exposing. Range is not height: this is what the chain has to own. */
+	const exposedRange = (element: HTMLElement) => element.scrollHeight - element.clientHeight;
+	/**
+	 * The range the conversation itself needs, measured from the flow and not from the scroller: the
+	 * extent is a height the chain sets, so anything the flow needs beyond it would be clipped away
+	 * rather than scrolled to. Every hold is at least this.
+	 */
+	const contentRange = (element: HTMLElement) => Math.max(flowBottom() - element.clientHeight, 0);
+	/**
+	 * Publishes what the extent is: a height the chain states — the range it holds plus the view's
+	 * own height, worked out in CSS so that it follows `clientHeight` during the layout that changes
+	 * it — and the clipping that makes that height the whole of the scrollable area. A minimum would
+	 * only be a floor: intrinsic content could still push the extent, and the scroller, past what is
+	 * held, which is the band this exists to close. Until the first hold the extent does not clip,
+	 * so a chain that has not been measured yet still scrolls over all of itself.
+	 */
+	const publishRange = () => {
+		const node = extent.current;
+		if (node === null) return;
+		node.style.setProperty("--chain-lease", `${Math.ceil(reach.current)}px`);
+		node.style.setProperty("--chain-clip", "clip");
+	};
+	/**
+	 * Holds a range. What is held is the range the scroller has **exposed**, not the furthest the
+	 * view has been: the compositor can carry a reader into range the chain never wrote to, and
+	 * range the chain does not hold is range the layout can take away under them. It only ever grows
+	 * here; the one way it comes down is a commit, below.
+	 */
+	const holdRange = (range: number) => {
+		if (range <= reach.current) return;
+		reach.current = range;
+		publishRange();
+	};
+	/**
+	 * Gives range back the only way it may be given back: the view is put inside the range that will
+	 * remain, and only then is the range lowered, so that the lowering clamps nothing. Both steps
+	 * are the chain's own and the position is read back after them — there is no moment at which the
+	 * layout decides where the reader is. It never goes below what the conversation needs, which
+	 * would clip the conversation instead of shortening the extent.
+	 */
+	const commitRange = (element: HTMLElement, range: number) => {
+		const limit = Math.max(range, contentRange(element), 0);
+		if (limit >= reach.current) {
+			holdRange(limit);
+			return;
+		}
+		if (element.scrollTop > limit) element.scrollTop = limit;
+		reach.current = limit;
+		publishRange();
+		believed.current = element.scrollTop;
+	};
+	/**
+	 * The one place the chain moves the view: the first placing, pagination, a card's height, the
+	 * reader's own post, the newest message and the jump to it all come through here. The range a
+	 * position needs is held before the position is asked for, and the result is read back, because
+	 * a write the layout would not take is exactly what the debt is for.
+	 */
+	const place = (element: HTMLElement, top: number) => {
+		holdRange(Math.max(top, contentRange(element)));
+		element.scrollTop = top;
+		const landed = element.scrollTop;
+		believed.current = landed;
+		holds.current += 1;
+		element.dataset.chainHolds = String(holds.current);
+		return landed;
+	};
+	/** Keeps the messages around the view as this layout rendered them. */
+	const takeSnapshot = (element: HTMLElement) => {
+		const flow = list.current;
+		if (flow === null) return;
+		const from = element.scrollTop - SNAPSHOT_SCREENS * element.clientHeight;
+		const to = element.scrollTop + (SNAPSHOT_SCREENS + 1) * element.clientHeight;
+		const rows: Rendered[] = [];
+		for (const bubble of flow.querySelectorAll<HTMLElement>("[data-message]")) {
+			const id = bubble.dataset.message;
+			if (id === undefined) continue;
+			if (bubble.offsetTop + bubble.offsetHeight < from) continue;
+			if (bubble.offsetTop > to) break;
+			rows.push({ id, offsetTop: bubble.offsetTop, height: bubble.offsetHeight });
+		}
+		snapshot.current = rows;
+	};
+	/**
+	 * The snapshot's messages where they stand **now**, with the one being held among them even if
+	 * the snapshot's band has moved off it. Positions read here are positions in the layout in front
+	 * of the reader; the ones the snapshot recorded are positions in a layout that may have gone,
+	 * and choosing by those is how a hold ends up on a message the view is nowhere near.
+	 */
+	const liveRows = (): Rendered[] => {
+		const flow = list.current;
+		if (flow === null) return [];
+		const rows: Rendered[] = [];
+		const held = anchor.current;
+		let hasHeld = false;
+		for (const row of snapshot.current) {
+			const item = flow.querySelector<HTMLElement>(`[data-message="${CSS.escape(row.id)}"]`);
+			if (item === null) continue;
+			if (row.id === held?.key) hasHeld = true;
+			rows.push({ id: row.id, offsetTop: item.offsetTop, height: item.offsetHeight });
+		}
+		if (held !== null && !hasHeld) {
+			const item = flow.querySelector<HTMLElement>(`[data-message="${CSS.escape(held.key)}"]`);
+			if (item !== null) rows.push({ id: held.key, offsetTop: item.offsetTop, height: item.offsetHeight });
+		}
+		return rows;
+	};
+	/**
+	 * Takes the hold: which message the view is on, and how far into it the top of the view sits.
+	 * The choice itself is {@link chooseHeld}; what is done here is the measuring it cannot do. When
+	 * the rows are of a band the view has left, nothing of them can be adopted — so the snapshot is
+	 * taken again, around where the reader is, and the choice made once more. Twice is all it can
+	 * be: the second answer is taken as it comes, so there is no loop to bound with a counter.
+	 */
+	const holdPosition = (element: HTMLElement) => {
+		const top = element.scrollTop;
+		const prior = anchor.current?.key ?? null;
+		let held = chooseHeld(liveRows(), top, element.clientHeight, prior);
+		if (held === null || !held.adopted) {
+			takeSnapshot(element);
+			held = chooseHeld(liveRows(), top, element.clientHeight, prior);
+		}
+		// A message the view is not on is kept as it was held, offset and all: measuring an offset
+		// into it from where the view is now would be the stranded anchor again by another road.
+		if (held !== null && !held.adopted) return;
+		const item = held === null ? null : (list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(held.id)}"]`) ?? null);
+		anchor.current = held === null || item === null ? null : { key: held.id, within: top - item.offsetTop };
+	};
+	/** Where the message being read stands now, while it is still in the list. */
+	const heldItem = () => {
+		const held = anchor.current;
+		const item = held === null ? null : (list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(held.key)}"]`) ?? null);
+		return held === null || item === null ? null : { held, item };
+	};
+	const scheduleReconcile = () => {
+		// Suspended means the tries are spent until a layout or the reader says otherwise; both clear
+		// it before they ask for this, so nothing here can start the chase again on its own.
+		if (suspended.current || pending.current !== 0) return;
+		pending.current = requestAnimationFrame(() => reconcile());
+	};
+	/**
+	 * What the chain owes the reading position and what it is holding it by, where a run can read
+	 * them: the message being read, how far into it the view sits, and the height of everything
+	 * above it. The last of those is what a re-wrap changes, and showing it beside the other two is
+	 * what lets a run say whether a slip came from the messages above or from the hold itself.
+	 */
+	const showDebt = (element: HTMLElement) => {
+		element.dataset.chainOwed = owed.current ? "1" : "0";
+		const held = anchor.current;
+		if (held === null) {
+			delete element.dataset.chainHeld;
+			delete element.dataset.chainWithin;
+			delete element.dataset.chainAbove;
+			return;
+		}
+		element.dataset.chainHeld = held.key;
+		element.dataset.chainWithin = String(Math.round(held.within));
+		let above = 0;
+		for (const bubble of list.current?.querySelectorAll<HTMLElement>("[data-message]") ?? []) {
+			if (bubble.dataset.message === held.key) break;
+			above += bubble.offsetHeight;
+		}
+		element.dataset.chainAbove = String(Math.round(above));
+	};
+	/**
+	 * Measure, find the message being read, hold the range it needs, put it back and read the result
+	 * — and only then give the range up, once the position is legal without it. The order is the
+	 * repair: a range held after a layout has been measured is held too late, and a correction
+	 * assumed to have landed is how a clamp passes for a reading position.
+	 */
+	const reconcile = () => {
+		pending.current = 0;
 		const element = scroller.current;
 		if (!element || !list.current) return;
-		for (const bubble of list.current.querySelectorAll<HTMLElement>("[data-message]")) {
-			const id = bubble.dataset.message;
-			if (id !== undefined && bubble.offsetTop + bubble.offsetHeight > element.scrollTop) {
-				anchor.current = { key: id, top: bubble.offsetTop - element.scrollTop };
-				return;
-			}
+		// What the conversation needs, and whatever is exposed beyond it, is held first — before
+		// anything in this pass can take it away, and without consulting what it protects against.
+		holdRange(Math.max(contentRange(element), exposedRange(element)));
+		const geometry = geometryOf(element);
+		const seen = measured.current;
+		measured.current = geometry;
+		// Settled is two observations in a row that agree: the layout saying it has stopped moving,
+		// not a timer guessing when it has. Nothing is read off a layout that is still moving — not
+		// which message is being read, not how tall the view is, not whether the end has been
+		// reached. A resize passes through heights the viewport never had (594, 283, 535 for one
+		// viewport of 900), and a reading taken in one of those is a reading of nothing.
+		const settled =
+			seen !== null && seen.width === geometry.width && seen.clientHeight === geometry.clientHeight && seen.flowHeight === geometry.flowHeight;
+		const accept = () => {
+			accepted.current = geometryOf(element);
+			takeSnapshot(element);
+		};
+		const conversationEnd = Math.max(flowBottom() - element.clientHeight, 0);
+		if (pinned.current) {
+			// Following the end means the end of the conversation, never the end of a lease: the view
+			// goes there first and the range comes down to it after, which is the only order in which
+			// no tail is left and nothing is clamped.
+			place(element, conversationEnd);
+			commitRange(element, conversationEnd);
+			if (settled) accept();
+			else scheduleReconcile();
+			owed.current = false;
+			tries.current = 0;
+			suspended.current = false;
+			showDebt(element);
+			return;
 		}
-		anchor.current = null;
+		const hold = heldItem();
+		if (hold === null) {
+			if (settled) accept();
+			else scheduleReconcile();
+			showDebt(element);
+			return;
+		}
+		const target = Math.max(hold.item.offsetTop + hold.held.within, 0);
+		const landed = place(element, target);
+		if (Math.abs(landed - target) <= 1) {
+			owed.current = false;
+			tries.current = 0;
+			suspended.current = false;
+			if (settled) {
+				// At rest, the range the conversation does not need is given back; and when the view
+				// stands out in the range that is going, it is moved to the end of the conversation
+				// first and the range comes down after. A move of its own changes what is in front of
+				// the reader, so the hold is taken again from there — otherwise the next pass would
+				// carry them back out into the empty range.
+				const moveBack = landed > conversationEnd;
+				if (moveBack) place(element, conversationEnd);
+				commitRange(element, conversationEnd);
+				accept();
+				if (moveBack) holdPosition(element);
+				// Whose arrival at the end this is comes from the input that asked for it, not from
+				// where the view ended up. `End` is the reader asking for the end, and the ask
+				// survives the chain's own move completing it: the view did reach the end, and they
+				// said to go there, so what was waiting below has been seen. Without that ask the
+				// same move is the chain tidying its own range, and it leaves the count alone.
+				if (moveBack && endIntent.current && element.scrollTop >= conversationEnd - 1) {
+					pinned.current = true;
+					setUnseen(0);
+				}
+				if (moveBack) endIntent.current = false;
+			} else scheduleReconcile();
+			showDebt(element);
+			return;
+		}
+		// The position the layout will not give is debt, kept apart from the geometry: one is what
+		// the reader is looking at, the other is where they were reading.
+		if (settled) accept();
+		owed.current = true;
+		tries.current += 1;
+		if (tries.current >= RECONCILE_TRIES) {
+			// The position cannot be reached. The reading position and the debt stay as they are, and
+			// the range is committed down to the conversation — the view moved inside it first — so
+			// the reader is left at the nearest legal place with nothing blank below it, and that
+			// place does not become what they are taken to be reading.
+			suspended.current = true;
+			if (element.scrollTop > conversationEnd) place(element, conversationEnd);
+			commitRange(element, conversationEnd);
+		} else scheduleReconcile();
+		showDebt(element);
 	};
 	/** Messages by others that arrived below while the user was reading further up. */
 	const [unseen, setUnseen] = useState(0);
@@ -426,44 +795,60 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		if (!before.placed) {
 			if (last !== undefined) {
 				// Opens where the reading stopped: on the first unread message, or on the newest one.
-				element.scrollTop = divider.current ? Math.max(divider.current.offsetTop - 12, 0) : element.scrollHeight;
-				pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < PINNED_WITHIN_PX;
+				place(element, divider.current ? Math.max(divider.current.offsetTop - 12, 0) : Math.max(flowBottom() - element.clientHeight, 0));
+				pinned.current = flowBottom() - element.scrollTop - element.clientHeight < PINNED_WITHIN_PX;
+				accepted.current = geometryOf(element);
+				takeSnapshot(element);
+				// Held from the start: the divider is placed before the cards above it have their height.
+				if (!pinned.current) holdPosition(element);
 			}
 		} else if (lastSeq > before.last && !pinned.current && last?.created_by.id !== me) {
 			const arrived = messages.filter(message => message.seq > before.last && message.created_by.id !== me).length;
 			setUnseen(waiting => waiting + arrived);
 		} else if (pinned.current || lastSeq > before.last) {
 			// Following the conversation, or the user just posted: stay on the newest message.
-			element.scrollTop = element.scrollHeight;
 			pinned.current = true;
+			reconcile();
 		} else if (first?.id !== before.first) {
-			// Older messages were added above: keep the one being read where it is.
-			const held = anchor.current;
-			const item = held === null ? null : list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(held.key)}"]`);
-			if (held !== null && item) element.scrollTop = Math.max(item.offsetTop - held.top, 0);
-			else element.scrollTop += element.scrollHeight - before.height;
-			anchor.current = null;
+			// Older messages were added above: the message being read is held through the insertion.
+			reconcile();
 		}
-		shown.current = { first: first?.id, last: lastSeq, height: element.scrollHeight, placed: before.placed || last !== undefined };
+		shown.current = { first: first?.id, last: lastSeq, placed: before.placed || last !== undefined };
 	}, [messages, first, last, me]);
 
 	// A shared entry's card gets its height once the entry has arrived, long after the message did.
 	useEffect(() => {
 		const element = scroller.current;
 		if (!element || !list.current) return;
+		// Run from the observer, which is after the layout and before the paint, rather than left to
+		// the frame after. A layout of any kind also starts the tries again: what could not be
+		// reached in the last one may well be reachable in this.
 		const observer = new ResizeObserver(() => {
-			if (pinned.current) element.scrollTop = element.scrollHeight;
-			shown.current.height = element.scrollHeight;
+			suspended.current = false;
+			tries.current = 0;
+			reconcile();
 		});
 		observer.observe(list.current);
 		return () => observer.disconnect();
 	}, []);
 
+	// Nothing scheduled outlives the chain it was scheduled for.
+	useEffect(
+		() => () => {
+			if (pending.current !== 0) cancelAnimationFrame(pending.current);
+			pending.current = 0;
+		},
+		[],
+	);
+
 	const toLatest = () => {
 		const element = scroller.current;
 		if (!element) return;
-		element.scrollTop = element.scrollHeight;
+		// An explicit jump: the reader asked to follow the end, so the intent changes with it.
 		pinned.current = true;
+		focused.current = false;
+		reconcile();
+		holdPosition(element);
 		setUnseen(0);
 	};
 
@@ -480,82 +865,198 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 				pos="relative"
 				// `overflowAnchor: none`: the browser's own scroll anchoring moves the view when content is
 				// added above, which fights the arithmetic below and leaves it nowhere near the message
-				// being read when the scroll sits within a few pixels of the top.
-				style={{ minHeight: 0, overflow: "auto", overscrollBehavior: "contain", overflowAnchor: "none" }}
+				// being read when the scroll sits within a few pixels of the top. `scrollBehavior: auto`
+				// is said rather than assumed: smooth scrolling turns one correction into a stream of
+				// positions, none of which the chain put there.
+				style={{ minHeight: 0, overflow: "auto", overscrollBehavior: "contain", overflowAnchor: "none", scrollBehavior: "auto" }}
 				ref={scroller}
+				// Focusable, so that a reader on a keyboard can reach the conversation at all: without
+				// this nothing inside it takes focus until a message happens to hold a link, and Page
+				// keys, Home and End have nowhere to go. A click lands here too.
+				tabIndex={0}
+				aria-label="Conversation messages"
 				onScroll={event => {
-					const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-					pinned.current = scrollHeight - scrollTop - clientHeight < PINNED_WITHIN_PX;
-					if (pinned.current) setUnseen(0);
-					if (scrollTop < OLDER_WITHIN_PX && shown.current.placed && hasNextPage && !isFetchingNextPage) {
-						holdPosition();
-						void fetchNextPage();
+					const element = event.currentTarget;
+					const landed = element.scrollTop;
+					const moved = believed.current === null ? 0 : landed - believed.current;
+					believed.current = landed;
+					// What the conversation needs, and whatever is exposed beyond it, is held every
+					// time, before anything else is decided: the reader can be carried by the
+					// compositor into range the chain never wrote to, and range that is not held is
+					// range the next layout can take away under them.
+					holdRange(Math.max(contentRange(element), exposedRange(element)));
+					// The extent is a height the chain states, so the range it exposes is what the
+					// chain holds — no less, and no more. Either way round is the premise failing, not
+					// something to explain the movement away with: it is counted for the run that has
+					// to falsify it, and the movement is treated as it would have been anyway.
+					if (reach.current > 0 && Math.abs(exposedRange(element) - reach.current) > RANGE_SLACK_PX) {
+						breaches.current += 1;
+						element.dataset.chainBreaches = String(breaches.current);
 					}
+					// The chain's own writes are read back where they are made, so they arrive here
+					// having moved nothing. Anything that did move is the reader, or focus landing
+					// somewhere, which is a person acting too.
+					if (moved === 0) return;
+					// Input starts the tries again: what could not be reached before may be now, and
+					// in any case the reader has just said where they are.
+					suspended.current = false;
+					tries.current = 0;
+					const geometry = geometryOf(element);
+					const was = accepted.current;
+					if (was === null || was.width !== geometry.width || was.clientHeight !== geometry.clientHeight || was.flowHeight !== geometry.flowHeight) {
+						// Whether the layout changed is decided before the reading position is touched.
+						// A movement in a layout the chain has not accepted may be a person or may be
+						// the layout, and there is no way here to tell: so it moves nothing, and the
+						// correction that follows puts the reading position back where it was. The
+						// layouts a resize passes through are not layouts anybody reads in.
+						focused.current = false;
+						scheduleReconcile();
+						return;
+					}
+					// This layout is one the chain measured twice, corrected and accepted, so what
+					// moved in it is the reader: the message they are reading has not changed, it has
+					// moved. Counted, so that a run can name every event it sees from outside.
+					attributed.current += 1;
+					element.dataset.chainReader = String(attributed.current);
+					const held = anchor.current;
+					if (held !== null) anchor.current = { key: held.key, within: held.within + moved };
+					holdPosition(element);
+					takeSnapshot(element);
+					// `End` goes to the end of the scrollable area, which while range is held is past
+					// the conversation. Nothing of it is down there: the view goes to the end of the
+					// conversation and the range is committed down to it, in that order.
+					if (landed > Math.max(flowBottom() - element.clientHeight, 0) + 1) {
+						// The reader has said where they are, which settles any correction still owed.
+						owed.current = false;
+						place(element, Math.max(flowBottom() - element.clientHeight, 0));
+						commitRange(element, Math.max(flowBottom() - element.clientHeight, 0));
+						takeSnapshot(element);
+						holdPosition(element);
+					}
+					// Following the end is the reader's intent. Focus landing on a control is a person
+					// acting, but it is not them saying they want the newest messages.
+					if (!focused.current) {
+						pinned.current = flowBottom() - element.scrollTop - element.clientHeight < PINNED_WITHIN_PX;
+						if (pinned.current) {
+							setUnseen(0);
+							// An ask for the end that has been met is spent: the reader is there and has
+							// seen what was waiting. Left standing, it would let a later move of the
+							// chain's own — a passive commit after a resize — clear a pill for messages
+							// that arrived after it.
+							endIntent.current = false;
+						}
+					}
+					focused.current = false;
+					if (element.scrollTop < OLDER_WITHIN_PX && shown.current.placed && hasNextPage && !isFetchingNextPage) void fetchNextPage();
+				}}
+				// `End` is the reader asking for the end of the conversation. It is recorded as an ask
+				// rather than read off where the view lands, because the browser sends them to the end
+				// of the scrollable area — which, while the chain is holding range, is past the last
+				// message — and the move that brings them back is the chain's own. The ask survives
+				// that move, and only an ask plus an actual arrival at the end counts as the reader
+				// having seen what was waiting below.
+				//
+				// It ends in exactly two ways, and **no scroll ends it**: the chain's completing move
+				// consumes it, or the reader does something else. The scroll `End` itself produces lands
+				// past the conversation and arrives here as a reader movement; ending the ask there
+				// would undo it before the move it exists to survive, which is the bug it fixes. So the
+				// ask is held by construction rather than by which of the two happens to run first.
+				onKeyDown={event => {
+					if (!event.nativeEvent.isTrusted) return;
+					endIntent.current = event.key === "End";
+				}}
+				onWheel={event => {
+					if (event.nativeEvent.isTrusted) endIntent.current = false;
+				}}
+				onPointerDown={event => {
+					if (event.nativeEvent.isTrusted) endIntent.current = false;
+				}}
+				onTouchStart={event => {
+					if (event.nativeEvent.isTrusted) endIntent.current = false;
+				}}
+				// Focus inside the chain scrolls the control into view with no input of its own. It is
+				// a person acting, so the position it leaves is theirs to keep; it is not an intent to
+				// follow the end, which is what this marks.
+				onFocus={() => {
+					focused.current = true;
 				}}
 			>
-				{hasNextPage ? (
-					<Button
-						variant="subtle"
-						size="compact-xs"
-						display="block"
-						mx="auto"
-						mb="xs"
-						disabled={isFetchingNextPage}
-						onClick={() => {
-							holdPosition();
-							void fetchNextPage();
-						}}
+				{/* The extent: everything the chain shows is inside it, and it owns the whole scroll
+				    range. Its height is **stated** — the range the chain holds plus the height of the
+				    view, worked out in CSS so that it follows `clientHeight` during the layout that
+				    changes it — and what is inside is clipped to it. A minimum would only be a floor:
+				    content could grow the extent, and the scroller, past what is held, and the range
+				    beyond the hold is exactly what may be taken away under a reader. What keeps the
+				    control that removes a message whole is that nothing inside reaches past this box,
+				    which is checked rather than declared. The clipping starts off, so a chain whose
+				    range the controller has not stated yet scrolls over all of itself. Not positioned:
+				    the messages and the unread divider are measured against the scroller. */}
+				<div ref={extent} style={{ height: "calc(var(--chain-lease, 0px) + 100%)", overflow: "var(--chain-clip, visible)" }}>
+					{hasNextPage ? (
+						<Button
+							variant="subtle"
+							size="compact-xs"
+							display="block"
+							mx="auto"
+							mb="xs"
+							disabled={isFetchingNextPage}
+							onClick={() => {
+								const element = scroller.current;
+								if (element) holdPosition(element);
+								void fetchNextPage();
+							}}
+						>
+							{isFetchingNextPage ? "Loading older messages." : "Load older messages"}
+						</Button>
+					) : (
+						first !== undefined && (
+							<Text size="xs" c="dimmed" ta="center" mb="xs">
+								The conversation starts here.
+							</Text>
+						)
+					)}
+					<Box ta="center" my="lg">
+						<QueryState query={history} empty={messages.length === 0 && "No messages here yet. Say something."} />
+					</Box>
+					{/* A plain list: `Stack` would own the ref, which the chain needs for its own measurements. */}
+					<ol
+						ref={list}
+						style={{ display: "flex", flexDirection: "column", gap: "var(--mantine-spacing-sm)", margin: 0, padding: 0, listStyle: "none" }}
 					>
-						{isFetchingNextPage ? "Loading older messages." : "Load older messages"}
-					</Button>
-				) : (
-					first !== undefined && (
-						<Text size="xs" c="dimmed" ta="center" mb="xs">
-							The conversation starts here.
-						</Text>
-					)
-				)}
-				<Box ta="center" my="lg">
-					<QueryState query={history} empty={messages.length === 0 && "No messages here yet. Say something."} />
-				</Box>
-				{/* A plain list: `Stack` would own the ref, which the chain needs for its own measurements. */}
-				<ol
-					ref={list}
-					style={{ display: "flex", flexDirection: "column", gap: "var(--mantine-spacing-sm)", margin: 0, padding: 0, listStyle: "none" }}
-				>
-					{items.map(item => {
-						switch (item.kind) {
-							case "day":
-								return (
-									<li key={item.key} data-item={item.key}>
-										<Divider label={dayLabel(item.at)} labelPosition="center" />
-									</li>
-								);
-							case "unread":
-								return (
-									<li key={item.key} data-item={item.key} ref={divider}>
-										<Divider label="New messages" labelPosition="center" color="indigo" c="indigo" />
-									</li>
-								);
-							case "run":
-								return (
-									<Group
-										key={item.key}
-										data-item={item.key}
-										component="li"
-										gap="xs"
-										align="flex-start"
-										wrap="nowrap"
-										maw="min(78%, 640px)"
-										className={item.mine ? "channels-run-mine" : undefined}
-										style={{ alignSelf: item.mine ? "flex-end" : undefined }}
-									>
-										<Run by={item.by} mine={item.mine} at={item.at} messages={item.messages} me={me} />
-									</Group>
-								);
-						}
-					})}
-				</ol>
+						{items.map(item => {
+							switch (item.kind) {
+								case "day":
+									return (
+										<li key={item.key} data-item={item.key}>
+											<Divider label={dayLabel(item.at)} labelPosition="center" />
+										</li>
+									);
+								case "unread":
+									return (
+										<li key={item.key} data-item={item.key} ref={divider}>
+											<Divider label="New messages" labelPosition="center" color="indigo" c="indigo" />
+										</li>
+									);
+								case "run":
+									return (
+										<Group
+											key={item.key}
+											data-item={item.key}
+											component="li"
+											gap="xs"
+											align="flex-start"
+											wrap="nowrap"
+											maw="min(78%, 640px)"
+											className={item.mine ? "channels-run-mine" : undefined}
+											style={{ alignSelf: item.mine ? "flex-end" : undefined }}
+										>
+											<Run by={item.by} mine={item.mine} at={item.at} messages={item.messages} me={me} />
+										</Group>
+									);
+							}
+						})}
+					</ol>
+				</div>
 			</Box>
 			{unseen > 0 && (
 				<Button

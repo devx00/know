@@ -2,7 +2,7 @@
 import { type ChannelSummary, type Delivery, deliveryOf, delivers, type Message, type Principal } from "@know/protocol";
 import { Anchor, Badge, Box, Button, Group, NavLink, ScrollArea, Stack, Text, TextInput, Tooltip } from "@mantine/core";
 import { IconInbox, IconPlus, IconSearch } from "@tabler/icons-react";
-import { useMemo } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { preview } from "../../boundary.tsx";
 import { useHandles, usePrincipals } from "../../data.ts";
 import { count, fullTime } from "../../format.ts";
@@ -24,6 +24,28 @@ const NONE: Record<Kind, string> = {
 };
 /** A preview is one line; more of the body than this never fits in it. */
 const PREVIEW_MAX = 160;
+/**
+ * Under this the pane has no room for what the filter box and the link beside the kinds say in
+ * full: "Filter conversations" needs 126px and the box keeps 167px of the pane for its icon, its
+ * padding and the New button beside it.
+ */
+const NARROW_PANE_PX = 296;
+
+/** Watches the pane itself, not the window: how wide it is depends on the window and on the layout. */
+function useNarrowPane(pane: RefObject<HTMLDivElement | null>): boolean {
+	const [narrow, setNarrow] = useState(false);
+	useEffect(() => {
+		const element = pane.current;
+		if (!element) return;
+		const observer = new ResizeObserver(entries => {
+			const entry = entries.at(-1);
+			if (entry) setNarrow(entry.contentRect.width < NARROW_PANE_PX);
+		});
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [pane]);
+	return narrow;
+}
 /** What a conversation is marked with in the list, where it is not simply one the reader is a party to. */
 const ALONG: Record<Delivery, { label: string; title: string } | null> = {
 	party: null,
@@ -115,12 +137,15 @@ export function ChannelList({
 				: involving !== null
 					? "No direct conversation with this principal yet."
 					: NONE[kind];
+	const pane = useRef<HTMLDivElement>(null);
+	const narrow = useNarrowPane(pane);
 	return (
 		<Stack
 			component="section"
 			aria-label="Conversations"
 			h="100%"
 			gap={0}
+			ref={pane}
 			style={{ minHeight: 0, borderRight: "1px solid var(--mantine-color-default-border)" }}
 		>
 			<Stack gap="xs" p="sm" style={{ flex: "none", borderBottom: "1px solid var(--mantine-color-default-border)" }}>
@@ -131,7 +156,8 @@ export function ChannelList({
 						leftSection={<IconSearch size={16} />}
 						value={filter}
 						onChange={event => onFilter(event.currentTarget.value)}
-						placeholder="Filter conversations"
+						// Shortened where the pane is too narrow for it: the full wording was cut off at 900.
+						placeholder={narrow ? "Filter" : "Filter conversations"}
 						title="Matches a conversation's name, its description and who takes part in it"
 						aria-label="Filter conversations"
 					/>
@@ -146,7 +172,8 @@ export function ChannelList({
 						</Button>
 					</Tooltip>
 				</Group>
-				<Group gap="xs" wrap="nowrap" justify="space-between">
+				{/* Wrapping, so that the link below drops onto its own line rather than against the pane's edge. */}
+				<Group gap="xs" justify="space-between">
 					{/* Links, not a segmented control: each kind is an address, and "All" has to clear a
 					    conversation narrowed to one principal even though no kind is current then. */}
 					<Group gap={4} wrap="nowrap" role="navigation" aria-label="Which conversations">
@@ -168,7 +195,7 @@ export function ChannelList({
 						})}
 					</Group>
 					<Anchor size="xs" style={{ whiteSpace: "nowrap" }} href={channelsHref({ ...place, creating: null, search: true, here: false })}>
-						Search messages
+						{narrow ? "Search" : "Search messages"}
 					</Anchor>
 				</Group>
 				{involving !== null && (

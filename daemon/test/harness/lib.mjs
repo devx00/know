@@ -136,6 +136,15 @@ function testPrefix(given) {
 			`KNOW_TEST_DB_PREFIX ${prefix} is refused: a run ends by dropping every database matching ${prefix}_%, which would take every other run's databases (${HARNESS_BASE}_…) on this Postgres with it. Pin something below that base, such as ${HARNESS_BASE}_${prefix.replace(/_/g, "")}`,
 		);
 	}
+	// `know_t_pin` is the roof every pinned run's databases sit under, and a run ending drops
+	// `<prefix>_%`: pinning it would take every other session's pinned run with it, which is the
+	// same defect as `know_t` one level down.
+	const PINNED_BASE = `${HARNESS_BASE}_pin`;
+	if (`${PINNED_BASE}_`.startsWith(`${prefix}_`)) {
+		throw new Error(
+			`KNOW_TEST_DB_PREFIX ${prefix} is refused: a run ends by dropping every database matching ${prefix}_%, which would take every pinned run's databases (${PINNED_BASE}_…) on this Postgres with it. Pin something below it, such as ${PINNED_BASE}_${prefix.replace(/_/g, "")}`,
+		);
+	}
 	if (LIVE_DB.startsWith(prefix)) {
 		throw new Error(
 			`KNOW_TEST_DB_PREFIX ${prefix} is refused: a run ends by dropping every database matching ${prefix}_%, which would take live databases of this Postgres (${LIVE_DB}) with it. Pin something of this harness's own, such as ${HARNESS_BASE}_${prefix}`,

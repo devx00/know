@@ -6,6 +6,8 @@ export type View = "knowledge" | "channels" | "inbox" | "tasks" | "activity" | "
 const VIEWS: readonly View[] = ["knowledge", "channels", "inbox", "tasks", "activity", "agents", "people", "config"];
 /** Views of their own before Config held them; their links are still about, in messages and bookmarks. */
 const FORMER_CONFIG_VIEWS: readonly string[] = ["access", "groups", "scopes", "branches", "types"];
+/** Sections Config held before the People page took them over: a link to one goes where its content now is. */
+const MOVED_CONFIG_SECTIONS: Readonly<Record<string, readonly [View, ...string[]]>> = { blocks: ["people", "blocks"] };
 
 /** Where the page is: `#/<view>/<path...>?<params>`. Path segments are decoded. */
 export interface Place {
@@ -31,6 +33,13 @@ function parsePlace(hash: string): Place {
 	const path = rest.map(decode);
 	const params = new URLSearchParams(query);
 	const view = VIEWS.find(known => known === first);
+	if (view === "config") {
+		const moved = path[0] === undefined ? undefined : MOVED_CONFIG_SECTIONS[path[0]];
+		if (moved) {
+			const [to, ...where] = moved;
+			return { view: to, path: [...where, ...path.slice(1)], params };
+		}
+	}
 	if (view) return { view, path, params };
 	if (FORMER_CONFIG_VIEWS.includes(first)) return { view: "config", path: [first, ...path], params };
 	// Direct messages became channels. A thread id names no channel, but `with` still says whose to list.

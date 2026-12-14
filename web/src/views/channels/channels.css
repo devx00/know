@@ -28,23 +28,49 @@
 }
 
 /*
- * The control that removes a message, which shows on hovering the message it belongs to. It hangs
- * over the bubble's top corner rather than sitting under the text: a row of its own kept its height
- * while it was invisible, which made a one-line message three lines tall. It is drawn on the
- * bubble's own background, so it is readable over whatever it covers while it is shown.
+ * The control that removes a message, which shows on hovering the message it belongs to. It sits
+ * just outside the bubble's outer top corner, in the column the chain leaves beside every bubble: a
+ * row of its own kept its height while it was invisible, which made a one-line message three lines
+ * tall, and hanging it over the corner covered the text of a message that wrapped onto a second
+ * line on a narrow window. It is drawn on the bubble's own background so it reads against the page.
  */
 .channels-remove {
 	position: absolute;
 	top: 0;
-	inset-inline-end: 0;
+	inset-inline-start: 100%;
+	margin-inline-start: 4px;
 	padding: 2px 8px;
-	border-end-start-radius: var(--mantine-radius-sm);
-	border-start-end-radius: var(--mantine-radius-lg);
+	border-radius: var(--mantine-radius-sm);
 	background: inherit;
+	white-space: nowrap;
 	opacity: 0;
 	pointer-events: none;
 }
 
+/* One's own messages are at the end of the row, so their free column is on the other side. */
+.channels-run-mine .channels-remove {
+	inset-inline-start: auto;
+	inset-inline-end: 100%;
+	margin-inline-start: 0;
+	margin-inline-end: 4px;
+}
+
+/*
+ * The 4px between the control and the bubble is nothing a pointer can be in: crossing it ends the
+ * hover, which takes the control away before it can be reached, so only a pointer that jumps the
+ * gap — a test's click, never a hand — ever got there. This covers that margin, on whichever side
+ * it is, so that the control's hit region meets the bubble's edge and the two are one region to the
+ * pointer. It is the control's box that grows and not its background, and it stops at that edge:
+ * nothing of it lies over the message's text, which is what moving the control out here was for.
+ */
+.channels-remove::before {
+	content: "";
+	position: absolute;
+	inset-block: 0;
+	inset-inline: -4px;
+}
+
+/* The control is inside the bubble, so hovering it is still hovering the bubble. */
 .channels-bubble:hover .channels-remove,
 .channels-remove:focus-visible {
 	opacity: 0.85;

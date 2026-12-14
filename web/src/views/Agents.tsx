@@ -89,7 +89,7 @@ export function Agents() {
 		<Stack h="100%" gap="md" p="md" style={{ minHeight: 0 }}>
 			<Stack gap={4}>
 				<Group gap="sm" align="baseline" wrap="wrap">
-					<Title order={2}>Agents</Title>
+					<Title order={2}>Directory</Title>
 					{principals.data && (
 						<Text size="sm" c="dimmed">
 							{count(all.length, "principal")}, {all.filter(principal => principal.online).length} online;{" "}

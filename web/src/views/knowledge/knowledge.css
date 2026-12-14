@@ -1,8 +1,9 @@
 /**
  * What is left of the Knowledge view's stylesheet once it is Mantine: the frame the graph's
- * canvas is drawn in. The canvas sizes itself from its device pixel ratio and must take its size
- * from the pane rather than give the pane one, which no Mantine prop expresses; the rest of the
- * graph (the legend, the zoom buttons, the panel beside it) is Mantine and needs no rules.
+ * canvas is drawn in, and what keeps an entry's panel inside the drawer. The canvas sizes itself
+ * from its device pixel ratio and must take its size from the pane rather than give the pane one,
+ * which no Mantine prop expresses; the rest of the graph (the legend, the zoom buttons, the panel
+ * beside it) is Mantine and needs no rules.
  */
 
 .knowledge-canvas {
@@ -22,4 +23,34 @@
 	cursor: grab;
 	/* Dragging pans and pinching zooms the graph, not the page. */
 	touch-action: none;
+}
+
+/*
+ * An entry's data is whatever was recorded: an id, a hash or a URL can be one token with nowhere
+ * to break, and the panel is laid out from its content, so one such value widened it to 2,412px
+ * inside a 780px drawer and carried the prose and the tab line off the right edge. Breaking inside
+ * a word is the lesser evil here; `overflow-wrap` inherits, so the whole panel is covered.
+ */
+.knowledge-panel {
+	overflow-wrap: anywhere;
+	min-width: 0;
+}
+
+/* Flex and grid children size to their content unless told otherwise, which would undo the above. */
+.knowledge-panel :where(.mantine-Stack-root, .mantine-Group-root, .mantine-Tabs-root, .mantine-Tabs-panel, .md-body) {
+	min-width: 0;
+}
+
+/*
+ * Retiring is a routine thing to do from the History tab, so its box should not read as an alarm.
+ * Mantine's light red fills it outright (#ffe3e3 in light, a solid #651515 in dark); a tint of
+ * that over the page with a red edge keeps it plainly destructive without the block of colour.
+ * The edge is red 8 rather than the button's darker fill, which measured 2.24:1 on the tint in
+ * dark against 3.32:1 (and 4.22:1 in light) for this one. The button inside stays the filled red.
+ * Mantine writes the variant's colours in the element's `style`, which nothing in a stylesheet
+ * outranks, so these two say `!important`.
+ */
+.knowledge-retire {
+	--alert-bg: color-mix(in srgb, var(--mantine-color-red-light) 35%, var(--mantine-color-body)) !important;
+	--alert-bd: 1px solid var(--mantine-color-red-8) !important;
 }

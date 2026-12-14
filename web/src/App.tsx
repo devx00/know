@@ -101,7 +101,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
 export function App() {
 	const { connection } = useKnowd();
 	// A Know instance belongs to one person, its owner: knowd names them and the page connects as
-	// them. The name changes only when the owner renames themselves, under Agents.
+	// them. The name changes only when the owner renames themselves, under Directory.
 	const owner = useSyncExternalStore(subscribeOwner, currentOwner);
 	const { status } = useConnectionState();
 	const place = usePlace();
@@ -331,7 +331,7 @@ function SchemeToggle() {
 /** Who you are: this instance's one person, whom knowd names. There is nobody else here to be. */
 function Who({ name, handle }: { name: string; handle: string }) {
 	return (
-		<Group gap="xs" wrap="nowrap" title={`This instance is yours: you are ${handle}. To rename yourself, use Rename on your card under Agents`}>
+		<Group gap="xs" wrap="nowrap" title={`This instance is yours: you are ${handle}. To rename yourself, use Rename on your card under Directory`}>
 			<Box className="avatar user" aria-hidden="true">
 				{name.slice(0, 1).toUpperCase()}
 			</Box>

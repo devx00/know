@@ -1,14 +1,17 @@
 // Phases 4 and 5: what an instance is found by, cards, the local network, hubs, pairing codes,
-// confirmation codes, accepting without a person. Three instances: alpha, bravo, charlie.
+// confirmation codes, accepting without a person. Four instances: alpha, bravo, charlie, and
+// delta, which stays unlinked and asks nothing until the last check, so that it has a pairing
+// code attempt to spend when alpha has stopped taking them from the others.
 import { check, connect, done, instances, REAL, refused, restart, section, sleep, stopAll, until } from "../harness/lib.mjs";
 
-const { list } = await instances(["alpha", "bravo", "charlie"]);
-const [A, B, C] = list;
+const { list } = await instances(["alpha", "bravo", "charlie", "delta"]);
+const [A, B, C, D] = list;
 const ann = await connect(A.port, { kind: "user", name: "ann" });
 const alice = await connect(A.port, { kind: "agent", project: "pa" }, { owner: "ann" });
 const pat = await connect(B.port, { kind: "user", name: "pat" });
 const bob = await connect(B.port, { kind: "agent", project: "pb" }, { owner: "pat" });
 const cara = await connect(C.port, { kind: "user", name: "cara" });
+const dana = await connect(D.port, { kind: "user", name: "dana" });
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("what is on by default");
@@ -193,6 +196,8 @@ const guessed = await ann.req({ op: "invite.create", short: true, contact: true 
 for (let i = 0; i < 5; i++) await refused(cara.req({ op: "peer.connect", code: "ZZZZ-ZZZ2", instance: A.id, hints: A.hint ? [A.hint] : [] }));
 const spent = (await ann.req({ op: "invite.list" })).find(one => one.id === guessed.invite.id);
 check("five wrong codes end the code", spent?.code_until === null && spent?.code === null, spent);
+// And the right code is no good either once the code is dead: the counting would be worth nothing
+// if what it ends still worked. The invite itself lives on, which is what the texts now say.
 // Only the code: a stranger who knows the instance id must not be able to end an invite whose
 // token link they have never seen.
 check("and leave the invite's token link working", spent?.usable === true && spent.revoked_at === null, { usable: spent?.usable, revoked: spent?.revoked_at });
@@ -209,6 +214,14 @@ for (let i = 0; i < 2; i++) await refused(pat.req({ op: "peer.connect", url: wro
 const burnt = (await ann.req({ op: "invite.list" })).find(one => one.id === unlinkedTries.invite.id);
 check("wrong codes from an unlinked instance are counted: five of them end the code", burnt?.code === null && burnt?.code_until === null, { code: burnt?.code, until: burnt?.code_until });
 check("and leave its token link working", burnt?.usable === true && burnt.revoked_at === null, { usable: burnt?.usable, revoked: burnt?.revoked_at });
+// The counting would be worth nothing if what it ends still worked: the code that was right until
+// the fifth wrong try is refused like any other now. Asked from delta, which has never been linked
+// with alpha and has guessed nothing, so it is the code being redeemed, not a link that is there
+// anyway and not alpha's hourly ceiling on requests from one instance.
+// Alpha takes a fixed number of requests an hour from instances it is not linked with, and the
+// five above are it; restarting clears that count, which lives in the daemon's memory.
+err = await refused(dana.req({ op: "peer.connect", code: unlinkedTries.invite.code, instance: A.id, hints: A.hint ? [A.hint] : [] }));
+check("and the right code no longer works either", err !== null && /code/.test(err.message), err?.message);
 
 section("an introduction, while digits are owed here");
 // A hub's introduction is its word that someone wants to be linked. It must not complete a link
