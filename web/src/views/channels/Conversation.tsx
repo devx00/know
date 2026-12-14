@@ -27,6 +27,7 @@ import { useConnectionState, useKnowd, useLiveActivity } from "../../knowd.tsx";
 import { accessHref, placeHref, taskHref } from "../../route.ts";
 import { scopeProblem, splitLines } from "../../scope.tsx";
 import { Fault, QueryState, ScopeBadges, ScopeInput } from "../tasks/parts.tsx";
+import { chooseHeld, type Rendered } from "./anchor.ts";
 import {
 	Avatar,
 	ConversationAvatar,
@@ -47,13 +48,6 @@ const BODY_MAX = 8000;
 const PINNED_WITHIN_PX = 32;
 /** How close to the start of what is loaded asks for the messages before it. */
 const OLDER_WITHIN_PX = 120;
-/**
- * How much of the message the top of the view cuts through has to be in view for that message to
- * be the one being read, rather than the first one that begins below the edge. About a line and a
- * half: less than that is the tail of a message already read, often a card that has just taken its
- * height, and holding it would hold the growth in view instead of what is under it.
- */
-const READING_WITHIN_PX = 48;
 /**
  * How many frames in a row the chain tries to put the message being read back where it belongs
  * before it gives up on reaching it. Each try is a layout, so the chase is bounded; giving up keeps
@@ -81,44 +75,6 @@ interface Accepted {
 	flowHeight: number;
 }
 
-/** A message as the last accepted layout rendered it: where it stood in the flow and how tall it was. */
-export interface Rendered {
-	id: string;
-	offsetTop: number;
-	height: number;
-}
-/**
- * Which message the top of the view is on, chosen from the rows of a render and the position the
- * view is at. The one being read is the first that begins in the view; the message the top edge
- * cuts through is it only while enough of it is there to be read, since a message whose card has
- * just taken its height is often no more than a sliver at the edge. The answer is a **message id**:
- * an item's key is not one, since the day divider at the top is keyed by the first loaded message
- * of that day and a run by its first message, both of which change the moment older messages
- * arrive. `rows` are in document order and their positions are those of the layout the caller
- * measured them in.
- */
-export const chooseHeld = (rows: readonly Rendered[], top: number, clientHeight: number): string | null => {
-	// Found by halving: the rows are in document order, so their tops rise along the snapshot.
-	let low = 0;
-	let high = rows.length - 1;
-	let below = -1;
-	while (low <= high) {
-		const middle = (low + high) >> 1;
-		const row = rows[middle];
-		if (!row) break;
-		if (row.offsetTop >= top) {
-			below = middle;
-			high = middle - 1;
-		} else low = middle + 1;
-	}
-	const begins = below === -1 ? undefined : rows[below];
-	const index = below === -1 ? rows.length - 1 : below - 1;
-	const cut = index < 0 ? undefined : rows[index];
-	const reading = cut !== undefined && cut.offsetTop + cut.height - top >= READING_WITHIN_PX ? cut : (begins ?? cut);
-	// Nothing begins in the view: one message is taller than it, and that one is being read.
-	const found = reading !== undefined && reading.offsetTop < top + clientHeight ? reading : (cut ?? begins);
-	return found?.id ?? null;
-};
 /** Messages from one sender further apart than this are not shown as one run. */
 const RUN_GAP_MS = 10 * 60_000;
 const NO_HOMES: ReadonlyMap<string, string> = new Map();
@@ -653,16 +609,49 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 		snapshot.current = rows;
 	};
 	/**
-	 * Takes the hold from the snapshot: which message is being read, and where it sits. The choice
-	 * itself is {@link chooseHeld}; what is done here is the measuring it cannot do — reading the
-	 * live position of the message it names, so the offset within that message is an offset in the
-	 * layout in front of the reader rather than in one that has gone.
+	 * The snapshot's messages where they stand **now**, with the one being held among them even if
+	 * the snapshot's band has moved off it. Positions read here are positions in the layout in front
+	 * of the reader; the ones the snapshot recorded are positions in a layout that may have gone,
+	 * and choosing by those is how a hold ends up on a message the view is nowhere near.
+	 */
+	const liveRows = (): Rendered[] => {
+		const flow = list.current;
+		if (flow === null) return [];
+		const rows: Rendered[] = [];
+		const held = anchor.current;
+		let hasHeld = false;
+		for (const row of snapshot.current) {
+			const item = flow.querySelector<HTMLElement>(`[data-message="${CSS.escape(row.id)}"]`);
+			if (item === null) continue;
+			if (row.id === held?.key) hasHeld = true;
+			rows.push({ id: row.id, offsetTop: item.offsetTop, height: item.offsetHeight });
+		}
+		if (held !== null && !hasHeld) {
+			const item = flow.querySelector<HTMLElement>(`[data-message="${CSS.escape(held.key)}"]`);
+			if (item !== null) rows.push({ id: held.key, offsetTop: item.offsetTop, height: item.offsetHeight });
+		}
+		return rows;
+	};
+	/**
+	 * Takes the hold: which message the view is on, and how far into it the top of the view sits.
+	 * The choice itself is {@link chooseHeld}; what is done here is the measuring it cannot do. When
+	 * the rows are of a band the view has left, nothing of them can be adopted — so the snapshot is
+	 * taken again, around where the reader is, and the choice made once more. Twice is all it can
+	 * be: the second answer is taken as it comes, so there is no loop to bound with a counter.
 	 */
 	const holdPosition = (element: HTMLElement) => {
 		const top = element.scrollTop;
-		const id = chooseHeld(snapshot.current, top, element.clientHeight);
-		const item = id === null ? null : (list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(id)}"]`) ?? null);
-		anchor.current = id === null || item === null ? null : { key: id, within: top - item.offsetTop };
+		const prior = anchor.current?.key ?? null;
+		let held = chooseHeld(liveRows(), top, element.clientHeight, prior);
+		if (held === null || !held.adopted) {
+			takeSnapshot(element);
+			held = chooseHeld(liveRows(), top, element.clientHeight, prior);
+		}
+		// A message the view is not on is kept as it was held, offset and all: measuring an offset
+		// into it from where the view is now would be the stranded anchor again by another road.
+		if (held !== null && !held.adopted) return;
+		const item = held === null ? null : (list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(held.id)}"]`) ?? null);
+		anchor.current = held === null || item === null ? null : { key: held.id, within: top - item.offsetTop };
 	};
 	/** Where the message being read stands now, while it is still in the list. */
 	const heldItem = () => {
