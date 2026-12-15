@@ -351,7 +351,10 @@ impl Link {
 				Err(err) => {
 					let broken = matches!(
 						err,
-						LinkError::Refused { .. } | LinkError::NotReady { .. } | LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }
+						LinkError::Refused { .. }
+							| LinkError::NotReady { .. }
+							| LinkError::RemoteShutdown { .. }
+							| LinkError::Transport { .. }
 					);
 					if broken {
 						self.discard(&conn);
@@ -469,7 +472,12 @@ impl Link {
 				let outcome = self.exchange(&conn, &label, req, deadline).await;
 				match &outcome {
 					Ok(_) => self.answered(&conn),
-					Err(LinkError::Refused { .. } | LinkError::NotReady { .. } | LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }) => self.discard(&conn),
+					Err(
+						LinkError::Refused { .. }
+						| LinkError::NotReady { .. }
+						| LinkError::RemoteShutdown { .. }
+						| LinkError::Transport { .. },
+					) => self.discard(&conn),
 					Err(_) => {}
 				}
 				outcome?
