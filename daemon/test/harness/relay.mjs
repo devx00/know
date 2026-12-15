@@ -22,6 +22,7 @@ export class FakeLink {
 		this.closed = null;
 		this.discovery = null; // what knowd asked for last
 		this.held = []; // requests a check is holding at the gate
+		this.forged = []; // answers a check rewrites on their way back
 	}
 
 	async attach(secret = this.secret) {
@@ -78,6 +79,19 @@ export class FakeLink {
 		return held;
 	}
 
+	/**
+	 * Rewrites what this instance answers to the inbound requests `match` answers true for, with
+	 * `change(result, req)`, until the function it returns is called: a check stands in for an
+	 * instance that answers what it likes, which is what the other side has to be checked against.
+	 */
+	forge(match, change) {
+		const one = { match, change };
+		this.forged.push(one);
+		return () => {
+			this.forged = this.forged.filter(other => other !== one);
+		};
+	}
+
 	async #frame(frame) {
 		if (frame.push === "link.peers") { this.setGate(frame.peers); return; }
 		if ("ok" in frame) {
@@ -124,6 +138,7 @@ export class FakeLink {
 		} catch (err) {
 			answer = { ok: false, error: err.message, code: err.code };
 		}
+		for (const one of this.forged) if (answer.ok && one.match(req)) answer = { ok: true, result: one.change(answer.result, req) };
 		// Held on the way back: knowd answered from what it had when it was asked, and the answer
 		// waits here while the check makes that answer stale.
 		// Every answer a hold matches is counted, the one it takes and any after it, so that a check

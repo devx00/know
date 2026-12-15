@@ -4,8 +4,9 @@
 // and infra/bot) serves the feed; bravo (sam; agents webapp and ui) is the same person's own
 // (tier `mine`); charlie (cliff; agent ops) is a plain peer granted `api/*` and no more.
 // Run with `bun daemon/test/run.mjs feed`.
-import { check, connect, done, instances, linkBy, REAL, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
 import { SQL } from "bun";
+import { check, connect, done, instances, linkBy, REAL, refused, section, setDown, sleep, stopAll, until } from "../harness/lib.mjs";
+import { subscribersOf } from "../../src/nudging.ts";
 import * as peers from "../../src/peers.ts";
 import * as store from "../../src/store.ts";
 
@@ -264,10 +265,21 @@ section("an access grant is part of the log");
 const widened = crypto.randomUUID();
 const atTip = await feed(person, { subscription: widened, scopes: ["acme/bot"] });
 check("(setup) the subscription holds the rack group and nothing of `api/*`", !ids(atTip).includes(restricted.id), ids(atTip));
+// What bravo is told, as it arrives: a nudge for a subscription bravo does not have is answered and
+// ignored there, so what reached it is read here, with the position each says there is more after.
+const heard = [];
+const bravoInbound = B.link.inbound.bind(B.link);
+B.link.inbound = async (from, alpn, req) => {
+	if (req.op === "peer.nudge") heard.push({ subscription: req.subscription, after: req.after });
+	return bravoInbound(from, alpn, req);
+};
+/** Whether bravo is told of something past `position` on this subscription, waited for past the time a source gathers changes. */
+const toldOf = async (subscription, position) => (await until(() => heard.some(one => one.subscription === subscription && one.after > position), 10000)) === true;
 const asked = await bot.req({ op: "access.request", entry: restricted.id, reason: "the rack hosts need to know where the keys are kept" });
 await dana.req({ op: "access.resolve", id: asked.id, grant: true });
 const admitted = await feed(person, { subscription: widened, scopes: ["acme/bot"], since: atTip.cursor });
 check("an entry an access grant widened into the subscribed scopes appears", ids(admitted).includes(restricted.id), ids(admitted));
+check("and the subscriber is told of it", await toldOf(widened, atTip.cursor), heard.filter(one => one.subscription === widened));
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("a subscription belongs to the principal that opened it");
@@ -357,6 +369,64 @@ check("and catching up costs one request per readable change, not one per change
 	readable: trail.length,
 	served,
 });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("who is told there is something new, and how often");
+// The source's half of the nudge against alpha's database, without the timers in between: which
+// subscriptions a change is for, and that a batch of changes is one nudge to each.
+const alpha = new SQL(A.database);
+const watching = crypto.randomUUID();
+await feed(agent, { subscription: watching });
+const outOfSight = await put(api, "the vault is in the basement", ["api/*"]);
+const inSight = await put(api, "the api has a status page", ["*"]);
+const toldFor = async entries => (await subscribersOf(alpha, entries)).filter(row => row.subscription === watching);
+check("a subscription is told of an entry its principal may read", (await toldFor([inSight.id])).length === 1, await toldFor([inSight.id]));
+check("and not of one its principal may see only as a stub", (await toldFor([outOfSight.id])).length === 0, await toldFor([outOfSight.id]));
+check("nor of a copy or a note, which the feed does not serve", (await toldFor([copy.id, noted.id])).length === 0, await toldFor([copy.id, noted.id]));
+const batch = [];
+for (const n of [1, 2, 3]) batch.push(await put(api, `the status page has panel ${n}`, ["*"]));
+const once = await toldFor(batch.map(one => one.id));
+check("however many of its entries a batch moves, a subscription is told once, of the furthest", once.length === 1 && Number(once[0].position) >= batch.at(-1).seq, once);
+
+// The same for a subscriber that is away: what it is owed waits in the outbox, once.
+await setDown(B, true);
+const owedTo = () => alpha`select req->>'after' as after from peer_outbox where peer = ${B.id} and req->>'op' = 'peer.nudge' and req->>'subscription' = ${watching}`;
+const awayFirst = await put(api, "written while bravo was away", ["*"]);
+const firstOwed = await until(async () => {
+	const rows = await owedTo();
+	return rows.some(row => Number(row.after) >= awayFirst.seq) ? rows : null;
+}, 10000);
+check("(setup) a subscriber that is away is owed its nudge", firstOwed !== null, await owedTo());
+const awaySecond = await put(api, "and another while it was still away", ["*"]);
+const secondOwed = await until(async () => {
+	const rows = await owedTo();
+	return rows.some(row => Number(row.after) >= awaySecond.seq) ? rows : null;
+}, 10000);
+check("and a later change takes the place of the nudge it is owed rather than adding one", secondOwed !== null && secondOwed.length === 1, await owedTo());
+await setDown(B, false);
+await alpha`delete from peer_outbox where peer = ${B.id} and req->>'op' = 'peer.nudge'`;
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("the changes a source tells its subscribers of");
+// Each moves an entry's feed position, so each has to reach a subscription past whose cursor it
+// lands: a rename, which rewrites every scope naming the old handle (the access grant above put
+// bot's on an entry), and a write carried from a peer. The cursor is read at the tip, so that a
+// nudge about anything older cannot pass for one about these.
+const everything = crypto.randomUUID();
+const tipOf = async since => {
+	let page = await feed(person, { subscription: everything, since });
+	while (page.more) page = await feed(person, { subscription: everything, since: page.cursor });
+	return page.cursor;
+};
+const beforeRename = await tipOf(null);
+const [botProject] = bot.me.handle.split("/");
+await dana.req({ op: "principal.rename", principal: bot.me.id, handle: `${botProject}/robot` });
+check("a rename that rewrites an entry's scope tells its subscribers", await toldOf(everything, beforeRename), heard.filter(one => one.subscription === everything));
+const beforeCarried = await tipOf(beforeRename);
+await sam.req({ op: "entry.put", instance: A.id, type: "fact", topic: "replication", title: "written on alpha from bravo", data: { statement: "written on alpha from bravo" }, scope: ["*"] });
+check("a write carried from a peer tells the subscribers of the instance it is written on", await toldOf(everything, beforeCarried), heard.filter(one => one.subscription === everything));
+B.link.inbound = bravoInbound;
+await alpha.close();
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("an instance that does not do replication");

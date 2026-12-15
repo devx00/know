@@ -1,6 +1,6 @@
 /**
  * What `know replicas` says about a subscription that stopped, and what an entry says about a
- * copy whose subscription stopped.
+ * copy whose subscription stopped and about who wrote a copy at its source.
  *
  * Both are printed from fields a knowd of this version sends and an older one does not, so each
  * case is run twice: with the field, and with the object an older daemon would send, where the
@@ -8,8 +8,10 @@
  * `!== null` prints `undefined` to a person, which is how the old shape leaks into the output.
  */
 import { describe, expect, test } from "bun:test";
-import { entryBlock } from "../src/format.ts";
+import { parseInput } from "../src/args.ts";
+import { findCommand } from "../src/commands/index.ts";
 import { replicaBlock } from "../src/commands/replicas.ts";
+import { entryBlock } from "../src/format.ts";
 
 const WHEN = "2026-12-13T10:00:00.000Z";
 
@@ -88,6 +90,22 @@ describe("a subscription that stopped", () => {
 	});
 });
 
+describe("a subscription held back by something other than its interval", () => {
+	test("says what its next pass waits for", () => {
+		const text = replicaBlock(replica({ waiting: "the link endpoint (know-link) to attach to this daemon" }));
+		expect(text).toContain("next pass waits for the link endpoint (know-link) to attach to this daemon");
+	});
+
+	test("one waiting only for its interval, or from an older knowd, says nothing of the sort", () => {
+		const old = replica();
+		delete (old as unknown as Record<string, unknown>).waiting;
+		for (const text of [replicaBlock(replica({ waiting: null })), replicaBlock(old)]) {
+			expect(text).not.toContain("waits for");
+			expect(text).not.toContain("undefined");
+		}
+	});
+});
+
 describe("a copy whose subscription stopped", () => {
 	test("the entry says nothing is coming to refresh it", () => {
 		const text = entryBlock(entry({ instance: "aaaa", revision: 4, at: WHEN, stopped: "user/sam stopped it" }));
@@ -103,5 +121,53 @@ describe("a copy whose subscription stopped", () => {
 		const text = entryBlock(entry({ instance: "aaaa", revision: 4, at: WHEN }));
 		expect(text).not.toContain("has stopped");
 		expect(text).not.toContain("undefined");
+	});
+});
+
+describe("who wrote a copy at its source", () => {
+	const ACME = new Map([["aaaa", "acme"]]);
+
+	test("names them as principals of the source, not of this instance", () => {
+		const text = entryBlock(entry({ instance: "aaaa", revision: 4, at: WHEN, stopped: null, author: "user/sam", reviser: "api/review" }), ACME);
+		expect(text).toContain("at the source: written by user/sam@acme, revision 4 by api/review@acme");
+	});
+
+	test("a handle the source held from a third instance is kept as the source gave it", () => {
+		const text = entryBlock(entry({ instance: "aaaa", revision: 4, at: WHEN, stopped: null, author: "user/kim@bravo", reviser: "user/kim@bravo" }), ACME);
+		expect(text).toContain("written by user/kim@bravo,");
+		expect(text).not.toContain("@bravo@acme");
+	});
+
+	test("a copy from before they were recorded, or an older knowd, prints no such line", () => {
+		const unrecorded = entryBlock(entry({ instance: "aaaa", revision: 4, at: WHEN, stopped: null, author: null, reviser: null }), ACME);
+		const older = entryBlock(entry({ instance: "aaaa", revision: 4, at: WHEN, stopped: null }), ACME);
+		for (const text of [unrecorded, older]) {
+			expect(text).not.toContain("at the source");
+			expect(text).not.toContain("undefined");
+		}
+	});
+});
+
+describe("know replicas replay", () => {
+	test("asks knowd to replay the subscription its prefix names, and prints what comes back", async () => {
+		const found = findCommand(["replicas", "replay"]);
+		if ("group" in found) throw new Error(`a group: ${found.group}`);
+		const sent: unknown[] = [];
+		const shown: string[] = [];
+		const knowd = {
+			request: async (request: { op: string }) => {
+				sent.push(request);
+				return request.op === "replica.list" ? [replica()] : replica({ cursor: "0" });
+			},
+		};
+		const ctx = {
+			knowd: async () => knowd,
+			show: (_raw: unknown, human: () => string) => {
+				shown.push(human());
+			},
+		} as never;
+		await found.command.run(ctx, await parseInput(found.command, ["1111"]));
+		expect(sent.at(-1)).toEqual({ op: "replica.replay", id: "11111111-2222-3333-4444-555555555555" });
+		expect(shown.join("\n")).toContain("at position 0,");
 	});
 });

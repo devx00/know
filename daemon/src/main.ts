@@ -34,6 +34,7 @@ import * as inbox from "./inbox.ts";
 import * as notes from "./notes.ts";
 import * as owner from "./owner.ts";
 import * as discovery from "./discovery.ts";
+import * as nudging from "./nudging.ts";
 import * as peering from "./peering.ts";
 import * as people from "./people.ts";
 import * as peers from "./peers.ts";
@@ -81,7 +82,11 @@ startEmbedding(sql);
 // listens, so that every pass — whoever starts it — is held back until it has succeeded. A
 // certificate that could not be settled fails it like any other step: a tier that ought to have
 // lapsed is a trust nothing has withdrawn yet, so it is owed again by the reconciling that retries.
-void replication.reconcile(crossing, () => people.settleCertificates(crossing));
+// Passes a daemon that went down was in the middle of are forgotten first: nothing is running them.
+void replication.reconcile(crossing, async () => {
+	await replication.forgetPasses(crossing);
+	await people.settleCertificates(crossing);
+});
 
 interface Conn {
 	/** Set by `hello`. */
@@ -391,14 +396,14 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			if (notify && outcome !== "unchanged") hub.publish({ kind: "entry", entry });
 			// Subscribers of other instances are told there is something after their cursor; it
 			// carries no content, and only those that may read this entry are told at all.
-			if (outcome !== "unchanged") replication.nudge(crossing, entry);
+			if (outcome !== "unchanged") nudging.nudge(crossing, entry);
 			return { id: entry.id, seq: entry.seq, revision: entry.revision, outcome, hints, ...(attributed === null ? {} : { attributed_to: attributed }) };
 		}
 		case "entry.bulk": {
 			const { result, published } = await store.putEntries(sql, caller, req);
 			for (const entry of published) {
 				hub.publish({ kind: "entry", entry });
-				replication.nudge(crossing, entry);
+				nudging.nudge(crossing, entry);
 			}
 			return result;
 		}
@@ -426,7 +431,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			const { entry, notify } = await store.retireEntry(sql, caller, req);
 			if (notify) hub.publish({ kind: "entry", entry });
 			// A retirement has to reach the copies: it is a revision like any other in the feed.
-			replication.nudge(crossing, entry);
+			nudging.nudge(crossing, entry);
 			return { id: entry.id, seq: entry.seq, revision: entry.revision };
 		}
 		case "entry.links":
@@ -445,20 +450,26 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "replica.create":
 			return replication.createReplica(crossing, caller, req);
 		case "replica.list":
-			return replication.listReplicas(sql, caller);
+			return replication.listReplicas(crossing, caller);
 		case "replica.set":
 			return replication.setReplica(crossing, caller, req);
 		case "replica.remove":
 			return replication.removeReplica(crossing, caller, req);
+		case "replica.replay":
+			return replication.replayReplica(crossing, caller, req);
 		case "proposal.list":
 			return federation.listProposals(sql, caller, req);
-		case "proposal.resolve":
-			return federation.resolveProposal(crossing, caller, req);
+		case "proposal.resolve": {
+			const proposal = await federation.resolveProposal(crossing, caller, req);
+			// An accepted proposal is a write like any other here, and the subscribers hear of it.
+			if (proposal.status === "accepted") nudging.nudge(crossing, { id: proposal.entry });
+			return proposal;
+		}
 		case "entry.scope": {
 			const entry = await store.setEntryScope(sql, caller, req);
 			// A scope change is a feed position of its own, so a subscriber hears of it as of a
 			// revision: it may bring the entry into a subscription or take it out of one.
-			replication.nudge(crossing, entry);
+			nudging.nudge(crossing, entry);
 			// Who may read a note decides whose pending notes it counts among.
 			if (entry.type === NOTE_TYPE) announceNotes();
 			return entry;
@@ -653,6 +664,8 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "principal.rename": {
 			const renamed = await scopes.renamePrincipal(sql, caller, req);
 			hub.rename(renamed);
+			// Every scope naming the old handle now names the new one, each a feed position of its own.
+			await nudging.nudgeNaming(crossing, renamed.handle);
 			await announcePresence(renamed.id);
 			return renamed;
 		}
@@ -662,6 +675,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			const set = await announcing(owner.setOwner(sql, caller, req));
 			if (set.renamed) {
 				hub.rename(set.owner);
+				await nudging.nudgeNaming(crossing, set.owner.handle);
 				await announcePresence(set.owner.id);
 			}
 			return set;
@@ -696,6 +710,9 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "access.resolve": {
 			const { request, notice } = await access.resolveAccess(sql, caller, req);
 			hub.publish({ kind: "message", ...notice });
+			// A grant widens the entry's scope at a feed position of its own, which may bring it into a
+			// subscription; a grant to a scope moves no entry's position, so it has nothing to tell.
+			if (request.status === "granted" && request.entry !== null) nudging.nudge(crossing, { id: request.entry.id });
 			// The question is settled, so what it left waiting in an inbox stops waiting with it.
 			await inbox.requestAnswered(crossing, request.id);
 			return request;

@@ -48,6 +48,7 @@ const EXCLUDED = [
 	"replica.list",
 	"replica.set",
 	"replica.remove",
+	"replica.replay",
 	"person.certify",
 	"person.adopt",
 	"person.revoke",

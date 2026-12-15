@@ -38,6 +38,7 @@ import * as channels from "./channels.ts";
 import { actorOf, explain, learn, linkedPeer, type Peering, takeNotice, tell, unusable, vouchedIn } from "./crossing.ts";
 import * as inbox from "./inbox.ts";
 import { LinkFailure, PeerRefusal } from "./link.ts";
+import { nudge } from "./nudging.ts";
 import * as peers from "./peers.ts";
 import { PeerError, type PeerRow } from "./peers.ts";
 import { record } from "./recording.ts";
@@ -228,6 +229,8 @@ async function answerPut(ctx: Peering, asker: Asker, caller: Caller, r: Req<"ent
 	if (!proposed) {
 		const { entry, outcome, notify, hints } = await store.putEntry(sql, caller, put);
 		if (notify && outcome !== "unchanged") hub.publish({ kind: "entry", entry });
+		// A write carried from a peer is a write here, and this instance's own subscribers hear of it.
+		if (outcome !== "unchanged") nudge(ctx, entry);
 		return { put: { id: entry.id, seq: entry.seq, revision: entry.revision, outcome, hints }, grant, notices: [] };
 	}
 	// Checked now, so that the proposer learns at once what could never be accepted.
