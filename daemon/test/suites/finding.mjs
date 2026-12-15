@@ -390,11 +390,19 @@ await restart(A, { KNOW_DB_POOL: "1" });
 await A.link.attach();
 const annAlone = await connect(A.port, { kind: "user", name: "ann" });
 await annAlone.req({ op: "invite.create", short: true, contact: true });
-// Bounded, because the defect's shape is no answer at all rather than a wrong one.
-const within = (promise, ms) => Promise.race([promise.then(() => true, () => true), new Promise(resolve => setTimeout(() => resolve(false), ms))]);
+// Bounded, because the defect's shape is no answer at all rather than a wrong one. What came back
+// is kept, so that each check can say which answers count: a closed connection, a request that
+// was lost, or the bound running out is never one of them.
+const within = (promise, ms) => Promise.race([promise.then(result => ({ result }), error => ({ error })), new Promise(resolve => setTimeout(() => resolve({ timedOut: true }), ms))]);
+// Alpha's refusal of the code, as charlie's daemon passes it on: the one answer to a wrong code
+// that shows alpha read it. Any other error is charlie's or the link's, and proves nothing of alpha.
+const refusesTheCode = /refused the request to be linked: that pairing code is not one this instance is waiting for/;
+const wrongCodeAnswered = got => got.result !== undefined || (got.error !== undefined && !got.error.lost && refusesTheCode.test(got.error.message));
+const ownPersonAnswered = got => got.result !== undefined;
 const alone = await within(cara.req({ op: "peer.connect", code: "ZZZZ-ZZZ5", instance: A.id, hints: A.hint ? [A.hint] : [] }), 20_000);
-check("a wrong code is answered rather than holding both of the connections it would need", alone === true);
-check("and the daemon still answers its own person", (await within(annAlone.req({ op: "invite.list" }), 20_000)) === true);
+check("a wrong code is answered rather than holding both of the connections it would need", wrongCodeAnswered(alone), { error: alone.error?.message, timedOut: alone.timedOut });
+const own = await within(annAlone.req({ op: "invite.list" }), 20_000);
+check("and the daemon still answers its own person", ownPersonAnswered(own), { error: own.error?.message, timedOut: own.timedOut });
 
 for (const client of [ann, alice, pat, bob, cara]) client.close();
 await stopAll(list);
