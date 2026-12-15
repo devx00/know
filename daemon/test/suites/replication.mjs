@@ -1575,6 +1575,7 @@ check("and the owner is told once", (await noticesAboutStopping()).length === to
 section("resuming without a link");
 const noLink = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"] });
 await sam.req({ op: "replica.set", id: noLink.id, stopped: true });
+// Charlie is gone from here to the end of the suite: a section that asks it for anything goes above this one.
 await sam.req({ op: "peer.remove", peer: C.id });
 // Resuming would ask a source this instance cannot reach: it is refused, and says what to do.
 const noSource = await refused(sam.req({ op: "replica.set", id: noLink.id, stopped: false }));
