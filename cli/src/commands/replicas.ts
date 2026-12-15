@@ -80,6 +80,9 @@ export function replicaBlock(replica: Replica): string {
 		`  holds ${count(replica.entries, "entry", "entries")}${replica.snapshots === 0 ? "" : `, ${replica.snapshots} of them snapshots fetched for a reference`}`,
 		`  at position ${replica.cursor}, ${replica.last_at === null ? "not run yet" : `last ran ${when(replica.last_at)}`}, every ${span(replica.every_seconds)}`,
 	];
+	// "every 15m" alone reads as if the next pass were due on time; when something else holds it
+	// back, that is what a person checking on it needs to see. `?? null`: an older knowd sends no field.
+	if ((replica.waiting ?? null) !== null) lines.push(`  next pass waits for ${replica.waiting}`);
 	if (replica.on_revoke !== "keep") lines.push(`  on revocation: ${replica.on_revoke === "retire" ? "the copies are retired" : "the copies are hidden"}`);
 	// Why it stopped matters more than that it stopped, and so does the fact that it kept its
 	// place: a person reading this is deciding whether to grant it again or to let it go.
@@ -156,6 +159,13 @@ async function remove(ctx: Context, input: Input): Promise<void> {
 	ctx.show(result, () => "Stopped. What it copied stays here; `know entries` still finds those entries, and they are still read-only.");
 }
 
+async function replay(ctx: Context, input: Input): Promise<void> {
+	const id = await replicaId(ctx, input.arg("id"));
+	const knowd = await ctx.knowd();
+	const replica = await knowd.request({ op: "replica.replay", id });
+	ctx.show(replica, () => `Set back to the start; the next pass asks ${replica.peer.name} for the whole slice again.\n${replicaBlock(replica)}`);
+}
+
 export const REPLICAS: readonly Command[] = [
 	{
 		path: ["replicas"],
@@ -206,6 +216,14 @@ export const REPLICAS: readonly Command[] = [
 			const replica = await knowd.request({ op: "replica.set", id: await replicaId(ctx, input.arg("id")), stopped: false });
 			ctx.show(replica, () => replicaBlock(replica));
 		},
+	},
+	{
+		path: ["replicas", "replay"],
+		summary: "Pull a subscription's whole slice again, from the beginning.",
+		details:
+			"Its place is set back to the start of what the source has and a pass is queued, so everything it pulls is asked for again, including what an earlier pass moved past. A subscription that pulls everything, with no `--scope` to change, has no other way of doing this.",
+		args: [ID],
+		run: replay,
 	},
 	{
 		path: ["replicas", "remove"],

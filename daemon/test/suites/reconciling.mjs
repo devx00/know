@@ -3,6 +3,9 @@
 // link. What is held is a lock taken on a connection of this check's own, and what is refused is
 // refused by a trigger of this run's own, which no migration makes; every check is made on what a
 // pass or a reconciling left once it has been awaited, never on something not having happened yet.
+// The last section uses the same endpoint for the spacing of a pass a nudge asks for while a run
+// is going, which is decided by when passes end, and so is checked here, where this check decides
+// when a pass ends.
 // Run with `bun daemon/test/run.mjs reconciling`.
 //
 // The attach in `peering.ts` begins a reconciling too, but it is not reached from here: `link.hello`
@@ -16,7 +19,7 @@ import * as peers from "../../src/peers.ts";
 import * as people from "../../src/people.ts";
 import * as replication from "../../src/replication.ts";
 import * as store from "../../src/store.ts";
-import { check, done, dropMade, scratchDatabase, section } from "../harness/lib.mjs";
+import { check, done, dropMade, scratchDatabase, section, sleep } from "../harness/lib.mjs";
 
 /** An instance id as an endpoint has one: an Ed25519 public key, in hex. */
 const instanceId = () => generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
@@ -54,9 +57,11 @@ check(
 );
 
 // The endpoint: every feed a pass asks for is listed by subscription, and answered with an empty
-// page whose cursor is this one, which a pass that copied writes on its subscription.
+// page whose cursor is this one, which a pass that copied writes on its subscription. A feed asked
+// for a subscription in `feedHolds` is handed to it unanswered instead, for the check to answer.
 const FEED_CURSOR = 5;
 const asked = [];
+const feedHolds = new Map();
 link.attach({
 	send(text) {
 		const frame = JSON.parse(text);
@@ -65,7 +70,10 @@ link.attach({
 		const req = frame.req?.req;
 		if (frame.req?.op === "link.send" && req?.op === "peer.feed") {
 			asked.push(req.subscription);
-			link.answered(frame.id, { ok: true, result: { response: { ok: true, result: { entries: [], cursor: FEED_CURSOR, more: false } } } });
+			const answer = () => link.answered(frame.id, { ok: true, result: { response: { ok: true, result: { entries: [], cursor: FEED_CURSOR, more: false } } } });
+			const hold = feedHolds.get(req.subscription);
+			if (hold === undefined) answer();
+			else hold(answer);
 			return;
 		}
 		link.answered(frame.id, { ok: false, code: "internal", error: `this check's endpoint answers peer.feed only, not ${req?.op ?? frame.req?.op}` });
@@ -180,6 +188,83 @@ check(
 	askedFor(copying) > 0 && copied.cursor === String(FEED_CURSOR) && copied.state === "idle" && copied.last_error === null,
 	{ asked: askedFor(copying), after: copied },
 );
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a run's end respaces a pass a nudge asked for while it went");
+// A nudge that arrives while a person's run is going asks for a pass spaced from the end of the
+// pass before that run (`nextPassAt`): the run has not ended, so that end is the latest there is.
+// The run's own end then moves that pass to a spacing after itself (`respace`), or the nudged pass
+// would start closer to the run than a source's nudges ever ask for.
+//
+// Ordered by an answer this check holds, not by timing. The run asks the source and gets no answer
+// until the nudge has scheduled its pass and the clock reads past the end that pass was spaced
+// from; only then is it answered, and the run ends after that reading. So the run's end is later
+// than the end the nudge's pass was spaced from, and a deadline left where the nudge put it is
+// earlier than a spacing after the run's end.
+//
+// What this cannot hold is the nudge's own timer, which runs on the clock: had it fired before the
+// run ended, it would have asked for a pass after the run in its own right, spaced from the run's
+// end with or without `respace`. A timer does not fire before it is due, and the run's end is
+// before the moment taken once it has been awaited, so that moment being before the nudge's
+// deadline says the timer had not fired: checked, and on a machine too slow for it the section
+// fails rather than passing on something it did not see.
+const spaced = await subscribe(echo);
+await replication.start(ctx, spaced);
+const spacedFrom = await replica(spaced);
+let answerRun = null;
+let run = null;
+try {
+	respacing: {
+		check(
+			"(setup) the subscription's first pass asked the source and ended without failing",
+			askedFor(spaced) === 1 && spacedFrom.state === "idle" && spacedFrom.last_error === null,
+			{ asked: askedFor(spaced), after: spacedFrom },
+		);
+		if (askedFor(spaced) !== 1 || spacedFrom.state !== "idle" || spacedFrom.last_error !== null) break respacing;
+		let feedAsked;
+		const runAsks = new Promise(resolve => {
+			feedAsked = resolve;
+		});
+		feedHolds.set(spaced, feedAsked);
+		// A person's run, which starts at once whatever the spacing.
+		run = replication.start(ctx, spaced);
+		answerRun = await Promise.race([runAsks, run.then(() => null)]);
+		feedHolds.delete(spaced);
+		check("(setup) the run asked the source, and waits for its answer", answerRun !== null, { asked: askedFor(spaced) });
+		if (answerRun === null) break respacing;
+		await replication.nudged(ctx, echo, spaced);
+		const nudgeDue = replication.scheduledAt(spaced);
+		const nudgedAt = Date.now();
+		check("(setup) the nudge, arriving while the run waits, scheduled a pass that is not due yet", nudgeDue !== undefined && nudgeDue > nudgedAt, { nudgeDue, nudgedAt });
+		if (nudgeDue === undefined || nudgeDue <= nudgedAt) break respacing;
+		// The end the nudge's pass was spaced from is `nudgeDue - PASS_SPACING_MS` or before it. The
+		// run is answered once the clock reads past that, which is at most a tick from now.
+		let releasedAt = Date.now();
+		while (releasedAt <= nudgeDue - replication.PASS_SPACING_MS) {
+			await sleep(1);
+			releasedAt = Date.now();
+		}
+		const letRunEnd = answerRun;
+		answerRun = null;
+		letRunEnd();
+		await run;
+		const endedBy = Date.now();
+		const respaced = replication.scheduledAt(spaced);
+		check("(setup) the run ended before the nudge's pass was due, so that pass had not started", endedBy < nudgeDue, { nudgeDue, endedBy });
+		if (endedBy >= nudgeDue) break respacing;
+		check(
+			"the pass the nudge asked for is due no sooner than a spacing after the run's end",
+			respaced !== undefined && respaced >= releasedAt + replication.PASS_SPACING_MS,
+			{ nudgeDue, releasedAt, respaced, spacing: replication.PASS_SPACING_MS },
+		);
+	}
+} finally {
+	feedHolds.delete(spaced);
+	answerRun?.();
+	await run;
+	// Its timer goes with it: nothing of this section is left to fire.
+	await replication.removeReplica(ctx, pat, Request.parse({ op: "replica.remove", id: spaced }));
+}
 
 await sql.close();
 await dropMade();

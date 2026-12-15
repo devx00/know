@@ -798,6 +798,9 @@ export interface EntryHeadRow extends PrincipalColumns {
 	imported_revision: number | null;
 	imported_at: Date | null;
 	imported_stopped: string | null;
+	/** The source's handles for the original's author and the copied revision's reviser; null on a copy from before they were recorded. */
+	imported_author: string | null;
+	imported_reviser: string | null;
 }
 
 export function toEntryHead(r: EntryHeadRow): EntryHead {
@@ -853,7 +856,14 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 		home: null,
 		imported:
 			r.imported_instance !== null && r.imported_revision !== null && r.imported_at !== null
-				? { instance: r.imported_instance, revision: r.imported_revision, at: r.imported_at.toISOString(), stopped: r.imported_stopped }
+				? {
+						instance: r.imported_instance,
+						revision: r.imported_revision,
+						at: r.imported_at.toISOString(),
+						stopped: r.imported_stopped,
+						author: r.imported_author,
+						reviser: r.imported_reviser,
+					}
 				: null,
 	};
 }
@@ -1222,7 +1232,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			m.curator_id, m.curator_handle, m.curator_kind, m.curator_project, m.curator_name, m.curator_owner,
 			m.curator_home, m.note_id,
 			m.upvotes, m.verified, m.refuted, m.stated, m.confidence,
-			m.imported_instance, m.imported_revision, m.imported_at, m.imported_stopped,
+			m.imported_instance, m.imported_revision, m.imported_at, m.imported_stopped, m.imported_author, m.imported_reviser,
 			m.readable,
 			case when m.readable then m.title end as title,
 			case when m.readable then m.data end as data,
@@ -1239,6 +1249,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 				cp.project as curator_project, cp.name as curator_name, cp.owner as curator_owner,
 				s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
 				o.instance as imported_instance, o.revision as imported_revision, o.imported_at, o.stopped_reason as imported_stopped,
+				o.source_author as imported_author, o.source_reviser as imported_reviser,
 				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
 				-- weight, as for text rank, would let one upvote outrank a far better match. Weight
 				-- only separates near ties here.
@@ -1844,20 +1855,17 @@ export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.sc
 }
 
 /**
- * Replaces a scope without normalising it and without asking who the caller is: for a copy
- * following its source. A selector the source has and this instance does not — a project, a group
- * — would make `normalizeScope` throw, and a copy that cannot follow its source is a copy left
- * more readable than the entry it came from. Stored as given, a selector naming nobody here admits
- * nobody but people, which is the safe reading and what the first write of a copy already does.
- */
-export async function setScopeRaw(sql: SQL, id: string, scope: readonly string[]): Promise<void> {
-	await sql.begin(tx => setScopeWithin(tx, id, scope));
-}
-
-/**
- * The same write, in a transaction the caller owns: replication hides a copy and records the
- * scope it is hiding in one step, so that an interrupted stop cannot leave the copy wearing the
- * handle it was hidden under with nothing left to say what it wore before.
+ * Replaces a scope without normalising it and without asking who the caller is, in a transaction
+ * the caller owns: for a copy following its source, or hidden by a stop. A selector the source has
+ * and this instance does not — a project, a group — would make `normalizeScope` throw, and a copy
+ * that cannot follow its source is a copy left more readable than the entry it came from. Stored as
+ * given, a selector naming nobody here admits nobody but people, which is the safe reading and what
+ * the first write of a copy already does.
+ *
+ * The caller's transaction, because replication writes the scope beside what it depends on: a stop
+ * records the scope it is hiding in the same step, so that an interrupted stop cannot leave the copy
+ * wearing the handle it was hidden under with nothing left to say what it wore before; a pass
+ * follows the source's scope in the transaction that writes the copy's content under ENTRY_LOCK.
  */
 export async function setScopeWithin(tx: SQL, id: string, scope: readonly string[]): Promise<void> {
 	await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;

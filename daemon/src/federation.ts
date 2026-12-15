@@ -38,6 +38,7 @@ import * as channels from "./channels.ts";
 import { actorOf, explain, learn, linkedPeer, type Peering, takeNotice, tell, unusable, vouchedIn } from "./crossing.ts";
 import * as inbox from "./inbox.ts";
 import { LinkFailure, PeerRefusal } from "./link.ts";
+import { nudge } from "./nudging.ts";
 import * as peers from "./peers.ts";
 import { PeerError, type PeerRow } from "./peers.ts";
 import { record } from "./recording.ts";
@@ -228,6 +229,8 @@ async function answerPut(ctx: Peering, asker: Asker, caller: Caller, r: Req<"ent
 	if (!proposed) {
 		const { entry, outcome, notify, hints } = await store.putEntry(sql, caller, put);
 		if (notify && outcome !== "unchanged") hub.publish({ kind: "entry", entry });
+		// A write carried from a peer is a write here, and this instance's own subscribers hear of it.
+		if (outcome !== "unchanged") nudge(ctx, entry);
 		return { put: { id: entry.id, seq: entry.seq, revision: entry.revision, outcome, hints }, grant, notices: [] };
 	}
 	// Checked now, so that the proposer learns at once what could never be accepted.
@@ -836,11 +839,14 @@ export async function importEntry(ctx: Peering, caller: Caller, req: Req<"entry.
 		drafts: [draft],
 	});
 	if (!written) throw new Error("recording one draft returned no result");
+	// The author and reviser travel with the revision: a re-import of a copy a subscription brought
+	// would otherwise show that pass's reviser against this revision.
 	await sql`
-		insert into entry_origins (entry_id, instance, revision, imported_by)
-		values (${written.id}::uuid, ${peer.id}, ${original.revision}, ${me.id}::uuid)
+		insert into entry_origins (entry_id, instance, revision, imported_by, source_author, source_reviser)
+		values (${written.id}::uuid, ${peer.id}, ${original.revision}, ${me.id}::uuid, ${original.created_by.handle}, ${original.revised_by.handle})
 		on conflict (entry_id) do update
-			set revision = excluded.revision, imported_by = excluded.imported_by, imported_at = now()`;
+			set revision = excluded.revision, imported_by = excluded.imported_by, imported_at = now(),
+				source_author = excluded.source_author, source_reviser = excluded.source_reviser`;
 	if (type.notify && written.outcome !== "unchanged") {
 		const [entry] = await store.readableRevisions(sql, me, [written.seq]);
 		if (entry) hub.publish({ kind: "entry", entry });

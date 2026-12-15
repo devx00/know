@@ -1,6 +1,6 @@
 /** One entry, read in a pane: its data by its type's schema, what is known about it, and everything that can be done to it. */
 import type { EntryDetail, EntryResult, EntryStub, LinkedEntry, Note, TypeDef } from "@know/protocol";
-import { confidenceText, count, curatedMark, partyNames, when, yaml } from "../../format.ts";
+import { confidenceText, count, curatedMark, partyNames, sourceWriters, when, yaml } from "../../format.ts";
 import { type App, docFor, SCOPE_HINT, scopeOf, scopeProblem } from "../app.ts";
 import type { Choice } from "../forms.ts";
 import { entryLabel, entryMarks, NOTE_TYPE } from "../show.ts";
@@ -135,7 +135,9 @@ export class EntryPane extends Pane {
 		if (where !== null) doc.text(`Kept on ${where}, and read there each time. Upvotes and assessments are recorded there, under your name; its history, notes, scope and retiring it are that instance's.`, st.accent);
 		if (entry.imported !== null) {
 			const from = app.peerName(entry.imported.instance);
-			doc.text(`A copy of an entry on ${from}, of its revision ${entry.imported.revision}, imported ${when(entry.imported.at)}. It does not follow the original.`, st.accent);
+			doc.text(`A local copy. Its source is ${from}; it was last copied at revision ${entry.imported.revision} of the original, on ${when(entry.imported.at)}.`, st.accent);
+			const writers = sourceWriters(entry.imported, from);
+			if (writers !== null) doc.text(`On ${from}: ${writers}.`, st.accent);
 			doc.link("Open the original", () => this.#navigate({ id: entry.id, instance: entry.imported?.instance ?? null, revision: null }), "original");
 		}
 		if (entry.branch !== null) doc.text(`Written on branch ${entry.branch.branch} of ${entry.branch.project}, which is not merged: it may describe code the main line does not have.`, st.warn);

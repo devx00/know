@@ -887,7 +887,7 @@ know pairing set --requests auto --agent support --expires 8h
 
 What happens to a request to be linked that carries no invite: `invite` turns it away, `ask` (the default) leaves it for you in `know contacts`, `auto` accepts it at once with the grant the same command gives (`--agent`, `--read`, `--write`, `--tasks`, `--expires`). **`auto` is a risk**: any instance that finds this one, by its address, on the local network or through a hub, is let in without anyone being asked. It is off unless you turn it on, `know pairing set` asks before it does, and knowd refuses `auto` unless the grant is said, so that what strangers get is never left open. `--confirm on` makes each request to be linked carry six digits that you give to the person asking; the link waits until they enter them.
 
-### `know replicas`, `know replicas list|add|set|stop|resume|remove`
+### `know replicas`, `know replicas list|add|set|stop|resume|replay|remove`
 
 ```sh
 know replicas                                                      # every subscription: what it pulls, how far it has got, what it skipped
@@ -898,6 +898,7 @@ know replicas set 4f2a --scope api.retries --scope webapp.deploys --run
 know replicas set 4f2a --all-types --on-revoke retire
 know replicas stop 4f2a                                            # pull nothing more; what it copied is dealt with as --on-revoke says
 know replicas resume 4f2a                                          # carry on from the place it kept
+know replicas replay 4f2a                                          # ask for the whole slice again, from the beginning
 know replicas remove 4f2a                                          # forget it; the copies stay as they are
 ```
 
@@ -905,9 +906,13 @@ A subscription pulls one way from one linked instance; the copies it brings are 
 
 `--scope <selector>` (repeatable) is what to pull, read as the source reads it; left out it asks for everything you may read there, which only a peer of tier `mine` may do. `--type <name>` (repeatable) narrows it to those entry types, and `know replicas set --all-types` widens it back to every type. `--local-scope <selector>` (repeatable) is what the copies are scoped as here: required for a peer of tier `peer`, whose selectors mean nothing on this instance, and left out for one of tier `mine`, whose copies keep the source's own scopes. `--every <seconds>` (60 to 86400, 900 by default) is how often a pass runs while the peer is connected, and `know replicas set --run` runs one now. `--on-revoke keep|retire|hide` says what becomes of the copies when the access behind them ends; `keep` is the default.
 
-The listing gives each subscription a block: the peer and whose instance it is, what it pulls and what the copies are scoped as here, how far it has got (the source's feed position), when it last ran and whether it is idle, running or failed, how many entries it holds and how many of those are snapshots fetched for a reference, the last error if there was one, and what it skipped — each entry's title and id, why it was passed over, and when. `--json` prints the subscriptions as they are. `know replicas remove` stops one; what it copied stays here, still read-only.
+The listing gives each subscription a block: the peer and whose instance it is, what it pulls and what the copies are scoped as here, how far it has got (the source's feed position), when it last ran and whether it is idle, running or failed, what its next pass waits for when that is something other than its interval (the link endpoint to attach, the subscriptions to be reconciled, or the retry after a failure), how many entries it holds and how many of those are snapshots fetched for a reference, the last error if there was one, and what it skipped — each entry's title and id, why it was passed over, and when. `--json` prints the subscriptions as they are. `know replicas remove` stops one; what it copied stays here, still read-only.
 
 **Stopping, and what becomes of the copies.** A subscription stops when a person stops it, when the peer is unlinked, when the certificate that made it one of your own instances is revoked, or when the source refuses the feed or no longer speaks `replication`. In every case it keeps its place: `know replicas resume` carries on from there rather than copying the slice again, and `know replicas` shows why it stopped. What was already copied is `--on-revoke`'s to decide — `keep` (the default) leaves the copies readable, each saying that nothing is coming to refresh it; `retire` retires them, which is a revision and reversible; `hide` retires them and leaves them readable by you alone. Nothing is deleted either way. You are told once per subscription, not once per copy.
+
+**Replaying.** `know replicas replay` sets a subscription's place back to the start and queues a pass, so everything it pulls is asked for again, including what earlier passes moved past. A subscription that pulls everything has no `--scope` to change, and this is its only way to start over. It prints the subscription as `know replicas` does.
+
+**Who wrote a copy.** A copy's own author and reviser are whoever here imported it. `know get` and the entry listings add a line naming who wrote the original and who made the revision copied, at the source, written as principals of that instance are written here (`user/sam@acme`) so that neither is taken for someone of this instance. The line is left out where neither is known: a copy made before this was recorded, until it is brought up to date, or one read from an older knowd.
 
 ## The desk: reports without linking
 

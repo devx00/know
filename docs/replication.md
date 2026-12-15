@@ -136,8 +136,12 @@ weighed against what the asker may read now on **every** request, not when a gra
 access is lost in ways no write announces — a grant reaching its `expires_at` by the clock alone,
 a group losing a member, a scope grant revoked, a curator standing down — and a flag set where
 grants change catches the first of those and misses the rest. The bound is the subscription's own
-served set, which is what the receiver already holds. The receiver retires a withdrawn copy,
-keeping its history, and says so in `know replicas`.
+served set, which is what the receiver already holds. The receiver gives up its holding of a
+withdrawn copy and says so in `know replicas`. The copy itself is retired, keeping its history, only
+when no other subscription that is still running holds it: by the holders rule, a copy is live
+while any running holder keeps it in step, and that holder's own feed withdraws it if it leaves its
+slice too. When the holders left have all stopped, the copy is retired and then put away under the
+strongest promise among them, as a removal leaves it.
 
 A page is `limit` entries the asker gets, not `limit` positions of which it gets some: the window
 is filtered to what it may read and asked for **before** the limit, and the cursor moves only
@@ -155,12 +159,35 @@ naming it is refused rather than handed the first one's served record.
 The receiver keeps one cursor per subscription. Catching up after a week asleep is `ceil(readable
 changes / limit)` requests, not one per entry.
 
+The receiver takes a page as the source's word, not its guarantee. Each item an honest source never
+sends is refused on its own and listed with the subscription's skips (`know replicas`), under the id
+it gave: an item past the `limit` that was asked for, one whose shape is not an entry's (an id that
+is not a uuid, data that is not an object, a missing author), a note, a copy of a third instance's
+entry, and an entry outside the scopes the subscription asks for — the same overlap the source's
+own filter weighs. A subscription that names no scopes asked for everything its owner may read
+there, which only the source can weigh, so for it no scope is outside. A withdrawn id that is not
+one names no copy and is ignored. None of these fails the pass, so the cursor moves past them
+rather than stalling for as long as the source keeps sending them.
+
+`replica.replay` (`know replicas replay`) starts a subscription's feed again from position 0 and
+asks for a pass, for any subscription, one that names no scopes included; a stopped one starts from
+the beginning when it is resumed. What is here already and unchanged is written as unchanged. It is
+what brings an entry the cursor has moved past: one skipped or refused before the source was put
+right, and one that a grant to a whole scope made readable, since such a grant moves no feed
+position at the source.
+
 ### What the receiver stores
 
 A replicated entry is an imported entry: same id, `entry_origins` row naming the instance and the
 source revision, `home`/`imported` as `entry.import` sets them today (`EntryHead.home` and `EntryHead.imported` in `protocol/index.ts`).
 Replication adds the subscription it came from, so that the owner can see why a copy is here and
 stop it in one place.
+
+The revision of a copy, its `entry_origins` row and the subscription's holding of it are written in
+one transaction, so a daemon that goes down in between leaves either a copy or nothing, never an
+entry that looks like this instance's own. Every copy keeps the selectors the entry has at the
+source in `entry_origins.source_scope`, refreshed on every pull, whichever scope it takes here: a
+`peer` copy is scoped by `local_scope`, and the source's selectors are its provenance.
 
 **What provenance holds, and what it does not.** The build records the source's author and reviser
 on `entry_origins`, and **not the change line**: `peer.feed` serves entries, and an entry carries
@@ -307,10 +334,13 @@ Build task 3 is built; two things it settled are worth having here rather than i
   which the stop takes before it changes the state and lists the copies. A stop therefore either
   runs before the copy is written and finds it in its list, or after the pass has noticed that it
   no longer belongs to the subscription's current generation and written nothing.
-- **A generation, raised by every stop and every resume.** A pass claims it with `running` and
+- **A generation, raised by every stop and every resume, by a replay and by a change of
+  `scopes`.** A pass claims the generation it read its subscription under, with `running`, and
   writes only while the row still says it. A state of `running` cannot tell a pass from before a
   stop from the one the resume started, and both could be walking at once; the generation can, and
-  the old one ends itself. Beside it, and independently of it, a page is refused outright when the
+  the old one ends itself. A pass that read its row before a replay and claims after it finds its
+  claim refused, rather than walking the old cursor under the new generation and writing it back
+  over the reset. Beside it, and independently of it, a page is refused outright when the
   revision it carries is older than the copy's — which is what stops a page one subscription was
   answered long ago from putting back what another subscription has since brought.
 - **Which subscriptions hold a copy is a membership, `replica_holdings`.** A copy has one
@@ -400,9 +430,27 @@ introduce a timer that wakes a sleeping machine either.
   then on a slow interval while connected — the proposal is 15 minutes, configurable per
   subscription, with the request skipped entirely while the peer is not connected.
 - The source may also **push a nudge** (not the content: "there is something after seq N for you")
-  when it writes something a live subscription would want. That makes the common case immediate
-  without the receiver polling. A nudge missed while asleep costs nothing: the next attach catches
-  up from the cursor.
+  when an entry a live subscription wants moves in its log: a revision or a retirement written
+  there or carried from a peer, an accepted proposal, a scope change, an access grant that widens
+  an entry's scope, and a rename, which rewrites every scope naming the old handle. That makes the
+  common case immediate without the receiver polling. A nudge missed while asleep costs nothing:
+  the next attach catches up from the cursor.
+- Nudges are gathered for two seconds and sent **once per subscription**, with the furthest
+  position, however many entries moved; a subscriber that is away is owed one nudge in the outbox,
+  which the next one replaces, not one per write.
+- The receiver spaces the passes nudges ask for: one starts no sooner than that same two seconds
+  after the last pass ended, since an honest source never nudges more often, and never inside the
+  backoff of a failed pass. A nudge during a pass still gets one pass after it. A pass already due
+  when another one ends is spaced from that end too: a run that started before a nudge and ended
+  before the nudge's pass is the last pass. A run, an attach, a resume and a replay are asked for on
+  the receiver and start at once.
+- After a restart, a pass the daemon went down in is no longer shown as running, and `know
+  replicas` says what each subscription waits for (`Replica.waiting`): the link endpoint to attach,
+  the subscriptions to be reconciled, or the retry after a failure.
+- A pass checks, before every request, that the source still reports `replication`; one held as
+  not doing it stops the subscription without being asked, as its refusal would. The two instances
+  tell each other what they speak each time they connect, so an updated source is known as such
+  from then on.
 - One wake costs one request per subscription, plus one per batch of `limit` changes. A day away
   from a busy instance is a handful of requests, not a sync of the whole database.
 - A pull needs its own schedule and its own backoff. The outbox (`crossing.ts:209-250`) carries
@@ -485,11 +533,17 @@ reader to discover:
   leave the copy wide, and such a selector admits nobody but people here; and what the source said
   is recorded from the first write, or the first restriction after a copy was taken reads as a
   local re-scoping and is never followed.
-- **A `mine` copy follows the source's scope on every pull, not only the first.** The scope the
-  entry had at the source when it was last pulled is kept in `entry_origins.source_scope`: when the
-  copy still carries exactly that, the source's new scope is applied, and when it carries something
-  else, a person re-scoped it here and that stands. Without the record a restriction made at the
-  source after copying never reaches the copy, which is the one way this design could leak.
+- **A `mine` copy follows the source's scope on every pull, not only the first.** The source's
+  scope when a holder that follows it last weighed the copy is kept in
+  `entry_origins.followed_scope`: when the copy still carries exactly that, the source's new scope
+  is applied, and when it carries something else, a person re-scoped it here and that stands.
+  Without the record a restriction made at the source after copying never reaches the copy, which
+  is the one way this design could leak. It is kept apart from `source_scope`, the provenance every
+  holder refreshes: a `local` holder of the same copy brings the source's new scope without applying
+  it, and had it moved the baseline, the `source` holder would read the copy's unchanged scope as a
+  person's re-scoping. A copy whose baseline a `local` holder had already moved before this was
+  kept apart (migration 049) cannot be told from one a person re-scoped, so it is treated as one:
+  its scope stays as it is, neither widened nor reinterpreted, until a person changes it.
 - **A run asked for while a pass is going is kept, not dropped.** A nudge, or a person pressing
   run, usually arrives while the pass it belongs to is still finishing; dropping it would lose that
   write until the interval came round, which for a subscription set to a day is a day.

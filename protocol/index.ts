@@ -1338,6 +1338,13 @@ export const Request = z.discriminatedUnion("op", [
 	 * from; stopping one (`replica.set { stopped: true }`) is what acts on the copies.
 	 */
 	z.object({ op: z.literal("replica.remove"), id: z.uuid() }),
+	/**
+	 * Starts a subscription's feed again from the beginning and asks for a pass: what was skipped,
+	 * refused or never served comes again, and what is here already and unchanged stays as it is. Any
+	 * subscription, one that names no scopes included; a stopped one starts from the beginning when
+	 * it is resumed. People only.
+	 */
+	z.object({ op: z.literal("replica.replay"), id: z.uuid() }),
 
 	/**
 	 * Notes. A note is the cheap way to contribute: free text and, optionally, the entries it is
@@ -2388,8 +2395,24 @@ export interface EntryHead extends EntryScore {
 	 * its revisions was copied. `stopped` says, in the owner's words, that the subscription that
 	 * kept it in step has stopped — nothing is coming to refresh this copy — and is null while it
 	 * still is kept in step.
+	 *
+	 * `author` and `reviser` are who wrote the original and who made the revision copied, by the
+	 * handles the source gave them: one of the source's own principals (`user/sam`, `api/review`),
+	 * or a handle already ending in `@<instance>` where the source held it from elsewhere. They name
+	 * principals of the source, not of this instance, and nothing here resolves them; the copy's own
+	 * `created_by` and `revised_by` are the principal here whose import or subscription wrote it,
+	 * which is who holds the creator's rights over it. Null on a copy last written before they were
+	 * recorded. Absent, rather than null, from a daemon from before they were sent; a reader has to
+	 * take both as "not known".
 	 */
-	imported: { instance: InstanceId; revision: number; at: string; stopped: string | null } | null;
+	imported: {
+		instance: InstanceId;
+		revision: number;
+		at: string;
+		stopped: string | null;
+		author?: string | null;
+		reviser?: string | null;
+	} | null;
 	/** Cosine similarity to the query's `semantic` text, in [-1, 1]; only on such queries. */
 	similarity?: number;
 }
@@ -2976,6 +2999,12 @@ export interface Replica {
 	last_at: string | null;
 	/** Why the last pass stopped, if it did. */
 	last_error: string | null;
+	/**
+	 * What its next pass waits for, when that is something other than its interval: the link
+	 * endpoint to attach, the subscriptions to be reconciled, or the retry after a failure. Null when
+	 * nothing but the interval holds it, or while a pass runs; absent from a daemon from before it.
+	 */
+	waiting?: string | null;
 	/** How many entries it holds, and how many of those are snapshots fetched for a reference. */
 	entries: number;
 	snapshots: number;
@@ -3622,6 +3651,7 @@ export interface Results {
 	"replica.set": Replica;
 	/** Nothing: a subscription that is gone has nothing to report. */
 	"replica.remove": Record<string, never>;
+	"replica.replay": Replica;
 	"proposal.list": Proposal[];
 	"proposal.resolve": Proposal;
 	"entry.scope": Entry;

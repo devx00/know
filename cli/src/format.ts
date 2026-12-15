@@ -137,6 +137,31 @@ function entryMarks(entry: EntryHead): string {
 // Restated from @know/protocol (`NOTE_TYPE`), which the CLI takes only types from.
 const NOTE_TYPE = "note";
 
+/**
+ * A handle the source of a copy gave one of its principals, written the way this instance writes
+ * a principal of a linked one: `user/sam@acme`, so that nobody takes it for `user/sam` here. One
+ * that ends in `@<instance>` already is the source's handle for a principal of a third instance,
+ * named by the source's name for it, and is shown as the source gave it.
+ */
+export function sourceHandle(handle: string, from: string): string {
+	return handle.includes("@") ? handle : `${handle}@${from}`;
+}
+
+/**
+ * Who wrote the original of a copy and who made the revision that was copied, at the source; null
+ * when neither is known. The copy's own author and reviser are whoever here imported it, so these
+ * are the only names of the people behind its content.
+ */
+export function sourceWriters(imported: NonNullable<EntryHead["imported"]>, from: string): string | null {
+	// `?? null`: a knowd from before these were sent leaves them out, and a copy from before they were recorded has neither.
+	const author = imported.author ?? null;
+	const reviser = imported.reviser ?? null;
+	const parts: string[] = [];
+	if (author !== null) parts.push(`written by ${sourceHandle(author, from)}`);
+	if (reviser !== null) parts.push(`revision ${imported.revision} by ${sourceHandle(reviser, from)}`);
+	return parts.length === 0 ? null : parts.join(", ");
+}
+
 /** The name each linked instance has here, by its id: what `home` and `imported` of an entry and `home` of a task are printed with. */
 export type Instances = ReadonlyMap<string, string>;
 const NO_INSTANCES: Instances = new Map();
@@ -171,7 +196,9 @@ export function entryBlock(entry: EntryResult, instances: Instances = NO_INSTANC
 	}
 	if (entry.imported !== null) {
 		const from = instances.get(entry.imported.instance) ?? entry.imported.instance;
-		lines.push(`  a copy of ${entry.id}@${from} as of its revision ${entry.imported.revision}, imported ${when(entry.imported.at)}; it does not follow the original (\`know import ${entry.id} --from ${from}\` brings it up to date)`);
+		lines.push(`  a local copy of ${entry.id}@${from}, last copied at its revision ${entry.imported.revision} on ${when(entry.imported.at)} (\`know import ${entry.id} --from ${from}\` copies it again)`);
+		const writers = sourceWriters(entry.imported, from);
+		if (writers !== null) lines.push(`  at the source: ${writers}`);
 		// A copy a subscription kept in step until that subscription stopped: nothing is coming to
 		// refresh it, and a reader of the entry has no other way of knowing.
 		// `?? null` rather than `!== null`: against a knowd older than this field it is undefined.

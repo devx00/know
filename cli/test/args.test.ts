@@ -68,3 +68,22 @@ describe("know tasks area", () => {
 		expect(input.rest).toEqual([]);
 	});
 });
+
+describe("know replicas replay", () => {
+	function replay(words: readonly string[]) {
+		const found = findCommand(["replicas", "replay", ...words]);
+		if ("group" in found) throw new Error(`a group: ${found.group}`);
+		return found;
+	}
+
+	test("is a command of its own, taking the subscription as <id>", async () => {
+		const { command, rest } = replay(["4f2a"]);
+		expect(command.path).toEqual(["replicas", "replay"]);
+		expect((await parseInput(command, rest)).arg("id")).toBe("4f2a");
+	});
+
+	test("without a subscription it is refused before knowd is asked", async () => {
+		const { command } = replay([]);
+		await expect(parseInput(command, [])).rejects.toThrow("<id> is missing");
+	});
+});
