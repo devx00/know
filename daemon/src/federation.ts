@@ -836,11 +836,14 @@ export async function importEntry(ctx: Peering, caller: Caller, req: Req<"entry.
 		drafts: [draft],
 	});
 	if (!written) throw new Error("recording one draft returned no result");
+	// The author and reviser travel with the revision: a re-import of a copy a subscription brought
+	// would otherwise show that pass's reviser against this revision.
 	await sql`
-		insert into entry_origins (entry_id, instance, revision, imported_by)
-		values (${written.id}::uuid, ${peer.id}, ${original.revision}, ${me.id}::uuid)
+		insert into entry_origins (entry_id, instance, revision, imported_by, source_author, source_reviser)
+		values (${written.id}::uuid, ${peer.id}, ${original.revision}, ${me.id}::uuid, ${original.created_by.handle}, ${original.revised_by.handle})
 		on conflict (entry_id) do update
-			set revision = excluded.revision, imported_by = excluded.imported_by, imported_at = now()`;
+			set revision = excluded.revision, imported_by = excluded.imported_by, imported_at = now(),
+				source_author = excluded.source_author, source_reviser = excluded.source_reviser`;
 	if (type.notify && written.outcome !== "unchanged") {
 		const [entry] = await store.readableRevisions(sql, me, [written.seq]);
 		if (entry) hub.publish({ kind: "entry", entry });

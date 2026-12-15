@@ -151,6 +151,31 @@ export function HomeBanner({ entry, home }: { entry: EntryDetail; home: string }
 	);
 }
 
+/**
+ * A handle the source of a copy gave one of its principals, written the way a principal of a
+ * linked instance is (`user/sam@acme`) so that nobody takes it for `user/sam` here. One already
+ * ending in `@<instance>` is the source's handle for a third instance's principal, named by the
+ * source's name for it, and is shown as the source gave it.
+ */
+function sourceHandle(handle: string, from: string): string {
+	return handle.includes("@") ? handle : `${handle}@${from}`;
+}
+
+/**
+ * Who wrote the original and who made the revision copied, at the source; null when neither is
+ * known. The copy's own author and reviser are whoever here imported it, so these are the only
+ * names of the people behind its content.
+ */
+function sourceWriters(imported: NonNullable<EntryDetail["imported"]>, from: string): string | null {
+	// `?? null`: a knowd from before these were sent leaves them out, and a copy from before they were recorded has neither.
+	const author = imported.author ?? null;
+	const reviser = imported.reviser ?? null;
+	const parts: string[] = [];
+	if (author !== null) parts.push(`written by ${sourceHandle(author, from)}`);
+	if (reviser !== null) parts.push(`revision ${imported.revision} by ${sourceHandle(reviser, from)}`);
+	return parts.length === 0 ? null : parts.join(", ");
+}
+
 /** On an entry of this instance that was copied from a linked one: where from, and the way to bring it up to date. */
 export function ImportedBanner({ entry }: { entry: EntryDetail }) {
 	const names = usePeerNames();
@@ -158,6 +183,8 @@ export function ImportedBanner({ entry }: { entry: EntryDetail }) {
 	const { imported } = entry;
 	if (imported === null) return null;
 	const linked = names.has(imported.instance);
+	const from = instanceLabel(imported.instance, names);
+	const writers = sourceWriters(imported, from);
 	return (
 		<Alert variant="light" color="gray" role="status" py="xs">
 			<Stack gap="xs">
@@ -165,7 +192,7 @@ export function ImportedBanner({ entry }: { entry: EntryDetail }) {
 					<Text span fw={600} inherit>
 						A copy.
 					</Text>{" "}
-					Imported from the linked instance {instanceLabel(imported.instance, names)}, from revision {imported.revision} of the
+					Imported from the linked instance {from}, from revision {imported.revision} of the
 					original, on {fullTime(imported.at)}. Since then it is this instance's own: it has its own scope, revisions and
 					feedback, and does not follow the original.{" "}
 					{linked ? (
@@ -176,6 +203,11 @@ export function ImportedBanner({ entry }: { entry: EntryDetail }) {
 						"That instance is no longer linked."
 					)}
 				</Text>
+				{writers !== null && (
+					<Text size="sm" c="dimmed">
+						On {from}: {writers}.
+					</Text>
+				)}
 				{linked && <ImportForm id={entry.id} instance={imported.instance} update />}
 			</Stack>
 		</Alert>

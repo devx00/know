@@ -798,6 +798,9 @@ export interface EntryHeadRow extends PrincipalColumns {
 	imported_revision: number | null;
 	imported_at: Date | null;
 	imported_stopped: string | null;
+	/** The source's handles for the original's author and the copied revision's reviser; null on a copy from before they were recorded. */
+	imported_author: string | null;
+	imported_reviser: string | null;
 }
 
 export function toEntryHead(r: EntryHeadRow): EntryHead {
@@ -853,7 +856,14 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 		home: null,
 		imported:
 			r.imported_instance !== null && r.imported_revision !== null && r.imported_at !== null
-				? { instance: r.imported_instance, revision: r.imported_revision, at: r.imported_at.toISOString(), stopped: r.imported_stopped }
+				? {
+						instance: r.imported_instance,
+						revision: r.imported_revision,
+						at: r.imported_at.toISOString(),
+						stopped: r.imported_stopped,
+						author: r.imported_author,
+						reviser: r.imported_reviser,
+					}
 				: null,
 	};
 }
@@ -1222,7 +1232,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			m.curator_id, m.curator_handle, m.curator_kind, m.curator_project, m.curator_name, m.curator_owner,
 			m.curator_home, m.note_id,
 			m.upvotes, m.verified, m.refuted, m.stated, m.confidence,
-			m.imported_instance, m.imported_revision, m.imported_at, m.imported_stopped,
+			m.imported_instance, m.imported_revision, m.imported_at, m.imported_stopped, m.imported_author, m.imported_reviser,
 			m.readable,
 			case when m.readable then m.title end as title,
 			case when m.readable then m.data end as data,
@@ -1239,6 +1249,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 				cp.project as curator_project, cp.name as curator_name, cp.owner as curator_owner,
 				s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
 				o.instance as imported_instance, o.revision as imported_revision, o.imported_at, o.stopped_reason as imported_stopped,
+				o.source_author as imported_author, o.source_reviser as imported_reviser,
 				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
 				-- weight, as for text rank, would let one upvote outrank a far better match. Weight
 				-- only separates near ties here.

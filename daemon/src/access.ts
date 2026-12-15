@@ -124,7 +124,8 @@ async function selectRequests(sql: SQL, q: RequestSelect): Promise<AccessRequest
 			rp.home as reviser_home,
 			rp.project as reviser_project, rp.name as reviser_name, rp.owner as reviser_owner,
 			s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
-			o.instance as imported_instance, o.revision as imported_revision, o.imported_at
+			o.instance as imported_instance, o.revision as imported_revision, o.imported_at, o.stopped_reason as imported_stopped,
+			o.source_author as imported_author, o.source_reviser as imported_reviser
 		from access_requests r
 		join principals q on q.id = r.requester
 		left join principals v on v.id = r.resolved_by

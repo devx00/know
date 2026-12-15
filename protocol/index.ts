@@ -2388,8 +2388,24 @@ export interface EntryHead extends EntryScore {
 	 * its revisions was copied. `stopped` says, in the owner's words, that the subscription that
 	 * kept it in step has stopped — nothing is coming to refresh this copy — and is null while it
 	 * still is kept in step.
+	 *
+	 * `author` and `reviser` are who wrote the original and who made the revision copied, by the
+	 * handles the source gave them: one of the source's own principals (`user/sam`, `api/review`),
+	 * or a handle already ending in `@<instance>` where the source held it from elsewhere. They name
+	 * principals of the source, not of this instance, and nothing here resolves them; the copy's own
+	 * `created_by` and `revised_by` are the principal here whose import or subscription wrote it,
+	 * which is who holds the creator's rights over it. Null on a copy last written before they were
+	 * recorded. Absent, rather than null, from a daemon from before they were sent; a reader has to
+	 * take both as "not known".
 	 */
-	imported: { instance: InstanceId; revision: number; at: string; stopped: string | null } | null;
+	imported: {
+		instance: InstanceId;
+		revision: number;
+		at: string;
+		stopped: string | null;
+		author?: string | null;
+		reviser?: string | null;
+	} | null;
 	/** Cosine similarity to the query's `semantic` text, in [-1, 1]; only on such queries. */
 	similarity?: number;
 }
