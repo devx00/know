@@ -1516,6 +1516,92 @@ try {
 }
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
+section("two subscriptions copying the same new entry at once");
+// Two subscriptions to one source and type, each with a pass that writes the same new entry. A
+// subscription's own lock keeps only its own passes apart, so ENTRY_LOCK is all that orders the
+// two. Holding it from a connection of this check's own parks both writes; let go, one creates the
+// copy and the other must find it. The write reads whether the copy is here under that lock: read
+// before it, both reads ran while the lock was parked, so both found nothing, both built a create,
+// and the second failed on `entries_pkey` — every time, since neither could write before the lock
+// was let go. The failing pass then backs off for `RETRY_MIN_MS` (30 s), longer than this section,
+// so the failure is still what is read at the end rather than healed by its retry.
+// Each premise is checked before what rests on it, and a false one ends the section there.
+let twin;
+let twinParking;
+try {
+	twinSection: {
+		// Both have pulled an entry of the type already, so the type is here and neither pass adopts it
+		// on the way to the write; and neither has the entry below, which is written only after this.
+		twin = await heldByTwo("keep", "keep", lockSectionSource);
+		const typeName = (await api.req({ op: "entry.get", id: twin.entry })).type;
+		twinParking = hold(takeEntryLock);
+		const twinTaken = await twinParking.held;
+		check("a connection of this check's own takes the lock", twinTaken === true, twinParking.error);
+		if (twinTaken !== true) break twinSection;
+		const fresh = await api.req({ op: "entry.put", type: typeName, topic: "api.held", title: "Copied by two at once", scope: ["*"], data: { text: "Both subscriptions bring this." } });
+		await sam.req({ op: "replica.set", id: twin.one.id, run: true });
+		await sam.req({ op: "replica.set", id: twin.two.id, run: true });
+		// Both passes and nothing else: two waiters on ENTRY_LOCK behind this check's connection, with
+		// both subscriptions running. Fewer, and one write did not get there; more, and something other
+		// than these two writes is in the race.
+		let twinWaiters = [];
+		const twinParked = await until(async () => {
+			const states = (await db`select state from replicas where id = any(${[twin.one.id, twin.two.id]}::uuid[])`).map(row => row.state);
+			twinWaiters = await entryLockWaitersBehind(twinParking.pid);
+			return states.length === 2 && states.every(state => state === "running") && twinWaiters.length === 2 && twinWaiters.every(one => /pg_advisory_xact_lock/.test(one.query))
+				? twinWaiters
+				: null;
+		}, 3000);
+		check(
+			"both passes' writes of the new entry wait on this check's lock",
+			twinParked !== null,
+			twinParked !== null ? undefined : { holderPid: twinParking.pid, waiters: twinWaiters, lockWaits: await lockWaits(B.database) },
+		);
+		if (twinParked === null) break twinSection;
+		await twinParking.release();
+		// Ended is neither running: idle with the copy held, or failed. A further pass either asked for
+		// may follow; what is read is what the pass that wrote left.
+		const twinEnd = await until(async () => {
+			const both = [await replicaOf(twin.one.id), await replicaOf(twin.two.id)];
+			const holding = (await db`select replica::text as replica from replica_holdings where entry_id = ${fresh.id}::uuid and not snapshot`).map(row => row.replica);
+			const ended = both.every(one => one !== undefined && one.state !== "running");
+			const failed = both.some(one => one?.state === "failed");
+			return ended && (failed || (holding.includes(twin.one.id) && holding.includes(twin.two.id))) ? { both, holding } : null;
+		}, 5000);
+		check("both passes end", twinEnd !== null, twinEnd !== null ? undefined : { subscriptions: [await replicaOf(twin.one.id), await replicaOf(twin.two.id)], ...(await heldState(fresh.id)) });
+		if (twinEnd === null) break twinSection;
+		const summary = twinEnd.both.map(one => ({ state: one.state, last_error: one.last_error }));
+		check("both are idle", twinEnd.both.every(one => one.state === "idle"), summary);
+		check("and neither failed on the copy's primary key", twinEnd.both.every(one => !/entries_pkey/.test(one.last_error ?? "")), summary);
+		check("both hold the copy", twinEnd.holding.includes(twin.one.id) && twinEnd.holding.includes(twin.two.id), twinEnd.holding);
+		const source = await api.req({ op: "entry.get", id: fresh.id });
+		const copied = await sam.req({ op: "entry.get", id: fresh.id }).catch(err => err);
+		const content = copied instanceof Error ? { error: copied.message } : { title: copied.title, data: copied.data, revision: copied.revision };
+		check(
+			"the copy's title, data and revision are the source's",
+			!(copied instanceof Error) && copied.title === source.title && JSON.stringify(copied.data) === JSON.stringify(source.data) && copied.revision === source.revision,
+			{ copy: content, source: { title: source.title, data: source.data, revision: source.revision } },
+		);
+		const [origin] = await db`
+			select instance, revision, source_author, source_reviser, source_scope from entry_origins where entry_id = ${fresh.id}::uuid`;
+		const sorted = scope => JSON.stringify([...(scope ?? [])].sort());
+		check(
+			"its origin is the source, at the source's revision, by the source's author and reviser, under the source's scope",
+			origin !== undefined &&
+				origin.instance === A.id &&
+				origin.revision === source.revision &&
+				origin.source_author === source.created_by.handle &&
+				origin.source_reviser === source.revised_by.handle &&
+				sorted(origin.source_scope) === sorted(source.scope),
+			{ origin, source: { instance: A.id, revision: source.revision, author: source.created_by.handle, reviser: source.revised_by.handle, scope: source.scope } },
+		);
+	}
+} finally {
+	await twinParking?.release();
+	await stopEach(twin?.one, twin?.two);
+}
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
 section("a mark that lands while a settling runs");
 // A settling clears a copy's mark only if `marked` is what it read, because the stops, resumes
 // and removals that mark do not wait for it. Made to happen: the last running holder stops, and

@@ -1606,63 +1606,74 @@ async function write(ctx: Peering, caller: Caller, row: ReplicaRow, item: Planne
 	if (away) await settleOne(ctx, item.entry.id);
 }
 
-/** The write itself; answers whether the copy carried the record of a stop having put it away. */
+/**
+ * The write itself; answers whether the copy carried the record of a stop having put it away.
+ *
+ * One transaction under ENTRY_LOCK from the first read: whether the copy is here decides between a
+ * create and an update, and read outside the lock two passes copying the same new entry — two
+ * subscriptions to one source, whose own locks keep only each pass apart from itself — both found
+ * it missing and both created it, and the second failed on the primary key. Nothing in here may use
+ * the pool: with a pool of one it waits for ever on the connection this transaction holds, and with
+ * more it can wait behind a writer that is itself waiting for this lock. Nor the network: the type
+ * and every referenced entry were fetched by `apply` before the write began, and a round trip
+ * under this lock would stall every entry write on the instance.
+ */
 async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Planned, budget: Budget, pending: Set<string>): Promise<boolean> {
 	const { sql, hub } = ctx;
 	const { entry, type, snapshot } = item;
-	const copies: {
-		instance: string | null;
-		revision: number | null;
-		source_scope: string[] | null;
-		scope: string[];
-		stopped_scope: string[] | null;
-		stopped_under: string[] | null;
-		put_away: boolean;
-	}[] = await sql`
-		select o.instance, o.revision, o.source_scope, en.scope, o.stopped_scope, o.stopped_under,
-			(o.stopped_reason is not null or o.stopped_under is not null or o.stopped_revision is not null) as put_away
-		from entries en left join entry_origins o on o.entry_id = en.id where en.id = ${entry.id}::uuid`;
-	const [here] = copies;
-	const away = here?.put_away === true;
-	if (here && here.instance !== row.peer) {
-		throw new KnowError(
-			here.instance === null
-				? `an entry with this id is this instance's own, not a copy of ${row.peer_name}'s: the two instances would have to agree on who owns it`
-				: `an entry with this id is here as a copy of another instance than ${row.peer_name}`,
-		);
-	}
-	// Older at the source than what the copy already carries: a page answered before a newer one
-	// was written, held somewhere and applied after it, would otherwise put the copy back and
-	// leave it stale behind a cursor that is already past it. The subscription still holds it.
-	if (here !== undefined && here.revision !== null && here.revision > entry.revision) {
-		await hold(sql, row, entry.id, snapshot);
-		return away;
-	}
-	const update = here !== undefined;
-	// The scope first, before the content and before anything that can fail: a copy must never end
-	// up more readable than its source, at any moment in its life. Following it afterwards leaves
-	// new content under the old, wider scope for as long as anything in between throws — and the
-	// retirement branch below used to return before it ran at all.
-	if (update) await followScope(ctx, caller, row, entry, here);
-	const scope = update ? [] : row.scope_from === "source" ? entry.scope : row.local_scope;
-	// A reference to an entry further up this chain cannot be stored yet: that entry is not in the
-	// database until its own write finishes. The field is left out of this revision and the entry
-	// is written again at the end of the chain, when it is there.
-	const data = await withoutPending(item, pending, budget);
-	const draft = {
-		...store.toDraft(type, 0, "", update ? entry.id : null, {
-			title: entry.title,
-			data,
-			topic: entry.topic,
-			tags: entry.tags,
-			summary: entry.summary,
-		}),
-		createAs: entry.id,
-	};
-	// The revision, what makes it a copy and which subscription holds it, in one transaction: a
-	// daemon that went down between them left an entry here that looked like this instance's own,
-	// which no stop would put away and which every later pass refused as a collision.
-	const { written, retired } = await sql.begin(async tx => {
+	const done = await sql.begin(async tx => {
+		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
+		const copies: {
+			instance: string | null;
+			revision: number | null;
+			source_scope: string[] | null;
+			scope: string[];
+			stopped_scope: string[] | null;
+			stopped_under: string[] | null;
+			put_away: boolean;
+		}[] = await tx`
+			select o.instance, o.revision, o.source_scope, en.scope, o.stopped_scope, o.stopped_under,
+				(o.stopped_reason is not null or o.stopped_under is not null or o.stopped_revision is not null) as put_away
+			from entries en left join entry_origins o on o.entry_id = en.id where en.id = ${entry.id}::uuid`;
+		const [here] = copies;
+		const away = here?.put_away === true;
+		if (here && here.instance !== row.peer) {
+			throw new KnowError(
+				here.instance === null
+					? `an entry with this id is this instance's own, not a copy of ${row.peer_name}'s: the two instances would have to agree on who owns it`
+					: `an entry with this id is here as a copy of another instance than ${row.peer_name}`,
+			);
+		}
+		// Older at the source than what the copy already carries: a page answered before a newer one
+		// was written, held somewhere and applied after it, would otherwise put the copy back and
+		// leave it stale behind a cursor that is already past it. The subscription still holds it.
+		if (here !== undefined && here.revision !== null && here.revision > entry.revision) {
+			await hold(tx, row, entry.id, snapshot);
+			return { away, written: null, retired: null };
+		}
+		const update = here !== undefined;
+		// The scope first: a copy must never end up more readable than its source, at any moment in
+		// its life. In the same transaction as the content, a failure anywhere below takes both back
+		// together rather than leaving new content under the old, wider scope.
+		if (update) await followScope(tx, row, entry, here);
+		const scope = update ? [] : row.scope_from === "source" ? entry.scope : row.local_scope;
+		// A reference to an entry further up this chain cannot be stored yet: that entry is not in the
+		// database until its own write finishes. The field is left out of this revision and the entry
+		// is written again at the end of the chain, when it is there.
+		const data = await withoutPending(item, pending, budget);
+		const draft = {
+			...store.toDraft(type, 0, "", update ? entry.id : null, {
+				title: entry.title,
+				data,
+				topic: entry.topic,
+				tags: entry.tags,
+				summary: entry.summary,
+			}),
+			createAs: entry.id,
+		};
+		// The revision, what makes it a copy and which subscription holds it, in one transaction: a
+		// daemon that went down between them left an entry here that looked like this instance's own,
+		// which no stop would put away and which every later pass refused as a collision.
 		const [one] = await recordWithin(tx, caller, {
 			type,
 			update,
@@ -1704,8 +1715,10 @@ async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Pl
 		// A retirement at the source has to reach the copy; import refuses a retired entry outright,
 		// which is why replication writes the content first and retires it in the same step.
 		const gone = entry.retired ? await store.retireWithin(tx, caller, { op: "entry.retire", id: entry.id, reason: `retired on ${row.peer_name}` }) : null;
-		return { written: one, retired: gone };
+		return { away, written: one, retired: gone };
 	});
+	if (done.written === null) return done.away;
+	const { away, written, retired } = done;
 	if (type.embed && written.outcome !== "unchanged") nudgeEmbedding();
 	if (retired !== null) {
 		if (retired.notify) hub.publish({ kind: "entry", entry: retired.entry });
@@ -1734,14 +1747,12 @@ async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Pl
  * is not brought back first to follow, which would leave it wider than its source for a moment.
  */
 async function followScope(
-	ctx: Peering,
-	caller: Caller,
+	tx: SQL,
 	row: ReplicaRow,
 	entry: Entry,
 	before: { source_scope: string[] | null; scope: string[]; stopped_scope: string[] | null; stopped_under: string[] | null } | undefined,
 ): Promise<void> {
 	if (row.scope_from !== "source") return;
-	const { sql } = ctx;
 	const same = (one: readonly string[], other: readonly string[]): boolean =>
 		one.length === other.length && [...one].sort().join("\u0000") === [...other].sort().join("\u0000");
 	// Without a recorded source scope the copy predates this and nothing can be told apart: its
@@ -1757,10 +1768,10 @@ async function followScope(
 	// Raw: `entry.scope` normalises, and a selector this instance does not have — a project, and
 	// above all an `@group`, which is never replicated — makes that throw. A copy that cannot
 	// follow its source because it cannot parse the source's words is a copy left readable.
-	if (follow) await store.setScopeRaw(sql, entry.id, entry.scope);
-	await sql`
-		update entry_origins set source_scope = ${sql.array(entry.scope, "TEXT")}::text[],
-			stopped_scope = case when ${followHidden} then ${sql.array(entry.scope, "TEXT")}::text[] else stopped_scope end
+	if (follow) await store.setScopeWithin(tx, entry.id, entry.scope);
+	await tx`
+		update entry_origins set source_scope = ${tx.array(entry.scope, "TEXT")}::text[],
+			stopped_scope = case when ${followHidden} then ${tx.array(entry.scope, "TEXT")}::text[] else stopped_scope end
 		where entry_id = ${entry.id}::uuid`;
 }
 

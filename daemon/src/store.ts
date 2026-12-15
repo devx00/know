@@ -1855,20 +1855,17 @@ export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.sc
 }
 
 /**
- * Replaces a scope without normalising it and without asking who the caller is: for a copy
- * following its source. A selector the source has and this instance does not — a project, a group
- * — would make `normalizeScope` throw, and a copy that cannot follow its source is a copy left
- * more readable than the entry it came from. Stored as given, a selector naming nobody here admits
- * nobody but people, which is the safe reading and what the first write of a copy already does.
- */
-export async function setScopeRaw(sql: SQL, id: string, scope: readonly string[]): Promise<void> {
-	await sql.begin(tx => setScopeWithin(tx, id, scope));
-}
-
-/**
- * The same write, in a transaction the caller owns: replication hides a copy and records the
- * scope it is hiding in one step, so that an interrupted stop cannot leave the copy wearing the
- * handle it was hidden under with nothing left to say what it wore before.
+ * Replaces a scope without normalising it and without asking who the caller is, in a transaction
+ * the caller owns: for a copy following its source, or hidden by a stop. A selector the source has
+ * and this instance does not — a project, a group — would make `normalizeScope` throw, and a copy
+ * that cannot follow its source is a copy left more readable than the entry it came from. Stored as
+ * given, a selector naming nobody here admits nobody but people, which is the safe reading and what
+ * the first write of a copy already does.
+ *
+ * The caller's transaction, because replication writes the scope beside what it depends on: a stop
+ * records the scope it is hiding in the same step, so that an interrupted stop cannot leave the copy
+ * wearing the handle it was hidden under with nothing left to say what it wore before; a pass
+ * follows the source's scope in the transaction that writes the copy's content under ENTRY_LOCK.
  */
 export async function setScopeWithin(tx: SQL, id: string, scope: readonly string[]): Promise<void> {
 	await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
