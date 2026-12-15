@@ -53,6 +53,27 @@ describe("commandLine", () => {
 	});
 });
 
+describe("know --version", () => {
+	/** What `main` runs for `argv`, and the flags it reads from the line. */
+	async function run(argv: readonly string[]): Promise<{ path: readonly string[]; json: boolean; version: number | undefined }> {
+		const { lead, words } = commandLine(argv);
+		const found = findCommand(words);
+		if ("group" in found) throw new Error(`a group: ${found.group}`);
+		const input = await parseInput(found.command, [...lead, ...found.rest]);
+		return { path: found.command.path, json: input.on("json"), version: input.number("version") };
+	}
+
+	test("in the command's place it is `know version`, with the global flags on either side", async () => {
+		expect(await run(["--version"])).toMatchObject({ path: ["version"], json: false });
+		expect(await run(["--json", "--version"])).toMatchObject({ path: ["version"], json: true });
+		expect(await run(["--version", "--json"])).toMatchObject({ path: ["version"], json: true });
+	});
+
+	test("after a command's name it is still that command's own flag", async () => {
+		expect(await run(["types", "show", "decision", "--version", "1"])).toMatchObject({ path: ["types", "show"], version: 1 });
+	});
+});
+
 describe("know tasks area", () => {
 	const found = findCommand(["tasks", "area"]);
 	if ("group" in found) throw new Error(`a group: ${found.group}`);

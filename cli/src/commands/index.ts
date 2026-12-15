@@ -67,7 +67,7 @@ const OTHER: readonly Command[] = [
 		],
 		run: runTui,
 	},
-	{ path: ["version"], summary: "Print the version.", run: version },
+	{ path: ["version"], summary: "Print the version.", details: "`know --version` does the same.", run: version },
 	{
 		path: ["help"],
 		summary: "Describe the commands, a group of them, or one.",
@@ -134,9 +134,13 @@ function overview(): string {
 /**
  * The command `words` name and the words that follow it; `group` instead when they stop at a group
  * of verbs. A verb is looked for first: `know guide` is a command, and `know guide edit` another.
+ * `--version` in the command's place names `know version`.
  */
 export function findCommand(words: readonly string[]): { command: Command; rest: readonly string[] } | { group: string } {
-	const [first, second] = words;
+	const [named, second] = words;
+	// Most command lines answer to `--version`, so it is what people and agents try first. After a
+	// command's name it is left alone: `know types show <name> --version <n>` has a flag of that name.
+	const first = named === "--version" ? "version" : named;
 	const verbs = first === undefined ? [] : verbsOf(first);
 	const verb = verbs.find(candidate => candidate.path[1] === second);
 	if (verb !== undefined) return { command: verb, rest: words.slice(2) };
