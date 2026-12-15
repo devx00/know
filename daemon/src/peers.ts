@@ -939,14 +939,20 @@ export async function peerLog(sql: SQL, caller: Caller, req: Req<"peer.log">): P
 	}));
 }
 
-/** A peer as clients read it. */
-async function toPeerInfo(sql: SQL, peer: PeerRow): Promise<PeerInfo> {
+/**
+ * A peer as clients read it. `forPerson`: the caller is a person, the only one shown what did not
+ * get through (`undeliverable`), since a raw error may name what an agent may not read (a private
+ * task, say).
+ */
+async function toPeerInfo(sql: SQL, peer: PeerRow, forPerson: boolean): Promise<PeerInfo> {
 	if (peer.status === "removed") throw new Error(`peer ${peer.id} was removed and is not shown`);
 	const owed: { undelivered: number }[] = await sql`
 		select count(*)::int as undelivered from peer_outbox where peer = ${peer.id} and refused_at is null`;
-	const failed: { op: string; created_at: Date; attempts: number; last_error: string | null; refused: boolean; total: number }[] = await sql`
-		select req->>'op' as op, created_at, attempts, last_error, refused_at is not null as refused, count(*) over ()::int as total
-		from peer_outbox where peer = ${peer.id} and attempts > 0 order by seq desc limit 20`;
+	const failed: { op: string; created_at: Date; attempts: number; last_error: string | null; refused: boolean; total: number }[] = forPerson
+		? await sql`
+			select req->>'op' as op, created_at, attempts, last_error, refused_at is not null as refused, count(*) over ()::int as total
+			from peer_outbox where peer = ${peer.id} and attempts > 0 order by seq desc limit 20`
+		: [];
 	const people: { id: string; name: string }[] = await sql`
 		select s.id, s.name from principals p join persons s on s.id = p.person
 		where p.home = ${peer.id} and p.kind = 'user' order by s.name limit 1`;
@@ -964,14 +970,18 @@ async function toPeerInfo(sql: SQL, peer: PeerRow): Promise<PeerInfo> {
 		code_closed: peer.code_closed,
 		grants: await selectGrants(sql, { peer: peer.id }),
 		undelivered: owed[0]?.undelivered ?? 0,
-		undeliverable: failed.map(row => ({
-			op: row.op,
-			queued_at: row.created_at.toISOString(),
-			attempts: row.attempts,
-			error: row.last_error,
-			refused: row.refused,
-		})),
-		undeliverable_total: failed[0]?.total ?? 0,
+		...(forPerson
+			? {
+					undeliverable: failed.map(row => ({
+						op: row.op,
+						queued_at: row.created_at.toISOString(),
+						attempts: row.attempts,
+						error: row.last_error,
+						refused: row.refused,
+					})),
+					undeliverable_total: failed[0]?.total ?? 0,
+				}
+			: {}),
 		person: people[0] ?? null,
 		proven: peer.proven,
 		accepted_by: peer.accepted_by,
@@ -991,15 +1001,16 @@ async function toPeerInfo(sql: SQL, peer: PeerRow): Promise<PeerInfo> {
 	};
 }
 
+/** A peer as the client that just acted on it reads it: without `undeliverable`, which `peer.list` gives a person. */
 export async function peerInfo(sql: SQL, id: string): Promise<PeerInfo> {
 	const peer = await peerById(sql, id);
 	if (!peer) throw new Error(`peer ${id} was not read back`);
-	return toPeerInfo(sql, peer);
+	return toPeerInfo(sql, peer, false);
 }
 
-export async function listPeers(sql: SQL): Promise<PeerInfo[]> {
+export async function listPeers(sql: SQL, forPerson: boolean): Promise<PeerInfo[]> {
 	const rows: PeerRow[] = await sql`select * from peers where status <> 'removed' order by name`;
-	return Promise.all(rows.map(row => toPeerInfo(sql, row)));
+	return Promise.all(rows.map(row => toPeerInfo(sql, row, forPerson)));
 }
 
 /**
@@ -1103,7 +1114,7 @@ export async function setPeer(sql: SQL, caller: Caller, req: Req<"peer.set">): P
 		if (req.name !== undefined && req.name !== row.name) row = await renamePeer(tx, row, req.name);
 		return row;
 	});
-	return toPeerInfo(sql, peer);
+	return toPeerInfo(sql, peer, false);
 }
 
 /** Ends the link: nothing the instance sends is acted on from now on, and what was owed to it is dropped. */

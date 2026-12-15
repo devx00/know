@@ -15,9 +15,14 @@
 // earns is kept in memory only (lost on restart, when every row is tried again at once). The
 // spacing and count checks compare wall-clock gaps against the scaled backoff with a 3 ms
 // tolerance; what each section turns on is which requests were tried, how often, and in what order.
+// Also: an opener (`peer.direct`, or a request with a `notice`) held for any reason holds every
+// later channel request of its peer, and `tell` queues a channel request while one is owed;
+// whether a request has to queue (`hasOwed`) is one query on the stored `lane`/`opens`
+// (migration 050) that reads no payload, checked by counting the queries and reading their text;
+// a row's wait goes once a complete pass no longer finds the row (`heldWaits`).
 // Run with `bun daemon/test/run.mjs outboxorder`.
 import { generateKeyPairSync } from "node:crypto";
-import { deliverAllOwed, deliverOwed, forgetWaits, owe, tell } from "../../src/crossing.ts";
+import { deliverAllOwed, deliverOwed, forgetWaits, hasOwed, heldWaits, owe, tell } from "../../src/crossing.ts";
 import { connect, migrate } from "../../src/db.ts";
 import { Hub } from "../../src/hub.ts";
 import { LinkFailure, PeerRefusal } from "../../src/link.ts";
@@ -40,7 +45,7 @@ const attempts = [];
 const behaviour = new Map();
 const fake = {
 	async send(peerId, alpn, req) {
-		const key = req.op === "peer.message" ? req.message.id : `${req.op}:${req.to}`;
+		const key = req.op === "peer.message" ? req.message.id : req.op === "peer.direct" ? `peer.direct:${req.with[0]}` : `${req.op}:${req.to ?? req.subscription}`;
 		const one = { peer: peerId, key, alpn, op: req.op, at: Date.now(), ok: false, failedAt: null };
 		attempts.push(one);
 		try {
@@ -299,6 +304,70 @@ const since = (p, at) => attempts.filter(one => one.peer === p && one.at >= at);
 	check("(iv) after an attach (deliverAllOwed) it is delivered at once, before the backoff would have run out", got !== undefined && got.at < notBefore - SLACK, { notBefore, got });
 }
 
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a held opener holds the channel requests after it");
+{
+	const p = await peer("accepted");
+	const opener = { op: "peer.direct", between: [crypto.randomUUID()], with: [crypto.randomUUID()], as: crypto.randomUUID(), principals: [] };
+	const openerKey = `peer.direct:${opener.with[0]}`;
+	const said = message("direct:opened-by-it", "said in the channel the opener makes there");
+	let failOpener = true;
+	behaviour.set(p, key => {
+		if (key === openerKey && failOpener) throw new PeerRefusal("internal", "the knowd failed on the opener (on purpose)");
+	});
+	await owe(ctx, p, opener, "link");
+	await owe(ctx, p, said, "link");
+	check("the opener is tried again", (await until(() => tries(p, openerKey).length >= 3, 2_000, 5)) === true, tries(p, openerKey).length);
+	// Fails without the barrier in deliver (`if (openerHeld && next.lane.startsWith("channel:"))`):
+	// the message has a lane of its own and would go in the first pass, before its channel exists there.
+	check("the message behind it is not tried while it is held", tries(p, said.message.id).length === 0, attempts.filter(one => one.peer === p));
+	const told = message("direct:another", "told while an opener is owed");
+	await tell(ctx, await peers.peerById(sql, p), told);
+	// Fails without the opener clause in hasOwed (`or exists (… and opens and refused_at is null)`):
+	// tell would send it directly.
+	check("tell queues a channel request while an opener is owed", tries(p, told.message.id).length === 0, attempts.filter(one => one.peer === p));
+	failOpener = false;
+	check("once the opener goes, both follow", (await until(() => sent(p, said.message.id) && sent(p, told.message.id), 2_000, 5)) === true, attempts);
+	check(
+		"the opener first",
+		deliveredAt(p, openerKey) === 0 && deliveredAt(p, said.message.id) > 0 && deliveredAt(p, told.message.id) > 0,
+		attempts.filter(one => one.peer === p),
+	);
+}
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("whether a request has to queue is one query on the stored lane");
+{
+	const p = await peer("accepted");
+	const asked = [];
+	const counting = (strings, ...values) => {
+		asked.push(strings.join("$"));
+		return sql(strings, ...values);
+	};
+	const owed = await hasOwed(counting, p, "channel:nowhere");
+	// Fails on the paging form, which read `req` for every row and asked once per page.
+	check("one query", asked.length === 1, asked);
+	check("on `lane` and `opens`, never the payload", asked.length === 1 && /\blane\b/.test(asked[0]) && /\bopens\b/.test(asked[0]) && !/\breq\b/.test(asked[0]), asked);
+	check("and nothing is owed", owed === false);
+}
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a row's wait does not outlive the row");
+{
+	const p = await peer("accepted");
+	const subscription = crypto.randomUUID();
+	behaviour.set(p, key => {
+		if (key === `peer.nudge:${subscription}`) throw new PeerRefusal("internal", "the knowd failed on the nudge (on purpose)");
+	});
+	await owe(ctx, p, { op: "peer.nudge", subscription, after: 1, as: crypto.randomUUID(), principals: [] }, "link");
+	check("its failure leaves one wait", (await until(() => heldWaits(p) === 1, 2_000, 5)) === true, heldWaits(p));
+	// As a newer nudge for the same subscription does (nudging.ts).
+	await sql`delete from peer_outbox where peer = ${p} and req->>'op' = 'peer.nudge' and req->>'subscription' = ${subscription}`;
+	deliverOwed(ctx, p);
+	// Fails without the pruning at the end of a complete pass (`if (!seen.has(seq)) waits.delete(seq)`).
+	check("the next complete pass drops it", (await until(() => heldWaits(p) === 0, 2_000, 5)) === true, heldWaits(p));
+}
 
 // Everything delivered, so that no retry timer is left to run against a closed database.
 await until(async () => (await sql`select count(*)::int as n from peer_outbox where refused_at is null`)[0].n === 0, 3_000, 20);

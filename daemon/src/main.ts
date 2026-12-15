@@ -596,7 +596,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "instance.get":
 			return peers.instanceInfo(sql, link.attached);
 		case "peer.list":
-			return peers.listPeers(sql);
+			return peers.listPeers(sql, caller.principal.kind === "user");
 		case "peer.accept":
 			return peering.acceptPeer(crossing, caller, req);
 		case "peer.set":

@@ -3154,7 +3154,8 @@ export interface PeerInfo {
 	 * Queued requests to it that failed at least once, refused ones included, newest first and at
 	 * most 20: what did not get through and why. One `refused` is the peer's last word and is not
 	 * tried again; any other is still tried, and holds back only later requests of its own kind
-	 * (the same channel, task, proposal…). Absent from builds before it.
+	 * (the same channel, task, proposal…). Given to a person only: an agent's `peer.list` has no
+	 * `undeliverable`, since a raw error may name what it may not read. Absent from builds before it.
 	 */
 	undeliverable?: UndeliverableItem[];
 	/** How many such requests there are in all, when `undeliverable` is given. */

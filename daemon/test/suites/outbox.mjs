@@ -12,6 +12,9 @@
 // requests a check names and to record the order of the rest. Needs the stand-in endpoint, so it
 // checks nothing under LINK=real. Peer-wide failures (`unreachable`, `timeout`, `lost`), the
 // backoff's timing, and a `pair` answer behind a `link` request are in outboxorder.mjs.
+// Also: `undeliverable` is shown to a person and not to an agent; and a request taken back (a
+// removed message) while the pass is sending the one before it is not sent from the page the
+// pass read, which is placed exactly by holding that one at bravo's gate.
 // Run with `bun daemon/test/run.mjs outbox`.
 import { check, connect, done, instances, linkBy, REAL, section, setDown, stopAll, until } from "../harness/lib.mjs";
 
@@ -90,6 +93,16 @@ check(
 	report,
 );
 
+// Fails when `peer.list` gives `undeliverable` to any caller (`forPerson` in toPeerInfo, from
+// `caller.principal.kind === "user"` in main.ts): a raw error may name what an agent may not read.
+const agent = await connect(A.port, { kind: "agent", project: "pa" }, { owner: "ann" });
+const seenByAgent = (await agent.req({ op: "peer.list" })).find(peer => peer.id === B.id);
+check(
+	"an agent's peer.list does not show it: no undeliverable, for the same stuck row the person sees",
+	report !== undefined && seenByAgent !== undefined && !("undeliverable" in seenByAgent) && !("undeliverable_total" in seenByAgent),
+	seenByAgent,
+);
+
 failing = () => null;
 // What the endpoint says when the two come into touch again: what the peer is owed is tried at once
 // rather than after the backoff the stuck message earned (`forgetWaits`).
@@ -112,6 +125,25 @@ check("the refused one is not delivered", !has(refusedOne), arrived);
 const refusal = await until(async () => (await failed()).find(item => item.refused), 3_000);
 check("peer.list shows the refusal, refused", refusal?.op === "peer.message" && refusal.refused === true && refusal.error.includes("unsupported"), refusal);
 failing = () => null;
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+section("a request taken back while the pass sends the one before it does not go");
+// Both queued while bravo is away, so that one pass reads them in one page.
+await setDown(B, true);
+const going = await post(one, "sent while the next is taken back");
+const takenBack = await post(one, "taken back before it goes");
+const gate = B.link.hold(req => req.op === "peer.message" && req.message.id === going);
+await setDown(B, false);
+A.link.push({ push: "link.peer", peer: B.id, connected: true });
+check("the first is held at bravo's gate, mid-pass", (await until(() => gate.req !== null, 5_000)) === true);
+// What the person does meanwhile: the removal drops the queued delivery (channels.ts, `removeMessage`).
+await ann.req({ op: "message.remove", id: takenBack });
+gate.open();
+check("the first arrives", (await until(() => has(going), 5_000)) === true, arrived);
+// Fails when the pass sends what its page read rather than reading the row again just before
+// it sends (`select req, attempts from peer_outbox where seq = … and refused_at is null` and the
+// `if (!row)` skip in deliver): the removed message would follow from the page.
+check("the one taken back never arrives", (await until(() => has(takenBack), 2_000)) === false, arrived);
 
 await stopAll(list);
 done();
