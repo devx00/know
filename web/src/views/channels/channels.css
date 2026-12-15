@@ -8,6 +8,19 @@
  * - the control that removes a message appears on hovering the message, which is a parent's state.
  */
 
+/* Bound the flex children, not the bubble's overflow: Remove lives outside its corner. Blocks
+   inside the Markdown then inherit a finite width, so code and tables use their own scrollers. */
+.channels-bubble > :not(.channels-remove) {
+	min-width: 0;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+
+/* Keep both controls reachable even when the conversation pane is narrow. */
+.channels-bubble-text .md-tools {
+	flex-wrap: wrap;
+}
+
 /* A message is Markdown, which spaces its own blocks and keeps its own text colour. */
 .channels-bubble-text {
 	line-height: 1.45;
