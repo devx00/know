@@ -7,7 +7,7 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { SQL } from "bun";
-import { check, connect, DB_PREFIX, done, instances, linkBy, refused, restart, ROOT, section, sleep, stopAll, until } from "../harness/lib.mjs";
+import { check, connect, DB_PREFIX, done, instances, linkBy, lockWaits, refused, restart, ROOT, section, sleep, stopAll, until } from "../harness/lib.mjs";
 import { migrate } from "../../src/db.ts";
 import { Passes } from "../../src/replication.ts";
 
@@ -341,8 +341,10 @@ async function replicaOf(id) {
 
 /** What a copy is now: live and readable where it was scoped, or put away, and how. */
 async function copyState(id) {
-	const got = await sam.req({ op: "entry.get", id }).catch(() => null);
-	if (got === null) return { gone: true };
+	// The error is kept: a copy that is not found is gone, but one whose read failed or was never
+	// answered is not known to be anything, and the detail of a check has to say which.
+	const got = await sam.req({ op: "entry.get", id }).catch(err => err);
+	if (got instanceof Error) return { gone: true, error: got.message };
 	const forAgent = await web.req({ op: "entry.get", id }).catch(err => err);
 	return {
 		retired: got.retired === true,
@@ -350,6 +352,20 @@ async function copyState(id) {
 		scope: got.scope,
 		marked: (got.imported?.stopped ?? null) !== null,
 		readable: !(forAgent instanceof Error) && forAgent.restricted !== true,
+	};
+}
+/**
+ * What decides whether a copy is put away, for the detail of a check that failed on it: the copy,
+ * the subscriptions holding it and their state, and what its origin row says is owed.
+ */
+async function heldState(id) {
+	return {
+		copy: await copyState(id),
+		holders: await db`
+			select h.replica::text as replica, r.state, r.stopped_reason, h.snapshot, h.stopped_pending, h.stopped_reason as holding_stopped_reason
+			from replica_holdings h join replicas r on r.id = h.replica where h.entry_id = ${id}::uuid`,
+		// `marked` is a bigint, which JSON cannot carry as a number.
+		origin: (await db`select replica::text as replica, unsettled, marked::text as marked, stopped_revision from entry_origins where entry_id = ${id}::uuid`)[0] ?? null,
 	};
 }
 
@@ -395,7 +411,16 @@ const toStop = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*
 const kept = await ops.req({ op: "entry.put", type: "note.ops", topic: "ops.rota2", title: "Before the link ended", scope: ["ops/*"], data: { text: "Copied while it lasted." } });
 await sam.req({ op: "replica.set", id: toStop.id, run: true });
 await copy(kept.id);
-const at = (await sam.req({ op: "replica.list" })).find(r => r.id === toStop.id)?.cursor ?? 0;
+// The copy being here does not mean the pass that wrote it is over: a pass writes each copy as it
+// goes and moves the cursor once its page is done, and `theirs` can bring `kept` in on its own. So
+// the place is read once `toStop`'s own pass has ended. A stop fences the cursor, which cannot
+// move after it, so this is the place the stop has to keep.
+const passEnded = await until(async () => {
+	const one = await replicaOf(toStop.id);
+	return one !== undefined && one.state !== "running" && one.cursor > 0 ? one : null;
+}, 20000);
+check("the subscription's own pass ends with its cursor moved", passEnded !== null, await replicaOf(toStop.id));
+const at = passEnded?.cursor;
 // The peer is removed: nothing can be pulled from an instance this one is not linked with.
 await sam.req({ op: "peer.remove", peer: C.id });
 const unlinked = await until(async () => {
@@ -592,11 +617,17 @@ check("stopping the one that pulled it last leaves it to the one still running",
 check("and it still says its origin is there", (stillHeld?.imported?.stopped ?? null) === null, stillHeld?.imported);
 // And it is put away after all once nothing holds it: the rule is "another holds it", not "never".
 await sam.req({ op: "replica.set", id: stays.id, stopped: true });
+// The error is kept rather than read as "not retired yet": a copy never read is not one seen live.
+let lastRead;
 const noneLeft = await until(async () => {
-	const got = await sam.req({ op: "entry.get", id: covered.id }).catch(() => null);
-	return got?.retired === true ? got : null;
+	lastRead = await sam.req({ op: "entry.get", id: covered.id }).catch(err => ({ error: err.message }));
+	return lastRead.error === undefined && lastRead.retired === true ? lastRead : null;
 }, 10000);
-check("and the last subscription holding it stopping does put it away", noneLeft !== null, { retired: noneLeft?.retired });
+check(
+	"and the last subscription holding it stopping does put it away",
+	noneLeft !== null,
+	noneLeft !== null ? undefined : { lastRead: { error: lastRead?.error, retired: lastRead?.retired, imported: lastRead?.imported }, ...(await heldState(covered.id)) },
+);
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("a stop that lands while an entry is being written");
@@ -801,13 +832,21 @@ let pairs = 0;
 /**
  * A copy two subscriptions hold, each with its own `on_revoke`: a type of its own so that what
  * each holds is this copy and nothing else, and both having pulled it before anything is asked.
+ *
+ * `source` is the instance they pull from, and it has to be linked at the point in the run where
+ * the section asking stands. Charlie is, until "resuming without a link" removes it; alpha is
+ * `mine` and linked until its tier changes near the end. Alpha's entries are written by `api`
+ * under `*`, so that `web` reads the copies as it reads charlie's under `webapp/*`.
  */
-async function heldByTwo(first, second) {
+async function heldByTwo(first, second, source = C) {
 	const type = `note.held${++pairs}`;
-	await ops.req({ op: "type.define", name: type, description: "a copy two subscriptions hold", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
-	const one = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: [type], on_revoke: first });
-	const two = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: [type], on_revoke: second });
-	const entry = await ops.req({ op: "entry.put", type, topic: "ops.held", title: `Held by two: ${pairs}`, scope: ["ops/*"], data: { text: "Two subscriptions cover this." } });
+	const fromAlpha = source === A;
+	const writer = fromAlpha ? api : ops;
+	const from = fromAlpha ? { peer: A.id, types: [type], every_seconds: 86400 } : { peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: [type] };
+	await writer.req({ op: "type.define", name: type, description: "a copy two subscriptions hold", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+	const one = await sam.req({ op: "replica.create", ...from, on_revoke: first });
+	const two = await sam.req({ op: "replica.create", ...from, on_revoke: second });
+	const entry = await writer.req({ op: "entry.put", type, topic: fromAlpha ? "api.held" : "ops.held", title: `Held by two: ${pairs}`, scope: fromAlpha ? ["*"] : ["ops/*"], data: { text: "Two subscriptions cover this." } });
 	// Both hold the copy: one that had not pulled it would not be holding it, and nothing below
 	// would be about two holders at all. A pass of either still going from create may end without
 	// it, so each is asked for a run, which the rule of one further pass makes begin after the
@@ -819,7 +858,8 @@ async function heldByTwo(first, second) {
 		return ids.includes(one.id) && ids.includes(two.id) ? ids : null;
 	}, 20000);
 	const both = [await replicaOf(one.id), await replicaOf(two.id)];
-	check(`both subscriptions hold the copy: pair ${pairs}`, holders !== null && both.every(r => r !== undefined && r.state !== "stopped"), { holders, states: both.map(r => r?.state) });
+	const bothHold = holders !== null && both.every(r => r !== undefined && r.state !== "stopped");
+	check(`both subscriptions hold the copy: pair ${pairs}`, bothHold, bothHold ? undefined : { subscriptions: both, ...(await heldState(entry.id)) });
 	return { one, two, entry: entry.id };
 }
 
@@ -1186,10 +1226,17 @@ await sam.req({ op: "replica.set", id: race.id, stopped: true });
 
 /**
  * Takes a lock on a connection of this check's own with `lock`, and keeps it until let go. `held`
- * settles once the lock is had — true — or the statement failed — false; `release` lets it go and
- * answers when the transaction has ended.
+ * settles once the lock is had — true — or the statement failed — false, with `error` saying why.
+ * `pid` is the backend that holds it, which is how a waiter is known to be waiting on this and not
+ * on something else. `release` lets it go and answers when the transaction has ended.
+ *
+ * Postgres bounds both waits, so that neither depends on the check getting that far. Taking the
+ * lock gives up after `lockTimeout`: 20 s, the bound of every wait in these sections, unless the
+ * caller is to queue through several of them. A transaction left idle while holding ends after 10
+ * min, longer than one of these sections can legitimately take (a few 20 s waits and requests
+ * bounded at `REQUEST_MS`, 5 min), so a check that stalls cannot keep bravo's lock beyond it.
  */
-function hold(lock) {
+function hold(lock, { lockTimeout = "20s" } = {}) {
 	let letGo;
 	const released = new Promise(resolve => {
 		letGo = resolve;
@@ -1198,25 +1245,61 @@ function hold(lock) {
 	const held = new Promise(resolve => {
 		taken = resolve;
 	});
-	const ended = db
-		.begin(async tx => {
-			await lock(tx);
-			taken(true);
-			await released;
-		})
-		.catch(() => taken(false));
-	return {
+	const holder = {
 		held,
+		pid: undefined,
+		error: undefined,
 		release: () => {
 			letGo();
 			return ended;
 		},
 	};
+	const ended = db
+		.begin(async tx => {
+			await tx.unsafe(`set local lock_timeout = '${lockTimeout}'`);
+			await tx.unsafe("set local idle_in_transaction_session_timeout = '10min'");
+			[{ pid: holder.pid }] = await tx`select pg_backend_pid() as pid`;
+			await lock(tx);
+			taken(true);
+			await released;
+		})
+		.catch(err => {
+			holder.error = err.message;
+			taken(false);
+		});
+	return holder;
 }
 const takeEntryLock = tx => tx`select pg_advisory_xact_lock(75750002)`;
-const entryLockWaiters = async () => (await db`select count(*)::int as n from pg_locks where locktype = 'advisory' and classid = 0 and objid = 75750002 and not granted`)[0].n;
+/**
+ * The backends of bravo's database waiting for ENTRY_LOCK behind `holderPid`. Narrowed to this
+ * database and to the lock's whole key, because the cluster is shared: alpha's and charlie's
+ * daemons, and other runs, take the same key in theirs.
+ */
+const entryLockWaitersBehind = holderPid => db`
+	select l.pid, left(a.query, 200) as query, pg_blocking_pids(l.pid) as blocked_by
+	from pg_locks l join pg_stat_activity a on a.pid = l.pid
+	where l.database = (select oid from pg_database where datname = current_database())
+		and l.locktype = 'advisory' and l.classid = 0 and l.objid = 75750002 and l.objsubid = 1 and not l.granted
+		and pg_blocking_pids(l.pid) @> array[${holderPid}]::int[]`;
+/** The backends of bravo's database waiting on any lock behind `holderPid`. */
+const waitersBehind = holderPid => db`
+	select l.pid, l.locktype, left(a.query, 200) as query, pg_blocking_pids(l.pid) as blocked_by
+	from pg_locks l join pg_stat_activity a on a.pid = l.pid
+	where a.datname = current_database() and not l.granted and pg_blocking_pids(l.pid) @> array[${holderPid}]::int[]`;
+/** Stops whichever of these subscriptions is not stopped, so that the next section starts with none running. */
+async function stopEach(...subscriptions) {
+	for (const one of subscriptions) {
+		if (one !== undefined && (await replicaOf(one.id))?.state !== "stopped") await sam.req({ op: "replica.set", id: one.id, stopped: true });
+	}
+}
 /** How many revisions of the copy were ever retired: a put-away leaves one, whatever comes after it. */
 const retiredRevisions = async id => (await db`select count(*)::int as n from entry_revisions where entry_id = ${id}::uuid and retired`)[0].n;
+/**
+ * Where the two lock sections below take their copies from. A section may only use peers that are
+ * linked at its point in the run, and charlie was removed in "resuming without a link"; alpha is
+ * still linked here. Set to `C` and the first of them fails at once with `unknown instance`.
+ */
+const lockSectionSource = A;
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("a co-holder resuming while a stop's putting away waits for the lock");
@@ -1229,40 +1312,69 @@ section("a co-holder resuming while a stop's putting away waits for the lock");
 // two stopped ones, and the copy was retired with a holder running — the resume's settling brings
 // it back after, so it ends live either way, and what tells the two apart is the retirement left
 // in its history.
-const coResumed = await heldByTwo("retire", "retire");
-await sam.req({ op: "replica.set", id: coResumed.two.id, stopped: true });
-const coRetiredBefore = await retiredRevisions(coResumed.entry);
-check("one holder stopping while the other runs leaves the copy live", !(await copyState(coResumed.entry)).retired, await copyState(coResumed.entry));
-const coParking = hold(takeEntryLock);
-check("a connection of this check's own takes the lock", (await coParking.held) === true);
-const coStop = sam.req({ op: "replica.set", id: coResumed.one.id, stopped: true }).catch(err => err);
-const coParked = await until(async () => {
-	const [row] = await db`select state from replicas where id = ${coResumed.one.id}::uuid`;
-	return row?.state === "stopped" && (await entryLockWaiters()) > 0 ? true : null;
-}, 20000);
-check("the running holder's stop is committed and its settling waits on the lock", coParked !== null);
-// A connection of sam's own, as above: one connection's requests are answered in order, and this
-// one's would wait behind the stop.
-const samAside = await connect(B.port, { kind: "user", name: "sam" });
-const coResume = samAside.req({ op: "replica.set", id: coResumed.two.id, stopped: false }).catch(err => err);
-const coBack = await until(async () => {
-	const [row] = await db`select state from replicas where id = ${coResumed.two.id}::uuid`;
-	return row !== undefined && row.state !== "stopped" ? row.state : null;
-}, 20000);
-check("the other holder's resume commits while that settling still waits", coBack !== null, coBack);
-await coParking.release();
-await coStop;
-await coResume;
-const coEnd = await copyState(coResumed.entry);
-check("the copy ends live", !coEnd.retired && coEnd.readable, coEnd);
-check(
-	"and was never put away: the parked settling read the holders under the lock, after the resume",
-	(await retiredRevisions(coResumed.entry)) === coRetiredBefore,
-	{ before: coRetiredBefore, after: await retiredRevisions(coResumed.entry) },
-);
-const [coOwed] = await db`select unsettled from entry_origins where entry_id = ${coResumed.entry}::uuid`;
-check("and nothing is owed on it", coOwed?.unsettled === false, coOwed);
-await sam.req({ op: "replica.set", id: coResumed.two.id, stopped: true });
+// Each premise is checked before what rests on it, and a false one ends the section there: what
+// would follow would be about a race that is not happening. Whatever happened, the lock is let go
+// and the second connection closed, and each request still out is bounded by `REQUEST_MS`.
+let coResumed;
+let coParking;
+let coStop;
+let coResume;
+let samAside;
+try {
+	coSection: {
+		coResumed = await heldByTwo("retire", "retire", lockSectionSource);
+		await sam.req({ op: "replica.set", id: coResumed.two.id, stopped: true });
+		const coRetiredBefore = await retiredRevisions(coResumed.entry);
+		check("one holder stopping while the other runs leaves the copy live", !(await copyState(coResumed.entry)).retired, await copyState(coResumed.entry));
+		coParking = hold(takeEntryLock);
+		const coTaken = await coParking.held;
+		check("a connection of this check's own takes the lock", coTaken === true, coParking.error);
+		if (coTaken !== true) break coSection;
+		coStop = sam.req({ op: "replica.set", id: coResumed.one.id, stopped: true }).catch(err => err);
+		// The stop's settling and nothing else: one waiter on ENTRY_LOCK, blocked by this check's
+		// connection and asking for the lock. Anything else waiting there and what follows would
+		// not be about this stop.
+		let coWaiters = [];
+		const coParked = await until(async () => {
+			const [row] = await db`select state from replicas where id = ${coResumed.one.id}::uuid`;
+			coWaiters = await entryLockWaitersBehind(coParking.pid);
+			return row?.state === "stopped" && coWaiters.length === 1 && /pg_advisory_xact_lock/.test(coWaiters[0].query) ? coWaiters[0] : null;
+		}, 20000);
+		check(
+			"the running holder's stop is committed and its settling, alone, waits on this check's lock",
+			coParked !== null,
+			coParked !== null ? undefined : { holderPid: coParking.pid, waiters: coWaiters, lockWaits: await lockWaits(B.database) },
+		);
+		if (coParked === null) break coSection;
+		// A connection of sam's own, as above: one connection's requests are answered in order, and this
+		// one's would wait behind the stop.
+		samAside = await connect(B.port, { kind: "user", name: "sam" });
+		coResume = samAside.req({ op: "replica.set", id: coResumed.two.id, stopped: false }).catch(err => err);
+		const coBack = await until(async () => {
+			const [row] = await db`select state from replicas where id = ${coResumed.two.id}::uuid`;
+			return row !== undefined && row.state !== "stopped" ? row.state : null;
+		}, 20000);
+		check("the other holder's resume commits while that settling still waits", coBack !== null, coBack);
+		await coParking.release();
+		await coStop;
+		await coResume;
+		const coEnd = await copyState(coResumed.entry);
+		check("the copy ends live", !coEnd.retired && coEnd.readable, coEnd);
+		check(
+			"and was never put away: the parked settling read the holders under the lock, after the resume",
+			(await retiredRevisions(coResumed.entry)) === coRetiredBefore,
+			{ before: coRetiredBefore, after: await retiredRevisions(coResumed.entry) },
+		);
+		const [coOwed] = await db`select unsettled from entry_origins where entry_id = ${coResumed.entry}::uuid`;
+		check("and nothing is owed on it", coOwed?.unsettled === false, coOwed !== undefined ? coOwed : await heldState(coResumed.entry));
+	}
+} finally {
+	await coParking?.release();
+	await coStop;
+	await coResume;
+	samAside?.close();
+	await stopEach(coResumed?.one, coResumed?.two);
+}
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("a mark that lands while a settling runs");
@@ -1275,55 +1387,86 @@ section("a mark that lands while a settling runs");
 // resume's settling can run: what the commit left is there to be read. Cleared regardless, the
 // mark the resume made was gone there, and a daemon going down at that moment would have left
 // the copy put away under a running holder with nothing owed to bring it back.
-const marking = await heldByTwo("retire", "retire");
-await sam.req({ op: "replica.set", id: marking.one.id, stopped: true });
-const sessionsHeld = hold(tx => tx`select 1 from sessions where id in (${`replica-${marking.one.id}`}, ${`replica-${marking.two.id}`}) for update`);
-check("a connection of this check's own holds the subscriptions' sessions", (await sessionsHeld.held) === true);
-const lastStop = sam.req({ op: "replica.set", id: marking.two.id, stopped: true }).catch(err => err);
-const markParked = await until(async () => {
-	const [row] = await db`select state from replicas where id = ${marking.two.id}::uuid`;
-	const [parked] = await db`
-		select count(*)::int as n from pg_locks l join pg_stat_activity a on a.pid = l.pid
-		where l.locktype = 'advisory' and l.classid = 0 and l.objid = 75750002 and l.granted and a.wait_event_type = 'Lock'`;
-	return row?.state === "stopped" && parked.n > 0 ? true : null;
-}, 20000);
-check("the last holder's stop is committed and its settling, holding the lock, waits to put the copy away", markParked !== null);
-let nextPid;
-const nextInLine = hold(async tx => {
-	[{ pid: nextPid }] = await tx`select pg_backend_pid() as pid`;
-	await takeEntryLock(tx);
-});
-const lined = await until(async () => {
-	if (nextPid === undefined) return null;
-	const [waiting] = await db`select count(*)::int as n from pg_locks where pid = ${nextPid} and locktype = 'advisory' and classid = 0 and objid = 75750002 and not granted`;
-	return waiting.n > 0 ? true : null;
-}, 20000);
-check("a connection of this check's own waits for the lock next", lined !== null);
-const markResume = samAside.req({ op: "replica.set", id: marking.one.id, stopped: false }).catch(err => err);
-const markLanded = await until(async () => {
-	const [row] = await db`select state from replicas where id = ${marking.one.id}::uuid`;
-	return row !== undefined && row.state !== "stopped" ? row.state : null;
-}, 20000);
-check("the stopped holder's resume commits its mark meanwhile", markLanded !== null, markLanded);
-await sessionsHeld.release();
-check(
-	"the parked settling commits, and the lock comes to this check before the resume's settling",
-	(await Promise.race([nextInLine.held, sleep(20000).then(() => false)])) === true,
-);
-const [markKept] = await db`select unsettled from entry_origins where entry_id = ${marking.entry}::uuid`;
-check("the mark the resume made is still there when the settling it landed in has committed", markKept?.unsettled === true, markKept);
-await nextInLine.release();
-await lastStop;
-await markResume;
-samAside.close();
-const markEnd = await until(async () => {
-	const now = await copyState(marking.entry);
-	return !now.retired && now.readable ? now : null;
-}, 15000);
-check("and the resume's own settling brings the copy back", markEnd !== null, await copyState(marking.entry));
-const [markOwed] = await db`select unsettled from entry_origins where entry_id = ${marking.entry}::uuid`;
-check("leaving nothing owed", markOwed?.unsettled === false, markOwed);
-await sam.req({ op: "replica.set", id: marking.one.id, stopped: true });
+let marking;
+let sessionsHeld;
+let nextInLine;
+let lastStop;
+let markResume;
+let markAside;
+try {
+	markSection: {
+		marking = await heldByTwo("retire", "retire", lockSectionSource);
+		await sam.req({ op: "replica.set", id: marking.one.id, stopped: true });
+		sessionsHeld = hold(tx => tx`select 1 from sessions where id in (${`replica-${marking.one.id}`}, ${`replica-${marking.two.id}`}) for update`);
+		const sessionsTaken = await sessionsHeld.held;
+		check("a connection of this check's own holds the subscriptions' sessions", sessionsTaken === true, sessionsHeld.error);
+		if (sessionsTaken !== true) break markSection;
+		lastStop = sam.req({ op: "replica.set", id: marking.two.id, stopped: true }).catch(err => err);
+		// The stop's settling and nothing else: one backend blocked by this check's connection,
+		// writing its session, and holding ENTRY_LOCK while it waits.
+		let markWaiters = [];
+		const markParked = await until(async () => {
+			const [row] = await db`select state from replicas where id = ${marking.two.id}::uuid`;
+			markWaiters = await waitersBehind(sessionsHeld.pid);
+			if (row?.state !== "stopped" || markWaiters.length !== 1 || !/insert into sessions/i.test(markWaiters[0].query)) return null;
+			const [locked] = await db`
+				select count(*)::int as n from pg_locks
+				where pid = ${markWaiters[0].pid} and database = (select oid from pg_database where datname = current_database())
+					and locktype = 'advisory' and classid = 0 and objid = 75750002 and objsubid = 1 and granted`;
+			return locked.n === 1 ? markWaiters[0] : null;
+		}, 20000);
+		check(
+			"the last holder's stop is committed and its settling, holding the lock, waits to put the copy away",
+			markParked !== null,
+			markParked !== null ? undefined : { holderPid: sessionsHeld.pid, waiters: markWaiters, lockWaits: await lockWaits(B.database) },
+		);
+		if (markParked === null) break markSection;
+		// It queues through three 20 s waits (being seen in line, the resume landing, and the 20 s it
+		// is then given), with requests between them, so it may not give up before all of those are
+		// over: 90 s is their sum and half as much again.
+		nextInLine = hold(takeEntryLock, { lockTimeout: "90s" });
+		let lineWaiters = [];
+		const lined = await until(async () => {
+			if (nextInLine.pid === undefined) return null;
+			lineWaiters = await entryLockWaitersBehind(markParked.pid);
+			return lineWaiters.some(one => one.pid === nextInLine.pid) ? true : null;
+		}, 20000);
+		check("a connection of this check's own waits for the lock next", lined !== null, lined !== null ? undefined : { pid: nextInLine.pid, error: nextInLine.error, waiters: lineWaiters, lockWaits: await lockWaits(B.database) });
+		if (lined === null) break markSection;
+		markAside = await connect(B.port, { kind: "user", name: "sam" });
+		markResume = markAside.req({ op: "replica.set", id: marking.one.id, stopped: false }).catch(err => err);
+		const markLanded = await until(async () => {
+			const [row] = await db`select state from replicas where id = ${marking.one.id}::uuid`;
+			return row !== undefined && row.state !== "stopped" ? row.state : null;
+		}, 20000);
+		check("the stopped holder's resume commits its mark meanwhile", markLanded !== null, markLanded);
+		await sessionsHeld.release();
+		check(
+			"the parked settling commits, and the lock comes to this check before the resume's settling",
+			(await Promise.race([nextInLine.held, sleep(20000).then(() => false)])) === true,
+			nextInLine.error,
+		);
+		const [markKept] = await db`select unsettled from entry_origins where entry_id = ${marking.entry}::uuid`;
+		check("the mark the resume made is still there when the settling it landed in has committed", markKept?.unsettled === true, markKept !== undefined ? markKept : await heldState(marking.entry));
+		await nextInLine.release();
+		await lastStop;
+		await markResume;
+		const markEnd = await until(async () => {
+			const now = await copyState(marking.entry);
+			return !now.retired && now.readable ? now : null;
+		}, 15000);
+		check("and the resume's own settling brings the copy back", markEnd !== null, markEnd !== null ? undefined : await heldState(marking.entry));
+		const [markOwed] = await db`select unsettled from entry_origins where entry_id = ${marking.entry}::uuid`;
+		check("leaving nothing owed", markOwed?.unsettled === false, markOwed !== undefined ? markOwed : await heldState(marking.entry));
+	}
+} finally {
+	await sessionsHeld?.release();
+	await nextInLine?.release();
+	await lastStop;
+	await markResume;
+	markAside?.close();
+	await stopEach(marking?.one, marking?.two);
+}
 
 // What the checks below restart bravo over, made while its endpoint is attached: copies only
 // arrive by a pass.

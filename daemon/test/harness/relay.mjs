@@ -43,10 +43,23 @@ export class FakeLink {
 	/** The endpoint is up with no knowd attached: it has a peer list no longer, or not yet. */
 	forget() { this.gate = new Map(); this.listed = false; }
 
-	request(req) {
+	/**
+	 * A request of the endpoint to its knowd, bounded as the harness's own are (`REQUEST_MS` in
+	 * lib.mjs, which this file does not import so that it still runs alone): unanswered, it is lost,
+	 * and that is an error to the caller, never an answer.
+	 */
+	request(req, ms = 300_000) {
 		const id = this.next++;
 		return new Promise((resolve, reject) => {
-			this.waiting.set(id, { resolve, reject });
+			const timer = setTimeout(() => {
+				this.waiting.delete(id);
+				reject(Object.assign(new Error(`${req.op} from ${this.name}'s endpoint had no answer in ${ms / 1000} s`), { code: "lost", lost: true }));
+			}, ms);
+			const settle = then => value => {
+				clearTimeout(timer);
+				then(value);
+			};
+			this.waiting.set(id, { resolve: settle(resolve), reject: settle(reject) });
 			this.ws.send(JSON.stringify({ id, req }));
 		});
 	}
@@ -69,6 +82,8 @@ export class FakeLink {
 		if (frame.push === "link.peers") { this.setGate(frame.peers); return; }
 		if ("ok" in frame) {
 			const w = this.waiting.get(frame.id);
+			// One that ran out was answered after all: its caller has the error already.
+			if (w === undefined) return;
 			this.waiting.delete(frame.id);
 			// The list in link.hello's answer is in force before the next frame is read: knowd may send right after it.
 			if (frame.ok && Array.isArray(frame.result?.peers)) this.setGate(frame.result.peers);
