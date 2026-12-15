@@ -18,6 +18,11 @@ export interface Peering {
 	sql: SQL;
 	link: Link;
 	hub: Hub;
+	/**
+	 * How long a queued request waits before it is tried again, for a check that cannot wait out
+	 * minutes. In-process only: no op, variable or config sets it, and without it the defaults hold.
+	 */
+	outbox?: { retryMinMs: number; retryMaxMs: number };
 }
 
 /** A failure to get an answer from another instance, as the client that asked is told. */
@@ -218,9 +223,9 @@ const TURNED_AWAY_TRIES = 6;
  */
 const PAIR_TRIES = 8;
 
-/** Peers whose outbox is being delivered, and the timer of the next attempt for those that could not be reached. */
+/** Peers whose outbox is being delivered, and the next pass scheduled for each (`at`, ms since the epoch). */
 const delivering = new Set<string>();
-const retries = new Map<string, Timer>();
+const retries = new Map<string, { timer: Timer; at: number }>();
 /** Peers asked for a pass while one was under way: it may have read past what was queued since. */
 const rerun = new Set<string>();
 /**
@@ -229,6 +234,12 @@ const rerun = new Set<string>();
  * order.
  */
 const notBefore = new Map<string, Map<string, number>>();
+/**
+ * When a peer that could not be reached at all may be tried again. Nothing new to it bypasses
+ * this: not a pass that a new request would start, nor the direct send of {@link tell}, since it
+ * would only fail the same way and reset nothing but the backoff. In memory only, as above.
+ */
+const peerNotBefore = new Map<string, number>();
 
 /** The backoff a peer's rows earned on their own; made on first use. */
 function rowWaits(peer: string): Map<string, number> {
@@ -240,18 +251,25 @@ function rowWaits(peer: string): Map<string, number> {
 	return waits;
 }
 
+/** Whether a peer could not be reached at all and its backoff has not run out: send it nothing now, queue it. */
+export function inBackoff(peer: string): boolean {
+	return (peerNotBefore.get(peer) ?? 0) > Date.now();
+}
+
 /**
- * Forgets the backoff a peer's rows earned on their own, for when its endpoint connects again: a
- * peer that answered `internal` may have been restarted or mended since, and what it is owed
- * should not wait out minutes of backoff earned against the instance it was.
+ * Forgets the backoff a peer and its rows earned, for when its endpoint connects again (or this
+ * one attaches anew): a peer that was away or answered `internal` may have come back or been
+ * mended since, and what it is owed should not wait out minutes earned against what it was.
  */
-export function forgetRowWaits(peer: string): void {
+export function forgetWaits(peer: string): void {
 	notBefore.delete(peer);
+	peerNotBefore.delete(peer);
 }
 
 /** How long after its `attempts`-th failure a row (or a peer) is tried again. */
-function backoff(attempts: number): number {
-	return Math.min(RETRY_MIN_MS * 2 ** attempts, RETRY_MAX_MS);
+function backoff(ctx: Peering, attempts: number): number {
+	const { retryMinMs, retryMaxMs } = ctx.outbox ?? { retryMinMs: RETRY_MIN_MS, retryMaxMs: RETRY_MAX_MS };
+	return Math.min(retryMinMs * 2 ** attempts, retryMaxMs);
 }
 
 /**
@@ -287,7 +305,8 @@ export async function owe(ctx: Peering, peer: string, req: PeerRequest, alpn: Li
  * and is only logged, since nothing here depends on it.
  */
 export async function tell(ctx: Peering, peer: PeerRow, req: PeerRequest): Promise<void> {
-	if (await hasOwed(ctx.sql, peer.id, laneOf("link", req))) return owe(ctx, peer.id, req);
+	// Sent now only if the peer is not known to be away and nothing older waits in its lane.
+	if (inBackoff(peer.id) || (await hasOwed(ctx.sql, peer.id, laneOf("link", req)))) return owe(ctx, peer.id, req);
 	try {
 		await ctx.link.send(peer.id, "link", req, peer, FIRST_TRY_MS);
 	} catch (err) {
@@ -298,14 +317,22 @@ export async function tell(ctx: Peering, peer: PeerRow, req: PeerRequest): Promi
 	}
 }
 
-/** Starts delivering what is owed to a peer, unless that is under way (then once more after it). */
+/**
+ * Starts delivering what is owed to a peer, unless that is under way (then once more after it) or
+ * the peer is in its backoff (then when that runs out).
+ */
 export function deliverOwed(ctx: Peering, peer: string): void {
 	if (delivering.has(peer)) {
 		rerun.add(peer);
 		return;
 	}
+	const wait = peerNotBefore.get(peer);
+	if (wait !== undefined && wait > Date.now()) {
+		retryAt(ctx, peer, wait);
+		return;
+	}
 	delivering.add(peer);
-	clearTimeout(retries.get(peer));
+	clearTimeout(retries.get(peer)?.timer);
 	retries.delete(peer);
 	deliver(ctx, peer)
 		.catch(err => console.error(`delivery to ${peer.slice(0, 12)}… failed:`, err))
@@ -315,13 +342,23 @@ export function deliverOwed(ctx: Peering, peer: string): void {
 		});
 }
 
-/** Schedules the next pass for a peer at `at`, unless one is due sooner. */
+/**
+ * Schedules the next pass for a peer at `at`, never before the peer's own backoff runs out, and
+ * never later than a pass already scheduled: that one finds out what is due when it runs.
+ */
 function retryAt(ctx: Peering, peerId: string, at: number): void {
-	clearTimeout(retries.get(peerId));
-	retries.set(
-		peerId,
-		setTimeout(() => deliverOwed(ctx, peerId), Math.max(0, at - Date.now())),
+	const due = Math.max(at, peerNotBefore.get(peerId) ?? 0);
+	const scheduled = retries.get(peerId);
+	if (scheduled !== undefined && scheduled.at <= due) return;
+	clearTimeout(scheduled?.timer);
+	const timer = setTimeout(
+		() => {
+			retries.delete(peerId);
+			deliverOwed(ctx, peerId);
+		},
+		Math.max(0, due - Date.now()),
 	);
+	retries.set(peerId, { timer, at: due });
 }
 
 /**
@@ -361,6 +398,7 @@ async function deliver(ctx: Peering, peerId: string): Promise<void> {
 			}
 			try {
 				await link.send(peerId, next.alpn, next.req, peer);
+				peerNotBefore.delete(peerId);
 				await sql`delete from peer_outbox where seq = ${next.seq}`;
 				waits.delete(next.seq);
 			} catch (err) {
@@ -382,9 +420,11 @@ async function deliver(ctx: Peering, peerId: string): Promise<void> {
 					continue;
 				}
 				await sql`update peer_outbox set last_error = ${why}, attempts = attempts + 1 where seq = ${next.seq}`;
-				const at = Date.now() + backoff(next.attempts);
+				const at = Date.now() + backoff(ctx, next.attempts);
 				if (failure === "peer") {
-					// Nothing else would get through either; nothing is reordered past what could not go.
+					// Nothing else would get through either; nothing is reordered past what could not go,
+					// and nothing new is sent to it before `at` (deliverOwed, tell).
+					peerNotBefore.set(peerId, at);
 					retryAt(ctx, peerId, at);
 					return;
 				}
@@ -399,8 +439,15 @@ async function deliver(ctx: Peering, peerId: string): Promise<void> {
 	if (earliest !== Number.POSITIVE_INFINITY) retryAt(ctx, peerId, earliest);
 }
 
-/** Starts delivery to every peer something is owed; called when an endpoint attaches. */
+/**
+ * Starts delivery to every peer something is owed; called when this instance's endpoint attaches.
+ * Each peer's backoff is forgotten first: an endpoint that was away made every peer look away, and
+ * what was earned against it says nothing about the peers.
+ */
 export async function deliverAllOwed(ctx: Peering): Promise<void> {
 	const rows: { peer: string }[] = await ctx.sql`select distinct peer from peer_outbox where refused_at is null`;
-	for (const row of rows) deliverOwed(ctx, row.peer);
+	for (const row of rows) {
+		forgetWaits(row.peer);
+		deliverOwed(ctx, row.peer);
+	}
 }
