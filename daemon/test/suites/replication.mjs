@@ -427,7 +427,7 @@ async function heldState(id) {
 			select h.replica::text as replica, r.state, r.stopped_reason, r.last_error, h.snapshot
 			from replica_holdings h join replicas r on r.id = h.replica where h.entry_id = ${id}::uuid`,
 		// `marked` is a bigint, which JSON cannot carry as a number.
-		origin: (await db`select replica::text as replica, unsettled, marked::text as marked, stopped_revision from entry_origins where entry_id = ${id}::uuid`)[0] ?? null,
+		origin: (await db`select unsettled, marked::text as marked, stopped_reason, stopped_revision from entry_origins where entry_id = ${id}::uuid`)[0] ?? null,
 	};
 }
 
@@ -638,7 +638,7 @@ const bothHold = await until(async () => {
 	const ours = all.filter(one => one.id === bothA.id || one.id === bothB.id);
 	return ours.length === 2 && ours.every(one => one.entries >= 1 && one.state !== "running") ? ours : null;
 }, 20000);
-check("and both subscriptions hold it", bothHold !== null, (await sam.req({ op: "replica.list" })).filter(one => one.id === bothA.id || one.id === bothB.id).map(one => ({ state: one.state, entries: one.entries, error: one.last_error })));
+check("and both subscriptions hold it", bothHold !== null, (await sam.req({ op: "replica.list" })).filter(one => one.id === bothA.id || one.id === bothB.id).map(one => ({ which: one.id === bothA.id ? "A" : "B", state: one.state, runs: one.runs, entries: one.entries, lastAt: one.last_at, error: one.last_error, waiting: one.waiting ?? null, skipped: one.skipped })).concat([await heldState(shared.id)]));
 await sam.req({ op: "replica.set", id: bothA.id, stopped: true });
 const sharedNow = await sam.req({ op: "entry.get", id: shared.id }).catch(err => ({ error: err.message }));
 check("stopping one of them leaves the copy the other holds alone", sharedNow?.retired !== true && sharedNow?.restricted !== true && sharedNow?.error === undefined, {
@@ -673,9 +673,19 @@ const pulledLast = await until(async () => {
 	return one !== undefined && one.entries >= 1 && one.state !== "running" ? one : null;
 }, 30000);
 check("both of them hold the copy, the one about to stop having pulled it last", pulledLast !== null, (await sam.req({ op: "replica.list" })).find(r => r.id === leaves.id));
+// Both subscriptions and the copy's holders as the stop finds them, for the checks below: what a
+// pass of either was refused (`last_error`), is held back for (`waiting`, the spacing among it), or
+// left out of the page (`skipped`, what the receiver's weighing refused), and when it last ended.
+const pairState = async () => ({
+	subscriptions: (await sam.req({ op: "replica.list" }))
+		.filter(r => r.id === stays.id || r.id === leaves.id)
+		.map(r => ({ which: r.id === stays.id ? "stays" : "leaves", state: r.state, runs: r.runs, entries: r.entries, lastAt: r.last_at, error: r.last_error, waiting: r.waiting ?? null, skipped: r.skipped })),
+	...(await heldState(covered.id)),
+});
+const pairBeforeStop = await pairState();
 await sam.req({ op: "replica.set", id: leaves.id, stopped: true });
 const stillHeld = await sam.req({ op: "entry.get", id: covered.id }).catch(err => ({ error: err.message }));
-check("stopping the one that pulled it last leaves it to the one still running", stillHeld?.retired !== true && stillHeld?.error === undefined, { retired: stillHeld?.retired, err: stillHeld?.error });
+check("stopping the one that pulled it last leaves it to the one still running", stillHeld?.retired !== true && stillHeld?.error === undefined, { retired: stillHeld?.retired, err: stillHeld?.error, before: pairBeforeStop, after: await pairState() });
 check("and it still says its origin is there", (stillHeld?.imported?.stopped ?? null) === null, stillHeld?.imported);
 // And it is put away after all once nothing holds it: the rule is "another holds it", not "never".
 await sam.req({ op: "replica.set", id: stays.id, stopped: true });
