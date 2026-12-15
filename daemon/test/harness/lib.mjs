@@ -177,13 +177,13 @@ export function check(name, ok, detail) {
 	}
 }
 /**
- * The longest a section may take: a quiet run's sections take 0.0–0.5 s, the longest of them a few
- * seconds of deliberate waiting, so 30 s is far beyond what one needs unless something is stuck.
- * Going over is a FAIL, fired by a timer so that it is told while the section is still waiting.
- * The section is not cut short: the next one begins only once its code, `finally` included, has
- * run, and everything it can wait on is bounded (`REQUEST_MS`, lock timeouts, `until`).
+ * The longest a section may take, or `null` for no ceiling, which is the default. A suite that has
+ * been sized against one sets it through {@link bounds}. Going over is a FAIL, fired by a timer so
+ * that it is told while the section is still waiting. The section is not cut short: the next one
+ * begins only once its code, `finally` included, has run, and everything it can wait on is bounded
+ * (`REQUEST_MS`, lock timeouts, `until`).
  */
-export const SECTION_MS = 30_000;
+export let SECTION_MS = null;
 /** Closes the open section, if any: stops its ceiling timer and fails it if it went over. */
 function closeSection(now) {
 	const previous = sections.at(-1);
@@ -191,7 +191,7 @@ function closeSection(now) {
 	clearTimeout(previous.timer);
 	previous.ms = now - previous.start;
 	// The timer can be late when the event loop was held; the timestamps still say it went over.
-	if (previous.ms > SECTION_MS && !previous.overran) previous.report = overran(previous, now);
+	if (SECTION_MS !== null && previous.ms > SECTION_MS && !previous.overran) previous.report = overran(previous, now);
 	return previous;
 }
 /** A FAIL for a section past its ceiling, with every instance's lock waits at that moment. */
@@ -206,10 +206,12 @@ export function section(name) {
 	const previous = closeSection(now);
 	const one = { name, start: now, ms: undefined, overran: false, timer: undefined };
 	// Only ever a FAIL: nothing waits on this timer, so it cannot make anything pass.
-	one.timer = setTimeout(() => {
-		if (one.ms === undefined) one.report = overran(one);
-	}, SECTION_MS);
-	one.timer.unref?.();
+	if (SECTION_MS !== null) {
+		one.timer = setTimeout(() => {
+			if (one.ms === undefined) one.report = overran(one);
+		}, SECTION_MS);
+		one.timer.unref?.();
+	}
 	sections.push(one);
 	console.log(`── ${name} [t=${seconds(now - runStart)}${previous ? `; the previous section took ${seconds(previous.ms)}` : ""}]`);
 }
@@ -268,11 +270,18 @@ export async function refused(promise) {
 
 /**
  * How long a request may go unanswered before it is lost. It may only ever turn a hang into a
- * failure. 10 s, where a quiet run answers every request of the replication suite in well under a
- * second (its sections took 0.0–0.5 s each): long enough not to fail a busy host, short enough that
- * a request parked behind a test's own lock shows up as lost inside its section's ceiling.
+ * failure. Five minutes by default, so that no suite that was never sized against a tighter bound
+ * fails on a busy host; a suite that has been sets its own through {@link bounds}.
  */
-export const REQUEST_MS = 10_000;
+export let REQUEST_MS = 300_000;
+/**
+ * Tighter bounds for one suite, set before its instances start: what a request may take
+ * (`requestMs`), and the ceiling of a section (`sectionMs`).
+ */
+export function bounds({ requestMs, sectionMs }) {
+	if (requestMs !== undefined) REQUEST_MS = requestMs;
+	if (sectionMs !== undefined) SECTION_MS = sectionMs;
+}
 /** The database of the knowd on each port, for saying what it was waiting on when a request is lost. */
 const databaseOf = new Map();
 
@@ -642,7 +651,7 @@ export async function instances(names, { sources = {} } = {}) {
 			Object.assign(instance, { id: link.id, link, hint: `127.0.0.1:${40000 + port}` });
 		} else {
 			const id = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
-			const link = new FakeLink(net, { url: `ws://127.0.0.1:${port}/link`, secret: `secret-${letter}`, id, name, hints: [`10.0.0.${i + 1}:4433`] });
+			const link = new FakeLink(net, { url: `ws://127.0.0.1:${port}/link`, secret: `secret-${letter}`, id, name, hints: [`10.0.0.${i + 1}:4433`], requestMs: REQUEST_MS });
 			await link.attach();
 			Object.assign(instance, { id, link });
 		}

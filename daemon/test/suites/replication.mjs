@@ -7,10 +7,13 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { SQL } from "bun";
-import { check, connect, DB_PREFIX, done, instances, linkBy, lockWaits, refused, restart, ROOT, section, sleep, stopAll, until } from "../harness/lib.mjs";
+import { bounds, check, connect, DB_PREFIX, done, instances, linkBy, lockWaits, refused, restart, ROOT, section, sleep, stopAll, until } from "../harness/lib.mjs";
 import { migrate } from "../../src/db.ts";
 import { Passes } from "../../src/replication.ts";
 
+// Sized against these: a request answered within 10 s, a section within 30 s (the lock sections'
+// holds are fitted inside both). Other suites keep the harness's wider defaults.
+bounds({ requestMs: 10_000, sectionMs: 30_000 });
 const { list } = await instances(["alpha", "bravo", "charlie"]);
 const [A, B, C] = list;
 const dana = await connect(A.port, { kind: "user", name: "dana" });

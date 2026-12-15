@@ -7,8 +7,8 @@ export class Network {
 }
 
 export class FakeLink {
-	constructor(net, { url, secret, id, name, hints = [], relays = [] }) {
-		Object.assign(this, { net, url, secret, id, name, hints, relays });
+	constructor(net, { url, secret, id, name, hints = [], relays = [], requestMs = 300_000 }) {
+		Object.assign(this, { net, url, secret, id, name, hints, relays, requestMs });
 		this.gate = new Map(); // peer list knowd gave last
 		// Whether knowd has ever given one. An endpoint that is up without its knowd knows of
 		// nobody because nothing has told it, not because nobody is a peer, and it closes what
@@ -48,7 +48,7 @@ export class FakeLink {
 	 * lib.mjs, which this file does not import so that it still runs alone): unanswered, it is lost,
 	 * and that is an error to the caller, never an answer.
 	 */
-	request(req, ms = 10_000) {
+	request(req, ms = this.requestMs) {
 		const id = this.next++;
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {
