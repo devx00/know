@@ -117,11 +117,11 @@ With a section (`know setup link --yes ...`) only that section's answers are acc
 ## What it will and will not do
 
 - **It shows everything first.** Every file it writes (a short one with its content, a login service with the command it runs) and every command it runs, with the directory. What it cannot do for you is listed under "Left to you".
-- **It keeps a copy of what it replaces.** A file that exists and is rewritten or deleted (`~/.know/config.yaml`, the checkout's `.env`, a login service's plist) is first copied to `~/.know/backups/setup-<date>-<time>/`, and the list says where.
+- **It keeps a copy of what it replaces.** A file that exists and is rewritten or deleted (`~/.know/config.yaml`, the checkout's `.env`, a login service's file) is first copied to `~/.know/backups/setup-<date>-<time>/`, and the list says where.
 - **It restarts the compose stack only when you say so.** Attaching knowd to the link endpoint takes effect when the stack is recreated. That is a question of its own (`stack_restart` unattended), the step says `THIS RESTARTS THE COMPOSE STACK`, and it is done last. Without it the wizard changes `.env` and tells you the command.
 - **A key is never shown and never written to the configuration.** The key of an inference service is typed without echo, or, with `--yes`, read from the environment variable `inference.key_env` names (default `KNOW_INFERENCE_KEY`). It goes to the key file, created with mode 0600, and nowhere else: not into `config.yaml`, not into the list of steps, not into `--json`. There is no flag for it, because a flag shows in the process list.
 - **What it writes to knowd is in the list like everything else.** The wizard reads from knowd as the person `user.name` names (on a first run, as the name you just gave it), and writes only what the list says: the discovery default and what each way of being found shows, how requests to be linked are taken, and the starter types.
-- **Login services are macOS (launchd) only.** On other systems the wizard says which command to start from your own service manager.
+- **Login services are launchd agents on macOS and systemd user units on Linux.** Where neither is there (a system without systemd, a container, a login the systemd user manager does not manage), the wizard says which command to start from your own service manager.
 
 ## The sections
 
@@ -196,9 +196,11 @@ An invite or a short pairing code (`know invite`) links an instance straight awa
 
 ### `notifications`: notifications and hand-off
 
-How a notification is shown when something arrives for you (`notify.backend`: `auto`, `terminal-notifier`, `osascript`, `command`, `none`; `notify.command` for a command of your own), and what starts an agent session for a message handed to a new one (`handoff.command`). Both are carried out by `know notify` and `know handoff --watch`, which have to be running: see `services`. It says so when the `know` on PATH is a build without those commands.
+How a notification is shown when something arrives for you (`notify.backend`: `auto`, `terminal-notifier`, `osascript`, `busctl`, `command`, `none`; `notify.command` for a command of your own), and what starts an agent session for a message handed to a new one (`handoff.command`). Both are carried out by `know notify` and `know handoff --watch`, which have to be running: see `services`. It says so when the `know` on PATH is a build without those commands.
 
-The section names the program `auto` comes down to, found as `know notify` finds it: in what launchd gives a job (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) and where Homebrew installs one (`/opt/homebrew/bin`, `/usr/local/bin`). That is the point: the notifier runs from a login service, which has neither your PATH nor your shell's, so `--check` reports what the service will use. When your shell has a `terminal-notifier` somewhere the service would not find, it says so instead of reporting it as the one in use.
+The section names the program `auto` comes down to, found as `know notify` finds it: in what launchd and the systemd user manager give a job (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) and where Homebrew installs one (`/opt/homebrew/bin`, `/usr/local/bin`). That is the point: the notifier runs from a login service, which has neither your PATH nor your shell's, so `--check` reports what the service will use. When your shell has a `terminal-notifier` somewhere the service would not find, it says so instead of reporting it as the one in use. On Linux, `auto` comes down to `busctl`, which comes with systemd and sends the desktop's own notification over D-Bus: nothing to install.
+
+An interactive harness needs a terminal, which the hand-off watcher's login service has none of. When Tern is installed the section offers a Tern tab: `handoff.command` becomes `tern new tab --cwd "$KNOW_HANDOFF_CWD" --keep-open -- /usr/bin/env KNOW_PROJECT="$KNOW_PROJECT" <omp>`, with both programs named by their paths. A Tern tab is started by Tern's own session daemon and gets nothing of the watcher's environment, so the directory and the project the hand-off names are handed to it by name; without them the session would start elsewhere, and the watcher, which waits for a session from that directory, would report the hand-off as failed.
 
 Answers: `notify_backend`, `notify_command`, `handoff_command`.
 
@@ -240,7 +242,7 @@ Answers: `extension` (`link` or `remove`).
 
 ### `services`: login services
 
-The programs that are meant to run from login until logout, each as a launchd job in `~/Library/LaunchAgents`:
+The programs that are meant to run from login until logout: on macOS each as a launchd job in `~/Library/LaunchAgents/<label>.plist`, on Linux each as a systemd user unit `<label>.service` in the directory the systemd user manager reads the units of its user from (`~/.config/systemd/user`, unless the manager's own environment names another `XDG_CONFIG_HOME`).
 
 | Service | Label | Runs | Answer |
 | --- | --- | --- | --- |
@@ -249,9 +251,12 @@ The programs that are meant to run from login until logout, each as a launchd jo
 | Notifier | `dev.know.notify` | `know notify` | `notify_service` |
 | Hand-off watcher | `dev.know.handoff` | `know handoff --watch` | `handoff_service` |
 
-Each answer is `install` or `remove`. Installing writes the plist and runs `launchctl bootstrap`; a service that is there is rewritten and restarted only when its command changed. Removing runs `launchctl bootout` and deletes the plist. `--check` shows for each whether it is installed, loaded and running, and the command it runs; it also says when the link's service passes a flag the installed `know-link` does not have.
+Each answer is `install` or `remove`. A service that is there is rewritten and restarted only when its command changed. `--check` shows for each whether it is installed, loaded (enabled, under systemd) and running, and the command it runs; it also says when the link's service passes a flag the installed `know-link` does not have.
 
-Because launchd gives a job no `PATH`, installing the curator names the omp harness by its path in `inference.command` (provider `omp`), and installing the hand-off watcher does the same for `handoff.command` when it is the bare `omp`. The notifier and the hand-off watcher are offered only when the `know` on PATH has those commands.
+- **macOS.** Installing writes the plist and runs `launchctl bootstrap`; removing runs `launchctl bootout` and deletes the plist. The link endpoint logs to `~/Library/Logs/know-link.log`, the others to `know-curate.log`, `know-notify.log` and `know-handoff.log` beside it.
+- **Linux.** Installing writes the unit, runs `systemctl --user daemon-reload` when the file changed, `systemctl --user enable` when it is not enabled, and `systemctl --user restart`; a unit that is there as it should be is only started when it was stopped. Removing runs `systemctl --user disable --now`, deletes the unit and reloads; with no systemd user manager to ask, removing is left to you, since deleting the file alone would leave what it started running. Each unit restarts its program whenever it stops (`Restart=always`). The link endpoint and the curator are wanted by `default.target`, so they run whenever the systemd user manager does: from login to logout, or from boot with lingering (`loginctl enable-linger`). The notifier and the hand-off watcher are bound to `graphical-session.target`: they start and stop with the desktop, because without one there is nothing to show a notification on or open a terminal in. On a desktop that does not start that target, start them yourself. What each prints goes to the journal: `journalctl --user -u dev.know.notify`.
+
+Because a login service has no `PATH` of yours, installing the curator names the omp harness by its path in `inference.command` (provider `omp`), and installing the hand-off watcher does the same for `handoff.command` when it is the bare `omp`. The notifier and the hand-off watcher are offered only when the `know` on PATH has those commands.
 
 ## What is not in it yet
 

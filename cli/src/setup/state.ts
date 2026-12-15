@@ -56,21 +56,34 @@ export function defaultReach(switches: LinkSwitches): Reach {
 	return { relays: open ? "public" : "none", lookup: open, portMapping: false, localDiscovery: switches.mdns !== "opt-in" };
 }
 
-/** The programs meant to run from login until logout, each as a launchd job of that label. */
+/**
+ * The programs meant to run from login until logout, each as a login service of that label: a
+ * launchd job on macOS, a systemd user unit `<label>.service` on Linux.
+ */
 export const SERVICE_LABELS = { link: "dev.know.link", curator: "dev.know.curate", notify: "dev.know.notify", handoff: "dev.know.handoff" } as const;
 export type ServiceId = keyof typeof SERVICE_LABELS;
 export const SERVICE_IDS: readonly ServiceId[] = ["link", "curator", "notify", "handoff"];
 export const PLUGIN = "@know/extension";
 
-/** A launchd job of the logged-in user. */
+/** What keeps the login services of the logged-in user: launchd on macOS, the systemd user manager on Linux. */
+export type ServiceManager = "launchd" | "systemd";
+
+/** A login service of the logged-in user. */
 export interface Service {
 	label: string;
-	/** Where its plist is, installed or not. */
-	plist: string;
+	/** Where its file is, installed or not: a launchd plist on macOS, a systemd unit elsewhere. */
+	file: string;
 	content: string | null;
+	/** Whether the service manager starts it at login: loaded into launchd, enabled in systemd. */
 	loaded: boolean;
 	pid: number | null;
-	/** The shell command the installed plist runs. */
+	/**
+	 * systemd: not running, and about to be started again (`activating`, while `Restart=` waits).
+	 * A unit that stopped otherwise stays stopped until the next login. launchd keeps a loaded job
+	 * running by itself, so this is false there.
+	 */
+	restarting: boolean;
+	/** The command the installed file runs. */
 	command: string | null;
 }
 
@@ -80,6 +93,8 @@ export interface State {
 	knowHome: string;
 	uid: number;
 	repo: string | null;
+	/** What keeps login services here; null when nothing this wizard knows does. */
+	manager: ServiceManager | null;
 	/** What applies outside any project: defaults, the global file, the environment. */
 	config: Config;
 	configFile: string;
@@ -143,7 +158,9 @@ export interface State {
 	 * What a notification can be shown with, found as `know notify` finds it: a login service has
 	 * no PATH of yours, so a program installed by Homebrew is looked for where Homebrew puts it.
 	 */
-	notifiers: { terminalNotifier: Notifier; osascript: Notifier };
+	notifiers: { terminalNotifier: Notifier; osascript: Notifier; busctl: Notifier };
+	/** The `tern` program, which can open a terminal for a session that a login service starts; null when it is not on PATH. */
+	tern: string | null;
 	services: Record<ServiceId, Service>;
 }
 
@@ -171,12 +188,65 @@ export function healthUrl(daemonUrl: string): string {
 /** The values clap reads as "off" from the variable of a switch. */
 const FALSEY = ["", "n", "no", "f", "false", "off", "0"];
 
-/** The reach the flags and `KNOW_LINK_*` variables of a service's plist ask for, from a build with those switches. */
-export function reachOfPlist(content: string, switches: LinkSwitches): Reach {
-	// The plist this repository ships explains itself with an example of the variables, in a comment.
-	const live = content.replace(/<!--[\s\S]*?-->/g, "");
-	const command = serviceCommand(live) ?? "";
-	const variable = (name: string): string | undefined => new RegExp(`<key>${name}</key>\\s*<string>([^<]*)</string>`).exec(live)?.[1];
+/**
+ * The words of a line of a systemd unit as systemd hands them on: quotes and backslash escapes
+ * undone, `%%` and `$$` single again. Other specifiers (`%h`) are left as they are.
+ */
+function unitWords(line: string): string[] {
+	const words: string[] = [];
+	let word: string | null = null;
+	let quote: string | null = null;
+	for (let at = 0; at < line.length; at++) {
+		const char = line.charAt(at);
+		if (quote === null && /\s/.test(char)) {
+			if (word !== null) words.push(word);
+			word = null;
+			continue;
+		}
+		word ??= "";
+		if (char === "\\" && at + 1 < line.length) word += line.charAt(++at);
+		else if (quote === null && (char === '"' || char === "'")) quote = char;
+		else if (char === quote) quote = null;
+		else if ((char === "%" || char === "$") && line.charAt(at + 1) === char) word += line.charAt(at++);
+		else word += char;
+	}
+	if (word !== null) words.push(word);
+	return words;
+}
+
+/**
+ * What the file of a login service runs, and the variables it sets for it: a launchd plist or a
+ * systemd unit. `command` is the command as the file writes it, which is what a rewrite compares;
+ * `flags` is the same with a unit's quoting undone, which is what its flags are read from.
+ * Comments do not count: the plist this repository ships explains itself with an example of the
+ * variables, in a comment.
+ */
+function serviceParts(content: string): { command: string | null; flags: string; variable(name: string): string | undefined } {
+	if (content.includes("<plist")) {
+		const live = content.replace(/<!--[\s\S]*?-->/g, "");
+		const args = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(live)?.[1];
+		// The `sh -c` command of a plist written by Know: the last string of its `ProgramArguments`.
+		const last = args === undefined ? undefined : [...args.matchAll(/<string>([\s\S]*?)<\/string>/g)].at(-1)?.[1];
+		const command = last === undefined ? null : last.replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+		return { command, flags: command ?? "", variable: name => new RegExp(`<key>${name}</key>\\s*<string>([^<]*)</string>`).exec(live)?.[1] };
+	}
+	const live = content
+		.split("\n")
+		.filter(line => !/^\s*[#;]/.test(line))
+		.join("\n");
+	const command = [...live.matchAll(/^ExecStart=(.*)$/gm)].at(-1)?.[1]?.trim() || null;
+	// `Environment=` takes assignments separated by spaces, each quoted or not; the last one of a name wins.
+	const assignments = [...live.matchAll(/^Environment=(.*)$/gm)].flatMap(match => unitWords(match[1] ?? ""));
+	return {
+		command,
+		flags: command === null ? "" : unitWords(command).join(" "),
+		variable: name => assignments.findLast(assignment => assignment.startsWith(`${name}=`))?.slice(name.length + 1),
+	};
+}
+
+/** The reach the flags and `KNOW_LINK_*` variables of a link service's file ask for, from a build with those switches. */
+export function reachOfService(content: string, switches: LinkSwitches): Reach {
+	const { flags: command, variable } = serviceParts(content);
 	const has = (flag: string, name: string): boolean => {
 		const value = variable(name);
 		return new RegExp(`(^|\\s)${flag}(\\s|$)`).test(command) || (value !== undefined && !FALSEY.includes(value.trim().toLowerCase()));
@@ -194,20 +264,46 @@ export function reachOfPlist(content: string, switches: LinkSwitches): Reach {
 	};
 }
 
-/** The `sh -c` command of a plist written by Know: the last string of its `ProgramArguments`. */
+/** The command the file of a login service runs: the `sh -c` command of a plist, the `ExecStart=` of a unit. Null for a file that is neither. */
 export function serviceCommand(content: string): string | null {
-	const args = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(content)?.[1];
-	const last = args === undefined ? undefined : [...args.matchAll(/<string>([\s\S]*?)<\/string>/g)].at(-1)?.[1];
-	return last === undefined ? null : last.replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+	return serviceParts(content).command;
 }
 
-async function service(host: Host, label: string): Promise<Service> {
-	const plist = join(host.home, "Library", "LaunchAgents", `${label}.plist`);
-	const content = host.read(plist);
-	const printed = host.platform === "darwin" ? await host.look(["launchctl", "print", `gui/${host.uid}/${label}`]) : null;
-	const loaded = printed !== null && printed.code === 0;
-	const pid = loaded ? /^\s*pid = (\d+)/m.exec(printed.stdout)?.[1] : undefined;
-	return { label, plist, content, loaded, pid: pid === undefined ? null : Number(pid), command: content === null ? null : serviceCommand(content) };
+/**
+ * What keeps login services here, and where it reads them from: launchd on macOS; on Linux the
+ * systemd user manager, when it answers, from the directory of its own unit path that is in the
+ * home directory. That follows the manager's environment rather than this shell's, which may name
+ * another `XDG_CONFIG_HOME`.
+ */
+async function serviceManager(host: Host): Promise<{ manager: ServiceManager | null; dir: string }> {
+	const fallback = host.platform === "darwin" ? join(host.home, "Library", "LaunchAgents") : join(host.home, ".config", "systemd", "user");
+	if (host.platform === "darwin") return { manager: "launchd", dir: fallback };
+	if (host.platform !== "linux") return { manager: null, dir: fallback };
+	// A system without systemd, a container, or a login it does not manage has nothing that would keep a service running.
+	const answered = await host.look(["systemctl", "--user", "show", "--property=UnitPath", "--value"]);
+	if (answered === null || answered.code !== 0) return { manager: null, dir: fallback };
+	const own = answered.stdout.split(/\s+/).find(dir => dir.startsWith(`${host.home}/`) && dir.endsWith("/systemd/user"));
+	return { manager: "systemd", dir: own ?? fallback };
+}
+
+async function service(host: Host, manager: ServiceManager | null, dir: string, label: string): Promise<Service> {
+	const file = join(dir, host.platform === "darwin" ? `${label}.plist` : `${label}.service`);
+	const content = host.read(file);
+	const command = content === null ? null : serviceCommand(content);
+	if (manager === "launchd") {
+		const printed = await host.look(["launchctl", "print", `gui/${host.uid}/${label}`]);
+		const loaded = printed !== null && printed.code === 0;
+		const pid = loaded ? /^\s*pid = (\d+)/m.exec(printed.stdout)?.[1] : undefined;
+		return { label, file, content, loaded, pid: pid === undefined ? null : Number(pid), restarting: false, command };
+	}
+	if (manager === "systemd") {
+		const shown = await host.look(["systemctl", "--user", "show", `${label}.service`, "--property=UnitFileState,ActiveState,MainPID"]);
+		const value = (key: string): string | undefined => (shown === null || shown.code !== 0 ? undefined : new RegExp(`^${key}=(.*)$`, "m").exec(shown.stdout)?.[1]);
+		const active = value("ActiveState");
+		const pid = active === "active" ? Number(value("MainPID")) : 0;
+		return { label, file, content, loaded: value("UnitFileState") === "enabled", pid: pid > 0 ? pid : null, restarting: active === "activating", command };
+	}
+	return { label, file, content, loaded: false, pid: null, restarting: false, command };
 }
 
 /** What a running endpoint does on the local network (mDNS), whoever asked for it. */
@@ -258,7 +354,7 @@ async function link(host: Host, installed: Service): Promise<State["link"]> {
 	const reported = await host.look([binary, "status", "--json"]);
 	const status = reported !== null && reported.code === 0 ? parseJson(reported.stdout) : null;
 	let running: State["link"]["running"] = null;
-	let reach = installed.content === null ? null : reachOfPlist(installed.content, switches);
+	let reach = installed.content === null ? null : reachOfService(installed.content, switches);
 	if (isRecord(status) && typeof status.id === "string") {
 		const knowd = isRecord(status.knowd) ? `${String(status.knowd.url)} ${String(status.knowd.state)}` : "unknown";
 		running = { id: status.id, name: String(status.name ?? ""), pid: Number(status.pid ?? 0), relays: strings(status.relays), knowd, lan: lanOfStatus(status) };
@@ -326,9 +422,10 @@ export interface Notifier {
 }
 
 /**
- * What `know notify` looks through for the program that shows a notification: what launchd gives
- * a job, and where Homebrew installs one. A login service has neither your PATH nor your shell's,
- * so what it uses is what is found here, not what your terminal happens to have.
+ * What `know notify` looks through for the program that shows a notification: what launchd and
+ * the systemd user manager give a job, and where Homebrew installs one. A login service has
+ * neither your PATH nor your shell's, so what it uses is what is found here, not what your
+ * terminal happens to have.
  */
 export const NOTIFIER_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"];
 
@@ -348,7 +445,8 @@ export async function probe(host: Host, asUser?: string): Promise<State> {
 	const { config } = loaded;
 	const down = await host.unhealthy(healthUrl(config.daemon.url));
 	const ps = host.repo === null ? null : await host.look(["docker", "compose", "ps", "--services", "--status", "running"], host.repo);
-	const linkService = await service(host, SERVICE_LABELS.link);
+	const { manager, dir } = await serviceManager(host);
+	const linkService = await service(host, manager, dir, SERVICE_LABELS.link);
 	const know = host.which("know");
 	const has = async (command: string): Promise<boolean> => know !== null && (await host.look([know, command, "--help"]))?.code === 0;
 	const keyPath = config.inference.key_file === null ? null : expandHome(config.inference.key_file, host.home);
@@ -358,6 +456,7 @@ export async function probe(host: Host, asUser?: string): Promise<State> {
 		knowHome: host.knowHome,
 		uid: host.uid,
 		repo: host.repo,
+		manager,
 		config,
 		configFile: join(host.knowHome, "config.yaml"),
 		problems: loaded.problems,
@@ -375,12 +474,17 @@ export async function probe(host: Host, asUser?: string): Promise<State> {
 		},
 		key: { path: keyPath, mode: keyPath === null ? null : host.mode(keyPath), inEnv: (host.env[config.inference.key_env] ?? "").trim() !== "" },
 		know: know === null ? null : { path: know, notify: await has("notify"), handoff: await has("handoff") },
-		notifiers: { terminalNotifier: notifier(host, "terminal-notifier"), osascript: host.platform === "darwin" ? notifier(host, "osascript") : { service: null, shell: null } },
+		notifiers: {
+			terminalNotifier: notifier(host, "terminal-notifier"),
+			osascript: host.platform === "darwin" ? notifier(host, "osascript") : { service: null, shell: null },
+			busctl: host.platform === "linux" ? notifier(host, "busctl") : { service: null, shell: null },
+		},
+		tern: host.which("tern"),
 		services: {
 			link: linkService,
-			curator: await service(host, SERVICE_LABELS.curator),
-			notify: await service(host, SERVICE_LABELS.notify),
-			handoff: await service(host, SERVICE_LABELS.handoff),
+			curator: await service(host, manager, dir, SERVICE_LABELS.curator),
+			notify: await service(host, manager, dir, SERVICE_LABELS.notify),
+			handoff: await service(host, manager, dir, SERVICE_LABELS.handoff),
 		},
 	};
 }

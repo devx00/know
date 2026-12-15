@@ -1,8 +1,8 @@
 /**
  * A machine for `know setup` to work on that is not this one: a home directory and a checkout
- * under one root, and stand-ins for the programs the wizard starts (launchctl, cargo, know-link,
- * omp, docker) that record what they were asked and remember its effect, so that a second run
- * finds what the first one left. Files are real, and only under the root.
+ * under one root, and stand-ins for the programs the wizard starts (launchctl or systemctl,
+ * cargo, know-link, omp, docker) that record what they were asked and remember its effect, so
+ * that a second run finds what the first one left. Files are real, and only under the root.
  */
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -19,11 +19,17 @@ export const LINK_HELP = {
 
 /** What the stand-in programs remember. */
 export interface Machine {
+	/** macOS, where launchd keeps the login services, or Linux, where the systemd user manager does. */
+	platform: "darwin" | "linux";
+	/** Linux: whether the systemd user manager answers `systemctl --user`. */
+	systemd: boolean;
 	/** `run --help` of the installed `know-link`; null when it is not installed. */
 	linkHelp: string | null;
 	linkName: string;
-	/** The launchd jobs that are loaded, with their process ids. */
+	/** The login services that are running, by label, with their process ids: loaded launchd jobs, active systemd units. */
 	loaded: Record<string, number>;
+	/** The systemd units that are enabled, by label. */
+	enabled: string[];
 	/** The directory the Know plugin of omp is linked from; null when there is none. */
 	plugin: string | null;
 	composeUp: boolean;
@@ -32,6 +38,8 @@ export interface Machine {
 	omp: boolean;
 	/** Where terminal-notifier is: nowhere, where Homebrew puts it, or only somewhere your shell has on PATH. */
 	terminalNotifier: "none" | "homebrew" | "elsewhere";
+	/** Whether Tern's `tern` is on PATH. */
+	tern: boolean;
 	/** Which of the commands that came later the `know` on PATH has. */
 	knowCommands: string[];
 	/** What knowd asked the endpoint to do on the local network, whatever it was started with. */
@@ -39,14 +47,18 @@ export interface Machine {
 }
 
 export const FRESH: Machine = {
+	platform: "darwin",
+	systemd: true,
 	linkHelp: null,
 	linkName: "sandbox.local",
 	loaded: {},
+	enabled: [],
 	plugin: null,
 	composeUp: true,
 	cargo: true,
 	omp: true,
 	terminalNotifier: "none",
+	tern: false,
 	knowCommands: ["notify", "handoff"],
 	knowdMdns: "off",
 };
@@ -124,22 +136,27 @@ export function fakeHost(options: FakeOptions): Fake {
 		const machine = read();
 		return {
 			know: join(home, ".local", "bin", "know"),
-			launchctl: "/bin/launchctl",
 			docker: join(bin, "docker"),
-			osascript: "/usr/bin/osascript",
+			...(machine.platform === "darwin" ? { launchctl: "/bin/launchctl", osascript: "/usr/bin/osascript" } : { systemctl: "/usr/bin/systemctl", busctl: "/usr/bin/busctl" }),
 			...(machine.terminalNotifier === "none"
 				? {}
 				: { "terminal-notifier": machine.terminalNotifier === "homebrew" ? "/opt/homebrew/bin/terminal-notifier" : join(home, "bin", "terminal-notifier") }),
 			...(machine.cargo ? { cargo: join(bin, "cargo") } : {}),
 			...(machine.omp ? { omp: join(bin, "omp") } : {}),
+			...(machine.tern ? { tern: join(bin, "tern") } : {}),
 			...(machine.linkHelp === null ? {} : { "know-link": linkBinary }),
 		};
 	};
 	const is = (program: string | undefined, name: string): boolean => program !== undefined && basename(program) === name;
+	const unitFile = (label: string): string => join(home, ".config", "systemd", "user", `${label}.service`);
 	const linkCommand = (): string => {
 		const plist = join(home, "Library", "LaunchAgents", "dev.know.link.plist");
-		return existsSync(plist) ? readFileSync(plist, "utf8").replace(/<!--[\s\S]*?-->/g, "") : "";
+		const unit = unitFile("dev.know.link");
+		if (existsSync(plist)) return readFileSync(plist, "utf8").replace(/<!--[\s\S]*?-->/g, "");
+		return existsSync(unit) ? readFileSync(unit, "utf8").replace(/^#.*$/gm, "") : "";
 	};
+	/** The label of `<label>.service`, as systemctl is given a unit. */
+	const unitLabel = (name: string | undefined): string => basename(name ?? "", ".service");
 	const linkStatus = (machine: Machine): Ran => {
 		const pid = machine.loaded["dev.know.link"];
 		if (pid === undefined) return refused(1, "know-link: no endpoint is running");
@@ -172,6 +189,15 @@ export function fakeHost(options: FakeOptions): Fake {
 		if (is(program, "launchctl") && args[0] === "print") {
 			const pid = machine.loaded[basename(args[1] ?? "")];
 			return pid === undefined ? refused(113, "Could not find service") : { code: 0, stdout: `\tstate = running\n\tpid = ${pid}\n`, stderr: "" };
+		}
+		if (is(program, "systemctl") && args[0] === "--user" && args[1] === "show") {
+			if (!machine.systemd) return refused(1, "Failed to connect to bus: No medium found");
+			// As the manager lists it: the directory `systemctl set-property` writes to comes before the one units are installed in.
+			if (args[2] === "--property=UnitPath") return { code: 0, stdout: `${join(home, ".config", "systemd", "user.control")} /run/user/${UID}/systemd/transient ${join(home, ".config", "systemd", "user")} /etc/systemd/user /usr/lib/systemd/user\n`, stderr: "" };
+			const label = unitLabel(args[2]);
+			const pid = machine.loaded[label];
+			const fileState = machine.enabled.includes(label) ? "enabled" : existsSync(unitFile(label)) ? "disabled" : "";
+			return { code: 0, stdout: `MainPID=${pid ?? 0}\nActiveState=${pid === undefined ? "inactive" : "active"}\nUnitFileState=${fileState}\n`, stderr: "" };
 		}
 		if (is(program, "know") && args[1] === "--help") return machine.knowCommands.includes(args[0] ?? "") ? DONE : refused(1, `know: There is no command \`${args[0]}\`.`);
 		if (is(program, "know-link") && machine.linkHelp !== null) {
@@ -220,6 +246,40 @@ export function fakeHost(options: FakeOptions): Fake {
 			});
 			return DONE;
 		}
+		if (is(program, "systemctl") && args[0] === "--user") {
+			if (!machine.systemd) return refused(1, "Failed to connect to bus: No medium found");
+			const [verb, ...rest] = args.slice(1);
+			const label = unitLabel(rest.at(-1));
+			if (verb === "daemon-reload") return DONE;
+			if (verb === "disable" && rest[0] === "--now") {
+				change(next => {
+					next.enabled = next.enabled.filter(name => name !== label);
+					delete next.loaded[label];
+				});
+				return DONE;
+			}
+			if (!existsSync(unitFile(label))) return refused(5, `Unit ${label}.service not found.`);
+			if (verb === "enable") {
+				change(next => {
+					if (!next.enabled.includes(label)) next.enabled.push(label);
+				});
+				return DONE;
+			}
+			if (verb === "stop") {
+				change(next => {
+					delete next.loaded[label];
+				});
+				return DONE;
+			}
+			if (verb === "restart") {
+				change(next => {
+					next.loaded[label] = 4000 + Object.keys(next.loaded).length;
+				});
+				// The endpoint makes its state directory, and in it the secret knowd is given, when it first runs.
+				if (label === "dev.know.link") put(join(home, ".know", "link", "knowd.secret"), "stand-in\n");
+				return DONE;
+			}
+		}
 		if (is(program, "know-link") && args[0] === "name" && args[1] !== undefined) {
 			const name = args[1];
 			change(next => {
@@ -242,7 +302,7 @@ export function fakeHost(options: FakeOptions): Fake {
 		return refused(127, `the fake machine has no program for: ${argv.join(" ")}`);
 	};
 	const host: Host = {
-		platform: "darwin",
+		platform: read().platform,
 		home,
 		knowHome: join(home, ".know"),
 		uid: UID,

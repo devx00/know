@@ -60,7 +60,8 @@ export function describe(host: Host, state: State, actions: readonly Action[], s
 		const replaces = (action.kind === "write" || action.kind === "remove") && kept.includes(action.path);
 		lines.push(`${String(index + 1).padStart(2)}. ${title(action, state)}${replaces && action.kind === "write" ? "  (replaces the one there)" : ""}`);
 		if (action.kind === "write") {
-			const command = action.content.startsWith("<?xml") ? serviceCommand(action.content) : null;
+			// A login service's file is shown by the command it runs, which its `what` names; any other file line by line.
+			const command = serviceCommand(action.content);
 			lines.push(`      ${action.what}`);
 			if (command === null) lines.push(...action.content.trimEnd().split("\n").map(line => `      | ${line}`));
 		} else if (action.kind === "run" || action.kind === "secret" || action.kind === "remove") {

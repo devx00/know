@@ -254,9 +254,9 @@ What runs on your machine beside knowd: how `know notify` tells you that somethi
 
 | Key | Type | Default | Environment | Meaning |
 | --- | --- | --- | --- | --- |
-| `notify.backend` | `auto`, `terminal-notifier`, `osascript`, `command` or `none` | `auto` | `KNOW_NOTIFY_BACKEND` | `auto`: `notify.command` when set, else `terminal-notifier` when installed, else `osascript`; when one fails the next is tried. A named one: that one only. `none`: nothing is shown; the inbox still holds what arrived. |
+| `notify.backend` | `auto`, `terminal-notifier`, `osascript`, `busctl`, `command` or `none` | `auto` | `KNOW_NOTIFY_BACKEND` | `auto`: `notify.command` when set, else `terminal-notifier` when installed, else `osascript`, else `busctl` (the desktop's notifications on Linux); when one fails the next is tried. A named one: that one only. `none`: nothing is shown; the inbox still holds what arrived. |
 | `notify.command` | a command | none | `KNOW_NOTIFY_COMMAND` | Run through `sh -c` for each notification, with `KNOW_NOTIFY_TITLE`, `KNOW_NOTIFY_BODY`, `KNOW_NOTIFY_KIND`, `KNOW_NOTIFY_FROM` and `KNOW_NOTIFY_ID` in its environment and the whole notification as JSON on standard input. A non-zero exit counts as not delivered. |
-| `handoff.command` | a command | `omp` | `KNOW_HANDOFF_COMMAND` | Run through `sh -c` with the brief appended as one argument, in the directory the hand-off names: `omp "<brief>"`. It gets `KNOW_HANDOFF_ID`, `KNOW_HANDOFF_BRIEF`, `KNOW_HANDOFF_CWD` and `KNOW_HANDOFF_PROJECT`. Under launchd, name the harness by its path, and wrap it in something that opens a terminal when it needs one. |
+| `handoff.command` | a command | `omp` | `KNOW_HANDOFF_COMMAND` | Run through `sh -c` with the brief appended as one argument, in the directory the hand-off names: `omp "<brief>"`. It gets `KNOW_HANDOFF_ID`, `KNOW_HANDOFF_BRIEF`, `KNOW_HANDOFF_CWD` and `KNOW_HANDOFF_PROJECT`. Under a login service, name the harness by its path, and wrap it in something that opens a terminal when it needs one (`know setup notifications` offers a Tern tab). |
 
 ### `work.*`
 
@@ -394,7 +394,7 @@ know config set --global inference.command "$(command -v omp)"
 
 The session runs unattended with its tool calls approved, so it is given the Know tools and nothing else (`--tools`): no shell, no files, no web. A note is text anyone may have written, and must not be able to talk the curator into more than recording. The session is not saved, and is stopped if it has not finished in 30 minutes.
 
-A bare name in `inference.command` is found on `PATH`. A background job (launchd, cron) does not have your shell's `PATH`: give the path.
+A bare name in `inference.command` is found on `PATH`. A background job (launchd, a systemd user unit, cron) does not have your shell's `PATH`: give the path.
 
 ### Provider `openai`: a service
 
@@ -420,7 +420,7 @@ To change it, create an ingestion called `curate`: `~/.know/ingest/curate.md` (`
 
 ### Running curation in the background
 
-On macOS, as a launchd agent that runs `know curate --watch` from login to logout: [cli/macos/dev.know.curate.plist](../cli/macos/dev.know.curate.plist), installed with
+`know setup services` installs a login service that runs `know curate --watch` from login to logout: a launchd agent on macOS, a systemd user unit on Linux, whose log is the journal (`journalctl --user -u dev.know.curate`). By hand on macOS: [cli/macos/dev.know.curate.plist](../cli/macos/dev.know.curate.plist), installed with
 
 ```sh
 cp cli/macos/dev.know.curate.plist ~/Library/LaunchAgents/

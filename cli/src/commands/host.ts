@@ -1,8 +1,8 @@
 /**
  * What runs on a person's machine beside knowd, which can neither show a notification nor start a
  * program there: `know notify` tells the person what arrived, `know handoff --watch` starts the
- * agent sessions they handed inbox items to. Both stay up and reconnect; launchd keeps them
- * running (`cli/macos/dev.know.notify.plist`, `cli/macos/dev.know.handoff.plist`).
+ * agent sessions they handed inbox items to. Both stay up and reconnect; a login service keeps
+ * them running (`know setup services`: launchd on macOS, the systemd user manager on Linux).
  */
 import { closeSync, mkdirSync, openSync, realpathSync, statSync, writeSync } from "node:fs";
 import { homedir, hostname } from "node:os";
@@ -15,8 +15,8 @@ import type { Context } from "../context.ts";
 import { bold, count, dim, indent, listing, oneLine, when } from "../format.ts";
 import { choice } from "./shared.ts";
 
-const BACKENDS = ["auto", "terminal-notifier", "osascript", "command", "none"] as const satisfies readonly NotifyBackend[];
-type Means = "command" | "terminal-notifier" | "osascript";
+const BACKENDS = ["auto", "terminal-notifier", "osascript", "busctl", "command", "none"] as const satisfies readonly NotifyBackend[];
+type Means = "command" | "terminal-notifier" | "osascript" | "busctl";
 
 const RECONNECT_MS = 10_000;
 /** A notifier that has not returned by then is left behind: the next notification must not wait for it. */
@@ -96,7 +96,7 @@ function telling(notification: Notification): Telling {
 	};
 }
 
-/** Where a launchd job's PATH does not reach: a service has neither your shell's PATH nor Homebrew's. */
+/** Where a login service's PATH does not reach: a service has neither your shell's PATH nor Homebrew's. */
 const ALSO_IN = ["/opt/homebrew/bin", "/usr/local/bin"];
 
 /** The program to run for a name: the one on PATH, else the one in a place PATH may be missing. */
@@ -139,16 +139,34 @@ function meansFor(backend: NotifyBackend, command: string | null): Teller[] {
 		return [{ means: backend, program }];
 	}
 	const means: Teller[] = command === null ? [] : [{ means: "command", program: "sh" }];
-	for (const name of ["terminal-notifier", "osascript"] as const) {
+	for (const name of ["terminal-notifier", "osascript", "busctl"] as const) {
 		const program = programPath(name);
 		if (program !== null) means.push({ means: name, program });
 	}
 	if (means.length === 0) {
 		throw new UsageError(
-			`There is nothing to notify with on this machine: neither \`terminal-notifier\` nor \`osascript\` is on PATH or in ${ALSO_IN.join(" or ")}, and \`notify.command\` is not set. Set one (know config set --global notify.command '<command>'), or \`notify.backend none\` to say that none is wanted.`,
+			`There is nothing to notify with on this machine: none of \`terminal-notifier\`, \`osascript\` and \`busctl\` is on PATH or in ${ALSO_IN.join(" or ")}, and \`notify.command\` is not set. Set one (know config set --global notify.command '<command>'), or \`notify.backend none\` to say that none is wanted.`,
 		);
 	}
 	return means;
+}
+
+/** Whether the desktop's notification server reads markup in a body (`body-markup`): asked once per process, and again while it cannot be asked. */
+let bodyMarkup: boolean | undefined;
+
+/** Shows `told` by the freedesktop.org notification service of the desktop, over D-Bus with systemd's busctl. */
+async function desktopNotify(busctl: string, told: Telling): Promise<void> {
+	const service = ["org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications"];
+	if (bodyMarkup === undefined) {
+		const asked = Bun.spawn([busctl, "--user", "--", "call", ...service, "GetCapabilities"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: DELIVER_TIMEOUT_MS });
+		const [capabilities, code] = await Promise.all([new Response(asked.stdout).text(), asked.exited]);
+		if (code === 0) bodyMarkup = capabilities.includes('"body-markup"');
+	}
+	// Escaped unless the server is known to read no markup: one that does would read `<` and `&` in a message as markup.
+	const body = bodyMarkup === false ? told.body : told.body.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+	// `Notify(app_name, replaces_id, app_icon, summary, body, actions, hints, expire_timeout)`. busctl takes each string
+	// argument as it is; after `--`, one that starts with `-` is not an option.
+	await run([busctl, "--user", "--", "call", ...service, "Notify", "susssasa{sv}i", "Know", "0", "", told.title, body, "0", "0", "-1"], {});
 }
 
 async function run(argv: string[], options: { env?: Record<string, string>; stdin?: string }): Promise<void> {
@@ -177,6 +195,8 @@ function deliverBy(teller: Teller, told: Telling, command: string | null, open: 
 		case "osascript":
 			// The texts are arguments, not part of the script, so nothing in a message is run as AppleScript.
 			return run([teller.program, "-e", "on run argv", "-e", 'display notification (item 2 of argv) with title "Know" subtitle (item 1 of argv)', "-e", "end run", told.title, told.body], {});
+		case "busctl":
+			return desktopNotify(teller.program, told);
 	}
 }
 
@@ -236,7 +256,13 @@ async function notify(ctx: Context, input: Input): Promise<void> {
 					? "`notify.backend` is `none`: nothing is shown. What arrives still waits in `know inbox`."
 					: result.by === null
 						? "The test notification could NOT be delivered."
-						: `Delivered the test notification by ${tellerLabel(result.by, command)}.${result.by.means === "command" ? "" : " If nothing appeared, allow notifications for it in System Settings > Notifications."}`,
+						: `Delivered the test notification by ${tellerLabel(result.by, command)}.${
+								result.by.means === "command"
+									? ""
+									: result.by.means === "busctl"
+										? " If nothing appeared, check whether the desktop is set not to disturb."
+										: " If nothing appeared, allow notifications for it in System Settings > Notifications."
+							}`,
 				...result.failures.map(failure => `  failed: ${failure}`),
 			].join("\n"),
 		);
@@ -480,9 +506,9 @@ export const HOST: readonly Command[] = [
 		summary: "Stay up and tell you, by a system notification or a command of yours, whenever something arrives for you.",
 		details: [
 			"Runs until stopped. It watches knowd as you and tells you of each message that opens or adds to an inbox item, each request from another instance that waits for your answer, and each proposed write that waits for you. When it starts it tells you of what waits already (as one notification when there is much).",
-			"How it tells you is `notify.backend` (know config set --global notify.backend <backend>):\n  auto               `notify.command` when it is set, else terminal-notifier when it is installed, else osascript; when one fails the next is tried\n  terminal-notifier  Notification Center, through the program of that name (brew install terminal-notifier); a click opens the web UI\n  osascript          macOS's own `display notification`; nothing to install\n  command            `notify.command`, run through `sh -c` with KNOW_NOTIFY_TITLE, KNOW_NOTIFY_BODY, KNOW_NOTIFY_KIND, KNOW_NOTIFY_FROM, KNOW_NOTIFY_ID and the whole notification as JSON on standard input (its `actions` say which request each choice sends)\n  none               nothing is shown",
+			"How it tells you is `notify.backend` (know config set --global notify.backend <backend>):\n  auto               `notify.command` when it is set, else terminal-notifier when it is installed, else osascript, else busctl; when one fails the next is tried\n  terminal-notifier  Notification Center, through the program of that name (brew install terminal-notifier); a click opens the web UI\n  osascript          macOS's own `display notification`; nothing to install\n  busctl             the desktop's own notifications on Linux (freedesktop.org, over D-Bus), sent with systemd's busctl; nothing to install\n  command            `notify.command`, run through `sh -c` with KNOW_NOTIFY_TITLE, KNOW_NOTIFY_BODY, KNOW_NOTIFY_KIND, KNOW_NOTIFY_FROM, KNOW_NOTIFY_ID and the whole notification as JSON on standard input (its `actions` say which request each choice sends)\n  none               nothing is shown",
 			"A system notification only tells: you act with `know inbox`, `know contacts` and `know proposals`, the web UI, or the TUI. In an omp session the Know extension tells you there by itself.",
-			"`cli/macos/dev.know.notify.plist` runs this from login to logout. One line is printed per notification, with how it was delivered.",
+			"`know setup services` runs this from login to logout, as a launchd agent on macOS or a systemd user unit on Linux. One line is printed per notification, with how it was delivered.",
 		].join("\n\n"),
 		flags: [
 			{ name: "test", kind: "boolean", description: "Deliver one sample notification the configured way, say how it went, and stop. Needs no knowd." },
@@ -499,7 +525,7 @@ export const HOST: readonly Command[] = [
 			"`know inbox hand <id>` without --to (and the same choice in the web UI or a notification) asks for a new agent session. knowd cannot start one; a machine of yours that runs `know handoff --watch` does.",
 			"With --watch this runs until stopped. It takes each hand-off (of several machines watching, one gets it) and starts `handoff.command` (by default `omp`) with the brief as its one argument, in the directory the hand-off names, else your home directory. The brief says who wrote, what they wrote, your instruction, and how to answer. The session is reported as started when it connects to knowd, which it does through the Know extension; when the command fails or no session appears within --wait, the hand-off is reported as failed with the reason, and `know handoff --all` shows it.",
 			"The session runs as you, with everything your harness lets an agent do on this machine, on a message someone else wrote. Hand over only what you would paste into an agent yourself.",
-			"The command gets KNOW_HANDOFF_ID, KNOW_HANDOFF_BRIEF, KNOW_HANDOFF_CWD and KNOW_HANDOFF_PROJECT (and KNOW_PROJECT when the hand-off names a project). An interactive harness needs a terminal, which a background service has none of: point `handoff.command` at something that opens one. `cli/macos/dev.know.handoff.plist` runs the watcher from login to logout.",
+			"The command gets KNOW_HANDOFF_ID, KNOW_HANDOFF_BRIEF, KNOW_HANDOFF_CWD and KNOW_HANDOFF_PROJECT (and KNOW_PROJECT when the hand-off names a project). An interactive harness needs a terminal, which a background service has none of: point `handoff.command` at something that opens one (`know setup notifications` offers a Tern tab when Tern is installed). `know setup services` runs the watcher from login to logout, as a launchd agent on macOS or a systemd user unit on Linux.",
 		].join("\n\n"),
 		flags: [
 			{ name: "watch", kind: "boolean", description: "Stay up and start a session for each hand-off." },

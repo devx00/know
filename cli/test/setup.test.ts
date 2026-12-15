@@ -15,9 +15,9 @@ import type { Context } from "../src/context.ts";
 import { AnswerError, type Answers, answersOfFile, readAnswers } from "../src/setup/answers.ts";
 import { apply, describe as describePlan, stampOf } from "../src/setup/apply.ts";
 import type { Host } from "../src/setup/host.ts";
-import { type Action, buildPlan, linkFlags, linkServiceCommand, plist, Secret, type Secrets } from "../src/setup/plan.ts";
+import { type Action, buildPlan, linkFlags, linkServiceCommand, plist, Secret, type Secrets, unit } from "../src/setup/plan.ts";
 import { SECTIONS } from "../src/setup/sections.ts";
-import { CURRENT_SWITCHES, defaultReach, probe, type Reach, reachOfPlist, switchesOf } from "../src/setup/state.ts";
+import { CURRENT_SWITCHES, defaultReach, probe, type Reach, reachOfService, switchesOf } from "../src/setup/state.ts";
 import { lineUi } from "../src/setup/ui.ts";
 import { type Fake, fakeHost, type KnowdMemory, knowdMemory, LINK_HELP, type Machine, memoryKnowd, STARTER_NAMES } from "./fake-host.ts";
 
@@ -470,17 +470,32 @@ describe("the link endpoint's switches", () => {
 	test("a service's command reads back as the reach it was written for", () => {
 		for (const switches of [CURRENT_SWITCHES, switchesOf(LINK_HELP.announcing)]) {
 			for (const reach of reaches) {
-				const content = plist("dev.know.link", "test", linkServiceCommand("/home/sam/.cargo/bin/know-link", "/home/sam", reach, switches), 10);
-				expect(reachOfPlist(content, switches)).toEqual(reach);
+				const launchd = plist("dev.know.link", "test", linkServiceCommand("launchd", "/home/sam/.cargo/bin/know-link", "/home/sam", reach, switches), 10);
+				expect(reachOfService(launchd, switches)).toEqual(reach);
+				const systemd = unit("Know link endpoint", "test", linkServiceCommand("systemd", "/home/sam/.cargo/bin/know-link", "/home/sam", reach, switches), 10, false);
+				expect(reachOfService(systemd, switches)).toEqual(reach);
 			}
 		}
 	});
 
 	test("variables count, an example in a comment does not", () => {
 		const shipped = `<!--\n<key>EnvironmentVariables</key>\n<dict><key>KNOW_LINK_PUBLIC_RELAYS</key><string>true</string></dict>\n-->\n${plist("dev.know.link", "test", 'exec "$HOME/.cargo/bin/know-link" run', 10)}`;
-		expect(reachOfPlist(shipped, CURRENT_SWITCHES)).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: false });
+		expect(reachOfService(shipped, CURRENT_SWITCHES)).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: false });
 		const set = shipped.replace("<key>RunAtLoad</key>", "<key>EnvironmentVariables</key><dict><key>KNOW_LINK_LOCAL_DISCOVERY</key><string>true</string><key>KNOW_LINK_LOOKUP</key><string>false</string></dict><key>RunAtLoad</key>");
-		expect(reachOfPlist(set, CURRENT_SWITCHES)).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: true });
+		expect(reachOfService(set, CURRENT_SWITCHES)).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: true });
+		const quiet = `# Environment=KNOW_LINK_PUBLIC_RELAYS=true\n${unit("Know link endpoint", "test", "%h/.cargo/bin/know-link run", 10, false)}`;
+		expect(reachOfService(quiet, CURRENT_SWITCHES)).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: false });
+		const told = quiet.replace("[Service]\n", '[Service]\nEnvironment=KNOW_LINK_LOCAL_DISCOVERY=true "KNOW_LINK_PUBLIC_RELAYS=1"\n');
+		expect(reachOfService(told, CURRENT_SWITCHES)).toEqual({ relays: "public", lookup: false, portMapping: false, localDiscovery: true });
+	});
+
+	test("a unit's command line is written as systemd reads it, and read back as it was meant", () => {
+		const reach: Reach = { relays: ["https://relay.example/a%2Fb", "https://relay.example/?x=1&y=$2"], lookup: true, portMapping: false, localDiscovery: false };
+		const command = linkServiceCommand("systemd", "/home/sam/my $tools/know-link", "/home/sam", reach, CURRENT_SWITCHES);
+		// `%` would start a specifier and `$` a variable in an argument; in the program systemd expands no variable.
+		expect(command).toBe('"%h/my $tools/know-link" run --relay "https://relay.example/a%%2Fb,https://relay.example/?x=1&y=$$2" --lookup');
+		const content = unit("Know link endpoint", "test", command, 10, false);
+		expect(reachOfService(content, CURRENT_SWITCHES)).toEqual(reach);
 	});
 
 	test("the current build: `--local-discovery` is what was chosen, whatever knowd has the endpoint doing", async () => {
@@ -503,6 +518,154 @@ describe("the link endpoint's switches", () => {
 		const off = buildPlan(after, { link_local_discovery: false }, {}, ALL);
 		expect(written(box, off, LINK_PLIST)).toContain(RUNS('exec "$HOME/.cargo/bin/know-link" run 2>>"$HOME/Library/Logs/know-link.log"'));
 		expect(JSON.stringify([on, off])).not.toContain("--no-local-discovery");
+	});
+});
+
+describe("on Linux", () => {
+	const UNITS = ".config/systemd/user";
+	const LINUX_SERVICES: Answers = { link_service: "install", curator_service: "install", notify_service: "install", handoff_service: "install" };
+
+	test("the login services are systemd user units; the notifier and the hand-off watcher go with the desktop", async () => {
+		const box = sandbox({ platform: "linux", linkHelp: LINK_HELP.current }, { ".know/config.yaml": "user:\n  name: sam\n" });
+		const state = await probe(box.host);
+		expect(state.manager).toBe("systemd");
+		const actions = buildPlan(state, { ...LINUX_SERVICES, link_attach: true, stack_restart: true }, {}, ALL);
+		const started = (label: string): string[] => [
+			"services: run systemctl --user daemon-reload",
+			`services: run systemctl --user enable ${label}.service`,
+			`services: run systemctl --user restart ${label}.service`,
+		];
+		expect(brief(box, actions)).toEqual([
+			"link: write <repo>/.env",
+			`services: write <home>/${UNITS}/dev.know.link.service`,
+			...started("dev.know.link"),
+			// A login service has no PATH of yours: the harness is named by its path, as for launchd.
+			"services: config inference.command=<root>/bin/omp",
+			`services: write <home>/${UNITS}/dev.know.curate.service`,
+			...started("dev.know.curate"),
+			`services: write <home>/${UNITS}/dev.know.notify.service`,
+			...started("dev.know.notify"),
+			"services: config handoff.command=<root>/bin/omp",
+			`services: write <home>/${UNITS}/dev.know.handoff.service`,
+			...started("dev.know.handoff"),
+			"link: run docker compose up -d [stack]",
+		]);
+		const link = written(box, actions, `${UNITS}/dev.know.link.service`);
+		expect(link).toContain("\nExecStart=%h/.cargo/bin/know-link run\n");
+		expect(link).toContain("\nRestart=always\nRestartSec=10\n");
+		expect(link).toContain("\nWantedBy=default.target\n");
+		expect(link).toContain("Log: journalctl --user -u dev.know.link");
+		expect(written(box, actions, `${UNITS}/dev.know.curate.service`)).toContain("\nExecStart=%h/.local/bin/know curate --watch\n");
+		const notify = written(box, actions, `${UNITS}/dev.know.notify.service`);
+		expect(notify).toContain("\nExecStart=%h/.local/bin/know notify\n");
+		// Started with the desktop and stopped with it: there is nothing to show a notification on, or open a terminal in, without one.
+		expect(notify).toContain("\nPartOf=graphical-session.target\nAfter=graphical-session.target\n");
+		expect(notify).toContain("\nWantedBy=graphical-session.target\n");
+		expect(written(box, actions, `${UNITS}/dev.know.handoff.service`)).toContain("\nWantedBy=graphical-session.target\n");
+		const text = describePlan(box.host, state, actions, STAMP);
+		expect(text).toContain("the login service: %h/.local/bin/know notify");
+		expect(text).not.toContain("[Service]");
+
+		const outcomes = await apply(box.host, state, actions, STAMP, () => {});
+		expect(outcomes.filter(outcome => outcome.failure !== null)).toEqual([]);
+		expect(ran(box).filter(command => command.startsWith("systemctl --user enable"))).toHaveLength(4);
+		expect(ran(box).at(-1)).toBe("docker compose up -d");
+		expect(box.machine().enabled).toEqual(["dev.know.link", "dev.know.curate", "dev.know.notify", "dev.know.handoff"]);
+		expect(Object.keys(box.machine().loaded)).toEqual(["dev.know.link", "dev.know.curate", "dev.know.notify", "dev.know.handoff"]);
+		expect(configOf(box).handoff.command).toBe(join(box.root, "bin", "omp"));
+
+		const after = await probe(box.host);
+		expect(after.link.reach).toEqual({ relays: "none", lookup: false, portMapping: false, localDiscovery: false });
+		const services = SECTIONS.find(section => section.id === "services")?.check(after) ?? [];
+		expect(services.map(finding => finding.level)).toEqual(["ok", "ok", "ok", "ok"]);
+		expect(services[0]?.text).toContain("login service dev.know.link.service, running (pid ");
+		// Asked again for what is so: nothing to do.
+		expect(buildPlan(after, LINUX_SERVICES, {}, ALL)).toEqual([]);
+
+		const removal = buildPlan(after, { curator_service: "remove" }, {}, ALL);
+		expect(brief(box, removal)).toEqual([
+			"services: run systemctl --user disable --now dev.know.curate.service",
+			`services: remove <home>/${UNITS}/dev.know.curate.service`,
+			"services: run systemctl --user daemon-reload",
+		]);
+		await apply(box.host, after, removal, STAMP, () => {});
+		expect(box.machine().enabled).not.toContain("dev.know.curate");
+		expect(existsSync(join(box.home, UNITS, "dev.know.curate.service"))).toBe(false);
+		expect(SECTIONS.find(section => section.id === "services")?.check(await probe(box.host))[1]?.level).toBe("off");
+	});
+
+	test("a unit that is not enabled, or stopped, is a problem; installing again changes only what differs", async () => {
+		const box = sandbox({ platform: "linux", linkHelp: LINK_HELP.current }, { ".know/config.yaml": "user:\n  name: sam\n" });
+		const services = SECTIONS.find(section => section.id === "services");
+		await apply(box.host, await probe(box.host), buildPlan(await probe(box.host), { link_service: "install", notify_service: "install" }, {}, ALL), STAMP, () => {});
+		// As if the person had disabled the endpoint by hand.
+		await box.host.run(["systemctl", "--user", "disable", "--now", "dev.know.link.service"]);
+		const disabled = await probe(box.host);
+		expect(services?.check(disabled)[0]).toMatchObject({ level: "problem", fix: "systemctl --user enable --now dev.know.link.service" });
+		// The unit says what is wanted already: it is enabled and started, not rewritten.
+		expect(brief(box, buildPlan(disabled, { link_service: "install" }, {}, ALL))).toEqual(["services: run systemctl --user enable dev.know.link.service", "services: run systemctl --user restart dev.know.link.service"]);
+		await apply(box.host, disabled, buildPlan(disabled, { link_service: "install" }, {}, ALL), STAMP, () => {});
+
+		// Stopped, and still enabled: unlike a launchd job, nothing starts it again before the session does.
+		await box.host.run(["systemctl", "--user", "stop", "dev.know.notify.service"]);
+		const stopped = await probe(box.host);
+		const notifier = services?.check(stopped)[2];
+		expect(notifier).toMatchObject({ level: "problem", fix: "systemctl --user start dev.know.notify.service" });
+		expect(notifier?.text).toContain("when the graphical session next starts");
+		expect(brief(box, buildPlan(stopped, { notify_service: "install" }, {}, ALL))).toEqual(["services: run systemctl --user restart dev.know.notify.service"]);
+
+		// Another reach rewrites the endpoint's unit and restarts it; it stays enabled.
+		const running = await probe(box.host);
+		const wider = buildPlan(running, { link_service: "install", link_local_discovery: true }, {}, ALL);
+		expect(brief(box, wider)).toEqual([`services: write <home>/${UNITS}/dev.know.link.service`, "services: run systemctl --user daemon-reload", "services: run systemctl --user restart dev.know.link.service"]);
+		expect(written(box, wider, `${UNITS}/dev.know.link.service`)).toContain("\nExecStart=%h/.cargo/bin/know-link run --local-discovery\n");
+		// A new build of the endpoint is restarted into, though its unit says the same.
+		expect(brief(box, buildPlan(running, { link_install: true, link_service: "install" }, {}, ALL))).toEqual([
+			"link: run <root>/bin/cargo install --path <repo>/link --locked",
+			"services: run systemctl --user restart dev.know.link.service",
+		]);
+	});
+
+	test("without a systemd user manager, the services are left to the person, with the command to start", async () => {
+		const box = sandbox({ platform: "linux", systemd: false, linkHelp: LINK_HELP.current }, { ".know/config.yaml": "user:\n  name: sam\n", [`${UNITS}/dev.know.notify.service`]: "[Service]\nExecStart=%h/.local/bin/know notify\n" });
+		const state = await probe(box.host);
+		expect(state.manager).toBeNull();
+		const actions = buildPlan(state, { link_service: "install", curator_service: "install", notify_service: "remove" }, {}, ALL);
+		expect(brief(box, actions)).toEqual(["services: manual", "services: manual", "services: manual"]);
+		const manual = actions.flatMap(action => (action.kind === "manual" ? [action.what] : []));
+		expect(manual[0]).toContain("Start it from your own service manager: `know-link run`.");
+		expect(manual[1]).toContain("`know curate --watch`");
+		// Its file is not deleted from under whatever runs it.
+		expect(manual[2]).toContain(`stop the notifier from your own service manager, then delete ${join(box.home, UNITS, "dev.know.notify.service")}`);
+		const findings = SECTIONS.find(section => section.id === "services")?.check(state) ?? [];
+		expect(findings.every(finding => finding.level === "info" && finding.text.includes("neither is here"))).toBe(true);
+	});
+
+	test("a notification is the desktop's, through busctl; macOS's own is not here to be chosen", async () => {
+		const box = sandbox({ platform: "linux" }, { ".know/config.yaml": "user:\n  name: sam\n" });
+		const notifications = SECTIONS.find(section => section.id === "notifications");
+		const state = await probe(box.host);
+		expect(notifications?.check(state)[0]).toEqual({ level: "ok", text: "A notification is shown by the desktop: freedesktop.org notifications over D-Bus, sent with /usr/bin/busctl." });
+		await apply(box.host, state, buildPlan(state, { notify_backend: "osascript" }, {}, ALL), STAMP, () => {});
+		expect(notifications?.check(await probe(box.host))[0]?.level).toBe("problem");
+	});
+
+	test("a hand-off can open a Tern tab, which is handed the directory and the project by name", async () => {
+		const box = sandbox({ platform: "linux", tern: true }, { ".know/config.yaml": "user:\n  name: sam\n" });
+		const tern = join(box.root, "bin", "tern");
+		const omp = join(box.root, "bin", "omp");
+		// The backend kept, a Tern tab chosen, the change agreed to.
+		const shown = await wizard(box, ["notifications"], ["", "1", "y"]);
+		expect(shown).toContain("in a new Tern tab");
+		const command = configOf(box).handoff.command;
+		expect(command).toBe(`${tern} new tab --cwd "$KNOW_HANDOFF_CWD" --keep-open -- /usr/bin/env KNOW_PROJECT="$KNOW_PROJECT" ${omp}`);
+		// Run as `know handoff --watch` runs it, with a `tern` that says what it was given.
+		mkdirSync(dirname(tern), { recursive: true });
+		writeFileSync(tern, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+		const child = Bun.spawnSync(["sh", "-c", `${command} "$1"`, "know-handoff", "Answer sam, about the retries."], {
+			env: { PATH: process.env.PATH ?? "/usr/bin:/bin", KNOW_HANDOFF_CWD: "/work/the api", KNOW_PROJECT: "api" },
+		});
+		expect(child.stdout.toString().split("\n").slice(0, -1)).toEqual(["new", "tab", "--cwd", "/work/the api", "--keep-open", "--", "/usr/bin/env", "KNOW_PROJECT=api", omp, "Answer sam, about the retries."]);
 	});
 });
 

@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import type { Policy, RequestInput } from "@know/protocol";
 import { STARTER_TYPES } from "../starter.ts";
 import { AnswerError, type AnswerKey, type Answers, type AutoGrant, DISCOVERY_METHODS } from "./answers.ts";
-import { CURRENT_SWITCHES, defaultReach, expandHome, type LinkSwitches, PLUGIN, type Reach, type Service, type ServiceId, type State } from "./state.ts";
+import { CURRENT_SWITCHES, defaultReach, expandHome, type LinkSwitches, PLUGIN, type Reach, type Service, type ServiceId, type ServiceManager, type State } from "./state.ts";
 
 /** A key held for writing to a file and for nothing else: it prints and serializes as a placeholder. */
 export class Secret {
@@ -81,6 +81,27 @@ function shellPath(path: string, home: string): string {
 	return path.startsWith(`${home}/`) ? `"$HOME/${escaped(path.slice(home.length + 1))}"` : `"${escaped(path)}"`;
 }
 
+/**
+ * One word of the command line of a systemd unit, taken by systemd as it is written here: `%`
+ * would start a specifier and `$` a variable, and a word with anything else unusual is quoted.
+ */
+function unitWord(word: string): string {
+	const escaped = word.replaceAll("%", "%%").replaceAll("$", "$$$$");
+	return /^[A-Za-z0-9_@%+=:,./-]+$/.test(escaped) ? escaped : `"${escaped.replace(/[\\"]/g, "\\$&")}"`;
+}
+
+/**
+ * The program of a unit's command line, under `%h` (the home directory) when it is in it, as
+ * `$HOME` is in a plist. systemd expands no variable in the program, so a `$` in it stays single.
+ */
+function unitPath(path: string, home: string): string {
+	const inside = path.startsWith(`${home}/`);
+	const rest = (inside ? path.slice(home.length + 1) : path).replaceAll("%", "%%");
+	const word = /^[A-Za-z0-9_@%+=:,./-]+$/.test(rest) ? rest : `"${rest.replace(/[\\"]/g, "\\$&")}"`;
+	if (!inside) return word;
+	return word.startsWith('"') ? `"%h/${word.slice(1)}` : `%h/${word}`;
+}
+
 /** The flags of `know-link run` that give `reach`, for a build with those switches. */
 export function linkFlags(reach: Reach, switches: LinkSwitches): string[] {
 	const custom = reach.relays === "none" || reach.relays === "public" ? [] : ["--relay", reach.relays.join(",")];
@@ -150,51 +171,131 @@ export function plist(label: string, about: string, command: string, throttle: n
 `;
 }
 
-/** The command the link's login service runs. */
-export function linkServiceCommand(binary: string, home: string, reach: Reach, switches: LinkSwitches): string {
-	return `exec ${[shellPath(binary, home), "run", ...linkFlags(reach, switches).map(quote)].join(" ")} 2>>"$HOME/Library/Logs/know-link.log"`;
+/**
+ * A systemd user unit that runs `command` from login until logout and is started again
+ * `restart` seconds after it stops. `desktop`: it belongs to the graphical session, started with
+ * it and stopped with it, because what it does needs a desktop to show it on.
+ */
+export function unit(description: string, about: string, command: string, restart: number, desktop: boolean): string {
+	const target = desktop ? "graphical-session.target" : "default.target";
+	return `# ${about}
+# Written by \`know setup\`: run \`know setup services\` to change or remove it, \`know setup --check\` to see its state.
+[Unit]
+Description=${description}
+${desktop ? `PartOf=${target}\nAfter=${target}\n` : ""}
+[Service]
+ExecStart=${command}
+Restart=always
+RestartSec=${restart}
+
+[Install]
+WantedBy=${target}
+`;
 }
 
-/** The login services that run a command of `know`: what each is called, the words after `know`, and where its output goes. */
+/** What a login service's file says of itself: what it runs, and where its output can be read. */
+function serviceAbout(manager: ServiceManager, typed: string, label: string, log: string): string {
+	return `Runs \`${typed}\` for the logged-in user, from login until logout. Log: ${manager === "launchd" ? `~/Library/Logs/${log}` : `journalctl --user -u ${label}`}`;
+}
+
+/** The command the link's login service runs. Under launchd its errors go to a log file; under systemd everything it prints goes to the journal. */
+export function linkServiceCommand(manager: ServiceManager, binary: string, home: string, reach: Reach, switches: LinkSwitches): string {
+	const flags = linkFlags(reach, switches);
+	if (manager === "systemd") return [unitPath(binary, home), "run", ...flags.map(unitWord)].join(" ");
+	return `exec ${[shellPath(binary, home), "run", ...flags.map(quote)].join(" ")} 2>>"$HOME/Library/Logs/know-link.log"`;
+}
+
+/**
+ * The login services that run a command of `know`: what each is called, the words after `know`,
+ * where its output goes under launchd, and whether it needs the desktop (a notification is shown
+ * on it, a hand-off opens a terminal there).
+ */
 export const KNOW_SERVICES = {
-	curator: { what: "curator", words: ["curate", "--watch"], log: "know-curate.log", throttle: 30 },
-	notify: { what: "notifier", words: ["notify"], log: "know-notify.log", throttle: 30 },
-	handoff: { what: "hand-off watcher", words: ["handoff", "--watch"], log: "know-handoff.log", throttle: 30 },
+	curator: { what: "curator", words: ["curate", "--watch"], log: "know-curate.log", throttle: 30, desktop: false },
+	notify: { what: "notifier", words: ["notify"], log: "know-notify.log", throttle: 30, desktop: true },
+	handoff: { what: "hand-off watcher", words: ["handoff", "--watch"], log: "know-handoff.log", throttle: 30, desktop: true },
 } as const;
 export type KnowService = keyof typeof KNOW_SERVICES;
 
-export function knowServiceCommand(know: string, home: string, id: KnowService): string {
-	return `exec ${shellPath(know, home)} ${KNOW_SERVICES[id].words.join(" ")} >>"$HOME/Library/Logs/${KNOW_SERVICES[id].log}" 2>&1`;
+export function knowServiceCommand(manager: ServiceManager, know: string, home: string, id: KnowService): string {
+	const { words, log } = KNOW_SERVICES[id];
+	if (manager === "systemd") return [unitPath(know, home), ...words].join(" ");
+	return `exec ${shellPath(know, home)} ${words.join(" ")} >>"$HOME/Library/Logs/${log}" 2>&1`;
+}
+
+/** What one login service is, for writing its file. */
+interface ServiceSpec {
+	/** What it is called in what the person is told: "link endpoint", "curator". */
+	what: string;
+	command: string;
+	about: string;
+	throttle: number;
+	desktop: boolean;
 }
 
 /**
  * Installs a login service, or replaces the one that is there. Nothing when it already runs
  * that command, unless `restart`: the program behind the command is being replaced.
  */
-function installService(state: State, service: Service, about: string, command: string, throttle: number, what: string, restart = false): Step[] {
-	if (service.loaded && service.command === command && !restart) return [];
+function installService(state: State, manager: ServiceManager, service: Service, spec: ServiceSpec, restart = false): Step[] {
+	const { what, command, about, throttle, desktop } = spec;
+	// launchd keeps a loaded job running; systemd leaves a unit that was stopped stopped until the next login.
+	const kept = manager === "launchd" || service.pid !== null || service.restarting;
+	if (service.loaded && service.command === command && !restart && kept) return [];
+	const write: Step[] =
+		service.command === command
+			? []
+			: [
+					{
+						kind: "write",
+						path: service.file,
+						content: manager === "launchd" ? plist(service.label, about, command, throttle) : unit(`Know ${what}`, about, command, throttle, desktop),
+						mode: 0o644,
+						what: `the login service: ${command}`,
+					},
+				];
+	if (manager === "systemd") {
+		const name = `${service.label}.service`;
+		return [
+			...write,
+			...(write.length === 0 ? [] : [{ kind: "run" as const, argv: ["systemctl", "--user", "daemon-reload"], what: "have systemd read the unit as it is now" }]),
+			...(service.loaded ? [] : [{ kind: "run" as const, argv: ["systemctl", "--user", "enable", name], what: `start the ${what} at every login${desktop ? " to the desktop" : ""}` }]),
+			{ kind: "run", argv: ["systemctl", "--user", "restart", name], what: service.pid === null ? `start the ${what} now` : `restart the ${what}` },
+		];
+	}
 	const domain = `gui/${state.uid}`;
 	const steps: Step[] = [];
 	if (service.loaded) steps.push({ kind: "run", argv: ["launchctl", "bootout", `${domain}/${service.label}`], what: `stop the ${what} that is running` });
-	if (service.command !== command) steps.push({ kind: "write", path: service.plist, content: plist(service.label, about, command, throttle), mode: 0o644, what: `the login service: ${command}` });
-	steps.push({ kind: "run", argv: ["launchctl", "bootstrap", domain, service.plist], what: `start the ${what} now and at every login`, retries: 5 });
+	steps.push(...write);
+	steps.push({ kind: "run", argv: ["launchctl", "bootstrap", domain, service.file], what: `start the ${what} now and at every login`, retries: 5 });
 	return steps;
 }
 
 function removeService(state: State, service: Service, what: string): Step[] {
 	const steps: Step[] = [];
+	// Deleting the file alone would leave whatever runs it running, and whatever starts it pointing at nothing.
+	if (state.manager === null) return service.content === null ? [] : [{ kind: "manual", what: `${NO_MANAGER}: stop the ${what} from your own service manager, then delete ${service.file}.` }];
+	if (state.manager === "systemd") {
+		const name = `${service.label}.service`;
+		// Disabled first: systemd finds what enabling linked from the unit file, which goes next.
+		if (service.loaded || service.pid !== null) steps.push({ kind: "run", argv: ["systemctl", "--user", "disable", "--now", name], what: `stop the ${what}, and no longer start it at login` });
+		if (service.content !== null) {
+			steps.push({ kind: "remove", path: service.file, what: `the login service of the ${what}` });
+			steps.push({ kind: "run", argv: ["systemctl", "--user", "daemon-reload"], what: "have systemd forget the unit" });
+		}
+		return steps;
+	}
 	if (service.loaded) steps.push({ kind: "run", argv: ["launchctl", "bootout", `gui/${state.uid}/${service.label}`], what: `stop the ${what}` });
-	if (service.content !== null) steps.push({ kind: "remove", path: service.plist, what: `the login service of the ${what}` });
+	if (service.content !== null) steps.push({ kind: "remove", path: service.file, what: `the login service of the ${what}` });
 	return steps;
 }
 
-const NOT_LAUNCHD = "Login services are set up for macOS (launchd) only. On this system start it from your own service manager";
+/** Said when nothing here keeps a login service: the person is given the command to start from their own service manager. */
+export const NO_MANAGER = "Login services are set up with launchd on macOS and with the systemd user manager on Linux, and neither is here";
 
 function linkBinaryAfter(state: State, answers: Answers): string | null {
 	return state.link.binary ?? (answers.link_install === true ? join(state.home, ".cargo", "bin", "know-link") : null);
 }
-
-const LINK_ABOUT = "Runs `know-link run` for the logged-in user, from login until logout. Log: ~/Library/Logs/know-link.log";
 
 /** The answer that decides about each login service. */
 export const SERVICE_ANSWER = { link: "link_service", curator: "curator_service", notify: "notify_service", handoff: "handoff_service" } as const satisfies Record<ServiceId, AnswerKey>;
@@ -203,10 +304,12 @@ export const SERVICE_ANSWER = { link: "link_service", curator: "curator_service"
 function linkService(state: State, answers: Answers): Step[] {
 	const binary = linkBinaryAfter(state, answers);
 	const flags = linkFlags(wantedReach(state, answers), switchesAfter(state, answers));
-	if (state.platform !== "darwin") return [{ kind: "manual", what: `${NOT_LAUNCHD}: \`${commandLine(["know-link", "run", ...flags])}\`.` }];
+	const { manager } = state;
+	if (manager === null) return [{ kind: "manual", what: `${NO_MANAGER}. Start it from your own service manager: \`${commandLine(["know-link", "run", ...flags])}\`.` }];
 	if (binary === null) return [{ kind: "manual", what: "`know-link` is not installed, so there is nothing for a login service to run: install it first (`know setup link`)." }];
-	const command = linkServiceCommand(binary, state.home, wantedReach(state, answers), switchesAfter(state, answers));
-	return installService(state, state.services.link, LINK_ABOUT, command, 10, "link endpoint", answers.link_install === true);
+	const command = linkServiceCommand(manager, binary, state.home, wantedReach(state, answers), switchesAfter(state, answers));
+	const about = serviceAbout(manager, "know-link run", state.services.link.label, "know-link.log");
+	return installService(state, manager, state.services.link, { what: "link endpoint", command, about, throttle: 10, desktop: false }, answers.link_install === true);
 }
 
 /** What `COMPOSE_FILE` in `.env` has to be for knowd to take the link endpoint or not, keeping every other line. */
@@ -227,7 +330,8 @@ function identity(state: State, answers: Answers): Step[] {
 function daemon(state: State, answers: Answers): Step[] {
 	if (answers.daemon_start !== true || state.daemon.down === null) return [];
 	if (state.repo === null) return [{ kind: "manual", what: "knowd does not answer, and no checkout of Know was found to start it from: run `docker compose up -d` in yours, or name it with --repo." }];
-	return [{ kind: "run", argv: ["docker", "compose", "up", "-d"], cwd: state.repo, what: "start Postgres, Ollama and knowd (the container runtime must be up: `colima start`)" }];
+	const runtime = state.platform === "darwin" ? "`colima start`" : "`sudo systemctl enable --now docker`, for Docker Engine";
+	return [{ kind: "run", argv: ["docker", "compose", "up", "-d"], cwd: state.repo, what: `start Postgres, Ollama and knowd (the container runtime must be up: ${runtime})` }];
 }
 
 function link(state: State, answers: Answers): Step[] {
@@ -249,7 +353,7 @@ function link(state: State, answers: Answers): Step[] {
 	}
 	// With `link_service` answered, the services section writes the service, with this reach.
 	if (answers.link_service === undefined && (asked || answers.link_install === true)) {
-		const installed = state.services.link.content !== null && state.platform === "darwin";
+		const installed = state.services.link.content !== null && state.manager !== null;
 		const changed = state.link.reach === null || JSON.stringify(reach) !== JSON.stringify(state.link.reach);
 		if (installed) steps.push(...linkService(state, answers));
 		else if (changed || state.link.running !== null) {
@@ -507,7 +611,17 @@ function extension(state: State, answers: Answers): Step[] {
 	return [{ kind: "run", argv: [harness, "plugin", "link", source], what: "every omp session started from now on loads the Know extension and connects to knowd" }];
 }
 
-/** What a service of `know` needs named by its path, because launchd gives it no PATH to find it on. */
+/**
+ * The `handoff.command` that opens each handed-off session in a new Tern tab. A tab is started by
+ * Tern's own session daemon, so nothing of the watcher's environment reaches it: the directory and
+ * the project the hand-off names are handed over by name, and both programs are named by path,
+ * since a login service has no PATH of yours to find them on.
+ */
+export function ternHandoff(tern: string, harness: string): string {
+	return `${quote(tern)} new tab --cwd "$KNOW_HANDOFF_CWD" --keep-open -- /usr/bin/env KNOW_PROJECT="$KNOW_PROJECT" ${quote(harness)}`;
+}
+
+/** What a service of `know` needs named by its path, because a login service has no PATH of yours to find it on. */
 function byPath(state: State, answers: Answers, id: KnowService): Step[] {
 	const { harness } = state.omp;
 	if (id === "curator") {
@@ -527,15 +641,17 @@ function byPath(state: State, answers: Answers, id: KnowService): Step[] {
 }
 
 function knowService(state: State, answers: Answers, id: KnowService): Step[] {
-	const { what, words, throttle, log } = KNOW_SERVICES[id];
+	const { what, words, throttle, log, desktop } = KNOW_SERVICES[id];
 	const typed = `know ${words.join(" ")}`;
-	if (state.platform !== "darwin") return [{ kind: "manual", what: `${NOT_LAUNCHD}: \`${typed}\`.` }];
+	const { manager } = state;
+	if (manager === null) return [{ kind: "manual", what: `${NO_MANAGER}. Start the ${what} from your own service manager: \`${typed}\`.` }];
 	if (state.know === null) return [{ kind: "manual", what: `\`know\` is not on PATH, so there is nothing for the ${what}'s login service to run: link \`dist/know\` into a directory on PATH (docs/cli.md, "Building it").` }];
 	if (id !== "curator" && !state.know[id]) {
 		return [{ kind: "manual", what: `The \`know\` at ${state.know.path} has no \`${typed}\`: build the current one (docs/cli.md, "Building it"), then \`know setup services\`.` }];
 	}
-	const about = `Runs \`${typed}\` for the logged-in user, from login until logout. Log: ~/Library/Logs/${log}`;
-	return [...byPath(state, answers, id), ...installService(state, state.services[id], about, knowServiceCommand(state.know.path, state.home, id), throttle, what)];
+	const service = state.services[id];
+	const spec: ServiceSpec = { what, command: knowServiceCommand(manager, state.know.path, state.home, id), about: serviceAbout(manager, typed, service.label, log), throttle, desktop };
+	return [...byPath(state, answers, id), ...installService(state, manager, service, spec)];
 }
 
 function services(state: State, answers: Answers): Step[] {

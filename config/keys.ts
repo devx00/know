@@ -169,7 +169,7 @@ export const DEFAULT_INFERENCE = { provider: "omp", command: "omp", key_env: "KN
 /** What applies to curation when no layer says otherwise. */
 export const DEFAULT_CURATION = { enabled: true, min_notes: 5, max_wait: "6h", agent: "know/curator" } as const;
 
-export const NOTIFY_BACKENDS = ["auto", "terminal-notifier", "osascript", "command", "none"] as const;
+export const NOTIFY_BACKENDS = ["auto", "terminal-notifier", "osascript", "busctl", "command", "none"] as const;
 export type NotifyBackend = (typeof NOTIFY_BACKENDS)[number];
 
 /** What applies to notifications and hand-offs on this machine when no layer says otherwise. */
@@ -486,7 +486,7 @@ export const KEYS: readonly KeyDef[] = [
 		path: "notify.backend",
 		spec: choice(NOTIFY_BACKENDS),
 		description:
-			"How `know notify` tells you that something arrived for you. `auto`: `notify.command` when it is set, else `terminal-notifier` when it is installed, else `osascript` (macOS's own `display notification`). `terminal-notifier`, `osascript` or `command`: that one, and a failure is reported instead of trying another. `none`: nothing is shown; the inbox (`know inbox`) still holds it.",
+			"How `know notify` tells you that something arrived for you. `auto`: `notify.command` when it is set, else `terminal-notifier` when it is installed, else `osascript` (macOS's own `display notification`), else `busctl` (the desktop's own notifications on Linux, over D-Bus). `terminal-notifier`, `osascript`, `busctl` or `command`: that one, and a failure is reported instead of trying another. `none`: nothing is shown; the inbox (`know inbox`) still holds it.",
 		defaultValue: () => DEFAULT_NOTIFY.backend,
 		defaultText: DEFAULT_NOTIFY.backend,
 		env: "KNOW_NOTIFY_BACKEND",
@@ -504,7 +504,7 @@ export const KEYS: readonly KeyDef[] = [
 		path: "handoff.command",
 		spec: string(freeText("command", 1000)),
 		description:
-			"What `know handoff --watch` runs to start an agent session for a message you handed to a new session, through `sh -c`, with the brief appended as one argument: by default `omp \"<brief>\"`, in the directory the hand-off names. Name the harness by its path under launchd, and wrap it when the session needs a terminal of its own (e.g. `tern new tab -- omp`). It gets KNOW_HANDOFF_ID, KNOW_HANDOFF_PROJECT and KNOW_HANDOFF_BRIEF in its environment.",
+			"What `know handoff --watch` runs to start an agent session for a message you handed to a new session, through `sh -c`, with the brief appended as one argument: by default `omp \"<brief>\"`, in the directory the hand-off names. Name the harness by its path when a login service runs the watcher, and wrap it when the session needs a terminal of its own: `know setup notifications` offers a Tern tab, which is handed the directory and the project by name. It gets KNOW_HANDOFF_ID, KNOW_HANDOFF_CWD, KNOW_HANDOFF_PROJECT and KNOW_HANDOFF_BRIEF in its environment.",
 		defaultValue: () => DEFAULT_HANDOFF.command,
 		defaultText: DEFAULT_HANDOFF.command,
 		env: "KNOW_HANDOFF_COMMAND",
