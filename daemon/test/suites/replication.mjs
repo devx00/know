@@ -1537,7 +1537,7 @@ section("a copy held by a subscription that follows the source and one that keep
 await api.req({ op: "type.define", name: "note.mixed", description: "what two holders with different scope rules copy", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
 const follows = await sam.req({ op: "replica.create", peer: A.id, types: ["note.mixed"], every_seconds: 86400 });
 const keepsOwn = await sam.req({ op: "replica.create", peer: A.id, scopes: ["webapp/*", "api/*"], types: ["note.mixed"], every_seconds: 86400 });
-const holdersOf = async id => (await db`select replica::text as replica from replica_holdings where entry_id = ${id}::uuid`).map(one => one.replica).sort();
+const holdersHere = async id => (await db`select replica::text as replica from replica_holdings where entry_id = ${id}::uuid`).map(one => one.replica).sort();
 const bothIdle = () =>
 	until(async () => {
 		const both = [await replicaOf(follows.id), await replicaOf(keepsOwn.id)];
@@ -1561,10 +1561,10 @@ try {
 	check("(setup) the holder that keeps its own scope was held at the source's gate meanwhile", keepsOwnLater.taken === true);
 	keepsOwnLater.open();
 	const bothHold = await until(async () => {
-		const holders = await holdersOf(mixed.id);
+		const holders = await holdersHere(mixed.id);
 		return sameSelectors(holders, [follows.id, keepsOwn.id]) && (await bothIdle()) !== null ? holders : null;
 	}, 10000);
-	check("(setup) both hold the copy, and neither is running", bothHold !== null, await holdersOf(mixed.id));
+	check("(setup) both hold the copy, and neither is running", bothHold !== null, await holdersHere(mixed.id));
 
 	// The source narrows it to a scope that does not admit the webapp, and writes a revision. The
 	// one that follows is held at the gate; the one that keeps its own pulls it to the end first.
@@ -1601,7 +1601,7 @@ try {
 	});
 	const webAfter = await web.req({ op: "entry.get", id: mixed.id }).catch(err => err);
 	check("and the webapp, which the source no longer admits, cannot read the copy", webAfter instanceof Error || webAfter.restricted === true, webAfter?.message ?? webAfter?.scope);
-	check("and both subscriptions still hold it", sameSelectors(await holdersOf(mixed.id), [follows.id, keepsOwn.id]), await holdersOf(mixed.id));
+	check("and both subscriptions still hold it", sameSelectors(await holdersHere(mixed.id), [follows.id, keepsOwn.id]), await holdersHere(mixed.id));
 } finally {
 	for (const gate of mixedGates) gate.open();
 }
@@ -1828,12 +1828,12 @@ section("a change of scopes that lands between a pass reading its subscription a
 // behind it. Let go, the reset commits, and the claim runs after it. The trigger fires only for
 // this subscription's cursor going back to 0, which a pass never writes, and keys its lock on the
 // two-key form that knowd's own advisory locks never take.
-const rescoped = await sam.req({ op: "replica.create", peer: A.id, types: ["note.replay"], every_seconds: 86400 });
+const changedScopes = await sam.req({ op: "replica.create", peer: A.id, types: ["note.replay"], every_seconds: 86400 });
 const rescopedOnce = await until(async () => {
-	const one = await replicaOf(rescoped.id);
+	const one = await replicaOf(changedScopes.id);
 	return one?.cursor > 0 && one.runs >= 1 && one.state !== "running" ? one : null;
 }, 10000);
-check("(setup) the subscription has walked: its cursor is past the beginning", rescopedOnce !== null, await replicaOf(rescoped.id));
+check("(setup) the subscription has walked: its cursor is past the beginning", rescopedOnce !== null, await replicaOf(changedScopes.id));
 await db.unsafe(`
 	create function reset_waits_here() returns trigger language plpgsql as $$
 	begin
@@ -1841,10 +1841,10 @@ await db.unsafe(`
 		return new;
 	end $$`);
 await db.unsafe(
-	`create trigger reset_waits_here before update on replicas for each row when (old.id = '${rescoped.id}'::uuid and new.cursor = 0 and old.cursor <> 0) execute function reset_waits_here()`,
+	`create trigger reset_waits_here before update on replicas for each row when (old.id = '${changedScopes.id}'::uuid and new.cursor = 0 and old.cursor <> 0) execute function reset_waits_here()`,
 );
-const rescopedAsk = A.link.hold(one => one.op === "peer.feed" && one.subscription === rescoped.id, "ask");
-const resetParked = hold(tx => tx`select pg_advisory_xact_lock(hashtext('reset_waits_here'), hashtext(${rescoped.id}))`);
+const rescopedAsk = A.link.hold(one => one.op === "peer.feed" && one.subscription === changedScopes.id, "ask");
+const resetParked = hold(tx => tx`select pg_advisory_xact_lock(hashtext('reset_waits_here'), hashtext(${changedScopes.id}))`);
 let resetting;
 try {
 	// Each premise is checked before what rests on it, and a false one ends the section there.
@@ -1852,7 +1852,7 @@ try {
 		const lockTaken = (await resetParked.held) === true;
 		check("(setup) this check holds the lock the reset is parked on", lockTaken, resetParked.error);
 		if (!lockTaken) break resetRace;
-		resetting = sam.req({ op: "replica.set", id: rescoped.id, scopes: ["*"] }).catch(err => err);
+		resetting = sam.req({ op: "replica.set", id: changedScopes.id, scopes: ["*"] }).catch(err => err);
 		let queue = [];
 		const resetAlone = await until(async () => {
 			queue = await queueBehind(resetParked.pid);
@@ -1861,7 +1861,7 @@ try {
 		}, 10000);
 		check("(setup) the reset's update, alone, waits on this check's lock, holding the row", resetAlone !== null, { holderPid: resetParked.pid, queue });
 		if (resetAlone === null) break resetRace;
-		await B.link.inbound(A.id, "link", { ...toldDuring.req, subscription: rescoped.id });
+		await B.link.inbound(A.id, "link", { ...toldDuring.req, subscription: changedScopes.id });
 		const claimQueued = await until(async () => {
 			queue = await queueBehind(resetParked.pid);
 			const reset = queue.find(one => one.on_holder && CURSOR_RESET.test(one.query));
@@ -1886,8 +1886,8 @@ try {
 	await db.unsafe("drop trigger if exists reset_waits_here on replicas");
 	await db.unsafe("drop function if exists reset_waits_here()");
 }
-await until(async () => (await replicaOf(rescoped.id))?.state !== "running", 10000);
-await sam.req({ op: "replica.remove", id: rescoped.id });
+await until(async () => (await replicaOf(changedScopes.id))?.state !== "running", 10000);
+await sam.req({ op: "replica.remove", id: changedScopes.id });
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("the source dropping the link");
