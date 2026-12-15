@@ -139,9 +139,55 @@ export async function takeNotice(
 
 // ─── What a peer is owed ────────────────────────────────────────────────────────────────────
 
-export async function hasOwed(sql: SQL, peer: string): Promise<boolean> {
-	const rows: unknown[] = await sql`select 1 from peer_outbox where peer = ${peer} and refused_at is null limit 1`;
-	return rows.length > 0;
+/**
+ * The lane of a queued request: requests in one lane are delivered strictly in the order they
+ * were queued, and requests in different lanes do not wait for each other, so that one the peer
+ * keeps failing on holds back only what has to come after it. A message, its removal and the
+ * read positions of one channel share that channel's lane; an op not named here has a lane of
+ * its own kind, which keeps a new op in order with itself until someone decides otherwise.
+ */
+export function laneOf(alpn: LinkAlpn, req: PeerRequest): string {
+	if (alpn === "pair") return "pair";
+	switch (req.op) {
+		case "peer.message":
+		case "peer.message.remove":
+		case "peer.read":
+			return `channel:${req.channel}`;
+		case "peer.task":
+			return `task:${req.task.id}`;
+		case "peer.proposal":
+			return `proposal:${req.proposal}`;
+		case "peer.answered":
+			return `answered:${req.about ?? req.to}`;
+		case "peer.nudge":
+			return `nudge:${req.subscription}`;
+		case "peer.certificate":
+			return "certificate";
+		default:
+			return `op:${req.op}`;
+	}
+}
+
+/** How many queued rows one read of the outbox takes: a peer away for long may be owed many. */
+const PAGE = 200;
+
+/**
+ * Whether a peer is owed anything not yet refused in `lane`, which is what a new request of that
+ * lane has to queue behind to keep its order.
+ */
+export async function hasOwed(sql: SQL, peer: string, lane: string): Promise<boolean> {
+	// The lane is not stored (it is derived from the request), so the peer's queue is read page
+	// by page; it is short unless the peer has been away, and then waiting costs nothing anyway.
+	let after = "0";
+	for (;;) {
+		const rows: { seq: string; req: PeerRequest; alpn: LinkAlpn }[] = await sql`
+			select seq, req, alpn from peer_outbox where peer = ${peer} and refused_at is null and seq > ${after}
+			order by seq limit ${PAGE}`;
+		if (rows.some(row => laneOf(row.alpn, row.req) === lane)) return true;
+		const last = rows.at(-1);
+		if (!last || rows.length < PAGE) return false;
+		after = last.seq;
+	}
 }
 
 /** Row shape of the outbox read in {@link deliver}. */
@@ -175,6 +221,56 @@ const PAIR_TRIES = 8;
 /** Peers whose outbox is being delivered, and the timer of the next attempt for those that could not be reached. */
 const delivering = new Set<string>();
 const retries = new Map<string, Timer>();
+/** Peers asked for a pass while one was under way: it may have read past what was queued since. */
+const rerun = new Set<string>();
+/**
+ * When a row that failed on its own may be tried again, by peer and then by `seq`. Kept in memory
+ * only: after a restart every row is tried once more at once, which costs one attempt and loses no
+ * order.
+ */
+const notBefore = new Map<string, Map<string, number>>();
+
+/** The backoff a peer's rows earned on their own; made on first use. */
+function rowWaits(peer: string): Map<string, number> {
+	let waits = notBefore.get(peer);
+	if (waits === undefined) {
+		waits = new Map();
+		notBefore.set(peer, waits);
+	}
+	return waits;
+}
+
+/**
+ * Forgets the backoff a peer's rows earned on their own, for when its endpoint connects again: a
+ * peer that answered `internal` may have been restarted or mended since, and what it is owed
+ * should not wait out minutes of backoff earned against the instance it was.
+ */
+export function forgetRowWaits(peer: string): void {
+	notBefore.delete(peer);
+}
+
+/** How long after its `attempts`-th failure a row (or a peer) is tried again. */
+function backoff(attempts: number): number {
+	return Math.min(RETRY_MIN_MS * 2 ** attempts, RETRY_MAX_MS);
+}
+
+/**
+ * What a failure to deliver a row means. `peer`: the peer as a whole cannot be reached now (the
+ * link failed before the request went out, or its own end failed), so nothing else would get
+ * through either and the pass stops. `row`: the request went out, or the peer's knowd failed on
+ * it, so this row may be too slow, too big or broken there; only its lane waits. `final`: the
+ * peer's last word on it.
+ */
+type Failure = "peer" | "row" | "final";
+
+function failureOf(err: unknown, attempts: number): Failure {
+	if (err instanceof PeerRefusal) return err.code === "internal" ? "row" : "final";
+	if (!(err instanceof LinkFailure)) return "row";
+	if (err.maybeDelivered) return "row";
+	// The endpoint turning us away for a while is worth another try, for ever it is not.
+	if (err.code === "not_accepted" && attempts + 1 >= TURNED_AWAY_TRIES) return "final";
+	return "peer";
+}
 
 /** Puts a request behind what a peer is already owed and starts delivering. */
 export async function owe(ctx: Peering, peer: string, req: PeerRequest, alpn: LinkAlpn = "link"): Promise<void> {
@@ -184,11 +280,14 @@ export async function owe(ctx: Peering, peer: string, req: PeerRequest, alpn: Li
 
 /**
  * Delivers something that has already happened here and that the peer only has to be told: now
- * if it can be reached and is owed nothing older, else from the queue, in order. A refusal is the
- * peer's last word on it and is only logged, since nothing here depends on it.
+ * if it can be reached and is owed nothing older in the request's lane, else from the queue, in
+ * order. Keyed on the lane rather than the peer so that a row stuck in one lane does not turn
+ * every later request of other lanes into a queued one (and its poster into one told it was not
+ * delivered); the lane is all the order a request needs. A refusal is the peer's last word on it
+ * and is only logged, since nothing here depends on it.
  */
 export async function tell(ctx: Peering, peer: PeerRow, req: PeerRequest): Promise<void> {
-	if (await hasOwed(ctx.sql, peer.id)) return owe(ctx, peer.id, req);
+	if (await hasOwed(ctx.sql, peer.id, laneOf("link", req))) return owe(ctx, peer.id, req);
 	try {
 		await ctx.link.send(peer.id, "link", req, peer, FIRST_TRY_MS);
 	} catch (err) {
@@ -199,61 +298,105 @@ export async function tell(ctx: Peering, peer: PeerRow, req: PeerRequest): Promi
 	}
 }
 
-/** Starts delivering what is owed to a peer, unless that is under way. */
+/** Starts delivering what is owed to a peer, unless that is under way (then once more after it). */
 export function deliverOwed(ctx: Peering, peer: string): void {
-	if (delivering.has(peer)) return;
+	if (delivering.has(peer)) {
+		rerun.add(peer);
+		return;
+	}
 	delivering.add(peer);
 	clearTimeout(retries.get(peer));
 	retries.delete(peer);
 	deliver(ctx, peer)
 		.catch(err => console.error(`delivery to ${peer.slice(0, 12)}… failed:`, err))
-		.finally(() => delivering.delete(peer));
+		.finally(() => {
+			delivering.delete(peer);
+			if (rerun.delete(peer)) deliverOwed(ctx, peer);
+		});
 }
 
-/** In order, one at a time; stops at the first that does not get through and tries again later. */
+/** Schedules the next pass for a peer at `at`, unless one is due sooner. */
+function retryAt(ctx: Peering, peerId: string, at: number): void {
+	clearTimeout(retries.get(peerId));
+	retries.set(
+		peerId,
+		setTimeout(() => deliverOwed(ctx, peerId), Math.max(0, at - Date.now())),
+	);
+}
+
+/**
+ * One pass over a peer's queue, in `seq` order, one request at a time. A lane is blocked for the
+ * rest of the pass by a row of it that may not go yet or just failed, so that it keeps its order
+ * while other lanes go on. A failure of the peer as a whole ends the pass.
+ */
 async function deliver(ctx: Peering, peerId: string): Promise<void> {
 	const { sql, link } = ctx;
+	const waits = rowWaits(peerId);
+	const blocked = new Set<string>();
+	let earliest = Number.POSITIVE_INFINITY;
+	let after = "0";
 	for (;;) {
-		const peer = await peers.peerById(sql, peerId);
-		if (!peer || peer.status === "removed") return;
 		const rows: OwedRow[] = await sql`
-			select seq, req, attempts, alpn from peer_outbox where peer = ${peerId} and refused_at is null order by seq limit 1`;
-		const [next] = rows;
-		if (!next) return;
-		// Everything but the answer to a declined request needs the link; that one goes the way it came.
-		if (next.alpn === "link" && peer.status !== "accepted") return;
-		try {
-			await link.send(peerId, next.alpn, next.req, peer);
-			await sql`delete from peer_outbox where seq = ${next.seq}`;
-		} catch (err) {
-			const why = err instanceof Error ? err.message : String(err);
-			// The peer's knowd being away or failing (`internal`) and its endpoint turning us away for a
-			// while are worth another try; any other answer of the peer would be the same next time.
-			const again =
-				err instanceof PeerRefusal
-					? err.code === "internal"
-					: !(err instanceof LinkFailure) || err.code !== "not_accepted" || next.attempts + 1 < TURNED_AWAY_TRIES;
-			// An instance that is not linked owes this instance nothing and may never come back.
-			if (again && next.alpn === "pair" && next.attempts + 1 >= PAIR_TRIES) {
-				console.warn(`${peer.name} could not be told that its request was declined after ${PAIR_TRIES} tries: ${why}`);
-				await sql`update peer_outbox set refused_at = now(), last_error = ${why}, attempts = attempts + 1 where seq = ${next.seq}`;
+			select seq, req, attempts, alpn from peer_outbox where peer = ${peerId} and refused_at is null and seq > ${after}
+			order by seq limit ${PAGE}`;
+		for (const next of rows) {
+			after = next.seq;
+			const lane = laneOf(next.alpn, next.req);
+			if (blocked.has(lane)) continue;
+			// Read for every row: a peer removed or no longer accepted halfway through a pass is so for the rest of it.
+			const peer = await peers.peerById(sql, peerId);
+			if (!peer || peer.status === "removed") return;
+			// Everything but the answer to a declined request needs the link; that one goes the way it
+			// came, and no longer waits behind a link request that cannot go (accept or attach
+			// starts delivery again for those).
+			if (next.alpn === "link" && peer.status !== "accepted") {
+				blocked.add(lane);
 				continue;
 			}
-			if (!again) {
-				// Kept so that what was not delivered can be seen.
-				console.warn(`${peer.name} refused a queued ${next.req.op}: ${why}`);
-				await sql`update peer_outbox set refused_at = now(), last_error = ${why}, attempts = attempts + 1 where seq = ${next.seq}`;
+			const due = waits.get(next.seq);
+			if (due !== undefined && due > Date.now()) {
+				blocked.add(lane);
+				earliest = Math.min(earliest, due);
 				continue;
 			}
-			await sql`update peer_outbox set last_error = ${why}, attempts = attempts + 1 where seq = ${next.seq}`;
-			const wait = Math.min(RETRY_MIN_MS * 2 ** next.attempts, RETRY_MAX_MS);
-			retries.set(
-				peerId,
-				setTimeout(() => deliverOwed(ctx, peerId), wait),
-			);
-			return;
+			try {
+				await link.send(peerId, next.alpn, next.req, peer);
+				await sql`delete from peer_outbox where seq = ${next.seq}`;
+				waits.delete(next.seq);
+			} catch (err) {
+				const why = err instanceof Error ? err.message : String(err);
+				const failure = failureOf(err, next.attempts);
+				const again = failure !== "final";
+				// An instance that is not linked owes this instance nothing and may never come back.
+				if (again && next.alpn === "pair" && next.attempts + 1 >= PAIR_TRIES) {
+					console.warn(`${peer.name} could not be told that its request was declined after ${PAIR_TRIES} tries: ${why}`);
+					await sql`update peer_outbox set refused_at = now(), last_error = ${why}, attempts = attempts + 1 where seq = ${next.seq}`;
+					waits.delete(next.seq);
+					continue;
+				}
+				if (!again) {
+					// Kept so that what was not delivered can be seen (peer.list's `undeliverable`).
+					console.warn(`${peer.name} refused a queued ${next.req.op}: ${why}`);
+					await sql`update peer_outbox set refused_at = now(), last_error = ${why}, attempts = attempts + 1 where seq = ${next.seq}`;
+					waits.delete(next.seq);
+					continue;
+				}
+				await sql`update peer_outbox set last_error = ${why}, attempts = attempts + 1 where seq = ${next.seq}`;
+				const at = Date.now() + backoff(next.attempts);
+				if (failure === "peer") {
+					// Nothing else would get through either; nothing is reordered past what could not go.
+					retryAt(ctx, peerId, at);
+					return;
+				}
+				waits.set(next.seq, at);
+				blocked.add(lane);
+				earliest = Math.min(earliest, at);
+			}
 		}
+		if (rows.length < PAGE) break;
 	}
+	// Lanes held only for want of an accepted link get no timer: accepting or attaching starts delivery.
+	if (earliest !== Number.POSITIVE_INFINITY) retryAt(ctx, peerId, earliest);
 }
 
 /** Starts delivery to every peer something is owed; called when an endpoint attaches. */

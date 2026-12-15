@@ -944,6 +944,9 @@ async function toPeerInfo(sql: SQL, peer: PeerRow): Promise<PeerInfo> {
 	if (peer.status === "removed") throw new Error(`peer ${peer.id} was removed and is not shown`);
 	const owed: { undelivered: number }[] = await sql`
 		select count(*)::int as undelivered from peer_outbox where peer = ${peer.id} and refused_at is null`;
+	const failed: { op: string; created_at: Date; attempts: number; last_error: string | null; refused: boolean; total: number }[] = await sql`
+		select req->>'op' as op, created_at, attempts, last_error, refused_at is not null as refused, count(*) over ()::int as total
+		from peer_outbox where peer = ${peer.id} and attempts > 0 order by seq desc limit 20`;
 	const people: { id: string; name: string }[] = await sql`
 		select s.id, s.name from principals p join persons s on s.id = p.person
 		where p.home = ${peer.id} and p.kind = 'user' order by s.name limit 1`;
@@ -961,6 +964,14 @@ async function toPeerInfo(sql: SQL, peer: PeerRow): Promise<PeerInfo> {
 		code_closed: peer.code_closed,
 		grants: await selectGrants(sql, { peer: peer.id }),
 		undelivered: owed[0]?.undelivered ?? 0,
+		undeliverable: failed.map(row => ({
+			op: row.op,
+			queued_at: row.created_at.toISOString(),
+			attempts: row.attempts,
+			error: row.last_error,
+			refused: row.refused,
+		})),
+		undeliverable_total: failed[0]?.total ?? 0,
 		person: people[0] ?? null,
 		proven: peer.proven,
 		accepted_by: peer.accepted_by,

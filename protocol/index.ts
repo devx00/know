@@ -3105,6 +3105,18 @@ export interface Granted extends Policy {
 	write_direct: "all" | string[];
 }
 
+/** A request queued for a peer that failed at least once (`PeerInfo.undeliverable`). */
+export interface UndeliverableItem {
+	/** The peer op it is, e.g. `peer.message`. */
+	op: string;
+	queued_at: string;
+	attempts: number;
+	/** What the last attempt failed with. */
+	error: string | null;
+	/** The peer refused it for good; false while it is still tried. */
+	refused: boolean;
+}
+
 export interface PeerInfo {
 	id: InstanceId;
 	/** What this instance calls it: unique here, and the `@name` in its principals' handles. */
@@ -3138,6 +3150,15 @@ export interface PeerInfo {
 	grants: Grant[];
 	/** Messages of this instance that still wait to be delivered to it. */
 	undelivered: number;
+	/**
+	 * Queued requests to it that failed at least once, refused ones included, newest first and at
+	 * most 20: what did not get through and why. One `refused` is the peer's last word and is not
+	 * tried again; any other is still tried, and holds back only later requests of its own kind
+	 * (the same channel, task, proposal…). Absent from builds before it.
+	 */
+	undeliverable?: UndeliverableItem[];
+	/** How many such requests there are in all, when `undeliverable` is given. */
+	undeliverable_total?: number;
 	/** The person whose instance it proved to be, by a certificate of their key; null when it showed none. */
 	person: { id: string; name: string } | null;
 	/** `tier: "mine"` rests on a certificate of a key of a person of this instance, not on a person's word alone. */

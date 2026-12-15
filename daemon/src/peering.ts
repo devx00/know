@@ -48,7 +48,9 @@ import {
 	deliverOwed,
 	explain,
 	FIRST_TRY_MS,
+	forgetRowWaits,
 	hasOwed,
+	laneOf,
 	learn,
 	linkedPeer,
 	owe,
@@ -837,6 +839,7 @@ export async function linkFrame(ctx: Peering, conn: LinkConn, text: string): Pro
 			const connected = frame.connected === true;
 			await peers.notePeerConnection(ctx.sql, frame.peer, connected);
 			if (connected) {
+				forgetRowWaits(frame.peer);
 				deliverOwed(ctx, frame.peer);
 				// Who each side's people are is said whenever the two come into touch: it may have changed while they were apart.
 				const peer = await peers.peerById(ctx.sql, frame.peer);
@@ -1402,8 +1405,8 @@ export async function postMessage(
 			failure = new KnowError(
 				`the link with ${peer?.name ?? home.slice(0, 12)} was ended, so nothing can be delivered to its principals in this channel. Nothing was posted`,
 			);
-		} else if (await hasOwed(sql, peer.id)) {
-			// Behind what is already waiting for it, so that its copy keeps the order.
+		} else if (await hasOwed(sql, peer.id, laneOf("link", delivery))) {
+			// Behind what is already waiting in this channel's lane, so that its copy keeps the order.
 			owed.push(peer);
 		} else {
 			try {

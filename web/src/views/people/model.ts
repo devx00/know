@@ -163,6 +163,8 @@ function waitingOf(peer: PeerInfo, requests: readonly ContactRequest[], offered:
 	if (digits > 0) waiting.push(digits === 1 ? "digits to give the asker" : `${digits} sets of digits to give the askers`);
 	if (offered) waiting.push("offered a certificate to adopt");
 	if (peer.undelivered > 0) waiting.push(peer.undelivered === 1 ? "a message waits to be delivered" : `${peer.undelivered} messages wait to be delivered`);
+	const stuck = (peer.undeliverable ?? []).filter(item => !item.refused).length;
+	if (stuck > 0) waiting.push(stuck === 1 ? "a message keeps failing to get through" : `${stuck} messages keep failing to get through`);
 	return waiting;
 }
 

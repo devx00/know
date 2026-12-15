@@ -578,7 +578,25 @@ function linkNotes(peer: PeerInfo | null): string[] {
 		notes.push(`it may do nothing here: \`know grants add ${peer.name} …\` grants it something`);
 	}
 	if (peer.undelivered > 0) notes.push(`${count(peer.undelivered, "message")} ${peer.undelivered === 1 ? "waits" : "wait"} to be delivered to it`);
+	notes.push(...undeliverable(peer));
 	return notes;
+}
+
+/**
+ * What did not get through to a peer, one line each, at most three: the op, why, and whether it
+ * is still tried or was refused for good. Empty for a peer whose build does not report it.
+ */
+export function undeliverable(peer: PeerInfo): string[] {
+	const items = peer.undeliverable ?? [];
+	const lines = items
+		.slice(0, 3)
+		.map(
+			item =>
+				`${item.refused ? "refused" : `not through after ${count(item.attempts, "try", "tries")}, still tried`}: ${item.op} queued ${elapsed(item.queued_at)} ago${item.error === null ? "" : ` (${item.error})`}`,
+		);
+	const more = (peer.undeliverable_total ?? items.length) - lines.length;
+	if (more > 0) lines.push(`and ${more} more that did not get through`);
+	return lines;
 }
 
 function blockNote(block: Block): string {

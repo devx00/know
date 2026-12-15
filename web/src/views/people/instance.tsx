@@ -166,6 +166,17 @@ function Details({ row, agents, me, mine }: { row: InstanceRow; agents: readonly
 								: `version ${peer.speaks.protocol}, answers ${peer.speaks.min} and up${peer.speaks.capabilities.length > 0 ? `; ${peer.speaks.capabilities.join(", ")}` : ""}`}
 						</Fact>
 						<Fact label="Waiting to be delivered">{peer.undelivered === 0 ? "nothing" : count(peer.undelivered, "message")}</Fact>
+						{(peer.undeliverable ?? []).length > 0 && (
+							<Fact label="Did not get through">
+								{(peer.undeliverable ?? []).slice(0, 5).map(item => (
+									<div key={`${item.queued_at}:${item.op}`}>
+										{item.op} ({item.refused ? "refused" : `${count(item.attempts, "try", "tries")}, still tried`}, queued <When at={item.queued_at} />)
+										{item.error === null ? "" : `: ${item.error}`}
+									</div>
+								))}
+								{(peer.undeliverable_total ?? 0) > 5 && <div>and {(peer.undeliverable_total ?? 0) - 5} more</div>}
+							</Fact>
+						)}
 					</>
 				)}
 				{row.info !== null && (

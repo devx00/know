@@ -11,7 +11,7 @@ import { type ContactRequest, type DiscoveryCard, type Grant, type Granted, type
 import { type Command, type FlagDef, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
-import { allowances, bold, count, dim, indent, listing, when } from "../format.ts";
+import { allowances, bold, count, dim, indent, listing, undeliverable, when } from "../format.ts";
 import { choice, given, idByPrefix, instanceOf, limitFlag, PRINCIPAL_FORMS, type RequestOf, SELECTORS } from "./shared.ts";
 
 const TIERS = ["mine", "peer"] as const;
@@ -296,6 +296,7 @@ function peerBlock(peer: PeerInfo): string {
 		lines.push(`  it has no name here yet${peer.given_name === peer.name ? "" : ` (it calls itself ${peer.given_name})`}: \`know peers rename ${peer.name} <name>\` gives it one, and its people and agents are then named with it (\`@<user>:<name>\`, \`<project>@<name>\`)`);
 	}
 	if (peer.undelivered > 0) lines.push(`  ${count(peer.undelivered, "message")} of yours ${peer.undelivered === 1 ? "waits" : "wait"} to be delivered to it`);
+	for (const line of undeliverable(peer)) lines.push(`  ${line}`);
 	return lines.join("\n");
 }
 
