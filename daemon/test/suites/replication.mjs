@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { SQL } from "bun";
 import { bounds, check, connect, DB_PREFIX, done, instances, linkBy, lockWaits, refused, restart, ROOT, section, sleep, stopAll, until } from "../harness/lib.mjs";
 import { migrate } from "../../src/db.ts";
-import { nextPassAt, nudgeable, Passes, PASS_SPACING_MS } from "../../src/replication.ts";
+import { nextPassAt, nudgeable, Passes, PASS_SPACING_MS, rebased } from "../../src/replication.ts";
 
 // Sized against these: a request answered within 10 s, a section within 30 s (the lock sections'
 // holds are fitted inside both). Other suites keep the harness's wider defaults.
@@ -336,6 +336,13 @@ check("a nudge long after the last pass asks for one now", nextPassAt(atNow, atN
 check("a nudge just after a pass waits out the spacing", nextPassAt(atNow, atNow, undefined) === atNow + PASS_SPACING_MS, nextPassAt(atNow, atNow, undefined) - atNow);
 const backedOff = nextPassAt(atNow, atNow - 2 * PASS_SPACING_MS, atNow + 3 * PASS_SPACING_MS) - atNow;
 check("a nudge during a failure's backoff waits for the backoff to end", backedOff === 3 * PASS_SPACING_MS, backedOff);
+// A nudge's pass already due when a run ends: the pass before ends at 0, a run starts at 200, a
+// nudge at 400 is due at 2000, spaced from 0, and the run ends at 1500, before that is reached. The
+// run is the last pass now, and the nudge's pass is spaced from its end.
+const nudgeDue = nextPassAt(400, 0, undefined);
+check("(setup) a nudge 400 ms after a pass ended is due at 2000", nudgeDue === 2000, nudgeDue);
+const afterRun = rebased(nudgeDue, 1500, undefined);
+check("a nudge's pass still due when a run ends waits out the spacing from that run's end", afterRun >= 3500, afterRun);
 
 // And the wiring, against the live subscription. Its pass is held at the source's gate while the
 // source writes and its nudge is answered here, so the nudge certainly arrives during that pass.
@@ -1497,6 +1504,92 @@ await sam.req({ op: "replica.remove", id: keeps.id });
 await sam.req({ op: "replica.remove", id: gives.id });
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
+section("a copy held by a subscription that follows the source and one that keeps its own scope");
+// A copy has one origin row, and two holders that disagree on whether they apply the source's
+// scope. The one that keeps its own pulling a restriction first must not make the copy's
+// unchanged scope read, to the one that follows the source pulling it after, as a person's
+// re-scoping: the copy would stay readable here by agents the source has shut out.
+//
+// The `local` holder is made `local` directly, as "what a daemon that went down leaves for its
+// startup" below sets up its `local` subscription of one's own instance, and says why: the API
+// makes `local` on a peer that is `mine` only by certifying a peer subscribed to as another
+// party's. Which holder writes when is ordered at the source's gate, never by timing.
+await api.req({ op: "type.define", name: "note.mixed", description: "what two holders with different scope rules copy", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const follows = await sam.req({ op: "replica.create", peer: A.id, types: ["note.mixed"], every_seconds: 86400 });
+const keepsOwn = await sam.req({ op: "replica.create", peer: A.id, scopes: ["webapp/*", "api/*"], types: ["note.mixed"], every_seconds: 86400 });
+const holdersOf = async id => (await db`select replica::text as replica from replica_holdings where entry_id = ${id}::uuid`).map(one => one.replica).sort();
+const bothIdle = () =>
+	until(async () => {
+		const both = [await replicaOf(follows.id), await replicaOf(keepsOwn.id)];
+		return both.every(one => one?.runs >= 1 && one.state !== "running") ? both : null;
+	}, 10000);
+const mixedGates = [];
+try {
+	check("(setup) both first passes ended, with nothing to copy", (await bothIdle()) !== null, [await replicaOf(follows.id), await replicaOf(keepsOwn.id)]);
+	await db`update replicas set scope_from = 'local', local_scope = ${db.array([sam.me.handle], "TEXT")}::text[] where id = ${keepsOwn.id}::uuid`;
+	// The one that keeps its own scope is held until the one that follows has made the copy, so that
+	// the copy's scope is the source's and not `local_scope`.
+	const keepsOwnLater = A.link.hold(one => one.op === "peer.feed" && one.subscription === keepsOwn.id, "ask");
+	mixedGates.push(keepsOwnLater);
+	const mixed = await api.req({ op: "entry.put", type: "note.mixed", topic: "api.mixed", title: "The webapp reads the session table", scope: ["webapp/*"], data: { text: "Readable by the webapp at first." } });
+	await sam.req({ op: "replica.set", id: follows.id, run: true });
+	const first = await copy(mixed.id, 50);
+	const webFirst = await web.req({ op: "entry.get", id: mixed.id }).catch(err => err);
+	check("(setup) the holder that follows the source made the copy, under the source's scope, which the webapp reads", sameSelectors(first?.scope, ["webapp/*"]) && !(webFirst instanceof Error) && webFirst.restricted !== true, { scope: first?.scope, web: webFirst?.message ?? webFirst?.scope });
+	await sam.req({ op: "replica.set", id: keepsOwn.id, run: true });
+	await Promise.race([keepsOwnLater.reached, sleep(10000)]);
+	check("(setup) the holder that keeps its own scope was held at the source's gate meanwhile", keepsOwnLater.taken === true);
+	keepsOwnLater.open();
+	const bothHold = await until(async () => {
+		const holders = await holdersOf(mixed.id);
+		return sameSelectors(holders, [follows.id, keepsOwn.id]) && (await bothIdle()) !== null ? holders : null;
+	}, 10000);
+	check("(setup) both hold the copy, and neither is running", bothHold !== null, await holdersOf(mixed.id));
+
+	// The source narrows it to a scope that does not admit the webapp, and writes a revision. The
+	// one that follows is held at the gate; the one that keeps its own pulls it to the end first.
+	const followsLater = A.link.hold(one => one.op === "peer.feed" && one.subscription === follows.id, "ask");
+	mixedGates.push(followsLater);
+	await dana.req({ op: "entry.scope", id: mixed.id, scope: ["api/*"] });
+	await api.req({ op: "entry.put", update: true, id: mixed.id, type: "note.mixed", topic: "api.mixed", title: "The webapp reads the session table", data: { text: "Only the api may read it now." }, change: "narrowed to api" });
+	const atSource = (await dana.req({ op: "entry.get", id: mixed.id })).revision;
+	const originOf = async id => (await db`select to_jsonb(o) - 'entry_id' as origin from entry_origins o where entry_id = ${id}::uuid`)[0]?.origin ?? null;
+	await sam.req({ op: "replica.set", id: keepsOwn.id, run: true });
+	const localPulled = await until(async () => {
+		const origin = await originOf(mixed.id);
+		return origin?.revision >= atSource && (await replicaOf(keepsOwn.id))?.state !== "running" ? origin : null;
+	}, 10000);
+	const scopeMeanwhile = (await sam.req({ op: "entry.get", id: mixed.id })).scope;
+	check("(setup) the holder that keeps its own scope pulled the restriction first, and left the copy's scope as it was", localPulled !== null && sameSelectors(scopeMeanwhile, ["webapp/*"]), {
+		scope: scopeMeanwhile,
+		origin: await originOf(mixed.id),
+	});
+	const followsRuns = (await replicaOf(follows.id))?.runs ?? 0;
+	await sam.req({ op: "replica.set", id: follows.id, run: true });
+	await Promise.race([followsLater.reached, sleep(10000)]);
+	check("(setup) the holder that follows the source was held at the source's gate until then", followsLater.taken === true);
+	followsLater.open();
+	const followsPulled = await until(async () => {
+		const one = await replicaOf(follows.id);
+		return one?.runs > followsRuns && one.state !== "running" ? one : null;
+	}, 10000);
+	check("(setup) then it pulled the restriction", followsPulled !== null, await replicaOf(follows.id));
+	const narrowedCopy = await sam.req({ op: "entry.get", id: mixed.id });
+	check("a restriction at the source reaches a copy whose other holder keeps its own scope and pulled it first", sameSelectors(narrowedCopy.scope, ["api/*"]), {
+		scope: narrowedCopy.scope,
+		origin: await originOf(mixed.id),
+	});
+	const webAfter = await web.req({ op: "entry.get", id: mixed.id }).catch(err => err);
+	check("and the webapp, which the source no longer admits, cannot read the copy", webAfter instanceof Error || webAfter.restricted === true, webAfter?.message ?? webAfter?.scope);
+	check("and both subscriptions still hold it", sameSelectors(await holdersOf(mixed.id), [follows.id, keepsOwn.id]), await holdersOf(mixed.id));
+} finally {
+	for (const gate of mixedGates) gate.open();
+}
+await bothIdle();
+await sam.req({ op: "replica.remove", id: follows.id });
+await sam.req({ op: "replica.remove", id: keepsOwn.id });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
 section("replaying a subscription");
 // A page that left an entry out, as a source put right afterwards would have: the cursor moved
 // past it all the same, so no pass after it brings it, and a replay does. On a subscription that
@@ -1534,6 +1627,53 @@ const replayedBack = await until(
 );
 check("a replay brings what the cursor had moved past, on a subscription that names no scopes", replayedBack !== null, await replicaOf(replayed.id));
 await sam.req({ op: "replica.remove", id: replayed.id });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a replay that lands between a pass reading its subscription and claiming it");
+// A pass reads its subscription, claims its generation, then walks from the cursor it read. A
+// replay committed between the read and the claim resets the cursor and raises the generation; a
+// claim of whatever generation is current by then walks the old cursor under the new one, writes
+// it back over the reset, and the pass the replay asked for finds it there.
+//
+// Ordered by a lock on the subscription's row, never by timing. Held here, it lets plain reads by,
+// and makes writers wait in turn: the first to wait for a locked row keeps its place ahead of
+// those that come after it. The replay's update waits first, and only then is a pass asked for: it
+// reads the old cursor, which the replay has not committed over, and its claim waits behind the
+// replay's update. Let go, the replay commits, and the claim runs after it. The pass is asked for
+// by the source's nudge, as the source would send it, because a run asked for writes that row too.
+const between = await sam.req({ op: "replica.create", peer: A.id, types: ["note.replay"], every_seconds: 86400 });
+const walkedOnce = await until(async () => {
+	const one = await replicaOf(between.id);
+	return one?.cursor > 0 && one.runs >= 1 && one.state !== "running" ? one : null;
+}, 10000);
+check("(setup) the subscription has walked: its cursor is past the beginning", walkedOnce !== null, await replicaOf(between.id));
+const firstAsk = A.link.hold(one => one.op === "peer.feed" && one.subscription === between.id, "ask");
+const rowHeld = hold(tx => tx`select 1 from replicas where id = ${between.id}::uuid for update`);
+try {
+	check("(setup) the subscription's row is held", (await rowHeld.held) === true, rowHeld.error);
+	const replaying = sam.req({ op: "replica.replay", id: between.id }).catch(err => err);
+	const replayWaits = await until(async () => (await waitersBehind(rowHeld.pid)).find(one => /generation = generation \+ 1/.test(one.query)) ?? null, 10000);
+	check("(setup) the replay's update waits on the row", replayWaits !== null, await waitersBehind(rowHeld.pid));
+	await B.link.inbound(A.id, "link", { ...toldDuring.req, subscription: between.id });
+	const claimWaits = await until(
+		async () => (await db`select pid from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%set state = ''running''%'`)[0] ?? null,
+		10000,
+	);
+	check("(setup) a pass read the subscription, and its claim waits behind the replay", claimWaits !== null, await waitersBehind(rowHeld.pid));
+	await rowHeld.release();
+	const answered = await replaying;
+	check("(setup) the replay was answered", !(answered instanceof Error), answered?.message);
+	await Promise.race([firstAsk.reached, sleep(10000)]);
+	check("the first feed asked after a replay that landed before the pass claimed starts from the beginning", firstAsk.taken === true && firstAsk.req?.since === 0, {
+		taken: firstAsk.taken,
+		since: firstAsk.req?.since,
+	});
+} finally {
+	await rowHeld.release();
+	firstAsk.open();
+}
+await until(async () => (await replicaOf(between.id))?.state !== "running", 10000);
+await sam.req({ op: "replica.remove", id: between.id });
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("the source dropping the link");

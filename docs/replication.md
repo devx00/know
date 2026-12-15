@@ -334,10 +334,13 @@ Build task 3 is built; two things it settled are worth having here rather than i
   which the stop takes before it changes the state and lists the copies. A stop therefore either
   runs before the copy is written and finds it in its list, or after the pass has noticed that it
   no longer belongs to the subscription's current generation and written nothing.
-- **A generation, raised by every stop and every resume.** A pass claims it with `running` and
+- **A generation, raised by every stop and every resume, by a replay and by a change of
+  `scopes`.** A pass claims the generation it read its subscription under, with `running`, and
   writes only while the row still says it. A state of `running` cannot tell a pass from before a
   stop from the one the resume started, and both could be walking at once; the generation can, and
-  the old one ends itself. Beside it, and independently of it, a page is refused outright when the
+  the old one ends itself. A pass that read its row before a replay and claims after it finds its
+  claim refused, rather than walking the old cursor under the new generation and writing it back
+  over the reset. Beside it, and independently of it, a page is refused outright when the
   revision it carries is older than the copy's — which is what stops a page one subscription was
   answered long ago from putting back what another subscription has since brought.
 - **Which subscriptions hold a copy is a membership, `replica_holdings`.** A copy has one
@@ -437,8 +440,10 @@ introduce a timer that wakes a sleeping machine either.
   which the next one replaces, not one per write.
 - The receiver spaces the passes nudges ask for: one starts no sooner than that same two seconds
   after the last pass ended, since an honest source never nudges more often, and never inside the
-  backoff of a failed pass. A nudge during a pass still gets one pass after it. A run, an attach, a
-  resume and a replay are asked for on the receiver and start at once.
+  backoff of a failed pass. A nudge during a pass still gets one pass after it. A pass already due
+  when another one ends is spaced from that end too: a run that started before a nudge and ended
+  before the nudge's pass is the last pass. A run, an attach, a resume and a replay are asked for on
+  the receiver and start at once.
 - After a restart, a pass the daemon went down in is no longer shown as running, and `know
   replicas` says what each subscription waits for (`Replica.waiting`): the link endpoint to attach,
   the subscriptions to be reconciled, or the retry after a failure.
@@ -528,11 +533,15 @@ reader to discover:
   leave the copy wide, and such a selector admits nobody but people here; and what the source said
   is recorded from the first write, or the first restriction after a copy was taken reads as a
   local re-scoping and is never followed.
-- **A `mine` copy follows the source's scope on every pull, not only the first.** The scope the
-  entry had at the source when it was last pulled is kept in `entry_origins.source_scope`: when the
-  copy still carries exactly that, the source's new scope is applied, and when it carries something
-  else, a person re-scoped it here and that stands. Without the record a restriction made at the
-  source after copying never reaches the copy, which is the one way this design could leak.
+- **A `mine` copy follows the source's scope on every pull, not only the first.** The source's
+  scope when a holder that follows it last weighed the copy is kept in
+  `entry_origins.followed_scope`: when the copy still carries exactly that, the source's new scope
+  is applied, and when it carries something else, a person re-scoped it here and that stands.
+  Without the record a restriction made at the source after copying never reaches the copy, which
+  is the one way this design could leak. It is kept apart from `source_scope`, the provenance every
+  holder refreshes: a `local` holder of the same copy brings the source's new scope without applying
+  it, and had it moved the baseline, the `source` holder would read the copy's unchanged scope as a
+  person's re-scoping.
 - **A run asked for while a pass is going is kept, not dropped.** A nudge, or a person pressing
   run, usually arrives while the pass it belongs to is still finishing; dropping it would lose that
   write until the interval came round, which for a subscription set to a day is a day.

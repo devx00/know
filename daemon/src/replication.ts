@@ -89,6 +89,11 @@ interface ReplicaRow {
 	 */
 	scope_from: "source" | "local";
 	cursor: string;
+	/**
+	 * Raised by every stop, resume and replay, and by a change of `scopes`. A pass claims the one it
+	 * read its row under, so that what it walks — the cursor above all — is that generation's.
+	 */
+	generation: string;
 	on_revoke: Replica["on_revoke"];
 	state: Replica["state"];
 	every_seconds: number;
@@ -105,7 +110,7 @@ interface ReplicaRow {
 
 const SELECT = (sql: SQL) => sql`
 	select r.id, r.peer, pe.name as peer_name, pe.tier, r.scopes, r.types, r.mode, r.local_scope, r.scope_from,
-		r.cursor::text as cursor, r.on_revoke, r.state, r.every_seconds, r.runs, r.stopped_reason, r.stopped_at, r.last_at, r.last_error,
+		r.cursor::text as cursor, r.generation::text as generation, r.on_revoke, r.state, r.every_seconds, r.runs, r.stopped_reason, r.stopped_at, r.last_at, r.last_error,
 		know_principal(p) as created_by, r.created_at,
 		(select count(*) from replica_holdings h where h.replica = r.id)::text as entries,
 		(select count(*) from replica_holdings h where h.replica = r.id and h.snapshot)::text as snapshots
@@ -252,8 +257,16 @@ export async function setReplica(ctx: Peering, caller: Caller, req: Req<"replica
 			on_revoke = coalesce(${req.on_revoke ?? null}::text, on_revoke)
 		where id = ${req.id}::uuid`;
 	// Scopes that changed make the cursor's past wrong: what was outside them was never served, so
-	// a widened subscription starts again from the beginning to bring what it skipped.
-	if (req.scopes !== undefined) await sql`update replicas set cursor = 0 where id = ${req.id}::uuid`;
+	// a widened subscription starts again from the beginning to bring what it skipped. A new
+	// generation with it, as a replay raises one: a pass walking now would otherwise move the cursor
+	// back up to where it had got, and what the widening was for would never be asked for.
+	if (req.scopes !== undefined) {
+		await underLock(req.id, async () => {
+			await sql`
+				update replicas set cursor = 0, generation = generation + 1, state = case when state = 'running' then 'idle' else state end
+				where id = ${req.id}::uuid`;
+		});
+	}
 	if (req.stopped === true) await stop(ctx, req.id, `${caller.principal.handle} stopped it`);
 	if (req.stopped === false) await resume(ctx, req.id);
 	if (req.run === true || req.scopes !== undefined) void start(ctx, req.id);
@@ -294,7 +307,8 @@ export async function replayReplica(ctx: Peering, caller: Caller, req: Req<"repl
 	await oneReplica(sql, req.id);
 	// A new generation as well as the cursor, under the lock the writes of a pass take: a pass
 	// walking now would otherwise move the cursor back up to where it had got, and the replay would
-	// be lost. That pass ends at its next write, and the one asked for below starts from nothing.
+	// be lost. That pass ends at its next write; one that read its row before this and has not
+	// claimed it yet finds its claim refused; and the one asked for below starts from nothing.
 	await underLock(req.id, async () => {
 		await sql`
 			update replicas set cursor = 0, generation = generation + 1, state = case when state = 'running' then 'idle' else state end
@@ -910,6 +924,16 @@ export function nextPassAt(now: number, lastEnded: number | undefined, retry: nu
 	return at;
 }
 
+/**
+ * Where a pass already due stands once another pass has ended: no sooner than {@link nextPassAt}
+ * allows from that end. The timer a nudge set was spaced from the pass that had ended before it
+ * came; a run that started before the nudge and ended before the timer fired is the last pass now,
+ * and the nudge's pass would otherwise follow it with less than the spacing between them.
+ */
+export function rebased(due: number, lastEnded: number, retry: number | undefined): number {
+	return nextPassAt(due, lastEnded, retry);
+}
+
 /** Drops the timer of one subscription. */
 function cancel(id: string): void {
 	clearTimeout(timers.get(id));
@@ -1103,6 +1127,14 @@ function owed(ctx: Peering, id: string): void {
 	laterUnlessSooner(ctx, id, nextPassAt(now, ended.get(id), retryAt.get(id)) - now);
 }
 
+/** A pass has ended: a timer set before then waits out the spacing from this end ({@link rebased}). */
+function respace(ctx: Peering, id: string, end: number): void {
+	const set = due.get(id);
+	if (set === undefined) return;
+	const at = rebased(set, end, retryAt.get(id));
+	if (at > set) later(ctx, id, at - Date.now());
+}
+
 /** The backoff after a failure, doubling to the cap: the next pass, and what a nudge meanwhile waits for. */
 function retryLater(ctx: Peering, id: string): void {
 	const wait = Math.min(backoff.get(id) ?? RETRY_MIN_MS, RETRY_MAX_MS);
@@ -1173,9 +1205,14 @@ async function pass(ctx: Peering, id: string): Promise<void> {
 		if (row.state === "stopped") return;
 		// The generation the pass belongs to, claimed with the state: every write of this pass
 		// carries it, so a stop and a resume in the middle of it end it instead of letting it write
-		// beside the pass that follows them.
+		// beside the pass that follows them. Only the generation the row was read under: a replay or
+		// a change of scopes since then reset the cursor this pass would walk from, and claiming
+		// the later generation would walk the earlier cursor under it, writing it back over the
+		// reset. Refused, the pass ends here, and the one that change asked for reads the row again.
 		const running: { generation: string }[] = await sql`
-			update replicas set state = 'running' where id = ${id}::uuid and state <> 'stopped' returning generation::text as generation`;
+			update replicas set state = 'running'
+			where id = ${id}::uuid and state <> 'stopped' and generation = ${row.generation}::bigint
+			returning generation::text as generation`;
 		const generation = running[0]?.generation;
 		if (generation === undefined) return;
 		try {
@@ -1225,7 +1262,9 @@ async function pass(ctx: Peering, id: string): Promise<void> {
 			retryLater(ctx, id);
 		}
 	} finally {
-		ended.set(id, Date.now());
+		const end = Date.now();
+		ended.set(id, end);
+		respace(ctx, id, end);
 		if (passes.end(id)) owed(ctx, id);
 	}
 }
@@ -1626,13 +1665,13 @@ async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Pl
 		const copies: {
 			instance: string | null;
 			revision: number | null;
-			source_scope: string[] | null;
+			followed_scope: string[] | null;
 			scope: string[];
 			stopped_scope: string[] | null;
 			stopped_under: string[] | null;
 			put_away: boolean;
 		}[] = await tx`
-			select o.instance, o.revision, o.source_scope, en.scope, o.stopped_scope, o.stopped_under,
+			select o.instance, o.revision, o.followed_scope, en.scope, o.stopped_scope, o.stopped_under,
 				(o.stopped_reason is not null or o.stopped_under is not null or o.stopped_revision is not null) as put_away
 			from entries en left join entry_origins o on o.entry_id = en.id where en.id = ${entry.id}::uuid`;
 		const [here] = copies;
@@ -1698,16 +1737,19 @@ async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Pl
 		// A new copy records what the scope was at the source, so that the next pull can tell a
 		// restriction there from a re-scoping here; without it the first restriction is read as
 		// "someone here changed it" and never followed. An entry that arrives already retired needs it
-		// as much as a live one.
+		// as much as a live one. `followed_scope` is that baseline, and it is written here only for a
+		// new copy: after that only a holder that follows the source moves it ({@link followScope}).
 		await tx`
-			insert into entry_origins (entry_id, instance, revision, imported_by, source_author, source_reviser, source_scope)
+			insert into entry_origins (entry_id, instance, revision, imported_by, source_author, source_reviser, source_scope, followed_scope)
 			values (${entry.id}::uuid, ${row.peer}, ${entry.revision}, ${caller.principal.id}::uuid,
-				${entry.created_by.handle}, ${entry.revised_by.handle}, ${tx.array(entry.scope, "TEXT")}::text[])
+				${entry.created_by.handle}, ${entry.revised_by.handle}, ${tx.array(entry.scope, "TEXT")}::text[], ${tx.array(entry.scope, "TEXT")}::text[])
 			on conflict (entry_id) do update
 				set revision = excluded.revision, imported_by = excluded.imported_by, imported_at = now(),
 					source_author = excluded.source_author, source_reviser = excluded.source_reviser,
 					-- Every copy keeps the selectors the entry has at the source, whichever scope it takes
-					-- here: they are its provenance, and the next pull of a copy that keeps them weighs them.
+					-- here: they are its provenance. Not followed_scope: a local holder brings these
+					-- without applying them, and moving the baseline under a source holder would make the
+					-- unchanged scope of the copy read to that holder as a re-scoping by a person.
 					source_scope = excluded.source_scope,
 					-- Something is keeping it in step again, whatever an earlier stop said of it.
 					stopped_reason = null`;
@@ -1734,13 +1776,18 @@ async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Pl
 /**
  * A `source` copy follows the source's scope: a restriction made there after the copy was taken has
  * to reach it, or an entry locked down at the source stays readable here for ever. What makes that
- * safe is `entry_origins.source_scope`, the scope the entry had at the source when it was last
- * pulled: when the copy still carries exactly that, nobody here has re-scoped it and the source's
- * new scope is applied; when it carries something else, a person re-scoped it on this instance and
- * that stands — which is the one local change to a copy the design allows.
+ * safe is `entry_origins.followed_scope`, the source's scope when a holder that follows it last
+ * weighed the copy: when the copy still carries exactly that, nobody here has re-scoped it and the
+ * source's new scope is applied; when it carries something else, a person re-scoped it on this
+ * instance and that stands — which is the one local change to a copy the design allows.
+ *
+ * It is not `source_scope`, which every holder refreshes on every pull as provenance. A copy can be
+ * held by a `source` subscription and a `local` one at once; the `local` one applies nothing, and
+ * had it moved the baseline, the copy's unchanged scope would no longer match it, and the `source`
+ * holder would leave a restriction at the source unapplied for good.
  *
  * A `local` copy keeps `local_scope`, whatever the peer's tier: the subscription was given a scope
- * of this instance for its copies, so there is nothing to follow.
+ * of this instance for its copies, so there is nothing to follow, and nothing here is written.
  *
  * A copy a `hide` stop put away wears its owner's handle, and the scope it goes back to is
  * `stopped_scope`: that is what follows the source while it is hidden, under the same rule. It
@@ -1750,14 +1797,14 @@ async function followScope(
 	tx: SQL,
 	row: ReplicaRow,
 	entry: Entry,
-	before: { source_scope: string[] | null; scope: string[]; stopped_scope: string[] | null; stopped_under: string[] | null } | undefined,
+	before: { followed_scope: string[] | null; scope: string[]; stopped_scope: string[] | null; stopped_under: string[] | null } | undefined,
 ): Promise<void> {
 	if (row.scope_from !== "source") return;
 	const same = (one: readonly string[], other: readonly string[]): boolean =>
 		one.length === other.length && [...one].sort().join("\u0000") === [...other].sort().join("\u0000");
-	// Without a recorded source scope the copy predates this and nothing can be told apart: its
-	// scope is left alone, and the next pull after this one has the record to work from.
-	const last = before?.source_scope ?? null;
+	// Without a recorded baseline the copy predates it and nothing can be told apart: its scope is
+	// left alone, and the next pull after this one has the record to work from.
+	const last = before?.followed_scope ?? null;
 	// Hidden by a stop is wearing exactly what the put-away wrote over it; `stopped_scope` is then
 	// what it goes back to.
 	const hiddenFrom = before !== undefined && before.stopped_under !== null && same(before.scope, before.stopped_under) ? before.stopped_scope : null;
@@ -1770,7 +1817,7 @@ async function followScope(
 	// follow its source because it cannot parse the source's words is a copy left readable.
 	if (follow) await store.setScopeWithin(tx, entry.id, entry.scope);
 	await tx`
-		update entry_origins set source_scope = ${tx.array(entry.scope, "TEXT")}::text[],
+		update entry_origins set followed_scope = ${tx.array(entry.scope, "TEXT")}::text[],
 			stopped_scope = case when ${followHidden} then ${tx.array(entry.scope, "TEXT")}::text[] else stopped_scope end
 		where entry_id = ${entry.id}::uuid`;
 }
