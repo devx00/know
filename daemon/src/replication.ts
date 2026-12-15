@@ -29,7 +29,7 @@ import * as federation from "./federation.ts";
 import * as peers from "./peers.ts";
 import type { PeerRow } from "./peers.ts";
 import { sendDirect } from "./channels.ts";
-import { NUDGE_WAIT_MS } from "./nudging.ts";
+import { PASS_SPACING_MS } from "./nudging.ts";
 import { recordWithin } from "./recording.ts";
 import { normalizeScope } from "./scopes.ts";
 import * as store from "./store.ts";
@@ -892,15 +892,10 @@ const ended = new Map<string, number>();
 /** When each subscription's timer is due, so that a nudge can tell whether one is due sooner. */
 const due = new Map<string, number>();
 
-/**
- * The least time between the end of one pass and the start of the next that a nudge asks for.
- *
- * Taken from the source rather than chosen: a source gathers its changes for {@link NUDGE_WAIT_MS}
- * before it tells its subscribers, so an honest one never has a reason to ask for passes closer
- * together than that, and one nudging faster gets no more passes for it. A person's run, an attach,
- * a resume and a replay are not spaced: those are asked for here, not announced from there.
- */
-export const PASS_SPACING_MS = NUDGE_WAIT_MS;
+// The least time between passes a nudge asks for, kept beside what it is taken from (`nudging.ts`
+// says why): defined here, evaluated while `nudging.ts` was still loading, it read a binding not
+// yet initialised whenever that module was the one loaded first.
+export { PASS_SPACING_MS };
 
 /**
  * When a pass a nudge asks for may start: now, unless the last one ended less than

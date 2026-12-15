@@ -422,8 +422,9 @@ async function copyState(id) {
 async function heldState(id) {
 	return {
 		copy: await copyState(id),
+		// What a holding records after 045: the put-away record lives on the copy (`origin` below).
 		holders: await db`
-			select h.replica::text as replica, r.state, r.stopped_reason, h.snapshot, h.stopped_pending, h.stopped_reason as holding_stopped_reason
+			select h.replica::text as replica, r.state, r.stopped_reason, r.last_error, h.snapshot
 			from replica_holdings h join replicas r on r.id = h.replica where h.entry_id = ${id}::uuid`,
 		// `marked` is a bigint, which JSON cannot carry as a number.
 		origin: (await db`select replica::text as replica, unsettled, marked::text as marked, stopped_revision from entry_origins where entry_id = ${id}::uuid`)[0] ?? null,
@@ -637,7 +638,7 @@ const bothHold = await until(async () => {
 	const ours = all.filter(one => one.id === bothA.id || one.id === bothB.id);
 	return ours.length === 2 && ours.every(one => one.entries >= 1 && one.state !== "running") ? ours : null;
 }, 20000);
-check("and both subscriptions hold it", bothHold !== null, (await sam.req({ op: "replica.list" })).filter(one => one.id === bothA.id || one.id === bothB.id).map(one => `${one.state}:${one.entries}`));
+check("and both subscriptions hold it", bothHold !== null, (await sam.req({ op: "replica.list" })).filter(one => one.id === bothA.id || one.id === bothB.id).map(one => ({ state: one.state, entries: one.entries, error: one.last_error })));
 await sam.req({ op: "replica.set", id: bothA.id, stopped: true });
 const sharedNow = await sam.req({ op: "entry.get", id: shared.id }).catch(err => ({ error: err.message }));
 check("stopping one of them leaves the copy the other holds alone", sharedNow?.retired !== true && sharedNow?.restricted !== true && sharedNow?.error === undefined, {

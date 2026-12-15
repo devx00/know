@@ -22,6 +22,16 @@ import { knowd } from "./tasks.ts";
 /** How long changes are gathered before the subscribers are told. */
 export const NUDGE_WAIT_MS = 2_000;
 
+/**
+ * The least time between the end of one pass and the start of the next that a nudge asks for.
+ *
+ * Taken from the source rather than chosen: a source gathers its changes for {@link NUDGE_WAIT_MS}
+ * before it tells its subscribers, so an honest one never has a reason to ask for passes closer
+ * together than that, and one nudging faster gets no more passes for it. A person's run, an attach,
+ * a resume and a replay are not spaced: those are asked for here, not announced from there.
+ */
+export const PASS_SPACING_MS = NUDGE_WAIT_MS;
+
 /** The entries that moved since the subscribers were last told, and the one timer that tells them. */
 const moved = new Set<string>();
 let telling: Timer | undefined;
