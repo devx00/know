@@ -176,11 +176,41 @@ export function check(name, ok, detail) {
 		dumpLogs(`after FAIL ${name}`);
 	}
 }
+/**
+ * The longest a section may take: a quiet run's sections take 0.0–0.5 s, the longest of them a few
+ * seconds of deliberate waiting, so 30 s is far beyond what one needs unless something is stuck.
+ * Going over is a FAIL, fired by a timer so that it is told while the section is still waiting.
+ * The section is not cut short: the next one begins only once its code, `finally` included, has
+ * run, and everything it can wait on is bounded (`REQUEST_MS`, lock timeouts, `until`).
+ */
+export const SECTION_MS = 30_000;
+/** Closes the open section, if any: stops its ceiling timer and fails it if it went over. */
+function closeSection(now) {
+	const previous = sections.at(-1);
+	if (previous === undefined || previous.ms !== undefined) return previous;
+	clearTimeout(previous.timer);
+	previous.ms = now - previous.start;
+	// The timer can be late when the event loop was held; the timestamps still say it went over.
+	if (previous.ms > SECTION_MS && !previous.overran) previous.report = overran(previous, now);
+	return previous;
+}
+/** A FAIL for a section past its ceiling, with every instance's lock waits at that moment. */
+async function overran(one, now = Date.now()) {
+	one.overran = true;
+	const waits = {};
+	for (const [port, database] of databaseOf) waits[`:${port}`] = await lockWaits(database);
+	check(`section "${one.name}" ends within ${seconds(SECTION_MS)}`, false, { began: seconds(one.start - runStart), took: seconds((one.ms ?? now - one.start)), lockWaits: waits });
+}
 export function section(name) {
 	const now = Date.now();
-	const previous = sections.at(-1);
-	if (previous) previous.ms = now - previous.start;
-	sections.push({ name, start: now, ms: undefined });
+	const previous = closeSection(now);
+	const one = { name, start: now, ms: undefined, overran: false, timer: undefined };
+	// Only ever a FAIL: nothing waits on this timer, so it cannot make anything pass.
+	one.timer = setTimeout(() => {
+		if (one.ms === undefined) one.report = overran(one);
+	}, SECTION_MS);
+	one.timer.unref?.();
+	sections.push(one);
 	console.log(`── ${name} [t=${seconds(now - runStart)}${previous ? `; the previous section took ${seconds(previous.ms)}` : ""}]`);
 }
 /** How long each section took; the last one is still open, so it is measured to now. */
@@ -201,7 +231,10 @@ function dumpLogs(why) {
 		console.log(`┄┄ end of knowd ${daemon.letter}`);
 	}
 }
-export function done() {
+export async function done() {
+	closeSection(Date.now());
+	// A section's FAIL for going over is written once its lock waits are in, before the count.
+	await Promise.all(sections.map(one => one.report));
 	sectionTable();
 	console.log(`\n${passed} passed, ${failures.length} failed${failures.length ? `:\n  ${failures.join("\n  ")}` : ""}`);
 	process.exit(failures.length ? 1 : 0);
@@ -234,11 +267,12 @@ export async function refused(promise) {
 }
 
 /**
- * How long a request may go unanswered before it is lost. Generous on purpose, because it may only
- * turn a hang into a failure and never fail a slow host: a run whose reconciling took 206 s where
- * 5 s is usual has been seen, and this is half as long again as that.
+ * How long a request may go unanswered before it is lost. It may only ever turn a hang into a
+ * failure. 10 s, where a quiet run answers every request of the replication suite in well under a
+ * second (its sections took 0.0–0.5 s each): long enough not to fail a busy host, short enough that
+ * a request parked behind a test's own lock shows up as lost inside its section's ceiling.
  */
-export const REQUEST_MS = 300_000;
+export const REQUEST_MS = 10_000;
 /** The database of the knowd on each port, for saying what it was waiting on when a request is lost. */
 const databaseOf = new Map();
 
@@ -255,7 +289,7 @@ export async function lockWaits(database) {
 	const sql = new SQL(database);
 	try {
 		const query = sql.begin(async tx => {
-			await tx.unsafe("set local statement_timeout = '10s'");
+			await tx.unsafe("set local statement_timeout = '5s'");
 			return tx`
 				select l.pid, l.locktype, l.mode, l.classid, l.objid, l.objsubid, l.relation::regclass::text as relation,
 					a.state, a.wait_event_type, a.wait_event, now() - a.query_start as waited, left(a.query, 200) as query,
@@ -267,7 +301,7 @@ export async function lockWaits(database) {
 		});
 		// Given up on, it may still fail later; that must not count as an uncaught error of the run.
 		query.catch(() => {});
-		return await Promise.race([query, sleep(15_000).then(() => "the lock query itself had no answer in 15 s")]);
+		return await Promise.race([query, sleep(8_000).then(() => "the lock query itself had no answer in 8 s")]);
 	} catch (err) {
 		return `the lock query failed: ${err.message}`;
 	} finally {

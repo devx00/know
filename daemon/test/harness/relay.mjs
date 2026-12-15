@@ -48,7 +48,7 @@ export class FakeLink {
 	 * lib.mjs, which this file does not import so that it still runs alone): unanswered, it is lost,
 	 * and that is an error to the caller, never an answer.
 	 */
-	request(req, ms = 300_000) {
+	request(req, ms = 10_000) {
 		const id = this.next++;
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {
