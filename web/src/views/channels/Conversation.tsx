@@ -1046,7 +1046,9 @@ function Chain({ name, summary, me }: { name: string; summary: ChannelSummary | 
 											gap="xs"
 											align="flex-start"
 											wrap="nowrap"
-											maw="min(78%, 640px)"
+											w="100%"
+											// Leave room for Remove beside even the widest bubble.
+											maw="min(calc(100% - 4.5rem), 960px)"
 											className={item.mine ? "channels-run-mine" : undefined}
 											style={{ alignSelf: item.mine ? "flex-end" : undefined }}
 										>
@@ -1109,7 +1111,7 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
 	return (
 		<>
 			{!mine && <Avatar principal={by} small />}
-			<Stack gap={3} align={mine ? "flex-end" : "flex-start"} style={{ minWidth: 0 }}>
+			<Stack gap={3} align={mine ? "flex-end" : "flex-start"} style={{ flex: 1, minWidth: 0 }}>
 				<Group gap={6} align="baseline" wrap="wrap">
 					{mine ? (
 						<Text size="xs" c="dimmed">
@@ -1147,6 +1149,7 @@ function Run({ by, mine, at, messages, me }: { by: Principal; mine: boolean; at:
 						style={{
 							// The control that removes it hangs over its corner.
 							position: "relative",
+							minWidth: 0,
 							display: "flex",
 							flexDirection: "column",
 							alignItems: "flex-start",
