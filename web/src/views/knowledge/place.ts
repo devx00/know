@@ -57,7 +57,7 @@ export interface Find {
 	/** What is done with notes, which are unreviewed: left out, listed with the entries, or listed alone. */
 	notes: NotesMode;
 	/**
-	 * Where the list searches: `here` (this instance), `mine` (the linked instances that are the
+	 * Where List and Wiki search: `here` (this instance), `mine` (the linked instances that are the
 	 * person's own), `all` (every linked instance), or the name of one. Never empty.
 	 */
 	instances: string[];
@@ -147,7 +147,7 @@ export interface Nav {
 	spot: Spot;
 	/** The link to this spot with `change` applied. */
 	to(change: Partial<Spot>): string;
-	/** The link to this spot with its filters changed. */
+	/** The link with its filters changed; Wiki leaves the open page for matching results. */
 	narrowed(change: Partial<Find>): string;
 	/**
 	 * The link to an entry's current revision, in the same mode and with the same filters. `at`:
@@ -164,9 +164,14 @@ export function navFrom(spot: Spot, home: string | null = null): Nav {
 		spot,
 		home,
 		to: change => spotHref({ ...spot, ...change }),
-		narrowed: change => spotHref({ ...spot, find: { ...spot.find, ...change } }),
+		narrowed: change => spot.mode === "wiki" ? indexHref(spot, change) : spotHref({ ...spot, find: { ...spot.find, ...change } }),
 		entry: (id, at = home) => spotHref({ ...spot, entry: id, revision: null, at }),
 	};
+}
+
+/** Leave a page for its index without carrying its origin or revision into the next page. */
+export function indexHref(spot: Spot, change: Partial<Find> = {}): string {
+	return spotHref({ ...spot, find: { ...spot.find, ...change }, entry: null, revision: null, at: null });
 }
 
 export const NavContext = createContext<Nav | null>(null);

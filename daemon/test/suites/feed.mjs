@@ -4,7 +4,10 @@
 // and infra/bot) serves the feed; bravo (sam; agents webapp and ui) is the same person's own
 // (tier `mine`); charlie (cliff; agent ops) is a plain peer granted `api/*` and no more.
 // Run with `bun daemon/test/run.mjs feed`.
-import { check, connect, done, instances, linkBy, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
+import { check, connect, done, instances, linkBy, REAL, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
+import { SQL } from "bun";
+import * as peers from "../../src/peers.ts";
+import * as store from "../../src/store.ts";
 
 const { list } = await instances(["alpha", "bravo", "charlie"]);
 const [A, B, C] = list;
@@ -66,6 +69,121 @@ for (let i = 0; i < 6; i++) group.push(await put(bot, `host ${i} is in the rack`
 // A copy: alpha imports an entry of bravo's, so that the feed has one to leave out.
 const theirs = await put(web, "the webapp is built with bun", ["*"]);
 const copy = await dana.req({ op: "entry.import", id: theirs.id, instance: B.id });
+
+section("wiki reads stay on the selected instance");
+await dana.req({ op: "type.define", name: "wiki-schema", description: "alpha schema", schema });
+const remoteSchema = { type: "object", properties: { remote: { type: "integer" } }, required: ["remote"] };
+await sam.req({ op: "type.define", name: "wiki-schema", description: "bravo schema", schema: remoteSchema });
+const localType = await dana.req({ op: "type.get", name: "wiki-schema", version: 1 });
+const remoteType = await dana.req({ op: "type.get", name: "wiki-schema", version: 1, instance: B.id });
+check("the selected instance supplies its schema, not the same local name and version",
+	localType.schema.required[0] === "statement" && remoteType.schema.required[0] === "remote");
+await dana.req({ op: "entry.put", id: copy.id, update: true, type: "fact", topic: "replication",
+	title: "alpha's independent copy", data: { statement: "alpha's independent copy" }, change: "alpha revised its copy" });
+await web.req({ op: "entry.put", id: theirs.id, update: true, type: "fact", topic: "replication",
+	title: "bravo's current entry", data: { statement: "bravo's current entry" }, change: "bravo revised its original" });
+const localHistory = await dana.req({ op: "entry.history", id: copy.id });
+const remoteHistory = await dana.req({ op: "entry.history", id: copy.id, instance: B.id });
+check("same-id histories stay distinct and local calls are unchanged",
+	localHistory[0].title === "alpha's independent copy" && remoteHistory[0].title === "bravo's current entry"
+	&& remoteHistory[0].change === "bravo revised its original" && remoteHistory[0].revision === 2);
+check("history writers are translated to principals of the source",
+	remoteHistory[0].revised_by.id === web.me.id && remoteHistory[0].revised_by.home === B.id
+	&& remoteHistory[0].revised_by.handle.includes("@"));
+const historical = await dana.req({ op: "entry.get", id: copy.id, revision: 1, instance: B.id });
+check("a historical entry read stays remote",
+	historical.title === "the webapp is built with bun" && historical.home === B.id
+	&& historical.revision === 1 && historical.latest_revision === 2);
+const restrictedHistory = await refused(web.req({ op: "entry.history", id: restricted.id, instance: A.id }));
+check("a mine agent outside the entry scope gets no history or principals",
+	restrictedHistory !== null && /no entry|granted scopes/.test(restrictedHistory.message));
+const deniedHistory = await refused(ops.req({ op: "entry.history", id: moving.id, instance: A.id }));
+check("a narrow grant cannot read history outside its scopes",
+	deniedHistory !== null && /no entry|granted scopes/.test(deniedHistory.message));
+for (const [from, actor, id] of [[B.id, agent, restricted.id], [C.id, stranger, moving.id]]) {
+	const denied = await A.link.inbound(from, "link", {
+		op: "peer.entry", as: actor.as.id, principals: actor.principals,
+		request: { op: "entry.history", id },
+	});
+	check("denied history has no result or principal descriptions on the wire",
+		!denied.ok && denied.code === "not_granted" && denied.result === undefined && denied.principals === undefined);
+}
+const localRestricted = await bot.req({ op: "entry.history", id: restricted.id });
+check("local restricted history retains its existing metadata-only behavior",
+	localRestricted[0].title === null && localRestricted[0].change === null && localRestricted[0].revised_by.id === api.me.id);
+const allowedHistory = await ops.req({ op: "entry.history", id: restricted.id, instance: A.id });
+check("the existing read grant permits history inside its scopes", allowedHistory[0].title === "the api keys live in the vault");
+const bounced = await A.link.inbound(C.id, "link", {
+	op: "peer.entry", as: stranger.as.id, principals: stranger.principals,
+	request: { op: "entry.history", id: restricted.id, instance: B.id },
+});
+check("carried history cannot bounce to another instance", !bounced.ok && bounced.code === "bad_request");
+if (!REAL) {
+	const inbound = B.link.inbound;
+	B.link.inbound = function(from, alpn, req) {
+		if (req.op === "peer.entry" && req.request?.op === "entry.history") {
+			return Promise.resolve({ ok: false, code: "unsupported", error: "this older peer does not support entry.history" });
+		}
+		return inbound.call(this, from, alpn, req);
+	};
+	try {
+		const unsupported = await refused(dana.req({ op: "entry.history", id: copy.id, instance: B.id }));
+		check("unsupported history is an explicit error, never the local same-id history",
+			unsupported !== null && /does not support entry.history/.test(unsupported.message));
+		check("unsupported history does not break other remote browsing",
+			(await dana.req({ op: "type.get", name: "wiki-schema", instance: B.id })).schema.required[0] === "remote"
+			&& (await dana.req({ op: "entry.get", id: theirs.id, instance: B.id })).title === "bravo's current entry");
+		const stillSearchable = await dana.req({ op: "entry.search", instances: [B.id], local: false, type: "fact" });
+		check("unsupported history leaves remote search usable",
+			stillSearchable.entries.some(entry => entry.id === theirs.id && entry.home === B.id && entry.title === "bravo's current entry")
+			&& stillSearchable.instances.every(answer => answer.status === "answered"));
+	} finally {
+		B.link.inbound = inbound;
+	}
+}
+// Place changes between the request-level authorization and the history SELECT, directly at
+// the store boundary. Roll back the fixtures so the feed assertions keep their original data.
+const historyDb = new SQL(A.database);
+const rollbackHistory = new Error("rollback history authorization fixtures");
+try {
+	await historyDb.begin(async tx => {
+		const [remoteWeb, remoteOps] = await Promise.all([
+			peers.principalsById(tx, [web.me.id]).then(rows => rows[0]),
+			peers.principalsById(tx, [ops.me.id]).then(rows => rows[0]),
+		]);
+		const webCaller = { session: peers.remoteSession(remoteWeb.id), principal: remoteWeb };
+		const opsCaller = { session: peers.remoteSession(remoteOps.id), principal: remoteOps };
+		check("(setup) history was readable before the scope narrowed",
+			(await store.currentRevision(tx, open.id, remoteWeb)).readable);
+		await tx`update entries set scope = array['api/*']::text[] where id = ${open.id}::uuid`;
+		const narrowedHistory = await store.entryHistory(tx, webCaller, open.id, B.id);
+		check("scope narrowing before retrieval withholds every history row, not just titles",
+			narrowedHistory.length === 0);
+		const localShape = await store.entryHistory(tx, webCaller, open.id);
+		check("the local history path still returns masked revision metadata",
+			localShape.length === 1 && localShape[0].title === null && localShape[0].revised_by.id === api.me.id);
+
+		// Authors can still read their entry after a peer grant disappears. Content visibility
+		// alone must not bypass the separate read-operation entitlement in this case.
+		await tx`update entries set created_by = ${remoteOps.id}::uuid where id = ${restricted.id}::uuid`;
+		const peer = await peers.findPeer(tx, C.id);
+		check("(setup) the earlier read-operation check admitted the peer",
+			(await peers.judge(tx, peer, remoteOps.id, { read: true })).allowed);
+		check("(setup) the author had readable history before revocation",
+			(await store.entryHistory(tx, opsCaller, restricted.id, C.id))[0]?.title === "the api keys live in the vault");
+		await tx`update peer_grants set revoked_at = now() where peer = ${C.id} and revoked_at is null`;
+		check("(setup) author visibility survives revocation",
+			(await store.currentRevision(tx, restricted.id, remoteOps)).readable);
+		check("grant revocation before retrieval withholds history even from its author",
+			(await store.entryHistory(tx, opsCaller, restricted.id, C.id)).length === 0);
+		throw rollbackHistory;
+	});
+} catch (err) {
+	if (err !== rollbackHistory) throw err;
+} finally {
+	await historyDb.close();
+}
+
 // A note, which anyone here may read and which does not replicate.
 const noted = await api.req({ op: "note.add", text: "the vault rotates its token on fridays", scope: ["*"] });
 
@@ -95,7 +213,15 @@ check("(setup) the agent may see that entry only as a stub", stub.restricted ===
 check("an entry the asker may see only as a stub is left out of its feed", !ids(first).includes(restricted.id), ids(first));
 check("(setup) what it may read is served", ids(first).includes(open.id), ids(first));
 
+await api.req({ op: "entry.put", id: open.id, update: true, type: "fact", topic: "replication",
+	title: "the api answers on 8443", data: { statement: "the api answers on 8443" }, change: "moved the api listener" });
 await dana.req({ op: "entry.scope", id: open.id, scope: ["api/*"] });
+const hiddenPast = await A.link.inbound(B.id, "link", {
+	op: "peer.entry", as: agent.as.id, principals: agent.principals, request: { op: "entry.history", id: open.id },
+});
+check("current restricted standing hides older titles, change text and principals from a mine agent",
+	!hiddenPast.ok && hiddenPast.code === "not_granted" && hiddenPast.result === undefined && hiddenPast.principals === undefined
+	&& !JSON.stringify(hiddenPast).includes("the api answers") && !JSON.stringify(hiddenPast).includes("moved the api listener"));
 const narrowed = await feed(agent, { subscription: theirAgent, since: first.cursor });
 check("an entry made restricted at the source comes back as withdrawn", narrowed.withdrawn.includes(open.id), narrowed.withdrawn);
 check("and is not served again", !ids(narrowed).includes(open.id), ids(narrowed));

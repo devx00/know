@@ -20,7 +20,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bunx tsc --noEmit
       - run: bunx tsc --noEmit -p web
-      - run: bun test cli/test
+      - run: bun test cli/test web/test
       - run: bun run build:web
       - run: bun run build:cli
 

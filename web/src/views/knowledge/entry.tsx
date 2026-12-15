@@ -604,7 +604,7 @@ export function Assessments({ entry }: { entry: EntryDetail }) {
 /** Every revision, newest first; only revisions titled differently from the shown one say so. */
 export function RevisionHistory({ entry }: { entry: EntryDetail }) {
 	const nav = useNav();
-	const history = useEntryHistory(entry.id);
+	const history = useEntryHistory(entry.id, entry.home);
 	return (
 		<Stack gap="sm">
 			<QueryState query={history} />

@@ -143,12 +143,12 @@ export function KnowledgeFilters() {
 				/>
 			)}
 
-			{linked.length > 0 &&
-				(mode === "list" ? (
+			{(linked.length > 0 || mode === "wiki") &&
+				(mode === "list" || mode === "wiki" ? (
 					<Stack gap={6}>
 						<FilterGroup
 							label="Instances"
-							title="Where the list searches: this instance, and the linked instances ticked"
+							title="Where to search: this instance, and the linked instances ticked"
 							choices={instances}
 							value={find.instances}
 							// Nothing ticked would search nowhere.
@@ -162,10 +162,10 @@ export function KnowledgeFilters() {
 					</Stack>
 				) : (
 					<Text size="xs" c="dimmed">
-						This instance only. <Anchor href={to({ mode: "list" })} inherit>
-							The list
+						This instance only. <Anchor href={to({ mode: "wiki" })} inherit>
+							The wiki
 						</Anchor>{" "}
-						also searches linked instances, since topic counts and the graph are worked out by one instance.
+						and the list also search linked instances.
 					</Text>
 				))}
 

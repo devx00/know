@@ -371,6 +371,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "type.list":
 			return store.listTypes(sql);
 		case "type.get":
+			if (req.instance !== undefined) return federation.peerType(crossing, caller, req.instance, req.name, req.version);
 			return store.getType(sql, req.name, req.version);
 
 		// A revision is an event like a new entry: it is published unless nothing changed or the
@@ -419,6 +420,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 			if (req.instance !== undefined) return federation.getEntry(crossing, caller, req.instance, req);
 			return store.getEntry(sql, caller, req.id, req.revision);
 		case "entry.history":
+			if (req.instance !== undefined) return federation.entryHistory(crossing, caller, req.instance, req);
 			return store.entryHistory(sql, caller, req.id);
 		case "entry.retire": {
 			const { entry, notify } = await store.retireEntry(sql, caller, req);

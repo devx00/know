@@ -11,6 +11,7 @@ import {
 	type EntryDetail,
 	type EntryHead,
 	type EntryResult,
+	type EntryRevision,
 	type EntryScore,
 	type EntryStub,
 	type InstanceAnswer,
@@ -309,6 +310,16 @@ export async function answerEntry(ctx: Peering, me: peers.Instance, peer: PeerRo
 				result = entry;
 				break;
 			}
+			case "entry.history": {
+				// History has no stub shape. Check current entry visibility and read entitlement
+				// in the retrieval snapshot, not just in the earlier request-level grant check.
+				const revisions = await store.entryHistory(sql, caller, r.id, peer.id);
+				if (revisions.length === 0) return hidden(sql, asker, r.id);
+				mentioned = revisions.flatMap(revision => [revision.revised_by, ...(revision.curated_by ? [revision.curated_by] : [])]);
+				detail = `${r.op} ${r.id}`;
+				result = revisions;
+				break;
+			}
 			case "entry.links": {
 				await standingOf(sql, asker, r.id);
 				const links = await store.entryLinks(sql, caller, r);
@@ -550,6 +561,15 @@ export async function getEntry(ctx: Peering, caller: Caller, instance: string, r
 	const entry = abroad(objectOf<EntryDetail | EntryStub>(answer.result, answer.peer), answer.peer, answer);
 	if (entry.restricted) return entry;
 	return { ...entry, assessments: entry.assessments.map(assessment => ({ ...assessment, by: answer.local(assessment.by) })) };
+}
+
+export async function entryHistory(ctx: Peering, caller: Caller, instance: string, req: Req<"entry.history">): Promise<EntryRevision[]> {
+	const answer = await carry(ctx, caller, instance, { ...req, instance: undefined }, `reading the history of entry ${req.id}`);
+	return listOf<EntryRevision>(answer.result, answer.peer).map(revision => ({
+		...revision,
+		revised_by: answer.local(revision.revised_by),
+		...(revision.curated_by ? { curated_by: answer.local(revision.curated_by) } : {}),
+	}));
 }
 
 export async function entryLinks(ctx: Peering, caller: Caller, instance: string, req: Req<"entry.links">): Promise<LinkedEntry[]> {
