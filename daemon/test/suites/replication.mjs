@@ -1164,7 +1164,36 @@ check("a pass to a source held as serving no feed stops without asking it, and s
 	reason: stoppedUnasked?.stopped_reason,
 	asked: askedAnyway.taken === true,
 });
+check("and says what to do once it does", /resume this subscription/.test(stoppedUnasked?.stopped_reason ?? ""), stoppedUnasked?.stopped_reason);
 askedAnyway.open();
+// The source updated: what it speaks is known again and names the feed, and nothing stands in
+// the way of the subscription going on.
+await db`update peers set speaks = ${JSON.stringify(said)}::jsonb where id = ${C.id}`;
+const resumedAfterUpdate = await refused(sam.req({ op: "replica.set", id: capable.id, stopped: false }));
+check("once the source does serve a feed again, the subscription resumes", resumedAfterUpdate === null && (await replicaOf(capable.id))?.state !== "stopped", resumedAfterUpdate?.message);
+// The resume starts a pass of its own; it ends first, so the one checked below is the next.
+const unknownBefore = await until(async () => {
+	const one = await replicaOf(capable.id);
+	return one !== undefined && one.runs > (stoppedUnasked?.runs ?? 0) && one.state !== "running" ? one : null;
+}, 10000);
+check("and its first pass after the update ends", unknownBefore !== null, await replicaOf(capable.id));
+// What it speaks not known at all is not the same as known to lack the feed: the exchange that
+// tells it has not happened yet (or said nothing readable), so the pass fails and is tried again,
+// and the subscription is not stopped on a guess.
+await db`update peers set speaks = null where id = ${C.id}`;
+const askedUnknown = C.link.hold(one => one.op === "peer.feed" && one.subscription === capable.id, "ask");
+await sam.req({ op: "replica.set", id: capable.id, run: true });
+const failedUnknown = await until(async () => {
+	const one = await replicaOf(capable.id);
+	return one !== undefined && one.runs > (unknownBefore?.runs ?? 0) && one.state !== "running" ? one : null;
+}, 10000);
+check("a pass to a source whose capabilities are not known yet fails and is retried, and does not stop it", failedUnknown?.state === "failed" && /not known here yet/.test(failedUnknown?.last_error ?? "") && askedUnknown.taken !== true, {
+	state: failedUnknown?.state,
+	error: failedUnknown?.last_error,
+	reason: failedUnknown?.stopped_reason,
+	asked: askedUnknown.taken === true,
+});
+askedUnknown.open();
 await db`update peers set speaks = ${JSON.stringify(said)}::jsonb where id = ${C.id}`;
 await sam.req({ op: "replica.remove", id: capable.id });
 

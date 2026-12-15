@@ -19,7 +19,7 @@
  */
 import type { SQL } from "bun";
 import type { Entry, EntryResult, PeerRequest, PeerResults, Replica, Request, Results, TypeDef } from "../../protocol/index.ts";
-import { NOTE_TYPE } from "../../protocol/index.ts";
+import { NOTE_TYPE, Speaks } from "../../protocol/index.ts";
 import type { Caller } from "./caller.ts";
 import { learn, linkedPeer, type Peering, vouchedIn } from "./crossing.ts";
 import { ENTRY_LOCK } from "./db.ts";
@@ -1208,7 +1208,9 @@ async function pass(ctx: Peering, id: string): Promise<void> {
 				return;
 			}
 			if (err instanceof PeerRefusal && FINAL.includes(err.code ?? "")) {
-				await stop(ctx, id, `${row.peer_name} refused the feed: ${why.slice(0, 300)}`);
+				// A source that does not do the feed is one updated build away from doing it: say so.
+				const then = err.code === "unsupported" ? ". Once Know there is updated, resume this subscription (and replay it to fetch from the beginning)" : "";
+				await stop(ctx, id, `${row.peer_name} refused the feed: ${why.slice(0, 300)}${then}`);
 				return;
 			}
 			// A link-level close is the source's answer when it says so, and nothing when it does
@@ -1399,9 +1401,19 @@ async function askFeed(ctx: Peering, caller: Caller, row: ReplicaRow, since: num
 	const peer = await linkedPeer(sql, row.peer);
 	// Checked before every request, not only when the subscription was made: a peer that was
 	// updated the other way — or that this instance has since learnt more about — may no longer
-	// serve a feed at all, and that is a reason to stop rather than to keep asking.
+	// serve a feed at all, and that is a reason to stop rather than to keep asking. Only when that
+	// is known, though: a peer that has told this instance nothing of what it speaks yet (or nothing
+	// it could read) lacks nothing it knows of, and stopping on that would turn an exchange still to
+	// come into a refusal. That is a pass to fail and try again, as a source not yet ready is.
+	if (peer.speaks === null || !Speaks.safeParse(typeof peer.speaks === "string" ? JSON.parse(peer.speaks) : peer.speaks).success) {
+		throw new Error(`what ${peer.name} speaks is not known here yet (the two tell each other each time they connect), so nothing was asked of it; the next pass tries again`);
+	}
 	const lacks = peers.lacking(peer, "peer.feed");
-	if (lacks !== null) throw new NoFeed(`${peer.name} no longer reports \`${lacks}\`, so it serves no feed; nothing was asked of it`);
+	if (lacks !== null) {
+		throw new NoFeed(
+			`${peer.name} no longer reports \`${lacks}\`, so it serves no feed; nothing was asked of it. Once Know there is updated, resume this subscription (and replay it to fetch from the beginning)`,
+		);
+	}
 	// By here only the protocol range can refuse. Two builds too far apart to understand each other
 	// are a reason to update one of them, not to stop: the pass fails with that, and is retried.
 	peers.requireCapable(peer, "peer.feed");
