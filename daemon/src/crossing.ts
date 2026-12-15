@@ -29,6 +29,11 @@ export function explain(err: unknown, peer: string, doing: string): Error {
 			`${peer} does not accept this instance as a peer (any more), so ${doing} did not happen. Its owner can accept this instance again, or give out a new know:// URL to redeem (peer.connect)`,
 		);
 	}
+	if (err.code === "not_ready") {
+		return new KnowError(
+			`${peer}'s endpoint is up without its knowd, so it has no peer list to answer from and ${doing} did not happen. Nothing was sent, and nothing about the link has changed; it is over when that instance finishes starting`,
+		);
+	}
 	if (err.maybeDelivered) {
 		return new KnowError(
 			`${peer} did not answer ${doing} (${err.message}). It may or may not have acted on it; look at the result before trying again`,

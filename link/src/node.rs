@@ -66,6 +66,8 @@ pub enum LinkError {
 	NotAPeer(String),
 	#[error("{peer} refused the connection: it does not have this instance as a peer (it may have removed it)")]
 	Refused { peer: String },
+	#[error("{peer}'s endpoint is up without its knowd, so it has no peer list to answer from yet")]
+	NotReady { peer: String },
 	#[error("could not reach {peer}: {reason}")]
 	Unreachable { peer: String, reason: String },
 	#[error("{peer} did not answer in time")]
@@ -85,11 +87,14 @@ pub enum LinkError {
 impl LinkError {
 	/// The code `knowd` and the control socket are answered with. Of a failed `link.send`:
 	/// `unreachable` when nothing was sent, `not_accepted` when the other instance turned this
-	/// one away, `timeout` and `lost` when the request went out and no response was read.
+	/// one away because this one is not its peer, `not_ready` when it turned this one away for
+	/// having no peer list yet — which says nothing about the peering — and `timeout` and `lost`
+	/// when the request went out and no response was read.
 	pub fn code(&self) -> &str {
 		match self {
 			Self::Unreachable { .. } => code::UNREACHABLE,
 			Self::Refused { .. } => code::NOT_ACCEPTED,
+			Self::NotReady { .. } => code::NOT_READY,
 			Self::Timeout { .. } => code::TIMEOUT,
 			Self::RemoteShutdown { .. } | Self::Transport { .. } => code::LOST,
 			Self::Remote { error, .. } => error.code.as_deref().unwrap_or("remote"),
@@ -186,7 +191,7 @@ struct Inner {
 	/// The peer list `knowd` gave last: who is accepted on [`ALPN_LINK`]. Written only while
 	/// `conns` is held, so that a connection is never registered against a list that has just
 	/// dropped its peer.
-	gate: RwLock<HashMap<EndpointId, LinkPeer>>,
+	gate: RwLock<Gate>,
 	conns: Mutex<Conns>,
 	/// One dial per peer at a time, so concurrent requests share its connection.
 	dials: Mutex<HashMap<EndpointId, Arc<tokio::sync::Mutex<()>>>>,
@@ -205,6 +210,32 @@ struct Conns {
 	open: HashMap<EndpointId, Vec<Connection>>,
 	/// The peers `knowd` was told are connected.
 	announced: HashSet<EndpointId>,
+}
+
+/// Who `knowd` says is a peer, and whether it has said at all. The two are one value behind one
+/// lock so that a refusal and its reason are read together.
+#[derive(Default)]
+struct Gate {
+	peers: HashMap<EndpointId, LinkPeer>,
+	/// Whether `knowd` has ever listed its peers here. Until it has, the gate is empty because
+	/// nothing has filled it, not because nobody is a peer, and the two must be told apart: a
+	/// receiver reads a close as not a peer as the source's answer about its subscription. A
+	/// knowd that goes away afterwards leaves the list it gave in force (see `knowd.rs`), so this
+	/// is false only between this endpoint's start and the first list.
+	listed: bool,
+}
+
+impl Gate {
+	fn admit(&self, id: EndpointId) -> Result<&LinkPeer, Refusal> {
+		self.peers.get(&id).ok_or(Refusal { listed: self.listed })
+	}
+}
+
+/// An instance the gate kept out, with what the gate was when it did.
+#[derive(Clone, Copy, Debug)]
+struct Refusal {
+	/// Whether `knowd` had listed its peers: if not, the refusal says nothing about the instance.
+	listed: bool,
 }
 
 impl Link {
@@ -265,6 +296,7 @@ impl Link {
 		let conns = self.conns();
 		let mut peers: Vec<PeerStatus> = self
 			.gate()
+			.peers
 			.values()
 			.map(|peer| PeerStatus {
 				id: peer.id,
@@ -319,7 +351,10 @@ impl Link {
 				Err(err) => {
 					let broken = matches!(
 						err,
-						LinkError::Refused { .. } | LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }
+						LinkError::Refused { .. }
+							| LinkError::NotReady { .. }
+							| LinkError::RemoteShutdown { .. }
+							| LinkError::Transport { .. }
 					);
 					if broken {
 						self.discard(&conn);
@@ -354,8 +389,21 @@ impl Link {
 		self.0.conns.lock().unwrap_or_else(PoisonError::into_inner)
 	}
 
-	fn gate(&self) -> std::sync::RwLockReadGuard<'_, HashMap<EndpointId, LinkPeer>> {
+	fn gate(&self) -> std::sync::RwLockReadGuard<'_, Gate> {
 		self.0.gate.read().unwrap_or_else(PoisonError::into_inner)
+	}
+
+	/// Closes a connection this endpoint will not serve, saying which of the two reasons it is:
+	/// not a peer, or no peer list here yet. The second is no answer about the other instance,
+	/// and a receiver that reads it as one stops a subscription nobody revoked. The reason is the
+	/// one the decision was taken on: the gate read again could hold a list that came since, and
+	/// would turn a refusal taken for want of one into a revocation.
+	fn turn_away(&self, conn: &Connection, refused: Refusal) {
+		if refused.listed {
+			conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
+		} else {
+			conn.close(VarInt::from_u32(close::NOT_READY), b"knowd has not listed its peers yet");
+		}
 	}
 
 	fn name(&self) -> InstanceName {
@@ -368,15 +416,17 @@ impl Link {
 		})
 	}
 
+	/// The peer `id` is, or why it is not let in, read from one look at the gate.
+	fn admit(&self, id: EndpointId) -> Result<LinkPeer, Refusal> {
+		self.gate().admit(id).cloned()
+	}
+
 	fn peer(&self, id: EndpointId) -> Result<LinkPeer, LinkError> {
-		self.gate()
-			.get(&id)
-			.cloned()
-			.ok_or_else(|| LinkError::NotAPeer(id.fmt_short().to_string()))
+		self.admit(id).map_err(|_| LinkError::NotAPeer(id.fmt_short().to_string()))
 	}
 
 	fn is_peer(&self, id: EndpointId) -> bool {
-		self.gate().contains_key(&id)
+		self.gate().admit(id).is_ok()
 	}
 
 	fn find_peer(&self, needle: &str) -> Result<LinkPeer, LinkError> {
@@ -386,6 +436,7 @@ impl Link {
 		let lowered = needle.to_ascii_lowercase();
 		let gate = self.gate();
 		let mut matches = gate
+			.peers
 			.values()
 			.filter(|peer| peer.name == needle || (!lowered.is_empty() && peer.id.to_string().starts_with(&lowered)));
 		match (matches.next(), matches.count()) {
@@ -421,7 +472,12 @@ impl Link {
 				let outcome = self.exchange(&conn, &label, req, deadline).await;
 				match &outcome {
 					Ok(_) => self.answered(&conn),
-					Err(LinkError::Refused { .. } | LinkError::RemoteShutdown { .. } | LinkError::Transport { .. }) => self.discard(&conn),
+					Err(
+						LinkError::Refused { .. }
+						| LinkError::NotReady { .. }
+						| LinkError::RemoteShutdown { .. }
+						| LinkError::Transport { .. },
+					) => self.discard(&conn),
 					Err(_) => {}
 				}
 				outcome?
@@ -484,16 +540,14 @@ impl Link {
 	/// Two instances that dial each other at the same moment end up with two connections. Both
 	/// keep sending on the one dialled by the lower instance id, so both stop using the other,
 	/// which is closed once what was in flight on it has finished (see `serve_link`).
-	fn register(&self, conn: &Connection) -> bool {
+	fn register(&self, conn: &Connection) -> Result<(), Refusal> {
 		let remote = conn.remote_id();
 		let dialler = |conn: &Connection| match conn.side() {
 			Side::Client => self.id(),
 			Side::Server => conn.remote_id(),
 		};
 		let mut conns = self.conns();
-		if !self.is_peer(remote) {
-			return false;
-		}
+		self.gate().admit(remote)?;
 		conns.open.entry(remote).or_default().push(conn.clone());
 		let outranked = conns
 			.current
@@ -507,7 +561,7 @@ impl Link {
 		if conn.side() == Side::Server && conns.announced.insert(remote) {
 			self.0.knowd.peer(remote, true);
 		}
-		true
+		Ok(())
 	}
 
 	/// `conn` is over: forgets it, and tells `knowd` when it was the last one to its peer.
@@ -616,8 +670,8 @@ impl Link {
 			.await?;
 		let took = started.elapsed();
 		// `knowd` may have dropped the peer while the dial was under way.
-		if !self.register(&conn) {
-			conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
+		if let Err(refused) = self.register(&conn) {
+			self.turn_away(&conn, refused);
 			return Err(LinkError::NotAPeer(label));
 		}
 		debug!(peer = %peer.id.fmt_short(), ?took, "connected");
@@ -752,9 +806,9 @@ impl Link {
 			let span = info_span!("pair", remote = %remote.fmt_short());
 			return self.serve_pair(conn).instrument(span).await;
 		}
-		if !self.register(&conn) {
-			warn!(remote = %remote, "refused a connection from an instance that is not a peer");
-			return conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
+		if let Err(refused) = self.register(&conn) {
+			warn!(remote = %remote, ready = refused.listed, "turned away a connection from an instance that is not a peer");
+			return self.turn_away(&conn, refused);
 		}
 		let span = info_span!("link", peer = %remote.fmt_short(), dialled = false);
 		self.serve_link(conn).instrument(span).await;
@@ -865,9 +919,12 @@ impl Link {
 		let remote = conn.remote_id();
 		// Checked on every stream, not only when the connection is made: the list may have
 		// changed since.
-		let Ok(asker) = self.peer(remote) else {
-			warn!("the instance is no longer a peer; closing its connection");
-			return conn.close(VarInt::from_u32(close::NOT_ACCEPTED), b"not a peer");
+		let asker = match self.admit(remote) {
+			Ok(asker) => asker,
+			Err(refused) => {
+				warn!(ready = refused.listed, "the instance is not a peer; closing its connection");
+				return self.turn_away(&conn, refused);
+			}
 		};
 		let (id, req) = match timeout(READ_TIMEOUT, read_frame(&mut recv, MAX_FRAME)).await {
 			Ok(Ok(Some(Frame::Request { id, req }))) => (id, req),
@@ -929,16 +986,17 @@ impl Handler for Link {
 
 	/// The list is the gate: connections to instances it no longer names are closed.
 	fn peers(&self, peers: Vec<LinkPeer>) {
-		let listed: HashMap<EndpointId, LinkPeer> = peers.into_iter().map(|peer| (peer.id, peer)).collect();
+		let list: HashMap<EndpointId, LinkPeer> = peers.into_iter().map(|peer| (peer.id, peer)).collect();
 		let cut: Vec<Connection> = {
 			let conns = self.conns();
-			let gone = conns.open.iter().filter(|(id, _)| !listed.contains_key(*id));
+			let gone = conns.open.iter().filter(|(id, _)| !list.contains_key(*id));
 			let cut = gone.flat_map(|(_, open)| open.iter().cloned()).collect();
 			let mut gate = self.0.gate.write().unwrap_or_else(PoisonError::into_inner);
-			if listed.len() != gate.len() || !listed.keys().all(|id| gate.contains_key(id)) {
-				info!(peers = listed.len(), "knowd changed the peer list");
+			if list.len() != gate.peers.len() || !list.keys().all(|id| gate.peers.contains_key(id)) {
+				info!(peers = list.len(), "knowd changed the peer list");
 			}
-			*gate = listed;
+			// From here the gate is an answer about who is a peer, empty or not: knowd has said.
+			*gate = Gate { peers: list, listed: true };
 			cut
 		};
 		for conn in cut {
@@ -1024,6 +1082,7 @@ fn explain(conn: &Connection, label: &str, err: anyhow::Error) -> LinkError {
 	match conn.close_reason() {
 		Some(ConnectionError::ApplicationClosed(closed)) => match u32::try_from(closed.error_code.into_inner()) {
 			Ok(close::NOT_ACCEPTED) => LinkError::Refused { peer },
+			Ok(close::NOT_READY) => LinkError::NotReady { peer },
 			Ok(close::SHUTDOWN) => LinkError::RemoteShutdown { peer },
 			_ => LinkError::Transport {
 				peer,
@@ -1089,4 +1148,50 @@ fn path_reports(conn: &Connection) -> Vec<PathReport> {
 		.collect();
 	reports.sort_by_key(|path| !path.selected);
 	reports
+}
+
+#[cfg(test)]
+mod tests {
+	use iroh::SecretKey;
+
+	use super::*;
+
+	/// At start-up knowd's first list can land between the gate's refusal and the close it
+	/// leads to. The close must give the reason the refusal was taken on, no list, and not read
+	/// the list that came since as a revocation.
+	#[tokio::test]
+	async fn a_refusal_from_before_the_first_list_closes_as_not_ready_after_it() {
+		let dir = tempfile::tempdir().unwrap();
+		let state = StateDir::open(dir.path()).unwrap();
+		// The driver never runs: no knowd is attached, as at start-up.
+		let (knowd, _driver) = Knowd::new("ws://127.0.0.1:9/link", "secret".into(), dir.path().join("secret")).unwrap();
+		let link = Link::start(&state, NetConfig::loopback(), knowd).await.unwrap();
+		let Bound { endpoint: other, .. } = net::bind(SecretKey::generate(), &NetConfig::loopback(), vec![ALPN_LINK.to_vec()])
+			.await
+			.unwrap();
+		let addrs = other.bound_sockets().into_iter().map(TransportAddr::Ip);
+		let (dialled, accepted) = tokio::join!(
+			link.0.endpoint.connect(EndpointAddr::from_parts(other.id(), addrs), ALPN_LINK),
+			async { other.accept().await.unwrap().await.unwrap() },
+		);
+		let conn = dialled.unwrap();
+
+		let refused = link.register(&conn).unwrap_err();
+		link.peers(vec![LinkPeer {
+			id: other.id(),
+			name: "other".into(),
+			hints: Vec::new(),
+			relays: Vec::new(),
+		}]);
+		link.turn_away(&conn, refused);
+
+		match accepted.closed().await {
+			ConnectionError::ApplicationClosed(closed) => {
+				assert_eq!(closed.error_code, VarInt::from_u32(close::NOT_READY), "closed as {closed:?}");
+			}
+			err => panic!("the connection ended otherwise: {err}"),
+		}
+		link.shutdown().await;
+		other.close().await;
+	}
 }

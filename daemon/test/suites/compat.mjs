@@ -85,6 +85,9 @@ check(
 	[...(cOnA?.missing ?? [])].sort().join(",") === "channel.observe,message.remove,replication,task.edit",
 	cOnA?.missing,
 );
+
+const noFeed = await refused(a.req({ op: "replica.create", peer: C.id, scopes: ["work/*"], local_scope: ["api/*"], on_revoke: "keep" }));
+check("a subscription to an instance from before replication is refused", noFeed !== null && /does not do/.test(noFeed.message), noFeed?.message);
 check("the two are not outdated to each other", cOnA?.outdated === null, cOnA?.outdated);
 check("the old side ignores the fields it does not know", aOnC?.name === "alpha" && aOnC.given_name === "alpha", aOnC);
 

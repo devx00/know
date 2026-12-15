@@ -2,8 +2,12 @@
 
 Basic one-way replication subscriptions are implemented: they copy selected entries from linked
 instances and keep those copies updated. See the [CLI reference](cli.md) for available commands.
-This page also describes design requirements for stopped-state recovery and revocation cleanup;
-those sections are not guarantees of the current implementation.
+A subscription stops when you stop it, when its peer is removed or refuses the feed, or when the
+certificate that made the peer one of your own instances is revoked or runs out. Its `on_revoke`
+setting then decides what becomes of the copies: `keep` leaves them marked as no longer refreshed,
+`retire` retires them, and `hide` retires them and leaves them readable by you alone. A stop the
+daemon did not finish, because it went down first, is finished when it starts again, and resuming
+brings back what the stop put away and carries on from where the subscription left off.
 
 ## What it is for
 
@@ -277,11 +281,93 @@ not need them, since a person reads entries in full.
 
 ### When it stops
 
-A subscription is stopped by: the peer being removed (`peers.ts:932`), its grant being revoked
-(`peers.ts:664`), the person certificate that made the peer `mine` being revoked
-(`people.ts:331`), the peer refusing the op, or a person stopping it. In every case the next feed
-request fails or returns nothing and the subscription goes to `state: "stopped"` with the reason.
-The cursor is kept, so that re-granting resumes rather than re-copying.
+Build task 3 is built; two things it settled are worth having here rather than in a branch:
+
+- **A refusal from the source stops the subscription, a failure does not.** The codes are the ones
+  the daemon's own refusals carry, read off `PeerError` rather than guessed: `refused`,
+  `unauthorized`, `unsupported`, `forbidden`, and — these are the ones a revoked or expired grant
+  actually answers — `not_granted`, `expired`, `not_accepted`, `blocked`, `contact_pending`.
+  Asking again every quarter of an hour changes nothing until a person over there does something.
+  A `LinkFailure` is never final whatever it says: an instance that goes away closes the socket,
+  and a closed socket is not an answer about the subscription, so the backoff keeps it. The
+  `replication` capability is checked **before every feed request**, not only when the
+  subscription was made.
+- **A source closing the link says which of two things it means.** An endpoint whose knowd has
+  listed its peers closes an instance that is not among them with `not_accepted`, which is that
+  instance's answer about the subscription: it stops, says so, and deals with the copies. An
+  endpoint that is up *without* its knowd has no list to answer from and closes with `not_ready`
+  (`link/src/node.rs`, `close::NOT_READY`), which says nothing about the peering and is a hiccup
+  like any other. Counting closes instead — three in a row were read as a revocation — made a
+  source's own start-up hide every copy of a subscription nobody had revoked, since a count is a
+  guess about time and the gate can simply say which case it is.
+- **Stopping fences a pass that is already going, writes and all.** Reading the state and then
+  writing is not a fence: between the two the pass fetches what the entry points at, over the
+  network, and no condition on the subscription's row reaches an entry write. So everything one
+  feed item needs is fetched first, and the writes are then taken under a per-subscription lock
+  which the stop takes before it changes the state and lists the copies. A stop therefore either
+  runs before the copy is written and finds it in its list, or after the pass has noticed that it
+  no longer belongs to the subscription's current generation and written nothing.
+- **A generation, raised by every stop and every resume.** A pass claims it with `running` and
+  writes only while the row still says it. A state of `running` cannot tell a pass from before a
+  stop from the one the resume started, and both could be walking at once; the generation can, and
+  the old one ends itself. Beside it, and independently of it, a page is refused outright when the
+  revision it carries is older than the copy's — which is what stops a page one subscription was
+  answered long ago from putting back what another subscription has since brought.
+- **Which subscriptions hold a copy is a membership, `replica_holdings`.** A copy has one
+  `entry_origins` row, because it has one source entry, so the subscription named there was
+  whichever wrote it last and could never say that two hold it. The rule over that membership is
+  written out once, with the table of its cases, above `PROMISE` in `daemon/src/replication.ts`:
+  **a copy is live while any subscription holding it is running; it is put away when the last
+  running one leaves — by stopping or by being removed — under the strongest promise among the
+  holders that are stopped (`hide` over `retire` over `keep`), because each of them promised that
+  of the copies it brought; and only a running holder brings it back, whichever holder's stop had
+  put it away.** The promise travels with the copy's holders and not with whichever subscription
+  acted last: otherwise the same two stops in the other order would leave the copy in a different
+  state. Removing a subscription is not a stop — what it takes with it is its part in keeping the
+  copies in step, not the copies.
+  A database from before the table reconstructs the membership from what each subscription's slice
+  covers — its scopes against the scope the entry had at the source (`entry_origins.source_scope`),
+  its types against the copy's type — because the one column it has names the last writer, which
+  is the defect the table exists to fix (migration 046).
+- **What a put-away did is recorded against the copy, not against a holding.** A copy is either
+  put away or not: two subscriptions stopping one after the other put it away once between them,
+  and the record of what is in force has to outlive any one holding being removed. So
+  `entry_origins` carries the scope the copy had, the scope it was hidden under and the revision
+  its retirement wrote (migration 045), and a holding says only that a subscription holds the copy.
+- **Resuming asks for a link and for the capability, and undoes what the stop did — keeping the
+  place.** Both are weighed before anything is undone: a resume into a source that serves no feed
+  brought every copy back only to put them away again on the next pass and tell the owner a second
+  time. The bringing back undoes exactly what the record says: the retirement while the copy is
+  still at the revision it wrote, the scope while the copy still carries the handle it was hidden
+  under. A copy the owner re-scoped before the stop comes back under the owner's scope, not under
+  the subscription's. Nothing is asked of the source and the cursor is untouched, which is the
+  whole point of stopping rather than removing; what the source changed meanwhile arrives by
+  position, and what left the slice arrives as `withdrawn`.
+- **A stop that is interrupted is finished when the daemon starts again, with no endpoint to wait
+  for.** The state and the mark on every copy the subscription holds (`entry_origins.unsettled`)
+  are one transaction; bringing each copy into line then follows, and what a put-away does and the
+  record of what it did are one transaction of their own. A daemon that goes down halfway through
+  finds the marks at **startup** (`settleHeld` from `main.ts`, not only on attach) and carries them
+  out: the point of a stop is that the copies are put away whether or not the source can be
+  reached, so recovering one cannot wait for the transport. Writing the scope first and recording
+  it afterwards left a copy caught between the two hidden with nothing saying what to put it back
+  to.
+- **A copy says, in itself, that nothing is coming.** `entry_origins.stopped_reason` is carried in
+  `EntryHead.imported.stopped`, so a reader of the entry — not only a reader of `know replicas` —
+  can see that its origin has gone. It is written only for a copy no running subscription holds,
+  and the next write of the copy, or a resume, clears it.
+
+A subscription is stopped by: the peer being removed, the grant behind it being revoked or
+expiring at the source, the person certificate that made the peer `mine` being revoked, the peer
+refusing the feed or no longer serving one, or a person stopping it. In every case it goes to
+`state: "stopped"` with the reason in the owner's words, and the owner is told once — the telling
+is claimed with `told_at` in the same statement that writes it, so two causes landing together
+write one message, not two.
+
+`Replica.state` gains `"stopped"`, which is **not** additive for a reader that switches on the
+state: an older client shows an unknown state rather than a wrong one, and `know replicas` of an
+older build prints the state it does not know without the reason, since `stopped_reason` is
+absent there too (docs/architecture.md, "Compatibility").
 
 What has already been copied is the question that matters. The default is **keep and mark**: the
 copies stay, each shows that its origin is no longer reachable or no longer permitted, and new

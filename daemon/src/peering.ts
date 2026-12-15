@@ -794,6 +794,10 @@ async function linkRequest(ctx: Peering, conn: LinkConn, raw: unknown): Promise<
 		await peers.reportInstance(sql, { id: req.instance.id, name: req.instance.name, hints: req.hints, relays: req.relays });
 		// The endpoint says which peers it has a connection to after this; until it does, none.
 		await peers.notePeerConnection(sql, null, false);
+		// Begun before the endpoint counts as attached, with nothing awaited between: from then on a
+		// pass can reach a peer, and a nudge this endpoint carries or a run asked for on a client
+		// connection can start one before `startAll` in `linkFrame`, which waits on what is owed.
+		void replication.reconcile(ctx);
 		conn.attached = true;
 		link.attach(conn.socket);
 		console.log(`link endpoint attached: instance ${req.instance.name} (${req.instance.id.slice(0, 12)}…)`);
@@ -1007,17 +1011,26 @@ export async function acceptPeer(ctx: Peering, caller: Caller, req: Req<"peer.ac
 	if (waited && peer.status === "accepted") await tellAccepted(ctx, peer);
 	for (const asker of asked) await tellAnswer(ctx, caller, peer.id, asker, null, true);
 	for (const request of requests) await inbox.notifyRequest(ctx, request);
+	// Accepting a known peer as `peer` takes it out of `mine`, which a subscription that keeps the
+	// source's scopes cannot outlive.
+	await replication.stopLapsed(ctx, peer.id);
 	return peers.peerInfo(ctx.sql, peer.id);
 }
 
 export async function setPeer(ctx: Peering, caller: Caller, req: Req<"peer.set">): Promise<Results["peer.set"]> {
 	const peer = await peers.setPeer(ctx.sql, caller, req);
 	await syncGate(ctx);
+	// The same for a tier set by hand.
+	await replication.stopLapsed(ctx, peer.id);
 	return peer;
 }
 
 export async function removePeer(ctx: Peering, caller: Caller, req: Req<"peer.remove">): Promise<Results["peer.remove"]> {
+	const gone = await peers.findPeer(ctx.sql, req.peer);
 	await peers.removePeer(ctx.sql, caller, req.peer);
+	// Nothing can be pulled from an instance this one is no longer linked with: the subscriptions
+	// stop, keeping their place, and `on_revoke` decides what becomes of what they copied.
+	await replication.stopForPeer(ctx, gone.id, `${gone.name} is no longer linked with this instance`);
 	await syncGate(ctx);
 	return { removed: true };
 }

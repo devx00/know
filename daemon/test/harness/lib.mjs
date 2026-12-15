@@ -157,19 +157,97 @@ export const DB_PREFIX = testPrefix(process.env.KNOW_TEST_DB_PREFIX);
 
 let passed = 0;
 const failures = [];
+/** When the run began, so that every line it prints can be placed against a daemon's log. */
+const runStart = Date.now();
+const seconds = ms => `${(ms / 1000).toFixed(1)}s`;
+const sinceStart = () => seconds(Date.now() - runStart);
+/** Each section and when it began: what a slow host is judged by against an earlier run. */
+const sections = [];
+/**
+ * How many lines of each daemon's log a FAIL or a crash prints. Enough for the requests and passes
+ * around the moment, few enough that a run with many FAILs stays readable.
+ */
+const LOG_TAIL = 60;
 export function check(name, ok, detail) {
 	if (ok) passed++;
 	else {
 		failures.push(name);
-		console.log(`FAIL ${name}${detail === undefined ? "" : `: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
+		console.log(`FAIL [t=${sinceStart()}] ${name}${detail === undefined ? "" : `: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
+		dumpLogs(`after FAIL ${name}`);
 	}
 }
-export function section(name) { console.log(`── ${name}`); }
-export function done() {
+/**
+ * The longest a section may take, or `null` for no ceiling, which is the default. A suite that has
+ * been sized against one sets it through {@link bounds}. Going over is a FAIL, fired by a timer so
+ * that it is told while the section is still waiting. The section is not cut short: the next one
+ * begins only once its code, `finally` included, has run, and everything it can wait on is bounded
+ * (`REQUEST_MS`, lock timeouts, `until`).
+ */
+export let SECTION_MS = null;
+/** Closes the open section, if any: stops its ceiling timer and fails it if it went over. */
+function closeSection(now) {
+	const previous = sections.at(-1);
+	if (previous === undefined || previous.ms !== undefined) return previous;
+	clearTimeout(previous.timer);
+	previous.ms = now - previous.start;
+	// The timer can be late when the event loop was held; the timestamps still say it went over.
+	if (SECTION_MS !== null && previous.ms > SECTION_MS && !previous.overran) previous.report = overran(previous, now);
+	return previous;
+}
+/** A FAIL for a section past its ceiling, with every instance's lock waits at that moment. */
+async function overran(one, now = Date.now()) {
+	one.overran = true;
+	const waits = {};
+	for (const [port, database] of databaseOf) waits[`:${port}`] = await lockWaits(database);
+	check(`section "${one.name}" ends within ${seconds(SECTION_MS)}`, false, { began: seconds(one.start - runStart), took: seconds((one.ms ?? now - one.start)), lockWaits: waits });
+}
+export function section(name) {
+	const now = Date.now();
+	const previous = closeSection(now);
+	const one = { name, start: now, ms: undefined, overran: false, timer: undefined };
+	// Only ever a FAIL: nothing waits on this timer, so it cannot make anything pass.
+	if (SECTION_MS !== null) {
+		one.timer = setTimeout(() => {
+			if (one.ms === undefined) one.report = overran(one);
+		}, SECTION_MS);
+		one.timer.unref?.();
+	}
+	sections.push(one);
+	console.log(`── ${name} [t=${seconds(now - runStart)}${previous ? `; the previous section took ${seconds(previous.ms)}` : ""}]`);
+}
+/** How long each section took; the last one is still open, so it is measured to now. */
+function sectionTable() {
+	if (sections.length === 0) return;
+	const now = Date.now();
+	console.log(`\nwall time per section (run ${sinceStart()}):`);
+	for (const one of sections) console.log(`  ${seconds(one.ms ?? now - one.start).padStart(8)}  ${one.name}`);
+}
+/** The end of each running daemon's log, labelled with the instance it belongs to. */
+function dumpLogs(why) {
+	for (const daemon of started) {
+		const lines = daemon.log.join("").split("\n");
+		if (lines.at(-1) === "") lines.pop();
+		const tail = lines.slice(-LOG_TAIL);
+		console.log(`┄┄ knowd ${daemon.letter} on :${daemon.port}, the last ${tail.length} of ${lines.length} lines of its log, ${why}`);
+		for (const line of tail) console.log(`   ${daemon.letter}| ${line}`);
+		console.log(`┄┄ end of knowd ${daemon.letter}`);
+	}
+}
+export async function done() {
+	closeSection(Date.now());
+	// A section's FAIL for going over is written once its lock waits are in, before the count.
+	await Promise.all(sections.map(one => one.report));
+	sectionTable();
 	console.log(`\n${passed} passed, ${failures.length} failed${failures.length ? `:\n  ${failures.join("\n  ")}` : ""}`);
 	process.exit(failures.length ? 1 : 0);
 }
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
+/**
+ * Asks `fn` until it answers, for about `ms`. The deadline is only looked at between calls, so a
+ * call that does not return holds it open; that is bounded because every request is
+ * (`REQUEST_MS`), and a request that runs out has already been counted a FAIL, whatever `fn`
+ * makes of its error. So `until` ends within `ms + REQUEST_MS` and a stuck request cannot pass.
+ */
 export async function until(fn, ms = 8000, step = 100) {
 	const end = Date.now() + ms;
 	for (;;) {
@@ -179,9 +257,65 @@ export async function until(fn, ms = 8000, step = 100) {
 		await sleep(step);
 	}
 }
-/** The error of a request that has to fail; null when it did not. */
+/**
+ * The error of a request that has to fail; null when it did not. A request that was never answered
+ * was not refused: that error goes on to the caller rather than passing as a refusal.
+ */
 export async function refused(promise) {
-	try { await promise; return null; } catch (err) { return err; }
+	try { await promise; return null; } catch (err) {
+		if (err.lost) throw err;
+		return err;
+	}
+}
+
+/**
+ * How long a request may go unanswered before it is lost. It may only ever turn a hang into a
+ * failure. Five minutes by default, so that no suite that was never sized against a tighter bound
+ * fails on a busy host; a suite that has been sets its own through {@link bounds}.
+ */
+export let REQUEST_MS = 300_000;
+/**
+ * Tighter bounds for one suite, set before its instances start: what a request may take
+ * (`requestMs`), and the ceiling of a section (`sectionMs`).
+ */
+export function bounds({ requestMs, sectionMs }) {
+	if (requestMs !== undefined) REQUEST_MS = requestMs;
+	if (sectionMs !== undefined) SECTION_MS = sectionMs;
+}
+/** The database of the knowd on each port, for saying what it was waiting on when a request is lost. */
+const databaseOf = new Map();
+
+/** A request that was never answered: never a refusal, whatever a caller's `catch` makes of it. */
+function lostRequest(message) {
+	return Object.assign(new Error(message), { code: "lost", lost: true });
+}
+
+/**
+ * Every lock wait in `database` with what blocks it, as `pg_locks` and `pg_stat_activity` have them.
+ * Bounded itself, so a Postgres that stalls makes it say so rather than hang the report.
+ */
+export async function lockWaits(database) {
+	const sql = new SQL(database);
+	try {
+		const query = sql.begin(async tx => {
+			await tx.unsafe("set local statement_timeout = '5s'");
+			return tx`
+				select l.pid, l.locktype, l.mode, l.classid, l.objid, l.objsubid, l.relation::regclass::text as relation,
+					a.state, a.wait_event_type, a.wait_event, now() - a.query_start as waited, left(a.query, 200) as query,
+					pg_blocking_pids(l.pid) as blocked_by,
+					(select json_agg(json_build_object('pid', b.pid, 'state', b.state, 'xact_for', now() - b.xact_start, 'query', left(b.query, 200)))
+						from pg_stat_activity b where b.pid = any(pg_blocking_pids(l.pid))) as blockers
+				from pg_locks l join pg_stat_activity a on a.pid = l.pid
+				where not l.granted and a.datname = current_database()`;
+		});
+		// Given up on, it may still fail later; that must not count as an uncaught error of the run.
+		query.catch(() => {});
+		return await Promise.race([query, sleep(8_000).then(() => "the lock query itself had no answer in 8 s")]);
+	} catch (err) {
+		return `the lock query failed: ${err.message}`;
+	} finally {
+		sql.close().catch(() => {});
+	}
 }
 
 export class Client {
@@ -195,20 +329,57 @@ export class Client {
 			const frame = JSON.parse(ev.data);
 			if ("push" in frame) { this.pushes.push(frame); return; }
 			const w = this.waiting.get(frame.id);
+			// One that ran out was answered after all: it has been reported, and nobody waits.
+			if (w === undefined) return;
 			this.waiting.delete(frame.id);
 			if (frame.ok) w.resolve(frame.result);
 			else w.reject(Object.assign(new Error(frame.error), { code: frame.code }));
+		};
+		// Only what was sent on this socket: after a restart the client has a new one, and the old
+		// one's close must not take the new one's requests with it.
+		ws.onclose = () => {
+			const lost = [...this.waiting].filter(([, w]) => w.ws === ws);
+			if (lost.length === 0) return;
+			const ops = lost.map(([, w]) => w.op).join(", ");
+			for (const [id, w] of lost) {
+				this.waiting.delete(id);
+				w.reject(lostRequest(`the connection to :${this.port} closed with ${ops} unanswered`));
+			}
 		};
 		const hello = await this.req({ op: "hello", session: `s-${Math.random().toString(36).slice(2)}`, identity, ...extra });
 		this.me = hello.principal;
 		this.helloResult = hello;
 		return this;
 	}
-	req(req) {
+	/**
+	 * Sends `req` and answers with its result. Unanswered after `ms`, it is lost: that is a FAIL
+	 * here and now, with the lock waits of that knowd's database, so that no caller's `catch` can
+	 * read it as a refusal or as "not there" and pass.
+	 */
+	req(req, ms = REQUEST_MS) {
 		const id = this.next++;
+		const ws = this.ws;
 		return new Promise((resolve, reject) => {
-			this.waiting.set(id, { resolve, reject });
-			this.ws.send(JSON.stringify({ id, req }));
+			if (ws.readyState !== WebSocket.OPEN) {
+				const err = lostRequest(`${req.op} was sent on a connection to :${this.port} that is not open`);
+				check(`request ${req.op} to :${this.port} could be sent`, false, err.message);
+				reject(err);
+				return;
+			}
+			const timer = setTimeout(async () => {
+				this.waiting.delete(id);
+				const database = databaseOf.get(this.port);
+				const locks = database === undefined ? "no database is known for this port" : await lockWaits(database);
+				const err = lostRequest(`${req.op} to :${this.port} had no answer in ${seconds(ms)}`);
+				check(`request ${req.op} to :${this.port} is answered within ${seconds(ms)}`, false, { op: req.op, lockWaits: locks });
+				reject(err);
+			}, ms);
+			const settle = then => value => {
+				clearTimeout(timer);
+				then(value);
+			};
+			this.waiting.set(id, { op: req.op, ws, resolve: settle(resolve), reject: settle(reject) });
+			ws.send(JSON.stringify({ id, req }));
 		});
 	}
 	/** Waits for a push that `match` accepts among those not yet taken; takes it. */
@@ -245,8 +416,18 @@ async function freshDatabase(letter) {
 	return databaseUrl(name);
 }
 
+/**
+ * A database of this run's for a suite that drives the daemon's modules in its own process instead
+ * of booting a knowd: named and made as an instance's is, and dropped with them by `dropMade`, or
+ * when the suite throws or is told to stop.
+ */
+export async function scratchDatabase(name) {
+	cleanUpOnExit();
+	return freshDatabase(name);
+}
+
 /** Drops what this run made and nothing else; safe to call twice. */
-async function dropMade() {
+export async function dropMade() {
 	if (made.size === 0) return;
 	const names = [...made];
 	made.clear();
@@ -359,8 +540,10 @@ function cleanUpOnExit() {
 	// A suite that throws between its first instance and `stopAll` would otherwise hold its ports,
 	// and leave its databases: with a name of this run's own, no later run would ever clear them.
 	const fail = err => {
+		console.error(`uncaught at t=${sinceStart()}:`, err);
+		dumpLogs("after an uncaught error");
+		sectionTable();
 		killAll();
-		console.error(err);
 		dropMade().catch(() => {}).finally(() => process.exit(1));
 	};
 	process.on("uncaughtException", fail);
@@ -421,8 +604,9 @@ async function startDaemon({ letter, port, source, database, env }) {
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	const daemon = { proc, log };
+	const daemon = { proc, log, letter, port };
 	started.add(daemon);
+	databaseOf.set(port, database);
 	for (const stream of [proc.stdout, proc.stderr]) stream.on("data", chunk => log.push(String(chunk)));
 	await healthy(port, daemon, log);
 	return daemon;
@@ -467,7 +651,7 @@ export async function instances(names, { sources = {} } = {}) {
 			Object.assign(instance, { id: link.id, link, hint: `127.0.0.1:${40000 + port}` });
 		} else {
 			const id = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
-			const link = new FakeLink(net, { url: `ws://127.0.0.1:${port}/link`, secret: `secret-${letter}`, id, name, hints: [`10.0.0.${i + 1}:4433`] });
+			const link = new FakeLink(net, { url: `ws://127.0.0.1:${port}/link`, secret: `secret-${letter}`, id, name, hints: [`10.0.0.${i + 1}:4433`], requestMs: REQUEST_MS });
 			await link.attach();
 			Object.assign(instance, { id, link });
 		}

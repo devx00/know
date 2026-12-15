@@ -4,9 +4,16 @@
 // is the source, bravo (sam; agent webapp) subscribes to it. A third, charlie, is what a `peer`
 // subscription pulls from, where the source's selectors mean nothing.
 // Run with `bun daemon/test/run.mjs replication`.
-import { check, connect, done, instances, linkBy, refused, section, sleep, stopAll, until } from "../harness/lib.mjs";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { SQL } from "bun";
+import { bounds, check, connect, DB_PREFIX, done, instances, linkBy, lockWaits, refused, restart, ROOT, section, sleep, stopAll, until } from "../harness/lib.mjs";
+import { migrate } from "../../src/db.ts";
 import { Passes } from "../../src/replication.ts";
 
+// Sized against these: a request answered within 10 s, a section within 30 s (the lock sections'
+// holds are fitted inside both). Other suites keep the harness's wider defaults.
+bounds({ requestMs: 10_000, sectionMs: 30_000 });
 const { list } = await instances(["alpha", "bravo", "charlie"]);
 const [A, B, C] = list;
 const dana = await connect(A.port, { kind: "user", name: "dana" });
@@ -41,12 +48,15 @@ const secret = await api.req({
 });
 
 /** Waits for bravo to hold the copy, and answers with it. */
-async function copy(id, tries = 60) {
+async function copy(id, tries = 150) {
 	return until(async () => {
 		const got = await sam.req({ op: "entry.get", id }).catch(() => null);
 		return got !== null && got.restricted !== true ? got : null;
 	}, tries * 200);
 }
+
+/** Bravo's database, for what the protocol does not show: holdings, marks, locks, and fixtures the API cannot reach in time. */
+const db = new SQL(B.database);
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("a subscription of one's own instance");
@@ -167,8 +177,14 @@ const pair = await until(async () => {
 	return one !== null && other !== null && one.restricted !== true && other.restricted !== true && one.data.about === second.id ? { one, other } : null;
 }, 25000);
 check("both are stored, each pointing at the other", pair !== null, pair === null ? (await sam.req({ op: "replica.list" })).find(r => r.id === mine.id) : { one: pair.one.data.about, other: pair.other.data.about });
-const afterPair = (await sam.req({ op: "replica.list" })).find(one => one.id === mine.id);
-check("and the subscription is not stuck on them", afterPair?.state !== "running" && afterPair?.last_error === null, { state: afterPair?.state, error: afterPair?.last_error });
+// "Not stuck" is about where it ends up, so it is waited for: a pass that is still walking its
+// last page is not stuck, and asserting on the instant the copies appeared would only measure how
+// quickly this daemon finishes.
+const afterPair = await until(async () => {
+	const one = (await sam.req({ op: "replica.list" })).find(r => r.id === mine.id);
+	return one?.state !== "running" ? one : null;
+}, 15000);
+check("and the subscription is not stuck on them", afterPair !== null && afterPair.last_error === null, { state: afterPair?.state, error: afterPair?.last_error });
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 section("a restriction made after the copy was taken");
@@ -290,25 +306,1484 @@ check("a subscription that is gone is owed nothing", (() => {
 	return passes.begin("three") === true && passes.end("three") === false;
 })());
 
-// And the wiring of it, against the live subscription: two runs asked for without waiting for the
-// first means the second arrives while the first pass is still going. Both must leave a finished
-// pass behind, or the second was dropped — which for a subscription on a day's interval loses
-// whatever caused it for a day.
-const before = (await sam.req({ op: "replica.list" })).find(one => one.id === mine.id)?.runs ?? 0;
-const two = [sam.req({ op: "replica.set", id: mine.id, run: true }), sam.req({ op: "replica.set", id: mine.id, run: true })];
-await Promise.all(two);
+// And the wiring of it, against the live subscription: a run asked for while a pass is going must
+// leave a further pass behind it, or it was dropped — which for a subscription on a day's interval
+// loses whatever caused it for a day. The source's gate holds a page of a pass on its way back, so
+// the second run is asked while that pass is certainly going, and the count is read while it
+// cannot finish: that pass ends, and exactly one further pass has to follow it.
+const atRun = A.link.hold(one => one.op === "peer.feed" && one.subscription === mine.id, "answer");
+await sam.req({ op: "replica.set", id: mine.id, run: true });
+await Promise.race([atRun.reached, sleep(20000)]);
+check("a pass of the subscription is holding a page at the source's gate", atRun.taken === true);
+const before = (await replicaOf(mine.id))?.runs ?? 0;
+await sam.req({ op: "replica.set", id: mine.id, run: true });
+atRun.open();
 const after = await until(async () => {
-	const one = (await sam.req({ op: "replica.list" })).find(r => r.id === mine.id);
+	const one = await replicaOf(mine.id);
 	return one?.runs >= before + 2 && one.state !== "running" ? one : null;
 }, 20000);
-check("two runs asked for at once leave two passes behind, not one", after !== null, { before, after: after?.runs });
+check("two runs asked for at once leave two passes behind, not one", after !== null, { before, after: (await replicaOf(mine.id))?.runs });
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
-section("stopping");
+section("what becomes of the copies when a subscription stops");
+/** Every notice knowd has written to sam about a subscription stopping. */
+async function noticesAboutStopping() {
+	const channels = await sam.req({ op: "channel.list", kind: "direct" });
+	const found = [];
+	for (const channel of channels) {
+		const messages = await sam.req({ op: "channel.history", channel: channel.name, limit: 100 }).catch(() => []);
+		for (const message of messages) if (/The subscription to .* stopped/.test(message.body ?? "")) found.push(message.body);
+	}
+	return found;
+}
+
+/** A subscription as `replica.list` has it now. */
+async function replicaOf(id) {
+	return (await sam.req({ op: "replica.list" })).find(one => one.id === id);
+}
+
+/** What a copy is now: live and readable where it was scoped, or put away, and how. */
+async function copyState(id) {
+	// The error is kept: a copy that is not found is gone, but one whose read failed or was never
+	// answered is not known to be anything, and the detail of a check has to say which.
+	const got = await sam.req({ op: "entry.get", id }).catch(err => err);
+	if (got instanceof Error) return { gone: true, error: got.message };
+	const forAgent = await web.req({ op: "entry.get", id }).catch(err => err);
+	return {
+		retired: got.retired === true,
+		hidden: JSON.stringify(got.scope) === JSON.stringify([sam.me.handle]),
+		scope: got.scope,
+		marked: (got.imported?.stopped ?? null) !== null,
+		readable: !(forAgent instanceof Error) && forAgent.restricted !== true,
+	};
+}
+/**
+ * What decides whether a copy is put away, for the detail of a check that failed on it: the copy,
+ * the subscriptions holding it and their state, and what its origin row says is owed.
+ */
+async function heldState(id) {
+	return {
+		copy: await copyState(id),
+		holders: await db`
+			select h.replica::text as replica, r.state, r.stopped_reason, h.snapshot, h.stopped_pending, h.stopped_reason as holding_stopped_reason
+			from replica_holdings h join replicas r on r.id = h.replica where h.entry_id = ${id}::uuid`,
+		// `marked` is a bigint, which JSON cannot carry as a number.
+		origin: (await db`select replica::text as replica, unsettled, marked::text as marked, stopped_revision from entry_origins where entry_id = ${id}::uuid`)[0] ?? null,
+	};
+}
+
+// Each `on_revoke` over copies that are already here. A fresh subscription per case, so that one
+// does not stand on what another did.
+for (const [on_revoke, what] of [["keep", "stay readable, marked"], ["retire", "are retired"], ["hide", "are retired and left to the person"]]) {
+	const sub = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], on_revoke });
+	const one = await ops.req({ op: "entry.put", type: "note.ops", topic: "ops.stop", title: `Copied before the stop: ${on_revoke}`, scope: ["ops/*"], data: { text: "It was here when the subscription ended." } });
+	await sam.req({ op: "replica.set", id: sub.id, run: true });
+	await copy(one.id);
+	const saidBefore = await noticesAboutStopping();
+	await sam.req({ op: "replica.set", id: sub.id, stopped: true });
+	const after = (await sam.req({ op: "replica.list" })).find(r => r.id === sub.id);
+	check(`a person stopping it leaves it stopped with a reason: ${on_revoke}`, after?.state === "stopped" && (after.stopped_reason ?? "").includes("stopped it"), { state: after?.state, why: after?.stopped_reason });
+	check(`and it keeps its place: ${on_revoke}`, (after?.cursor ?? 0) > 0, after?.cursor);
+	const copied = await sam.req({ op: "entry.get", id: one.id }).catch(() => null);
+	const retired = copied?.retired === true;
+	check(`the copies ${what}`, on_revoke === "keep" ? retired === false : retired === true, { retired, scope: copied?.scope });
+	if (on_revoke === "hide") {
+		check("and hidden means nobody but the person it belongs to", JSON.stringify(copied?.scope) === JSON.stringify([sam.me.handle]), copied?.scope);
+		const forAgent = await web.req({ op: "entry.get", id: one.id }).catch(err => err);
+		check("so an agent here no longer reads it", forAgent instanceof Error || forAgent.restricted === true, forAgent?.message ?? forAgent?.scope);
+	}
+	if (on_revoke === "keep") {
+		check("and a kept copy says its origin has gone", (copied?.imported?.stopped ?? "").length > 0, copied?.imported);
+	}
+	// The owner is told once, whatever it took with it: knowd writes one message about the
+	// subscription, not one per copy.
+	const told = await until(async () => {
+		const now = await noticesAboutStopping();
+		return now.length > saidBefore.length ? now : null;
+	}, 10000);
+	check(`the owner is told that it stopped: ${on_revoke}`, told !== null, told?.at(-1)?.slice(0, 100));
+	// One message about the subscription, not one per copy: a link ending can take hundreds with it.
+	check(`and told once, not once per copy: ${on_revoke}`, (told ?? []).length === saidBefore.length + 1, { before: saidBefore.length, after: told?.length });
+	await sam.req({ op: "replica.remove", id: sub.id });
+}
+
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("the ways it stops, and resuming");
+const toStop = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"] });
+const kept = await ops.req({ op: "entry.put", type: "note.ops", topic: "ops.rota2", title: "Before the link ended", scope: ["ops/*"], data: { text: "Copied while it lasted." } });
+await sam.req({ op: "replica.set", id: toStop.id, run: true });
+await copy(kept.id);
+// The copy being here does not mean the pass that wrote it is over: a pass writes each copy as it
+// goes and moves the cursor once its page is done, and `theirs` can bring `kept` in on its own. So
+// the place is read once `toStop`'s own pass has ended. A stop fences the cursor, which cannot
+// move after it, so this is the place the stop has to keep.
+const passEnded = await until(async () => {
+	const one = await replicaOf(toStop.id);
+	return one !== undefined && one.state !== "running" && one.cursor > 0 ? one : null;
+}, 20000);
+check("the subscription's own pass ends with its cursor moved", passEnded !== null, await replicaOf(toStop.id));
+const at = passEnded?.cursor;
+// The peer is removed: nothing can be pulled from an instance this one is not linked with.
+await sam.req({ op: "peer.remove", peer: C.id });
+const unlinked = await until(async () => {
+	const one = (await sam.req({ op: "replica.list" })).find(r => r.id === toStop.id);
+	return one?.state === "stopped" ? one : null;
+}, 10000);
+check("removing the peer stops its subscriptions", unlinked !== null, (await sam.req({ op: "replica.list" })).find(r => r.id === toStop.id)?.state);
+check("with the reason, and the place it had", (unlinked?.stopped_reason ?? "").includes("no longer linked") && unlinked?.cursor === at, { why: unlinked?.stopped_reason, cursor: unlinked?.cursor, was: at });
+check("and what it copied is still here", (await sam.req({ op: "entry.get", id: kept.id }))?.title === "Before the link ended");
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("removing one, and linking again");
 await sam.req({ op: "replica.remove", id: theirs.id });
 const left = await sam.req({ op: "replica.list" });
 check("a removed subscription is gone", !left.some(one => one.id === theirs.id), left.map(one => one.id));
 check("and what it copied stays", (await sam.req({ op: "entry.get", id: theirNote.id }))?.title === "The night run was clean");
+
+// Linked again, and the subscription carries on from the place it kept rather than copying the
+// slice again: nothing arrives twice, and the cursor does not go back to zero.
+await linkBy(cliff, sam, { read: ["ops/*"] }, "peer");
+await sam.req({ op: "replica.set", id: toStop.id, stopped: false });
+const resumed = await until(async () => {
+	const one = (await sam.req({ op: "replica.list" })).find(r => r.id === toStop.id);
+	return one?.state !== "stopped" ? one : null;
+}, 15000);
+check("a stopped subscription resumes from its cursor, not from the start", resumed !== null && resumed.cursor >= at, { state: resumed?.state, cursor: resumed?.cursor, was: at });
+check("and its copies no longer say their origin has gone", ((await sam.req({ op: "entry.get", id: kept.id }))?.imported?.stopped ?? null) === null);
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a stopped subscription stays stopped");
+// From here on this is the only subscription to charlie that is running: the others would copy
+// the same entries, and then nothing could be told about which subscription brought what.
+for (const one of await sam.req({ op: "replica.list" })) {
+	if (one.state !== "stopped") await sam.req({ op: "replica.set", id: one.id, stopped: true });
+}
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("resuming brings back what the stop put away, without losing the place");
+// `retire` and `hide` put the copies away; resuming must bring them back and keep the cursor,
+// which is the whole point of stopping rather than removing. The copies are here with their
+// history, so they come back from here: nothing is asked of the source and no place is lost.
+for (const on_revoke of ["retire", "hide"]) {
+	const put = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], on_revoke });
+	const one = await ops.req({ op: "entry.put", type: "note.ops", topic: "ops.back", title: `Put away and brought back: ${on_revoke}`, scope: ["ops/*"], data: { text: "It was here before the stop." } });
+	await sam.req({ op: "replica.set", id: put.id, run: true });
+	await copy(one.id);
+	await sam.req({ op: "replica.set", id: put.id, stopped: true });
+	const away = await sam.req({ op: "entry.get", id: one.id }).catch(() => null);
+	const atStop = (await sam.req({ op: "replica.list" })).find(r => r.id === put.id)?.cursor;
+	check(`the stop put it away: ${on_revoke}`, away?.retired === true, { retired: away?.retired, scope: away?.scope });
+	await sam.req({ op: "replica.set", id: put.id, stopped: false });
+	const back = await until(async () => {
+		const got = await sam.req({ op: "entry.get", id: one.id }).catch(() => null);
+		return got !== null && got.retired !== true ? got : null;
+	}, 15000);
+	check(`resuming brings it back: ${on_revoke}`, back !== null, { got: back === null ? (await sam.req({ op: "entry.get", id: one.id }).catch(() => null)) : back.retired });
+	check(`and it is scoped as the subscription scopes copies again: ${on_revoke}`, JSON.stringify(back?.scope) === JSON.stringify(["webapp/*"]), back?.scope);
+	check(`and it says nothing is missing: ${on_revoke}`, (back?.imported?.stopped ?? null) === null, back?.imported);
+	const atResume = (await sam.req({ op: "replica.list" })).find(r => r.id === put.id);
+	check(`and the place is kept, not reset: ${on_revoke}`, (atResume?.cursor ?? 0) >= (atStop ?? 0) && (atStop ?? 0) > 0, { at: atStop, after: atResume?.cursor });
+	await sam.req({ op: "replica.set", id: put.id, stopped: true });
+}
+
+// Everything that starts a pass, tried against a stopped subscription: the state is the
+// subscription's own, not a flag this process kept, so none of these may bring it back.
+const parked = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"] });
+const seenBefore = await ops.req({ op: "entry.put", type: "note.ops", topic: "ops.parked", title: "Copied before it was parked", scope: ["ops/*"], data: { text: "Here first." } });
+await sam.req({ op: "replica.set", id: parked.id, run: true });
+await copy(seenBefore.id);
+await sam.req({ op: "replica.set", id: parked.id, stopped: true });
+const parkedAt = (await sam.req({ op: "replica.list" })).find(r => r.id === parked.id);
+const afterStop = await ops.req({ op: "entry.put", type: "note.ops", topic: "ops.parked", title: "Written while it was parked", scope: ["ops/*"], data: { text: "Nothing should fetch this." } });
+// A write at the source nudges every subscriber; a run asked for by hand; and the timer.
+await sam.req({ op: "replica.set", id: parked.id, run: true }).catch(() => null);
+await sleep(4000);
+const stillParked = (await sam.req({ op: "replica.list" })).find(r => r.id === parked.id);
+check("a nudge, a run asked for and a write at the source leave it stopped", stillParked?.state === "stopped", { state: stillParked?.state, runs: stillParked?.runs });
+check("its reason and its place are untouched", stillParked?.stopped_reason === parkedAt?.stopped_reason && stillParked?.cursor === parkedAt?.cursor, { was: parkedAt?.cursor, now: stillParked?.cursor });
+check("and nothing written while it was stopped was copied", (await sam.req({ op: "entry.get", id: afterStop.id }).catch(() => null)) === null, {
+	subs: (await sam.req({ op: "replica.list" })).map(r => `${r.id.slice(0, 6)}:${r.state}:${r.cursor}:${r.runs}`),
+});
+const toldTwice = await noticesAboutStopping();
+await sam.req({ op: "replica.set", id: parked.id, stopped: true });
+check("stopping an already stopped subscription tells the owner nothing more", (await noticesAboutStopping()).length === toldTwice.length);
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("stopping one while its pass is going");
+// The dangerous case: a pass already walking pages when the stop lands. It must write nothing
+// more — no copy, no cursor, and no state of its own over the stop's.
+const midPass = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"] });
+const bulk = [];
+// More than one page (PAGE is 50), so that the stop lands while there are pages left to ask for.
+for (let i = 0; i < 160; i++) {
+	bulk.push(await ops.req({ op: "entry.put", type: "note.ops", topic: "ops.bulk", title: `Bulk ${i}`, scope: ["ops/*"], data: { text: `One of many: ${i}.` } }));
+}
+void sam.req({ op: "replica.set", id: midPass.id, run: true }).catch(() => null);
+await sleep(150);
+await sam.req({ op: "replica.set", id: midPass.id, stopped: true });
+const atStop = (await sam.req({ op: "replica.list" })).find(r => r.id === midPass.id);
+const copiedAtStop = (await sam.req({ op: "entry.query", types: ["note.ops"], topics: ["ops.bulk"], limit: 100 })).length;
+// Long enough for the pass that was going to have finished every page it had left.
+await sleep(6000);
+const settled = (await sam.req({ op: "replica.list" })).find(r => r.id === midPass.id);
+const copiedAfter = (await sam.req({ op: "entry.query", types: ["note.ops"], topics: ["ops.bulk"], limit: 100 })).length;
+check("a pass that was going does not put the state back", settled?.state === "stopped", { state: settled?.state, why: settled?.stopped_reason });
+check("it moves the cursor no further", settled?.cursor === atStop?.cursor, { at: atStop?.cursor, after: settled?.cursor });
+check("and copies nothing more", copiedAfter === copiedAtStop, { at: copiedAtStop, after: copiedAfter });
+check("and it stopped with pages still to come, so the fence was under test", (settled?.cursor ?? 0) < bulk.length, { cursor: settled?.cursor, written: bulk.length });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("the grant behind it revoked at the source");
+// The source's own answer: the subscription asks, the source says it may not, and asking again
+// every quarter of an hour would ask a refused question for ever. The copies are dealt with as
+// `on_revoke` says, and the owner is told, exactly as for a stop by hand.
+const granted = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"] });
+await sam.req({ op: "replica.set", id: granted.id, run: true });
+const beforeRevoke = await noticesAboutStopping();
+const theirSide = (await cliff.req({ op: "peer.list" })).find(one => one.id === B.id);
+for (const grant of theirSide?.grants ?? []) await cliff.req({ op: "peer.revoke", grant: grant.id });
+await sam.req({ op: "replica.set", id: granted.id, run: true }).catch(() => null);
+const refusedStop = await until(async () => {
+	const one = (await sam.req({ op: "replica.list" })).find(r => r.id === granted.id);
+	return one?.state === "stopped" ? one : null;
+}, 20000);
+check("a grant revoked at the source stops the subscription", refusedStop !== null, (await sam.req({ op: "replica.list" })).find(r => r.id === granted.id));
+check("and says the source refused it", /refused the feed/.test(refusedStop?.stopped_reason ?? ""), refusedStop?.stopped_reason);
+check("and the owner is told about that too", (await noticesAboutStopping()).length > beforeRevoke.length);
+// Granted again, and it carries on: a refusal is final until a person on that side changes it.
+await cliff.req({ op: "peer.grant", peer: B.id, read: ["ops/*"] });
+await sam.req({ op: "replica.set", id: granted.id, stopped: false });
+const again = await until(async () => {
+	const one = (await sam.req({ op: "replica.list" })).find(r => r.id === granted.id);
+	return one?.state !== "stopped" ? one : null;
+}, 20000);
+check("and granting it again lets it resume", again !== null, { state: again?.state });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a copy two subscriptions hold");
+// Stopping one subscription must not put away what another one is still keeping in step. Both ask
+// for one type of their own, so that what each holds is this copy and nothing else.
+await ops.req({ op: "type.define", name: "note.shared", description: "what two subscriptions cover", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const bothA = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.shared"], on_revoke: "retire" });
+const bothB = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.shared"] });
+const shared = await ops.req({ op: "entry.put", type: "note.shared", topic: "ops.shared", title: "Held by two subscriptions", scope: ["ops/*"], data: { text: "Two subscriptions cover this." } });
+await sam.req({ op: "replica.set", id: bothA.id, run: true });
+await sam.req({ op: "replica.set", id: bothB.id, run: true });
+const arrivedShared = await copy(shared.id);
+check("a copy two subscriptions cover arrives", arrivedShared !== null, { got: arrivedShared === null ? "nothing" : arrivedShared.title });
+// Both passes have ended with the copy among what they hold: a subscription that had not pulled
+// it yet would not be holding it, and the stop below would have nothing to leave it to.
+const bothHold = await until(async () => {
+	const all = await sam.req({ op: "replica.list" });
+	const ours = all.filter(one => one.id === bothA.id || one.id === bothB.id);
+	return ours.length === 2 && ours.every(one => one.entries >= 1 && one.state !== "running") ? ours : null;
+}, 20000);
+check("and both subscriptions hold it", bothHold !== null, (await sam.req({ op: "replica.list" })).filter(one => one.id === bothA.id || one.id === bothB.id).map(one => `${one.state}:${one.entries}`));
+await sam.req({ op: "replica.set", id: bothA.id, stopped: true });
+const sharedNow = await sam.req({ op: "entry.get", id: shared.id }).catch(err => ({ error: err.message }));
+check("stopping one of them leaves the copy the other holds alone", sharedNow?.retired !== true && sharedNow?.restricted !== true && sharedNow?.error === undefined, {
+	retired: sharedNow?.retired, scope: sharedNow?.scope, restricted: sharedNow?.restricted, err: sharedNow?.error,
+});
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a copy two subscriptions hold, with the one that stops having pulled it last");
+// The order above is the harmless one: the copy was last written by the subscription that stays.
+// A copy has one `entry_origins` row, so the subscription named there is whichever wrote it last
+// and never two at once; which subscriptions hold a copy is a different thing and needs saying
+// separately. With the pull order the other way round, a rule read off that one row puts away a
+// copy another subscription is still keeping in step, and that one's next pass does not bring it
+// back.
+// From here on only the subscriptions each section makes are running: another one covering the
+// same entries would copy them too, and then nothing of what follows could be told about the
+// subscription it is about.
+for (const one of await sam.req({ op: "replica.list" })) {
+	if (one.state !== "stopped") await sam.req({ op: "replica.set", id: one.id, stopped: true });
+}
+await ops.req({ op: "type.define", name: "note.pair", description: "what two subscriptions both cover", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const stays = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.pair"], on_revoke: "retire" });
+const leaves = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.pair"], on_revoke: "retire" });
+const covered = await ops.req({ op: "entry.put", type: "note.pair", topic: "ops.pair", title: "Covered by both", scope: ["ops/*"], data: { text: "Two subscriptions cover this." } });
+// `stays` pulls it first and `leaves` second: a pass of `leaves` that has ended with its cursor
+// past the entry has written the copy, so the copy's last writer is the one about to stop.
+await sam.req({ op: "replica.set", id: stays.id, run: true });
+await copy(covered.id);
+await sam.req({ op: "replica.set", id: leaves.id, run: true });
+const pulledLast = await until(async () => {
+	const one = (await sam.req({ op: "replica.list" })).find(r => r.id === leaves.id);
+	return one !== undefined && one.entries >= 1 && one.state !== "running" ? one : null;
+}, 30000);
+check("both of them hold the copy, the one about to stop having pulled it last", pulledLast !== null, (await sam.req({ op: "replica.list" })).find(r => r.id === leaves.id));
+await sam.req({ op: "replica.set", id: leaves.id, stopped: true });
+const stillHeld = await sam.req({ op: "entry.get", id: covered.id }).catch(err => ({ error: err.message }));
+check("stopping the one that pulled it last leaves it to the one still running", stillHeld?.retired !== true && stillHeld?.error === undefined, { retired: stillHeld?.retired, err: stillHeld?.error });
+check("and it still says its origin is there", (stillHeld?.imported?.stopped ?? null) === null, stillHeld?.imported);
+// And it is put away after all once nothing holds it: the rule is "another holds it", not "never".
+await sam.req({ op: "replica.set", id: stays.id, stopped: true });
+// The error is kept rather than read as "not retired yet": a copy never read is not one seen live.
+let lastRead;
+const noneLeft = await until(async () => {
+	lastRead = await sam.req({ op: "entry.get", id: covered.id }).catch(err => ({ error: err.message }));
+	return lastRead.error === undefined && lastRead.retired === true ? lastRead : null;
+}, 10000);
+check(
+	"and the last subscription holding it stopping does put it away",
+	noneLeft !== null,
+	noneLeft !== null ? undefined : { lastRead: { error: lastRead?.error, retired: lastRead?.retired, imported: lastRead?.imported }, ...(await heldState(covered.id)) },
+);
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a stop that lands while an entry is being written");
+// Reading the state and then writing is not a fence: between the two the pass fetches what the
+// entry points at, over the network, and the guards on the subscription row do not reach an entry
+// write. The gate at the source holds that fetch, so that the stop lands exactly there — after
+// the check, before the write — and finishes while the pass waits on it.
+await ops.req({
+	op: "type.define",
+	name: "fence",
+	description: "something that points at something else",
+	schema: { type: "object", properties: { text: { type: "string" }, about: { type: "string", "x-know-ref": "*" } }, required: ["text"] },
+});
+await ops.req({ op: "type.define", name: "note.target", description: "what a pointing entry points at", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const fenced = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["fence"], on_revoke: "hide" });
+const early = await ops.req({ op: "entry.put", type: "fence", topic: "ops.fence", title: "Copied before the stop", scope: ["ops/*"], data: { text: "Here while it ran." } });
+await sam.req({ op: "replica.set", id: fenced.id, run: true });
+await copy(early.id);
+// The target is of a type this subscription does not ask for, so the feed never carries it here
+// and the entry pointing at it has to fetch it on its own. That fetch is where the gate is.
+const mark = await ops.req({ op: "entry.put", type: "note.target", topic: "ops.fence", title: "What it points at", scope: ["ops/*"], data: { text: "Fetched on its own." } });
+const points = await ops.req({ op: "entry.put", type: "fence", topic: "ops.fence", title: "Written as the stop lands", scope: ["ops/*"], data: { text: "Its target is being fetched.", about: mark.id } });
+const atFetch = C.link.hold(one => one.op === "peer.entry" && one.request?.op === "entry.get" && one.request?.id === mark.id);
+await sam.req({ op: "replica.set", id: fenced.id, run: true });
+await Promise.race([atFetch.reached, sleep(20000)]);
+check("the pass is at the source's gate, fetching what the entry points at", atFetch.taken === true);
+// The stop runs to its end — the copies listed and put away, the owner told — while the pass
+// waits at the gate, and only then is the fetch answered.
+await sam.req({ op: "replica.set", id: fenced.id, stopped: true });
+const awayEarly = await sam.req({ op: "entry.get", id: early.id }).catch(() => null);
+check("the stop put away what it had already copied", awayEarly?.retired === true && JSON.stringify(awayEarly?.scope) === JSON.stringify([sam.me.handle]), { retired: awayEarly?.retired, scope: awayEarly?.scope });
+atFetch.open();
+/** A copy the stop never put away: here, not retired, and readable by more than the owner. */
+const liveCopy = got => got !== null && got !== undefined && got.error === undefined && got.retired !== true && !(got.scope?.length === 1 && got.scope[0] === sam.me.handle);
+// Written or not written: the write follows the fetch at once, so what the pass does with the
+// answer is done long before this is answered. Nothing to wait for but the writing of it.
+const written = await until(async () => {
+	const one = await sam.req({ op: "entry.get", id: points.id }).catch(() => null);
+	const other = await sam.req({ op: "entry.get", id: mark.id }).catch(() => null);
+	return one !== null || other !== null ? { one, other } : null;
+}, 8000);
+check("the entry held at the gate is not written live after the stop", !liveCopy(written?.one), { got: written?.one === null || written?.one === undefined ? "nothing" : { retired: written.one.retired, scope: written.one.scope } });
+check("nor is the target it points at", !liveCopy(written?.other), { got: written?.other === null || written?.other === undefined ? "nothing" : { retired: written.other.retired, scope: written.other.scope } });
+const sawFenced = await web.req({ op: "entry.get", id: points.id }).catch(err => err);
+check("so no agent here reads what the stop never saw", sawFenced instanceof Error || sawFenced.restricted === true, sawFenced?.message ?? sawFenced?.scope);
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a page held from before the stop, against what the pass after it copied");
+// Stop and resume are two generations of the same subscription, and a boolean state cannot tell
+// them apart. The gate holds a page carrying revision 2 on its way back while the source goes to
+// revision 3 and the subscription stops and resumes: the pass that follows copies revision 3, and
+// then the old page is let through. It must not put the copy back to revision 2 behind a cursor
+// that is already past it.
+await ops.req({ op: "type.define", name: "drift", description: "something that is revised while a page waits", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const aba = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["drift"] });
+const drifting = await ops.req({ op: "entry.put", type: "drift", topic: "ops.drift", title: "Revised while a page waits", scope: ["ops/*"], data: { text: "one" } });
+await sam.req({ op: "replica.set", id: aba.id, run: true });
+await copy(drifting.id);
+const revise = (text, change) => ops.req({ op: "entry.put", update: true, id: drifting.id, type: "drift", topic: "ops.drift", title: "Revised while a page waits", data: { text }, change });
+// The page held is the one that carries revision 2, whichever pass asks for it: one still owed
+// from the first copy, or one the source's nudge starts, can ask before the pass below does, and
+// holding the first page of the subscription instead would let revision 2 through unheld.
+const carriesTwo = answer => answer.ok && answer.result.entries.some(entry => entry.id === drifting.id && entry.data?.text === "two");
+const atPage = C.link.hold((one, answer) => one.op === "peer.feed" && one.subscription === aba.id && carriesTwo(answer), "answer");
+await revise("two", "the second");
+await sam.req({ op: "replica.set", id: aba.id, run: true });
+await Promise.race([atPage.reached, sleep(20000)]);
+check("a pass is holding a page the source answered before the stop", atPage.taken === true);
+await revise("three", "the third");
+// Each answers once it has settled the copies, so the page goes on only after the stop is done.
+await sam.req({ op: "replica.set", id: aba.id, stopped: true });
+await sam.req({ op: "replica.set", id: aba.id, stopped: false });
+// Exactly one page carried revision 2, and it is the one held: without this the row below passes
+// just as well when the hold never caught anything, or when a second page carried revision 2 past it.
+check("the held page is the only one that carried revision 2", atPage.taken === true && atPage.matched === 1, { taken: atPage.taken, matched: atPage.matched });
+atPage.open();
+// The pass after the resume is what says the held page has been dealt with: passes of one
+// subscription run one at a time, and a stop does not drop the one that is running (`stop` in
+// replication.ts), so that pass begins only once the pass holding the page has written it or been
+// fenced off. When the copy is at revision 3 the held page is behind it.
+const newest = await until(async () => {
+	const got = await sam.req({ op: "entry.get", id: drifting.id }).catch(() => null);
+	return got?.imported?.revision === 3 && got.data?.text === "three" ? got : null;
+}, 20000);
+check("the pass after the resume has it at the source's newest", newest !== null, { revision: newest?.imported?.revision, text: newest?.data?.text });
+// Two revisions of the copy are written: the one it arrived with and the one that pass brought. A
+// third is the old generation having written its page.
+check("the page held from before the stop writes no revision of the copy", newest?.revision === 2, { revisions: newest?.revision, imported: newest?.imported?.revision, text: newest?.data?.text });
+await sam.req({ op: "replica.set", id: aba.id, stopped: true });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a withdrawal held from before the stop");
+// The same old page, for what it says is no longer served rather than for what it carries. A
+// withdrawal names an entry and no revision, so nothing about the copy can tell that it is out of
+// date: what says so is the generation it belongs to. And the pass after the resume does not
+// undo it — the entry is served again, unchanged, so there is no revision for it to write.
+await ops.req({ op: "type.define", name: "comes.back", description: "what leaves a slice and returns to it", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const returning = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["comes.back"] });
+const away = await ops.req({ op: "entry.put", type: "comes.back", topic: "ops.away", title: "Out of the slice and back", scope: ["ops/*"], data: { text: "It leaves and returns." } });
+await sam.req({ op: "replica.set", id: returning.id, run: true });
+await copy(away.id);
+// With no pass of it in flight, so that the page carrying the withdrawal is the one held below
+// and not one a pass that was still walking was answered with first.
+await until(async () => {
+	const one = (await sam.req({ op: "replica.list" })).find(r => r.id === returning.id);
+	return one !== undefined && one.state !== "running" ? one : null;
+}, 20000);
+// Out of the subscription's scopes at the source: the next page says it is withdrawn.
+await ops.req({ op: "entry.scope", id: away.id, scope: ["user/cliff"] });
+const atWithdrawal = C.link.hold(one => one.op === "peer.feed" && one.subscription === returning.id, "answer");
+await sam.req({ op: "replica.set", id: returning.id, run: true });
+await Promise.race([atWithdrawal.reached, sleep(20000)]);
+check("a pass is holding a page that withdraws the entry", atWithdrawal.taken === true);
+// Back in the slice before the page is let through, so what it says is no longer true.
+await ops.req({ op: "entry.scope", id: away.id, scope: ["ops/*"] });
+await sam.req({ op: "replica.set", id: returning.id, stopped: true });
+await sam.req({ op: "replica.set", id: returning.id, stopped: false });
+atWithdrawal.open();
+const retiredWrongly = await until(async () => {
+	const got = await sam.req({ op: "entry.get", id: away.id }).catch(() => null);
+	return got?.retired === true ? got : null;
+}, 8000);
+check("a withdrawal from before the stop does not retire a copy the source serves again", retiredWrongly === null, { retired: retiredWrongly?.retired });
+await sam.req({ op: "replica.set", id: returning.id, stopped: true });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a page one subscription was answered, against what another copied since");
+// Two subscriptions cover the same entry and both write the copy. A page one of them was
+// answered before the other brought a newer revision must not put the copy back when it is
+// applied at last: both are running, so no generation of either says anything about it. What
+// does is the revision the copy already carries.
+await ops.req({ op: "type.define", name: "stale", description: "what one subscription has an old page of", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const slow = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["stale"] });
+const quick = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["stale"] });
+const shared2 = await ops.req({ op: "entry.put", type: "stale", topic: "ops.stale", title: "Copied by two subscriptions", scope: ["ops/*"], data: { text: "one" } });
+const again2 = (text, change) => ops.req({ op: "entry.put", update: true, id: shared2.id, type: "stale", topic: "ops.stale", title: "Copied by two subscriptions", data: { text }, change });
+await sam.req({ op: "replica.set", id: slow.id, run: true });
+await copy(shared2.id);
+await again2("two", "the second");
+const atOld = C.link.hold(one => one.op === "peer.feed" && one.subscription === slow.id, "answer");
+await sam.req({ op: "replica.set", id: slow.id, run: true });
+await Promise.race([atOld.reached, sleep(20000)]);
+check("one subscription is holding a page of an older revision", atOld.taken === true);
+await again2("three", "the third");
+await sam.req({ op: "replica.set", id: quick.id, run: true });
+const brought = await until(async () => {
+	const got = await sam.req({ op: "entry.get", id: shared2.id }).catch(() => null);
+	return got?.imported?.revision === 3 ? got : null;
+}, 20000);
+check("the other brings the newest revision meanwhile", brought !== null, { revision: brought?.imported?.revision, text: brought?.data?.text });
+atOld.open();
+const putBack = await until(async () => {
+	const got = await sam.req({ op: "entry.get", id: shared2.id }).catch(() => null);
+	return got !== null && (got.data?.text === "two" || got.imported?.revision === 2) ? got : null;
+}, 8000);
+check("and the older page does not put the copy back when it is applied at last", putBack === null, { revision: putBack?.imported?.revision, text: putBack?.data?.text });
+await sam.req({ op: "replica.set", id: slow.id, stopped: true });
+await sam.req({ op: "replica.set", id: quick.id, stopped: true });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("what a `hide` stop put away comes back as it was");
+// Hiding is a scope the stop writes over whatever the copy had. Resuming has to undo that stop's
+// own doing and nothing else: a copy the owner had re-scoped before the stop comes back under
+// the owner's scope, not under the subscription's, and neither comes back under the handle the
+// stop hid it with.
+const infra = await connect(B.port, { kind: "agent", project: "infra" }, { owner: "sam" });
+await ops.req({ op: "type.define", name: "note.hide", description: "what a hiding subscription covers", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const hiding = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.hide"], on_revoke: "hide" });
+const plain = await ops.req({ op: "entry.put", type: "note.hide", topic: "ops.hide", title: "Left as the subscription scoped it", scope: ["ops/*"], data: { text: "Nobody here moved it." } });
+const moved = await ops.req({ op: "entry.put", type: "note.hide", topic: "ops.hide", title: "Re-scoped here before the stop", scope: ["ops/*"], data: { text: "The owner put it where infra reads it." } });
+await sam.req({ op: "replica.set", id: hiding.id, run: true });
+await copy(plain.id);
+await copy(moved.id);
+await sam.req({ op: "entry.scope", id: moved.id, scope: ["infra/*"] });
+await sam.req({ op: "replica.set", id: hiding.id, stopped: true });
+const hidPlain = await sam.req({ op: "entry.get", id: plain.id }).catch(() => null);
+const hidMoved = await sam.req({ op: "entry.get", id: moved.id }).catch(() => null);
+check("the stop hides both, whatever each was scoped as", JSON.stringify(hidPlain?.scope) === JSON.stringify([sam.me.handle]) && JSON.stringify(hidMoved?.scope) === JSON.stringify([sam.me.handle]), { plain: hidPlain?.scope, moved: hidMoved?.scope });
+await sam.req({ op: "replica.set", id: hiding.id, stopped: false });
+const backPlain = await until(async () => {
+	const got = await sam.req({ op: "entry.get", id: plain.id }).catch(() => null);
+	return got !== null && got.retired !== true ? got : null;
+}, 15000);
+const backMoved = await until(async () => {
+	const got = await sam.req({ op: "entry.get", id: moved.id }).catch(() => null);
+	return got !== null && got.retired !== true ? got : null;
+}, 15000);
+check("resuming brings back the scope the copy had, not the handle it was hidden under", JSON.stringify(backPlain?.scope) === JSON.stringify(["webapp/*"]), backPlain?.scope);
+check("and what the owner re-scoped stays where the owner put it", JSON.stringify(backMoved?.scope) === JSON.stringify(["infra/*"]), backMoved?.scope);
+const infraSees = await infra.req({ op: "entry.get", id: moved.id }).catch(err => err);
+check("so the agents it was scoped for read it again", !(infraSees instanceof Error) && infraSees.restricted !== true && infraSees.title === "Re-scoped here before the stop", infraSees?.message ?? infraSees?.scope);
+await sam.req({ op: "replica.set", id: hiding.id, stopped: true });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("the holders of a copy");
+// The rule, line by line (`deciding` in daemon/src/replication.ts): a copy is live while any
+// subscription holding it is running, and is put away when the last running one leaves — by
+// stopping or by being removed — under the strongest promise among the holders that are stopped.
+// A resume brings it back whichever holder's stop had put it away. Each line below was a defect
+// of its own once, each mended where it was noticed, which is why they are checked together.
+let pairs = 0;
+/**
+ * A copy two subscriptions hold, each with its own `on_revoke`: a type of its own so that what
+ * each holds is this copy and nothing else, and both having pulled it before anything is asked.
+ *
+ * `source` is the instance they pull from, and it has to be linked at the point in the run where
+ * the section asking stands. Charlie is, until "resuming without a link" removes it; alpha is
+ * `mine` and linked until its tier changes near the end. Alpha's entries are written by `api`
+ * under `*`, so that `web` reads the copies as it reads charlie's under `webapp/*`.
+ */
+async function heldByTwo(first, second, source = C) {
+	const type = `note.held${++pairs}`;
+	const fromAlpha = source === A;
+	const writer = fromAlpha ? api : ops;
+	const from = fromAlpha ? { peer: A.id, types: [type], every_seconds: 86400 } : { peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: [type] };
+	await writer.req({ op: "type.define", name: type, description: "a copy two subscriptions hold", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+	const one = await sam.req({ op: "replica.create", ...from, on_revoke: first });
+	const two = await sam.req({ op: "replica.create", ...from, on_revoke: second });
+	const entry = await writer.req({ op: "entry.put", type, topic: fromAlpha ? "api.held" : "ops.held", title: `Held by two: ${pairs}`, scope: fromAlpha ? ["*"] : ["ops/*"], data: { text: "Two subscriptions cover this." } });
+	// Both hold the copy: one that had not pulled it would not be holding it, and nothing below
+	// would be about two holders at all. A pass of either still going from create may end without
+	// it, so each is asked for a run, which the rule of one further pass makes begin after the
+	// entry was written; what that pass leaves, the holding, is what is waited for.
+	await sam.req({ op: "replica.set", id: one.id, run: true });
+	await sam.req({ op: "replica.set", id: two.id, run: true });
+	const holders = await until(async () => {
+		const ids = (await db`select replica::text as replica from replica_holdings where entry_id = ${entry.id}::uuid and not snapshot`).map(row => row.replica);
+		return ids.includes(one.id) && ids.includes(two.id) ? ids : null;
+	}, 5000);
+	const both = [await replicaOf(one.id), await replicaOf(two.id)];
+	const bothHold = holders !== null && both.every(r => r !== undefined && r.state !== "stopped");
+	check(`both subscriptions hold the copy: pair ${pairs}`, bothHold, bothHold ? undefined : { subscriptions: both, ...(await heldState(entry.id)) });
+	return { one, two, entry: entry.id };
+}
+
+// One stops and the other is running; then the other stops too. `hide` first and `keep` last, so
+// that the promise that decides is not the one the last stop happens to carry.
+const promises = await heldByTwo("hide", "keep");
+await sam.req({ op: "replica.set", id: promises.one.id, stopped: true });
+const whileHeld = await copyState(promises.entry);
+check("one stopping leaves the copy the other holds live, unmarked and readable", whileHeld.retired === false && whileHeld.hidden === false && whileHeld.marked === false && whileHeld.readable === true, whileHeld);
+await sam.req({ op: "replica.set", id: promises.two.id, stopped: true });
+const noHolderLeft = await until(async () => {
+	const now = await copyState(promises.entry);
+	return now.retired ? now : null;
+}, 15000);
+check("the last one stopping puts it away, under the strongest promise and not the last", noHolderLeft !== null && noHolderLeft.hidden === true && noHolderLeft.readable === false, noHolderLeft ?? (await copyState(promises.entry)));
+check("and the copy says its origin has gone", (await copyState(promises.entry)).marked === true, await copyState(promises.entry));
+
+// Both stopped, and the one whose stop did not put the copy away resumes: a running holder keeps
+// it in step again, so the copy comes back whichever holder's stop had put it away.
+const other = await heldByTwo("retire", "retire");
+await sam.req({ op: "replica.set", id: other.one.id, stopped: true });
+await sam.req({ op: "replica.set", id: other.two.id, stopped: true });
+const bothAway = await until(async () => {
+	const now = await copyState(other.entry);
+	return now.retired ? now : null;
+}, 15000);
+check("both of them stopping puts the copy away: pair 2", bothAway !== null, await copyState(other.entry));
+await sam.req({ op: "replica.set", id: other.one.id, stopped: false });
+const backFromOther = await until(async () => {
+	const now = await copyState(other.entry);
+	return now.retired === false ? now : null;
+}, 15000);
+check("the holder whose own stop did not put it away resuming brings it back", backFromOther !== null, await copyState(other.entry));
+check("and it no longer says its origin has gone", backFromOther !== null && backFromOther.marked === false, backFromOther);
+await sam.req({ op: "replica.set", id: other.one.id, stopped: true });
+
+// And the holder whose stop did put it away, which is the same copy from the other side.
+const own = await heldByTwo("retire", "retire");
+await sam.req({ op: "replica.set", id: own.one.id, stopped: true });
+await sam.req({ op: "replica.set", id: own.two.id, stopped: true });
+await until(async () => ((await copyState(own.entry)).retired ? true : null), 15000);
+await sam.req({ op: "replica.set", id: own.two.id, stopped: false });
+const backFromOwn = await until(async () => {
+	const now = await copyState(own.entry);
+	return now.retired === false ? now : null;
+}, 15000);
+check("the holder whose own stop put it away resuming brings it back too", backFromOwn !== null, await copyState(own.entry));
+await sam.req({ op: "replica.set", id: own.two.id, stopped: true });
+
+// A resume with the copy live has nothing to undo: the other holder is running throughout.
+const live = await heldByTwo("hide", "hide");
+await sam.req({ op: "replica.set", id: live.one.id, stopped: true });
+await sam.req({ op: "replica.set", id: live.one.id, stopped: false });
+const stillLive = await copyState(live.entry);
+check("a resume with the copy live leaves it where it is", stillLive.retired === false && stillLive.hidden === false && stillLive.readable === true, stillLive);
+await sam.req({ op: "replica.set", id: live.one.id, stopped: true });
+await sam.req({ op: "replica.set", id: live.two.id, stopped: true });
+
+// The running holder is removed while the other is stopped with `hide`: the promise waited on
+// the running one, and with it gone the copy is put away rather than left live and unmarked.
+const removed = await heldByTwo("hide", "keep");
+await sam.req({ op: "replica.set", id: removed.one.id, stopped: true });
+await sam.req({ op: "replica.remove", id: removed.two.id });
+const afterRemoval = await until(async () => {
+	const now = await copyState(removed.entry);
+	return now.retired ? now : null;
+}, 15000);
+check("removing the running holder puts the copy away under the stopped one's promise", afterRemoval !== null && afterRemoval.hidden === true && afterRemoval.readable === false, afterRemoval ?? (await copyState(removed.entry)));
+// And removing the stopped holder afterwards leaves the copy as that stop left it: what a
+// removal takes with it is the subscription's part in keeping the copy in step, not the copy.
+await sam.req({ op: "replica.remove", id: removed.one.id });
+const afterBothGone = await copyState(removed.entry);
+check("removing the stopped holder leaves the copy as its stop left it", afterBothGone.retired === true && afterBothGone.hidden === true, afterBothGone);
+
+// A removal with another holder still running changes nothing: the copy is still kept in step.
+const spare = await heldByTwo("hide", "hide");
+await sam.req({ op: "replica.remove", id: spare.two.id });
+await sleep(500);
+const kept2 = await copyState(spare.entry);
+check("removing one holder while another is running leaves the copy live", kept2.retired === false && kept2.hidden === false && kept2.readable === true && kept2.marked === false, kept2);
+await sam.req({ op: "replica.set", id: spare.one.id, stopped: true });
+
+// The last subscription of all removed: removing is not stopping, and `on_revoke` does not run.
+await ops.req({ op: "type.define", name: "note.lone", description: "what one subscription covers", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const lone = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.lone"], on_revoke: "hide" });
+const loneEntry = await ops.req({ op: "entry.put", type: "note.lone", topic: "ops.lone", title: "Held by one subscription", scope: ["ops/*"], data: { text: "One subscription covers this." } });
+await sam.req({ op: "replica.set", id: lone.id, run: true });
+await copy(loneEntry.id);
+await sam.req({ op: "replica.remove", id: lone.id });
+await sleep(500);
+const afterLone = await copyState(loneEntry.id);
+check("removing the only subscription holding a copy leaves the copy alone", afterLone.retired === false && afterLone.hidden === false && afterLone.readable === true, afterLone);
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a stop the daemon did not finish");
+// A stop is two things: the state and the mark on every copy it will put away, in one
+// transaction, and then the putting away itself. A daemon that goes down between them has to
+// finish it when it starts again, and without the source: the point of a stop is that the copies
+// are put away whether or not the instance they came from can be reached.
+//
+// The gate is a lock, not a delay. Every copy's current revision is locked here, so the putting
+// away blocks at the first copy it reaches: where the daemon is when it is killed is then a fact
+// rather than a race, and the lock falls between the two writes a copy's putting away makes.
+await ops.req({ op: "type.define", name: "note.half", description: "what a stop was interrupted over", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const half = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.half"], on_revoke: "hide" });
+const halves = [];
+for (let i = 0; i < 8; i++) {
+	halves.push(await ops.req({ op: "entry.put", type: "note.half", topic: "ops.half", title: `Half ${i}`, scope: ["ops/*"], data: { text: `One of eight: ${i}.` } }));
+}
+await sam.req({ op: "replica.set", id: half.id, run: true });
+for (const one of halves) await copy(one.id);
+let letGo;
+const gate = new Promise(resolve => {
+	letGo = resolve;
+});
+const locked = db
+	.begin(async tx => {
+		await tx`select 1 from entry_revisions where entry_id = any(${db.array(halves.map(one => one.id), "TEXT")}::text[]::uuid[]) and current for update`;
+		await gate;
+	})
+	.catch(() => null);
+void sam.req({ op: "replica.set", id: half.id, stopped: true }).catch(() => null);
+const midStop = await until(async () => {
+	const [state] = await db`select state from replicas where id = ${half.id}::uuid`;
+	const [owed] = await db`
+		select count(*)::int as n from entry_origins o
+			join replica_holdings h on h.entry_id = o.entry_id
+		where h.replica = ${half.id}::uuid and o.unsettled`;
+	return state?.state === "stopped" && owed.n > 0 ? owed.n : null;
+}, 20000);
+check("the stop is recorded with its copies still to be put away", midStop !== null, { pending: midStop });
+// Down it goes, mid-stop, and up again with no endpoint attached.
+await restart(B);
+letGo();
+await locked;
+await sam.hello({ kind: "user", name: "sam" });
+await web.hello({ kind: "agent", project: "webapp" }, { owner: "sam" });
+check("and the daemon came back with its endpoint still away", B.link.closed !== null, B.link.closed);
+const finished = await until(async () => {
+	const states = await Promise.all(halves.map(one => copyState(one.id)));
+	return states.every(one => one.retired === true && one.hidden === true && one.readable === false) ? states : null;
+}, 30000);
+check("an interrupted stop is finished at startup, with no endpoint to wait for", finished !== null, (await Promise.all(halves.map(one => copyState(one.id)))).filter(one => !one.retired || !one.hidden));
+// And what each copy's scope was is known for every one of them, including the copy the daemon
+// was in the middle of: the stop recorded it in the transaction that claimed the copy, so it
+// cannot be a scope written with nothing left saying what to put back.
+await B.link.attach();
+await sam.req({ op: "replica.set", id: half.id, stopped: false });
+const restored = await until(async () => {
+	const states = await Promise.all(halves.map(one => copyState(one.id)));
+	return states.every(one => one.retired === false && JSON.stringify(one.scope) === JSON.stringify(["webapp/*"])) ? states : null;
+}, 30000);
+check("and resuming brings every copy back to the scope it had, the interrupted one included", restored !== null, (await Promise.all(halves.map(one => copyState(one.id)))).map(one => one.scope));
+await sam.req({ op: "replica.set", id: half.id, stopped: true });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a source whose endpoint has no peer list yet");
+// An endpoint that is up before its knowd knows of nobody and turns every instance away. That is
+// not an answer about this subscription, and reading it as one — by counting the closes — hid
+// every copy and told the owner that the source had refused it, with nothing revoked.
+await ops.req({ op: "type.define", name: "note.start", description: "what a subscription to a starting source had copied", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const starting = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.start"], on_revoke: "hide" });
+const beforeStart = await ops.req({ op: "entry.put", type: "note.start", topic: "ops.start", title: "Copied before the source restarted", scope: ["ops/*"], data: { text: "Here while it was up." } });
+await sam.req({ op: "replica.set", id: starting.id, run: true });
+await copy(beforeStart.id);
+const toldBeforeStart = await noticesAboutStopping();
+C.link.forget();
+// Four passes that each asked after the endpoint forgot its list, each waited for by its end: a
+// pass answered before that ends idle, so `failed` with the count moved on is one that asked after
+// it. A stop ends the wait at once, since that is the defect.
+const tries = [];
+for (let i = 0; i < 4; i++) {
+	const runs = (await replicaOf(starting.id))?.runs ?? 0;
+	await sam.req({ op: "replica.set", id: starting.id, run: true });
+	tries.push(
+		await until(async () => {
+			const one = await replicaOf(starting.id);
+			return one?.state === "stopped" || (one?.state === "failed" && one.runs > runs) ? one : null;
+		}, 20000),
+	);
+}
+check("a source that has not listed its peers leaves the subscription failing, pass after pass", tries.every(one => one?.state === "failed"), tries.map(one => one?.state));
+const whileStarting = await copyState(beforeStart.id);
+check("its copies are left alone", whileStarting.retired === false && whileStarting.hidden === false && whileStarting.readable === true && whileStarting.marked === false, whileStarting);
+check("and the owner is told nothing about it", (await noticesAboutStopping()).length === toldBeforeStart.length);
+// The source finishes starting: its knowd attaches and lists its peers, and the next pass is
+// answered as though nothing had happened. Every pass since the forgetting has failed, so idle with
+// no error is a pass that asked after the list was back.
+C.link.detach();
+await C.link.attach();
+await sam.req({ op: "replica.set", id: starting.id, run: true });
+const afterStart = await until(async () => {
+	const one = await replicaOf(starting.id);
+	return one?.state === "stopped" || (one?.state === "idle" && (one.last_error ?? null) === null) ? one : null;
+}, 20000);
+check("and once the source has its list the subscription carries on", afterStart !== null && afterStart.state !== "stopped" && (afterStart.last_error ?? null) === null, { state: afterStart?.state, error: afterStart?.last_error });
+await sam.req({ op: "replica.set", id: starting.id, stopped: true });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("resuming into a source that serves no feed");
+// Resuming is refused for what would stop it again at once. Bringing the copies back and then
+// stopping on the next pass retired them twice over and told the owner twice about one thing.
+// What the peer last said it speaks is what every pass reads before asking (`peers.lacking`).
+const quiet = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.start"], on_revoke: "retire" });
+await sam.req({ op: "replica.set", id: quiet.id, run: true });
+await sam.req({ op: "replica.set", id: quiet.id, stopped: true });
+const toldBeforeQuiet = await noticesAboutStopping();
+const [spoke] = await db`select speaks from peers where id = ${C.id}`;
+const said = typeof spoke.speaks === "string" ? JSON.parse(spoke.speaks) : spoke.speaks;
+const without = { ...said, capabilities: (said?.capabilities ?? []).filter(one => one !== "replication") };
+await db`update peers set speaks = ${JSON.stringify(without)}::jsonb where id = ${C.id}`;
+const noFeed = await refused(sam.req({ op: "replica.set", id: quiet.id, stopped: false }));
+check("resuming while the source no longer serves a feed is refused, and says why", noFeed !== null && /serves no feed/.test(noFeed.message), noFeed?.message);
+check("and the subscription is left stopped", (await sam.req({ op: "replica.list" })).find(r => r.id === quiet.id)?.state === "stopped");
+check("and the owner is told nothing a second time", (await noticesAboutStopping()).length === toldBeforeQuiet.length);
+// The point of weighing it first: nothing of what the stop did is undone for a resume that cannot
+// go through, so no copy is brought back only to be put away again on the pass after it.
+const leftAway = await copyState(beforeStart.id);
+check("and what the stop put away is left where it is", leftAway.retired === true && leftAway.readable === false, leftAway);
+await db`update peers set speaks = ${JSON.stringify(said)}::jsonb where id = ${C.id}`;
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("the source dropping the link");
+// The source unlinking this instance arrives as its endpoint closing the connection because this
+// instance is not its peer, which is that instance's answer about the subscription: its knowd has
+// listed its peers and this one is not among them. An endpoint that is up without its knowd has
+// no list to answer from and says so with another code (the section above), so there is nothing
+// here to wait out: asking again changes nothing until a person over there does something.
+await ops.req({ op: "type.define", name: "note.drop", description: "what a dropped subscription had copied", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const dropped = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.drop"], on_revoke: "retire" });
+const hadCopied = await ops.req({ op: "entry.put", type: "note.drop", topic: "ops.drop", title: "Copied before the link was dropped", scope: ["ops/*"], data: { text: "Here while it lasted." } });
+await sam.req({ op: "replica.set", id: dropped.id, run: true });
+await copy(hadCopied.id);
+const toldBeforeDrop = await noticesAboutStopping();
+// The other side unlinks this instance: from here its endpoint closes what this one sends. Its
+// knowd tells the endpoint in a push of its own, waited for here, so that the pass below is one
+// the endpoint closes rather than one that went out before the list had changed.
+await cliff.req({ op: "peer.remove", peer: B.id });
+await until(async () => (C.link.gate.has(B.id) ? null : true), 10000);
+// A pass answered before the drop ends idle, so `failed` with the count moved on is a close that
+// was read as something to retry, and the wait ends on it rather than on a later pass's stop.
+const runsBeforeClose = (await replicaOf(dropped.id))?.runs ?? 0;
+await sam.req({ op: "replica.set", id: dropped.id, run: true });
+const firstClose = await until(async () => {
+	const one = await replicaOf(dropped.id);
+	return one?.state === "stopped" || (one?.state === "failed" && one.runs > runsBeforeClose) ? one : null;
+}, 20000);
+check("a source that has dropped this instance stops the subscription on the first close", firstClose?.state === "stopped", { state: firstClose?.state, why: firstClose?.stopped_reason, error: firstClose?.last_error });
+check("and says that it no longer accepts this instance", /no longer accepts this instance/.test(firstClose?.stopped_reason ?? ""), firstClose?.stopped_reason);
+check("and it keeps its place", (firstClose?.cursor ?? 0) > 0, firstClose?.cursor);
+const droppedCopy = await until(async () => {
+	const got = await sam.req({ op: "entry.get", id: hadCopied.id }).catch(() => null);
+	return got?.retired === true ? got : null;
+}, 10000);
+check("and `on_revoke` deals with the copies as for any other stop", droppedCopy !== null, { retired: droppedCopy?.retired });
+check("and the owner is told once", (await noticesAboutStopping()).length === toldBeforeDrop.length + 1, { before: toldBeforeDrop.length, after: (await noticesAboutStopping()).length });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("resuming without a link");
+const noLink = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"] });
+await sam.req({ op: "replica.set", id: noLink.id, stopped: true });
+await sam.req({ op: "peer.remove", peer: C.id });
+// Resuming would ask a source this instance cannot reach: it is refused, and says what to do.
+const noSource = await refused(sam.req({ op: "replica.set", id: noLink.id, stopped: false }));
+check("resuming while the peer is gone is refused, and says to link again", noSource !== null && /no longer linked/.test(noSource.message), noSource?.message);
+check("and the subscription is left stopped", (await sam.req({ op: "replica.list" })).find(r => r.id === noLink.id)?.state === "stopped");
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a hidden copy follows its source while another subscription brings it back");
+// A copy a `hide` stop put away goes back, when a running holder brings it back, to the scope it
+// had when it was hidden. A source that narrowed the entry meanwhile has to reach that record, or
+// the copy comes back wider than its source and every later pass reads the difference as a
+// person's re-scoping and leaves it so. A scope a person gave the copy before the stop is theirs
+// and is what comes back. Both subscriptions are `mine`, the tier whose copies follow the source,
+// and the second is made after the first stopped: that is how it comes to write a copy the first
+// had hidden rather than holding it already when the first stopped.
+const scoped = (got, scope) => JSON.stringify(got?.scope) === JSON.stringify(scope);
+await api.req({ op: "type.define", name: "note.follow", description: "what a hidden copy follows", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const inherits = await api.req({ op: "entry.put", type: "note.follow", topic: "api.follow", title: "Scoped as the source scoped it", scope: ["*"], data: { text: "Nobody here moved it." } });
+const rescoped = await api.req({ op: "entry.put", type: "note.follow", topic: "api.follow", title: "Re-scoped here before the stop", scope: ["*"], data: { text: "The owner put it where infra reads it." } });
+const firstHolder = await sam.req({ op: "replica.create", peer: A.id, types: ["note.follow"], every_seconds: 86400, on_revoke: "hide" });
+await copy(inherits.id);
+await copy(rescoped.id);
+await sam.req({ op: "entry.scope", id: rescoped.id, scope: ["infra/*"] });
+await sam.req({ op: "replica.set", id: firstHolder.id, stopped: true });
+check("the stop hides both", (await copyState(inherits.id)).hidden && (await copyState(rescoped.id)).hidden, [await copyState(inherits.id), await copyState(rescoped.id)]);
+await dana.req({ op: "entry.scope", id: inherits.id, scope: ["api/*"] });
+await dana.req({ op: "entry.scope", id: rescoped.id, scope: ["api/*"] });
+const secondHolder = await sam.req({ op: "replica.create", peer: A.id, types: ["note.follow"], every_seconds: 86400, on_revoke: "keep" });
+/** The copy once it is live again: neither retired nor wearing the handle it was hidden under. */
+const broughtBack = id =>
+	until(async () => {
+		const got = await sam.req({ op: "entry.get", id }).catch(() => null);
+		return got !== null && got.retired !== true && !scoped(got, [sam.me.handle]) ? got : null;
+	}, 25000);
+const inheritsBack = await broughtBack(inherits.id);
+check("a copy that had the source's scope comes back with the source's narrowed one, not the wider one it was hidden from", scoped(inheritsBack, ["api/*"]), inheritsBack?.scope);
+const webAfterFollow = await web.req({ op: "entry.get", id: inherits.id }).catch(err => err);
+check("so an agent the source no longer admits cannot read it here", webAfterFollow instanceof Error || webAfterFollow.restricted === true, webAfterFollow?.scope ?? webAfterFollow?.message);
+const rescopedBack = await broughtBack(rescoped.id);
+check("a copy a person re-scoped before the stop comes back where the person put it", scoped(rescopedBack, ["infra/*"]), rescopedBack?.scope);
+// Brought back with the source's scope, it is one the next pass recognises as the source's.
+await dana.req({ op: "entry.scope", id: inherits.id, scope: ["user/dana"] });
+await sam.req({ op: "replica.set", id: secondHolder.id, run: true });
+const followsOn = await until(async () => {
+	const got = await sam.req({ op: "entry.get", id: inherits.id }).catch(() => null);
+	return scoped(got, ["user/dana"]) ? got : null;
+}, 25000);
+check("and the source's next narrowing reaches it too", followsOn !== null, (await sam.req({ op: "entry.get", id: inherits.id }).catch(() => null))?.scope);
+check("while the re-scoped one keeps the person's scope", scoped(await sam.req({ op: "entry.get", id: rescoped.id }), ["infra/*"]));
+await sam.req({ op: "replica.set", id: secondHolder.id, stopped: true });
+
+/**
+ * Takes a lock on a connection of this check's own with `lock`, and keeps it until let go. `held`
+ * settles once the lock is had — true — or the statement failed — false, with `error` saying why.
+ * `pid` is the backend that holds it, which is how a waiter is known to be waiting on this and not
+ * on something else. `release` lets it go and answers when the transaction has ended.
+ *
+ * Postgres bounds both waits, so that neither depends on the check getting that far. Taking the
+ * lock gives up after `lockTimeout`, 3 s by default: the same as the waits in these sections, for
+ * a lock nothing else should hold for longer than a pass's write. A caller that queues through
+ * several of those waits passes its own. A transaction left idle while holding ends after 30 s,
+ * the ceiling of a section (`SECTION_MS`): a section that ran that long has failed already, and
+ * the lock is let go then at the latest, before the next section can be held up by it.
+ */
+function hold(lock, { lockTimeout = "3s" } = {}) {
+	let letGo;
+	const released = new Promise(resolve => {
+		letGo = resolve;
+	});
+	let taken;
+	const held = new Promise(resolve => {
+		taken = resolve;
+	});
+	const holder = {
+		held,
+		pid: undefined,
+		error: undefined,
+		release: () => {
+			letGo();
+			return ended;
+		},
+	};
+	const ended = db
+		.begin(async tx => {
+			await tx.unsafe(`set local lock_timeout = '${lockTimeout}'`);
+			await tx.unsafe("set local idle_in_transaction_session_timeout = '30s'");
+			[{ pid: holder.pid }] = await tx`select pg_backend_pid() as pid`;
+			await lock(tx);
+			taken(true);
+			await released;
+		})
+		.catch(err => {
+			holder.error = err.message;
+			taken(false);
+		});
+	return holder;
+}
+const takeEntryLock = tx => tx`select pg_advisory_xact_lock(75750002)`;
+/**
+ * The backends of bravo's database waiting for ENTRY_LOCK behind `holderPid`. Narrowed to this
+ * database and to the lock's whole key, because the cluster is shared: alpha's and charlie's
+ * daemons, and other runs, take the same key in theirs.
+ */
+const entryLockWaitersBehind = holderPid => db`
+	select l.pid, left(a.query, 200) as query, pg_blocking_pids(l.pid) as blocked_by
+	from pg_locks l join pg_stat_activity a on a.pid = l.pid
+	where l.database = (select oid from pg_database where datname = current_database())
+		and l.locktype = 'advisory' and l.classid = 0 and l.objid = 75750002 and l.objsubid = 1 and not l.granted
+		and pg_blocking_pids(l.pid) @> array[${holderPid}]::int[]`;
+/** The backends of bravo's database waiting on any lock behind `holderPid`. */
+const waitersBehind = holderPid => db`
+	select l.pid, l.locktype, left(a.query, 200) as query, pg_blocking_pids(l.pid) as blocked_by
+	from pg_locks l join pg_stat_activity a on a.pid = l.pid
+	where a.datname = current_database() and not l.granted and pg_blocking_pids(l.pid) @> array[${holderPid}]::int[]`;
+/** Stops whichever of these subscriptions is not stopped, so that the next section starts with none running. */
+async function stopEach(...subscriptions) {
+	for (const one of subscriptions) {
+		if (one !== undefined && (await replicaOf(one.id))?.state !== "stopped") await sam.req({ op: "replica.set", id: one.id, stopped: true });
+	}
+}
+/** How many revisions of the copy were ever retired: a put-away leaves one, whatever comes after it. */
+const retiredRevisions = async id => (await db`select count(*)::int as n from entry_revisions where entry_id = ${id}::uuid and retired`)[0].n;
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a resume that lands while the stop's putting away waits for the lock");
+// Settling a copy takes ENTRY_LOCK before it reads the copy's holders. Holding that lock from a
+// connection of this check's own parks the stop's settling with the stop already committed; the
+// resume then commits too, and only then is the lock let go. Settling with holders read before
+// the lock put the copy away after the resume had brought it back, and left nothing owed.
+await api.req({ op: "type.define", name: "note.race", description: "what a stop and a resume race over", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const raced = await api.req({ op: "entry.put", type: "note.race", topic: "api.race", title: "Stopped and resumed at once", scope: ["*"], data: { text: "It should end up live." } });
+const race = await sam.req({ op: "replica.create", peer: A.id, types: ["note.race"], every_seconds: 86400, on_revoke: "hide" });
+await copy(raced.id);
+// Each premise is checked before what rests on it, and a false one ends the section there. The
+// stop is parked behind this check's lock for the two 3 s waits below and a connection between
+// them, so it is answered well inside `REQUEST_MS` (10 s) once the lock is let go.
+let raceParking;
+let raceStop;
+let raceResume;
+let samElsewhere;
+try {
+	raceSection: {
+		raceParking = hold(takeEntryLock);
+		const raceTaken = await raceParking.held;
+		check("a connection of this check's own takes the lock", raceTaken === true, raceParking.error);
+		if (raceTaken !== true) break raceSection;
+		raceStop = sam.req({ op: "replica.set", id: race.id, stopped: true }).catch(err => err);
+		let raceWaiters = [];
+		const waitingOnLock = await until(async () => {
+			const [row] = await db`select state from replicas where id = ${race.id}::uuid`;
+			raceWaiters = await entryLockWaitersBehind(raceParking.pid);
+			return row?.state === "stopped" && raceWaiters.length === 1 && /pg_advisory_xact_lock/.test(raceWaiters[0].query) ? raceWaiters[0] : null;
+		}, 3000);
+		check(
+			"the stop is committed and its putting away, alone, waits on this check's lock",
+			waitingOnLock !== null,
+			waitingOnLock !== null ? undefined : { holderPid: raceParking.pid, waiters: raceWaiters, lockWaits: await lockWaits(B.database) },
+		);
+		if (waitingOnLock === null) break raceSection;
+		// On a second connection: knowd answers one connection's requests strictly in order, so a resume
+		// sent on sam's would wait behind the stop it is meant to race and never be the interleave.
+		samElsewhere = await connect(B.port, { kind: "user", name: "sam" });
+		raceResume = samElsewhere.req({ op: "replica.set", id: race.id, stopped: false }).catch(err => err);
+		const resumedFirst = await until(async () => {
+			const [row] = await db`select state from replicas where id = ${race.id}::uuid`;
+			return row !== undefined && row.state !== "stopped" ? row.state : null;
+		}, 3000);
+		check("the resume commits while the stop's putting away still waits", resumedFirst !== null, resumedFirst);
+		await raceParking.release();
+		await raceStop;
+		await raceResume;
+		const raceEnd = await copyState(raced.id);
+		check("the copy ends live: the putting away reads the holders after the resume, not before it", !raceEnd.retired && !raceEnd.hidden && raceEnd.readable, raceEnd);
+		const [raceOwed] = await db`select unsettled from entry_origins where entry_id = ${raced.id}::uuid`;
+		check("and nothing is owed on it", raceOwed?.unsettled === false, raceOwed !== undefined ? raceOwed : await heldState(raced.id));
+		check("with the subscription running", (await replicaOf(race.id))?.state !== "stopped", (await replicaOf(race.id))?.state);
+	}
+} finally {
+	await raceParking?.release();
+	await raceStop;
+	await raceResume;
+	samElsewhere?.close();
+	await stopEach(race);
+}
+
+/**
+ * Where the two lock sections below take their copies from. A section may only use peers that are
+ * linked at its point in the run, and charlie was removed in "resuming without a link"; alpha is
+ * still linked here. Set to `C` and the first of them fails at once with `unknown instance`.
+ */
+const lockSectionSource = A;
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a co-holder resuming while a stop's putting away waits for the lock");
+// The race above, across the two holders of one copy, where no one subscription's queue orders
+// anything: only ENTRY_LOCK does. One holder has stopped and the copy is live, the other keeping
+// it; that other stops, and its settling is parked on the lock with its stop committed; the first
+// then resumes on a second connection, and its own settling queues behind. Waiters are granted
+// the lock in the order they asked, so the parked settling goes first. Holders read after the
+// lock are the resumed one and the stopped one, and nothing is written. Read before it, they were
+// two stopped ones, and the copy was retired with a holder running — the resume's settling brings
+// it back after, so it ends live either way, and what tells the two apart is the retirement left
+// in its history.
+// Each premise is checked before what rests on it, and a false one ends the section there: what
+// would follow would be about a race that is not happening. Whatever happened, the lock is let go
+// and the second connection closed, and each request still out is bounded by `REQUEST_MS`.
+let coResumed;
+let coParking;
+let coStop;
+let coResume;
+let samAside;
+try {
+	coSection: {
+		coResumed = await heldByTwo("retire", "retire", lockSectionSource);
+		await sam.req({ op: "replica.set", id: coResumed.two.id, stopped: true });
+		const coRetiredBefore = await retiredRevisions(coResumed.entry);
+		check("one holder stopping while the other runs leaves the copy live", !(await copyState(coResumed.entry)).retired, await copyState(coResumed.entry));
+		coParking = hold(takeEntryLock);
+		const coTaken = await coParking.held;
+		check("a connection of this check's own takes the lock", coTaken === true, coParking.error);
+		if (coTaken !== true) break coSection;
+		coStop = sam.req({ op: "replica.set", id: coResumed.one.id, stopped: true }).catch(err => err);
+		// The stop's settling and nothing else: one waiter on ENTRY_LOCK, blocked by this check's
+		// connection and asking for the lock. Anything else waiting there and what follows would
+		// not be about this stop.
+		let coWaiters = [];
+		const coParked = await until(async () => {
+			const [row] = await db`select state from replicas where id = ${coResumed.one.id}::uuid`;
+			coWaiters = await entryLockWaitersBehind(coParking.pid);
+			return row?.state === "stopped" && coWaiters.length === 1 && /pg_advisory_xact_lock/.test(coWaiters[0].query) ? coWaiters[0] : null;
+		}, 3000);
+		check(
+			"the running holder's stop is committed and its settling, alone, waits on this check's lock",
+			coParked !== null,
+			coParked !== null ? undefined : { holderPid: coParking.pid, waiters: coWaiters, lockWaits: await lockWaits(B.database) },
+		);
+		if (coParked === null) break coSection;
+		// A connection of sam's own, as above: one connection's requests are answered in order, and this
+		// one's would wait behind the stop.
+		samAside = await connect(B.port, { kind: "user", name: "sam" });
+		coResume = samAside.req({ op: "replica.set", id: coResumed.two.id, stopped: false }).catch(err => err);
+		const coBack = await until(async () => {
+			const [row] = await db`select state from replicas where id = ${coResumed.two.id}::uuid`;
+			return row !== undefined && row.state !== "stopped" ? row.state : null;
+		}, 3000);
+		check("the other holder's resume commits while that settling still waits", coBack !== null, coBack);
+		await coParking.release();
+		await coStop;
+		await coResume;
+		const coEnd = await copyState(coResumed.entry);
+		check("the copy ends live", !coEnd.retired && coEnd.readable, coEnd);
+		check(
+			"and was never put away: the parked settling read the holders under the lock, after the resume",
+			(await retiredRevisions(coResumed.entry)) === coRetiredBefore,
+			{ before: coRetiredBefore, after: await retiredRevisions(coResumed.entry) },
+		);
+		const [coOwed] = await db`select unsettled from entry_origins where entry_id = ${coResumed.entry}::uuid`;
+		check("and nothing is owed on it", coOwed?.unsettled === false, coOwed !== undefined ? coOwed : await heldState(coResumed.entry));
+	}
+} finally {
+	await coParking?.release();
+	await coStop;
+	await coResume;
+	samAside?.close();
+	await stopEach(coResumed?.one, coResumed?.two);
+}
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a mark that lands while a settling runs");
+// A settling clears a copy's mark only if `marked` is what it read, because the stops, resumes
+// and removals that mark do not wait for it. Made to happen: the last running holder stops, and
+// its settling — which has the lock and has read `marked` — is parked where it puts the copy away,
+// on the row of the session it writes as, which this check holds. A connection of the check's
+// own queues for the lock next; the stopped holder resumes, marking the copy, and its settling
+// queues behind that. Let go, the parked settling commits, and the check has the lock before the
+// resume's settling can run: what the commit left is there to be read. Cleared regardless, the
+// mark the resume made was gone there, and a daemon going down at that moment would have left
+// the copy put away under a running holder with nothing owed to bring it back.
+let marking;
+let sessionsHeld;
+let nextInLine;
+let lastStop;
+let markResume;
+let markAside;
+try {
+	markSection: {
+		marking = await heldByTwo("retire", "retire", lockSectionSource);
+		await sam.req({ op: "replica.set", id: marking.one.id, stopped: true });
+		sessionsHeld = hold(tx => tx`select 1 from sessions where id in (${`replica-${marking.one.id}`}, ${`replica-${marking.two.id}`}) for update`);
+		const sessionsTaken = await sessionsHeld.held;
+		check("a connection of this check's own holds the subscriptions' sessions", sessionsTaken === true, sessionsHeld.error);
+		if (sessionsTaken !== true) break markSection;
+		lastStop = sam.req({ op: "replica.set", id: marking.two.id, stopped: true }).catch(err => err);
+		// The stop's settling and nothing else: one backend blocked by this check's connection,
+		// writing its session, and holding ENTRY_LOCK while it waits.
+		let markWaiters = [];
+		const markParked = await until(async () => {
+			const [row] = await db`select state from replicas where id = ${marking.two.id}::uuid`;
+			markWaiters = await waitersBehind(sessionsHeld.pid);
+			if (row?.state !== "stopped" || markWaiters.length !== 1 || !/insert into sessions/i.test(markWaiters[0].query)) return null;
+			const [locked] = await db`
+				select count(*)::int as n from pg_locks
+				where pid = ${markWaiters[0].pid} and database = (select oid from pg_database where datname = current_database())
+					and locktype = 'advisory' and classid = 0 and objid = 75750002 and objsubid = 1 and granted`;
+			return locked.n === 1 ? markWaiters[0] : null;
+		}, 2500);
+		check(
+			"the last holder's stop is committed and its settling, holding the lock, waits to put the copy away",
+			markParked !== null,
+			markParked !== null ? undefined : { holderPid: sessionsHeld.pid, waiters: markWaiters, lockWaits: await lockWaits(B.database) },
+		);
+		if (markParked === null) break markSection;
+		// It queues through three 2.5 s waits (being seen in line, the resume landing, and the 2.5 s
+		// it is then given), 7.5 s with requests between them: 10 s outlasts them and is no longer
+		// than a request may wait.
+		nextInLine = hold(takeEntryLock, { lockTimeout: "10s" });
+		let lineWaiters = [];
+		const lined = await until(async () => {
+			if (nextInLine.pid === undefined) return null;
+			lineWaiters = await entryLockWaitersBehind(markParked.pid);
+			return lineWaiters.some(one => one.pid === nextInLine.pid) ? true : null;
+		}, 2500);
+		check("a connection of this check's own waits for the lock next", lined !== null, lined !== null ? undefined : { pid: nextInLine.pid, error: nextInLine.error, waiters: lineWaiters, lockWaits: await lockWaits(B.database) });
+		if (lined === null) break markSection;
+		markAside = await connect(B.port, { kind: "user", name: "sam" });
+		markResume = markAside.req({ op: "replica.set", id: marking.one.id, stopped: false }).catch(err => err);
+		const markLanded = await until(async () => {
+			const [row] = await db`select state from replicas where id = ${marking.one.id}::uuid`;
+			return row !== undefined && row.state !== "stopped" ? row.state : null;
+		}, 2500);
+		check("the stopped holder's resume commits its mark meanwhile", markLanded !== null, markLanded);
+		await sessionsHeld.release();
+		check(
+			"the parked settling commits, and the lock comes to this check before the resume's settling",
+			(await Promise.race([nextInLine.held, sleep(2500).then(() => false)])) === true,
+			nextInLine.error,
+		);
+		const [markKept] = await db`select unsettled from entry_origins where entry_id = ${marking.entry}::uuid`;
+		check("the mark the resume made is still there when the settling it landed in has committed", markKept?.unsettled === true, markKept !== undefined ? markKept : await heldState(marking.entry));
+		await nextInLine.release();
+		await lastStop;
+		await markResume;
+		const markEnd = await until(async () => {
+			const now = await copyState(marking.entry);
+			return !now.retired && now.readable ? now : null;
+		}, 5000);
+		check("and the resume's own settling brings the copy back", markEnd !== null, markEnd !== null ? undefined : await heldState(marking.entry));
+		const [markOwed] = await db`select unsettled from entry_origins where entry_id = ${marking.entry}::uuid`;
+		check("leaving nothing owed", markOwed?.unsettled === false, markOwed !== undefined ? markOwed : await heldState(marking.entry));
+	}
+} finally {
+	await sessionsHeld?.release();
+	await nextInLine?.release();
+	await lastStop;
+	await markResume;
+	markAside?.close();
+	await stopEach(marking?.one, marking?.two);
+}
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("the copies the restart checks start from");
+// What the checks below restart bravo over, made while its endpoint is attached: copies only
+// arrive by a pass.
+/** One type of alpha's, one entry of it, and a subscription of bravo's that has copied it. */
+async function copied(type, on_revoke) {
+	await api.req({ op: "type.define", name: type, description: `what ${type} covers`, schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+	const entry = await api.req({ op: "entry.put", type, topic: `api.${type.replace(".", "-")}`, title: `Copied as ${type}`, scope: ["*"], data: { text: "Here before the restart." } });
+	const subscription = await sam.req({ op: "replica.create", peer: A.id, types: [type], every_seconds: 86400, on_revoke });
+	await copy(entry.id);
+	return { entry, subscription };
+}
+const pooled = await copied("note.pool", "hide");
+const walked = await copied("note.unwalked", "keep");
+const crashed = await copied("note.crash", "hide");
+const lapsing = await copied("note.lapse", "keep");
+/** Bravo again, after a restart, with its people back on it. */
+async function restartBravo(env) {
+	await restart(B, env);
+	await sam.hello({ kind: "user", name: "sam" });
+	await web.hello({ kind: "agent", project: "webapp" }, { owner: "sam" });
+}
+// Bounded, because the defect's shape is no answer at all rather than a wrong one.
+// A request that was lost is not one that was answered: only knowd's answer, either way, counts.
+const within = (promise, ms) => Promise.race([promise.then(() => true, err => err.lost !== true), new Promise(resolve => setTimeout(() => resolve(false), ms))]);
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("stopping and resuming on a daemon with one connection");
+// Settling holds a transaction, and the lock, while it puts a copy away or brings it back. Any
+// statement in it on the pool rather than on that transaction would wait for a connection the
+// transaction itself holds: with one connection, for ever.
+await restartBravo({ KNOW_DB_POOL: "1" });
+check("a stop is answered", (await within(sam.req({ op: "replica.set", id: pooled.subscription.id, stopped: true }), 20_000)) === true);
+const pooledAway = await copyState(pooled.entry.id);
+check("and its copy is put away", pooledAway.retired && pooledAway.hidden, pooledAway);
+check("a resume is answered", (await within(sam.req({ op: "replica.set", id: pooled.subscription.id, stopped: false }), 20_000)) === true);
+const pooledBack = await copyState(pooled.entry.id);
+check("and its copy is brought back, un-retired by a revision of its own", !pooledBack.retired && !pooledBack.hidden && scoped(await sam.req({ op: "entry.get", id: pooled.entry.id }), ["*"]), pooledBack);
+check("and the daemon still answers", (await within(sam.req({ op: "replica.list" }), 20_000)) === true);
+await sam.req({ op: "replica.set", id: pooled.subscription.id, stopped: true });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("a subscription that holds a copy it never wrote");
+// Every revision names a session, and a subscription's session is made when it first walks. 046
+// gave every subscription that had not stopped the copies of its slice, one that had never walked
+// included. Made here as that left it: a subscription created while the endpoint is away does not
+// walk, and the holding is written as 046 wrote it.
+await restartBravo();
+check("bravo is up with its endpoint away", B.link.closed !== null, B.link.closed);
+const neverWalked = await sam.req({ op: "replica.create", peer: A.id, types: ["note.unwalked"], every_seconds: 86400, on_revoke: "hide" });
+check("a subscription made now has no session: it has not walked", (await db`select 1 from sessions where id = ${`replica-${neverWalked.id}`}`).length === 0);
+await db`insert into replica_holdings (replica, entry_id, snapshot) values (${neverWalked.id}::uuid, ${walked.entry.id}::uuid, false) on conflict do nothing`;
+// The one that walked stops first, with `keep`, which leaves the copy live under the one that has
+// not; when that one stops, its `hide` decides, and the putting away is written in its name.
+await sam.req({ op: "replica.set", id: walked.subscription.id, stopped: true });
+await sam.req({ op: "replica.set", id: neverWalked.id, stopped: true });
+const unwalkedAway = await copyState(walked.entry.id);
+check("a copy whose deciding holder never walked is put away", unwalkedAway.retired && unwalkedAway.hidden, unwalkedAway);
+const [unwalkedOwed] = await db`select unsettled from entry_origins where entry_id = ${walked.entry.id}::uuid`;
+check("with nothing left owed on it", unwalkedOwed?.unsettled === false, unwalkedOwed);
+await sam.req({ op: "replica.set", id: neverWalked.id, stopped: false });
+const unwalkedBack = await copyState(walked.entry.id);
+check("and brought back by that holder", !unwalkedBack.retired && !unwalkedBack.hidden, unwalkedBack);
+await sam.req({ op: "replica.set", id: neverWalked.id, stopped: true });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("what a daemon that went down leaves for its startup");
+// Each of these is the state a commit leaves when the daemon goes down straight after it, written
+// as that commit writes it:
+// - a stop: the state and the marks, and nothing put away yet;
+// - a peer removed: the peer gone, and its subscription not stopped;
+// - a peer that is no longer one of the owner's own: the tier gone, and a subscription that keeps
+//   the source's scopes not stopped.
+// Beside them, a subscription whose copies' scope a person gave: made while alpha was another
+// party's instance, so with a `local_scope` of bravo's, and kept when alpha became one of sam's
+// own. Its copies never took alpha's scopes, so alpha ceasing to be sam's again is nothing to it;
+// were `scope_from` read off the tier, or reset by a change that does not name the scope, it would
+// be stopped below with the one that does. It asks for a type nothing is written as, so it holds
+// no copy the stops around it would have to weigh; and for both scopes the entries of the `local`
+// subscription further down are written under at alpha, since that one is set up from this one.
+await db`update peers set tier = 'peer' where id = ${A.id}`;
+const ownScope = await sam.req({ op: "replica.create", peer: A.id, scopes: ["api/*", "webapp/*"], types: ["note.scoped"], local_scope: ["webapp/*"], every_seconds: 86400, on_revoke: "keep" });
+await db`update peers set tier = 'mine' where id = ${A.id}`;
+await sam.req({ op: "replica.set", id: ownScope.id, every_seconds: 43200, on_revoke: "hide" });
+const [ownScopeBefore] = await db`select scope_from, local_scope from replicas where id = ${ownScope.id}::uuid`;
+check("a subscription given a local scope keeps `scope_from` `local` once its peer is one's own, so its copies take their scope from it", ownScopeBefore?.scope_from === "local", ownScopeBefore?.scope_from);
+const certified = await replicaOf(ownScope.id);
+check("and its `local_scope` is the one it was made with", JSON.stringify(certified?.local_scope) === JSON.stringify(["webapp/*"]), certified?.local_scope);
+check("and its `scopes` are the ones it was made with", JSON.stringify(certified?.scopes) === JSON.stringify(["api/*", "webapp/*"]), certified?.scopes);
+check("and its peer's tier is `mine`", certified?.peer?.tier === "mine", certified?.peer?.tier);
+await db.begin(async tx => {
+	await tx`
+		update replicas set state = 'stopped', generation = generation + 1, stopped_reason = 'it went down mid-stop', stopped_at = now()
+		where id = ${crashed.subscription.id}::uuid`;
+	await tx`
+		update entry_origins set unsettled = true
+		where entry_id in (select entry_id from replica_holdings where replica = ${crashed.subscription.id}::uuid)`;
+});
+await db`update replicas set state = 'idle', stopped_reason = null, stopped_at = null, told_at = null where id = ${noLink.id}::uuid`;
+await db`update peers set tier = 'peer' where id = ${A.id}`;
+await restartBravo();
+const crashedAway = await until(async () => {
+	const state = await copyState(crashed.entry.id);
+	return state.retired && state.hidden ? state : null;
+}, 30000);
+check("an interrupted stop is finished at startup", crashedAway !== null, await copyState(crashed.entry.id));
+const [crashedOwed] = await db`select unsettled from entry_origins where entry_id = ${crashed.entry.id}::uuid`;
+check("and the mark it left is cleared", crashedOwed?.unsettled === false, crashedOwed);
+const unlinkedAtStart = await until(async () => {
+	const one = await replicaOf(noLink.id);
+	return one?.state === "stopped" ? one : null;
+}, 30000);
+check("a subscription whose peer was removed is stopped at startup", unlinkedAtStart !== null, (await replicaOf(noLink.id))?.state);
+check("saying the peer is no longer linked", /no longer linked/.test(unlinkedAtStart?.stopped_reason ?? ""), unlinkedAtStart?.stopped_reason);
+const lapsedAtStart = await until(async () => {
+	const one = await replicaOf(lapsing.subscription.id);
+	return one?.state === "stopped" ? one : null;
+}, 30000);
+check("a subscription that keeps the source's scopes is stopped at startup once its peer is not one's own", lapsedAtStart !== null, (await replicaOf(lapsing.subscription.id))?.state);
+check("saying why", /no longer one of your own instances/.test(lapsedAtStart?.stopped_reason ?? ""), lapsedAtStart?.stopped_reason);
+const refusedResume = await refused(sam.req({ op: "replica.set", id: lapsing.subscription.id, stopped: false }));
+check("and it cannot be resumed as it is", refusedResume !== null && /no longer is/.test(refusedResume.message), refusedResume?.message);
+const ownScopeAtStart = await replicaOf(ownScope.id);
+check("while one whose local scope a person set goes on", ownScopeAtStart !== undefined && ownScopeAtStart.state !== "stopped", ownScopeAtStart);
+const [ownScopeAfter] = await db`select scope_from, local_scope from replicas where id = ${ownScope.id}::uuid`;
+check(
+	"and still takes its copies' scope from that local scope",
+	ownScopeAfter?.scope_from === "local" && JSON.stringify(ownScopeAfter.local_scope) === JSON.stringify(ownScopeBefore?.local_scope),
+	{ before: ownScopeBefore, after: ownScopeAfter },
+);
+await db`update peers set tier = 'mine' where id = ${A.id}`;
+await B.link.attach();
+
+// A subscription that was given a scope of this instance keeps giving it, whatever its peer's
+// tier: one made while its peer was another party's and certified as one's own afterwards is
+// still on `local`, and its copies take `local_scope`, not the source's scopes. Here, because
+// every subscription of alpha's that copies the source's scopes was stopped at the startup
+// above, so none of them can write these entries first and give them alpha's scopes. Two entries:
+// the first is scoped unlike `local_scope`, so a first copy that takes the source's scopes shows;
+// the second is scoped exactly as `local_scope` and then narrowed at the source, so a later
+// revision that follows the source shows — a copy scoped unlike the scope its source had is read
+// as one a person re-scoped, and the first would hide that.
+//
+// The subscription is set up directly, as a certification leaves one: the API makes `local` on a
+// peer that is `mine` only by certifying a peer subscribed to as another party's, and that path
+// is checked above, field by field, on `ownScope` ("a subscription given a local scope keeps
+// `scope_from` `local` once its peer is one's own" and the three after it). This row takes the
+// fields those prove — `scopes`, `local_scope`, `scope_from` and the peer, whose tier is `mine` —
+// from that subscription itself; its types, interval and `on_revoke` are ones `replica.set` gives
+// any subscription. Directly rather than by that path again, which would be the same tier flipped
+// twice more around a check that already stands.
+await api.req({ op: "type.define", name: "note.kept", description: "what a `local` subscription of one's own instance copies", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const [keeping] = await db`
+	insert into replicas (peer, scopes, types, local_scope, scope_from, every_seconds, on_revoke, created_by)
+	select peer, scopes, '{note.kept}', local_scope, scope_from, 86400, 'keep', created_by from replicas where id = ${ownScope.id}::uuid
+	returning id::text as id`;
+const certifiedFields = async id => (await db`select r.scopes, r.local_scope, r.scope_from, pe.tier from replicas r join peers pe on pe.id = r.peer where r.id = ${id}::uuid`)[0];
+const direct = await certifiedFields(keeping.id);
+const fromApi = await certifiedFields(ownScope.id);
+check("the subscription set up directly has the certified `scope_from`, `local`", direct?.scope_from === "local" && direct.scope_from === fromApi?.scope_from, { direct: direct?.scope_from, certified: fromApi?.scope_from });
+check("and the certified `local_scope`", JSON.stringify(direct?.local_scope) === JSON.stringify(fromApi?.local_scope), { direct: direct?.local_scope, certified: fromApi?.local_scope });
+check("and the certified `scopes`", JSON.stringify(direct?.scopes) === JSON.stringify(fromApi?.scopes), { direct: direct?.scopes, certified: fromApi?.scopes });
+check("and the certified peer tier, `mine`", direct?.tier === "mine" && direct.tier === fromApi?.tier, { direct: direct?.tier, certified: fromApi?.tier });
+const keptApart = await dana.req({ op: "entry.put", type: "note.kept", topic: "api.kept", title: "Scoped there unlike here", scope: ["api/*"], data: { text: "The source scopes it to api." } });
+const keptAlike = await dana.req({ op: "entry.put", type: "note.kept", topic: "api.kept", title: "Scoped there as here", scope: ["webapp/*"], data: { text: "The source scopes it as the subscription does." } });
+// Nothing starts a row written directly, and the source nudges only the subscriptions that have
+// asked it for a feed: the run is asked for, and both first copies are waited for, so that the
+// second is a later revision below and not a first copy.
+await sam.req({ op: "replica.set", id: keeping.id, run: true });
+const firstApart = await copy(keptApart.id);
+await copy(keptAlike.id);
+check("a `local` subscription of one's own instance gives a first copy its `local_scope`, not the source's", JSON.stringify(firstApart?.scope) === JSON.stringify(["webapp/*"]), firstApart?.scope);
+await dana.req({ op: "entry.scope", id: keptAlike.id, scope: ["api/*"] });
+await dana.req({ op: "entry.put", update: true, id: keptApart.id, type: "note.kept", topic: "api.kept", title: "Scoped there unlike here", data: { text: "The source scopes it to api, still." }, change: "a later revision" });
+await dana.req({ op: "entry.put", update: true, id: keptAlike.id, type: "note.kept", topic: "api.kept", title: "Scoped there as here", data: { text: "The source has narrowed it to api since." }, change: "a later revision" });
+const atSource = await Promise.all([keptApart.id, keptAlike.id].map(async id => (await dana.req({ op: "entry.get", id })).revision));
+await sam.req({ op: "replica.set", id: keeping.id, run: true });
+const keptLater = await until(async () => {
+	const got = await Promise.all([keptApart.id, keptAlike.id].map(id => sam.req({ op: "entry.get", id }).catch(() => null)));
+	return got.every((one, i) => one !== null && one.revision >= atSource[i]) ? got : null;
+}, 25000);
+check(
+	"and every later revision keeps it there, whatever the source's scope",
+	keptLater !== null && keptLater.every(one => JSON.stringify(one.scope) === JSON.stringify(["webapp/*"])),
+	keptLater?.map(one => one?.scope),
+);
+
+await sam.req({ op: "replica.set", id: keeping.id, stopped: true });
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("the copies of a database from before the holdings");
+// A database of the build before this one knows, per copy, which subscription wrote it last
+// (`entry_origins.replica`) and nothing about the rest. Taking that one subscription for the
+// membership is the very thing `replica_holdings` exists to fix: stopping the last writer then
+// retires a copy another, running subscription covers. The migration reconstructs the membership
+// the way the source weighs a feed — the scopes each subscription asks for against the scope the
+// entry had there, and the types it asks for.
+//
+// On a database of its own, taken to the migration before this branch's and then handed to the
+// migration itself: a copy of that build is what is wanted, and this is the only way to have one.
+const before043 = `${DB_PREFIX}_upgrade`;
+const admin = new SQL(process.env.DATABASE_URL ?? "postgres://know:know@127.0.0.1:5432/postgres");
+await admin.unsafe(`drop database if exists ${before043} with (force)`);
+await admin.unsafe(`create database ${before043}`);
+const upgradeUrl = new URL(process.env.DATABASE_URL ?? "postgres://know:know@127.0.0.1:5432/postgres");
+upgradeUrl.pathname = `/${before043}`;
+const old = new SQL(upgradeUrl.toString());
+const migrations = join(ROOT, "daemon/migrations");
+const upTo042 = (await readdir(migrations)).filter(one => one.endsWith(".sql") && one < "043").sort();
+await old`create table schema_migrations (name text primary key, applied_at timestamptz not null default now())`;
+for (const file of upTo042) {
+	await old.unsafe(await Bun.file(join(migrations, file)).text());
+	await old`insert into schema_migrations (name) values (${file})`;
+}
+// One source, one person, two types, and the copies as that build left them.
+const sourceId = "0123456789abcdef".repeat(4);
+await old`insert into peers (id, name, given_name, status, tier, accepted_at) values (${sourceId}, 'source', 'Source', 'accepted', 'peer', now())`;
+const [zoe] = await old`insert into principals (kind, name) values ('user', 'zoe') returning id`;
+for (const name of ["note.pre", "note.other"]) {
+	await old`insert into types (name, version, description, schema, created_by) values (${name}, 1, 'what a copy of the old build is', '{"type":"object"}'::jsonb, ${zoe.id}::uuid)`;
+}
+/** A subscription of that build: what it asks for is all the migration has to go on. */
+const subscription = async (scopes, types) => {
+	const [made] = await old`
+		insert into replicas (peer, scopes, types, local_scope, on_revoke, created_by)
+		values (${sourceId}, ${scopes === null ? null : old.array(scopes, "TEXT")}::text[], ${types === null ? null : old.array(types, "TEXT")}::text[],
+			${old.array(["webapp/*"], "TEXT")}::text[], 'retire', ${zoe.id}::uuid)
+		returning id`;
+	return made.id;
+};
+const everything = await subscription(["ops/*"], null);
+const oneType = await subscription(["ops/*"], ["note.pre"]);
+const elsewhere = await subscription(["sales/*"], null);
+/** A copy of that build: its type, where it sat at the source, and the subscription that wrote it last. */
+const oldCopy = async (type, sourceScope, writer) => {
+	const [made] = await old`
+		insert into entries (type_name, scope, created_by) values (${type}, ${old.array(["webapp/*"], "TEXT")}::text[], ${zoe.id}::uuid) returning id`;
+	await old`
+		insert into entry_origins (entry_id, instance, revision, imported_by, replica, source_scope)
+		values (${made.id}::uuid, ${sourceId}, 1, ${zoe.id}::uuid, ${writer}::uuid, ${sourceScope === null ? null : old.array(sourceScope, "TEXT")}::text[])`;
+	return made.id;
+};
+const coveredByBoth = await oldCopy("note.pre", ["ops/*"], oneType);
+const otherType = await oldCopy("note.other", ["ops/*"], everything);
+const unrecorded = await oldCopy("note.pre", null, oneType);
+await migrate(old);
+const holdersOf = async id => (await old`select replica::text as replica from replica_holdings where entry_id = ${id}::uuid order by replica`).map(one => one.replica);
+const bothCover = await holdersOf(coveredByBoth);
+check(
+	"a copy of the old build is held by every subscription whose slice covers it, not only by its last writer",
+	bothCover.length === 2 && bothCover.includes(everything) && bothCover.includes(oneType),
+	{ holders: bothCover, writer: oneType },
+);
+check("and not by one whose scopes do not reach it", !bothCover.includes(elsewhere), bothCover);
+check("and not by one that does not ask for its type", !(await holdersOf(otherType)).includes(oneType), await holdersOf(otherType));
+check("while a copy from before the source scope was recorded keeps the one holding that is certain", JSON.stringify(await holdersOf(unrecorded)) === JSON.stringify([oneType]), await holdersOf(unrecorded));
+await old.close();
+await admin.unsafe(`drop database if exists ${before043} with (force)`);
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("where the subscriptions of a database from before the stopping take their scope");
+// A subscription of the build before 047 has only its `local_scope` to say where its copies take
+// their scope from: empty is what `replica.create` left for one of the owner's own instances, and
+// what `replica.set` let through for another party's; a scope is one a person gave the copies.
+// The migration reads empty as `source`, whatever the peer, and anything else as `local`. Read
+// the wrong way round, a subscription is stopped when it should run, or goes on copying under the
+// source's scopes from a peer that is not the owner's.
+const before047 = `${DB_PREFIX}_upgrade047`;
+await admin.unsafe(`drop database if exists ${before047} with (force)`);
+await admin.unsafe(`create database ${before047}`);
+const url047 = new URL(upgradeUrl);
+url047.pathname = `/${before047}`;
+const old047 = new SQL(url047.toString());
+await old047`create table schema_migrations (name text primary key, applied_at timestamptz not null default now())`;
+for (const file of (await readdir(migrations)).filter(one => one.endsWith(".sql") && one < "047").sort()) {
+	await old047.unsafe(await Bun.file(join(migrations, file)).text());
+	await old047`insert into schema_migrations (name) values (${file})`;
+}
+const ownId = "fedcba9876543210".repeat(4);
+await old047`insert into peers (id, name, given_name, status, tier, accepted_at) values (${ownId}, 'own', 'Own', 'accepted', 'mine', now())`;
+await old047`insert into peers (id, name, given_name, status, tier, accepted_at) values (${sourceId}, 'source', 'Source', 'accepted', 'peer', now())`;
+const [yan] = await old047`insert into principals (kind, name) values ('user', 'yan') returning id`;
+/** A subscription of that build to `peer`, with its copies' scope as that build stored it. */
+const legacy = async (peer, localScope) => {
+	const [made] = await old047`
+		insert into replicas (peer, scopes, types, local_scope, on_revoke, created_by)
+		values (${peer}, ${old047.array(["ops/*"], "TEXT")}::text[], null, ${localScope}::text[], 'retire', ${yan.id}::uuid)
+		returning id`;
+	return made.id;
+};
+const ownUnscoped = await legacy(ownId, "{}");
+const theirsUnscoped = await legacy(sourceId, "{}");
+const theirsScoped = await legacy(sourceId, "{webapp/*}");
+await migrate(old047);
+const fromOf = async id => (await old047`select scope_from from replicas where id = ${id}::uuid`)[0]?.scope_from;
+check("a subscription of the old build with no local scope keeps the source's scopes", (await fromOf(ownUnscoped)) === "source", await fromOf(ownUnscoped));
+check("and so does one to another party's instance that was let have none", (await fromOf(theirsUnscoped)) === "source", await fromOf(theirsUnscoped));
+check("while one given a local scope takes its copies' scope from it", (await fromOf(theirsScoped)) === "local", await fromOf(theirsScoped));
+await old047.close();
+await admin.unsafe(`drop database if exists ${before047} with (force)`);
+await admin.close();
 
 await stopAll(list);
 done();

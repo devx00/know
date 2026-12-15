@@ -70,6 +70,18 @@ hub.onDirect = posted => {
 	inbox.arrived(crossing, posted).catch(err => console.error("filing a message in the inbox failed:", err));
 };
 startEmbedding(sql);
+// What a stop promised is carried out here, at startup, and not when the link endpoint attaches:
+// putting a copy away asks nothing of the instance it came from, and a `hide` subscription that
+// stopped while the machine was shutting down would otherwise leave its copies readable by every
+// agent here until some peer happened to come back. In this order: certificates that ran out while
+// the daemon was down lapse their peers' tier first; then every subscription whose peer is no
+// longer linked, or no longer one of the owner's own, is stopped, since the removal or revocation
+// that called for it can have committed with the daemon going down before the stop; then copies a
+// stop, resume or removal marked and did not finish are brought into line. Begun before knowd
+// listens, so that every pass — whoever starts it — is held back until it has succeeded. A
+// certificate that could not be settled fails it like any other step: a tier that ought to have
+// lapsed is a trust nothing has withdrawn yet, so it is owed again by the reconciling that retries.
+void replication.reconcile(crossing, () => people.settleCertificates(crossing));
 
 interface Conn {
 	/** Set by `hello`. */
@@ -435,7 +447,7 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 		case "replica.set":
 			return replication.setReplica(crossing, caller, req);
 		case "replica.remove":
-			return replication.removeReplica(sql, caller, req);
+			return replication.removeReplica(crossing, caller, req);
 		case "proposal.list":
 			return federation.listProposals(sql, caller, req);
 		case "proposal.resolve":

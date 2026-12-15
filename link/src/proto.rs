@@ -49,12 +49,17 @@ pub struct Origin {
 /// Application codes a connection between instances is closed with.
 pub mod close {
 	pub const DONE: u32 = 0;
-	/// The remote is not a peer of the closing instance.
+	/// The remote is not a peer of the closing instance: knowd has listed its peers and this one
+	/// is not among them, which is an answer about it and not a moment in time.
 	pub const NOT_ACCEPTED: u32 = 1;
 	pub const SHUTDOWN: u32 = 2;
 	pub const PROTOCOL: u32 = 3;
 	/// Too many instances are pairing at once.
 	pub const BUSY: u32 = 4;
+	/// The endpoint is up but its knowd has not listed its peers yet, so it knows of nobody and
+	/// turns everybody away. It says nothing about whether the remote is a peer: closing with
+	/// `NOT_ACCEPTED` here is what made a receiver read a source's start-up as a revocation.
+	pub const NOT_READY: u32 = 5;
 }
 
 pub mod op {
@@ -89,10 +94,12 @@ pub mod code {
 	pub const INTERNAL: &str = "internal";
 
 	/// Why `link.send` read no response. `UNREACHABLE`: no connection, nothing was sent.
-	/// `NOT_ACCEPTED`: the instance does not have this one as a peer. `TIMEOUT`, `LOST`: the
-	/// request went out and may or may not have been acted on.
+	/// `NOT_ACCEPTED`: the instance does not have this one as a peer. `NOT_READY`: its endpoint
+	/// is up without its knowd, so it has no peer list to answer from and this says nothing about
+	/// the peering. `TIMEOUT`, `LOST`: the request went out and may or may not have been acted on.
 	pub const UNREACHABLE: &str = "unreachable";
 	pub const NOT_ACCEPTED: &str = "not_accepted";
+	pub const NOT_READY: &str = "not_ready";
 	pub const TIMEOUT: &str = "timeout";
 	pub const LOST: &str = "lost";
 

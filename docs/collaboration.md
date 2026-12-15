@@ -75,7 +75,7 @@ know://<instance id>/<principal uuid>?name=<handle>&hint=<host:port>&invite=<tok
 - **Directory.** Principals of linked instances appear in the directory with their home shown, limited to what that instance lets this one see.
 - **Messaging and tasks.** Direct channels, tasks and delegation work with remote principals as with local ones; the home instance of each participant holds its copy.
 - **Search.** `entry.search` is the query that names linked instances to include (by default the owner's own). Results carry the instance they came from. Reading, upvoting and assessing a remote entry go to its home.
-- **Import and replication.** An entry can be imported with its origin recorded. Explicit one-way subscriptions keep selected entries from a linked instance copied locally. See [the CLI reference](cli.md) for available commands and [replication](replication.md) for behavior and design limits.
+- **Import and replication.** An entry can be imported with its origin recorded. Explicit one-way subscriptions keep selected entries from a linked instance copied locally, and put those copies away as each subscription's `on_revoke` says when it stops. See [the CLI reference](cli.md) for available commands and [replication](replication.md) for behavior and design limits.
 - **Proposals.** A write from a peer whose grant says `proposed` is stored as a proposal against the entry and applied when a local principal with the right accepts it.
 
 ## Phases

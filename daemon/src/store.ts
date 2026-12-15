@@ -536,7 +536,7 @@ export async function refuseWriteToCopy(sql: SQL, id: string | undefined, doing:
 	// to overwrite it, and refusing would leave it impossible to retire here for ever.
 	const rows: { name: string }[] = await sql`
 		select pe.name from entry_origins o join peers pe on pe.id = o.instance
-		where o.entry_id = ${id}::uuid and o.replica is not null`;
+		where o.entry_id = ${id}::uuid and exists (select 1 from replica_holdings h where h.entry_id = o.entry_id)`;
 	const copy = rows[0];
 	if (copy === undefined) return;
 	throw new KnowError(
@@ -797,6 +797,7 @@ export interface EntryHeadRow extends PrincipalColumns {
 	imported_instance: string | null;
 	imported_revision: number | null;
 	imported_at: Date | null;
+	imported_stopped: string | null;
 }
 
 export function toEntryHead(r: EntryHeadRow): EntryHead {
@@ -852,7 +853,7 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 		home: null,
 		imported:
 			r.imported_instance !== null && r.imported_revision !== null && r.imported_at !== null
-				? { instance: r.imported_instance, revision: r.imported_revision, at: r.imported_at.toISOString() }
+				? { instance: r.imported_instance, revision: r.imported_revision, at: r.imported_at.toISOString(), stopped: r.imported_stopped }
 				: null,
 	};
 }
@@ -1221,7 +1222,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			m.curator_id, m.curator_handle, m.curator_kind, m.curator_project, m.curator_name, m.curator_owner,
 			m.curator_home, m.note_id,
 			m.upvotes, m.verified, m.refuted, m.stated, m.confidence,
-			m.imported_instance, m.imported_revision, m.imported_at,
+			m.imported_instance, m.imported_revision, m.imported_at, m.imported_stopped,
 			m.readable,
 			case when m.readable then m.title end as title,
 			case when m.readable then m.data end as data,
@@ -1237,7 +1238,7 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 				cp.id as curator_id, cp.handle as curator_handle, cp.kind as curator_kind, cp.home as curator_home,
 				cp.project as curator_project, cp.name as curator_name, cp.owner as curator_owner,
 				s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
-				o.instance as imported_instance, o.revision as imported_revision, o.imported_at,
+				o.instance as imported_instance, o.revision as imported_revision, o.imported_at, o.stopped_reason as imported_stopped,
 				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
 				-- weight, as for text rank, would let one upvote outrank a far better match. Weight
 				-- only separates near ties here.
@@ -1683,27 +1684,36 @@ export async function retireEntry(
 	bySubscription = false,
 ): Promise<{ entry: Entry; notify: boolean }> {
 	if (!bySubscription) await refuseWriteToCopy(sql, req.id, "retiring it");
-	const retired: Retirement = await sql.begin(async tx => {
-		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
-		const current = await currentRevision(tx, req.id, caller.principal);
-		if (!current.readable) {
-			throw new KnowError(
-				`entry ${req.id} is outside your scope, so you cannot retire it; request access to it and wait for the answer`,
-			);
-		}
-		if (current.type === NOTE_TYPE) throw notesHaveTheirOwnOps("retired");
-		if (current.retired) {
-			throw new KnowError(
-				`entry ${req.id} is already retired (revision ${current.revision}), so nothing changed; updating it would bring it back`,
-			);
-		}
-		const [row] = await retireRevisions(tx, caller, [{ id: req.id, revision: current.revision }], req.reason);
-		if (!row) throw new Error(`retiring entry ${req.id} inserted no revision`);
-		return row;
-	});
+	return sql.begin(tx => retireWithin(tx, caller, req));
+}
+
+/**
+ * The retirement itself, in a transaction the caller owns rather than in one of its own.
+ *
+ * Replication puts a copy away by retiring it and recording, against that copy, that the
+ * retirement was its doing and which revision it wrote — and the two have to be one step, or a
+ * daemon that goes down between them leaves a copy retired with nothing saying who retired it,
+ * which a resume can then neither undo nor safely leave alone.
+ */
+export async function retireWithin(tx: SQL, caller: Caller, req: Req<"entry.retire">): Promise<{ entry: Entry; notify: boolean }> {
+	await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
+	const current = await currentRevision(tx, req.id, caller.principal);
+	if (!current.readable) {
+		throw new KnowError(
+			`entry ${req.id} is outside your scope, so you cannot retire it; request access to it and wait for the answer`,
+		);
+	}
+	if (current.type === NOTE_TYPE) throw notesHaveTheirOwnOps("retired");
+	if (current.retired) {
+		throw new KnowError(
+			`entry ${req.id} is already retired (revision ${current.revision}), so nothing changed; updating it would bring it back`,
+		);
+	}
+	const [retired] = await retireRevisions(tx, caller, [{ id: req.id, revision: current.revision }], req.reason);
+	if (!retired) throw new Error(`retiring entry ${req.id} inserted no revision`);
 	// Without effect unless the retired revision inherited no embedding because none was computed yet.
 	nudgeEmbedding();
-	const [entry] = await readableRevisions(sql, caller.principal, [Number(retired.seq)]);
+	const [entry] = await readableRevisions(tx, caller.principal, [Number(retired.seq)]);
 	if (!entry) throw new Error(`retirement of entry ${req.id} was not read back`);
 	return { entry, notify: retired.notify };
 }
@@ -1829,12 +1839,19 @@ export async function setEntryScope(sql: SQL, caller: Caller, req: Req<"entry.sc
  * nobody but people, which is the safe reading and what the first write of a copy already does.
  */
 export async function setScopeRaw(sql: SQL, id: string, scope: readonly string[]): Promise<void> {
-	await sql.begin(async tx => {
-		await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
-		await tx`
-			update entries set scope = ${sql.array([...scope], "TEXT")}, scope_seq = nextval('entry_revisions_seq_seq')
-			where id = ${id}::uuid`;
-	});
+	await sql.begin(tx => setScopeWithin(tx, id, scope));
+}
+
+/**
+ * The same write, in a transaction the caller owns: replication hides a copy and records the
+ * scope it is hiding in one step, so that an interrupted stop cannot leave the copy wearing the
+ * handle it was hidden under with nothing left to say what it wore before.
+ */
+export async function setScopeWithin(tx: SQL, id: string, scope: readonly string[]): Promise<void> {
+	await tx`select pg_advisory_xact_lock(${ENTRY_LOCK})`;
+	await tx`
+		update entries set scope = ${tx.array([...scope], "TEXT")}, scope_seq = nextval('entry_revisions_seq_seq')
+		where id = ${id}::uuid`;
 }
 
 /**

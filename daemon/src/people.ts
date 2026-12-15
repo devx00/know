@@ -37,6 +37,7 @@ import type { Caller } from "./caller.ts";
 import { rekeyDirect } from "./channels.ts";
 import { type Peering, speaksIn, tell } from "./crossing.ts";
 import * as peers from "./peers.ts";
+import * as replication from "./replication.ts";
 import { PeerError, type PeerRow } from "./peers.ts";
 import { resolvePrincipal } from "./scopes.ts";
 import { KnowError } from "./store.ts";
@@ -182,11 +183,19 @@ async function personOf(sql: SQL, principal: string): Promise<PersonRow | undefi
 }
 
 /**
- * Whether a certificate row still makes its instance the person's: not run out, and not revoked
- * since it was issued. In SQL, over `person_instances pi`.
+ * Whether a certificate row still makes its instance the person's at `at`: not run out, and not
+ * revoked since it was issued. In SQL, over `person_instances pi`.
+ *
+ * `at` is knowd's clock and never Postgres's `now()`. The timer that looks again when a
+ * certificate runs out is set on knowd's clock; a database whose clock ran behind it found nothing
+ * run out when the timer fired, the next delay came out at nothing or less, and it fired again at
+ * once (see {@link lapse}). At `expires_at` itself a certificate no longer holds, as
+ * {@link certifiedOwner} and {@link adopt} read a certificate's `expires`.
  */
-const HOLDS = `(pi.expires_at is null or pi.expires_at > now()) and not exists (
+export function holds(sql: SQL, at: Date): SQL.Query<unknown> {
+	return sql`(pi.expires_at is null or pi.expires_at > ${at}::timestamptz) and not exists (
 	select 1 from person_revocations rv where rv.person = pi.person and rv.instance = pi.instance and rv.at >= pi.issued_at)`;
+}
 
 async function personInfo(sql: SQL, id: string): Promise<PersonInfo> {
 	const own = await peers.getInstance(sql);
@@ -286,20 +295,25 @@ async function keepCertificate(tx: SQL, said: Certified, certificate: string, wh
 }
 
 /**
- * Brings what rests on certificates in line with those that hold now: which principals are
+ * Brings what rests on certificates in line with those that hold at `at`: which principals are
  * which person, which peers are proven to be an instance of one of this instance's own people
  * (and are `mine` by that), and the names of the direct channels those principals take part in.
  * A peer that was `mine` by a certificate that no longer holds is a plain peer again, and what it
  * was granted as that person's instance ends.
+ *
+ * Answers the peers it lapsed: what they were trusted with here includes subscriptions that copy
+ * everything the person may read there, and {@link lapse} stops those once this has committed.
+ * Whoever settles hands {@link lapse} the same `at`, so that the time it looks again is reckoned
+ * from the time this decided by.
  */
-async function settle(tx: SQL): Promise<void> {
+async function settle(tx: SQL, at: Date): Promise<string[]> {
 	const own = await peers.getInstance(tx);
 	// A principal is a person only while a certificate for its own instance holds.
 	const dropped: { id: string }[] = await tx`
 		update principals p set person = null
 		where p.person is not null and not exists (
 			select 1 from person_instances pi
-			where pi.person = p.person and pi.instance = coalesce(p.home, ${own.id}) and ${tx.unsafe(HOLDS)})
+			where pi.person = p.person and pi.instance = coalesce(p.home, ${own.id}) and ${holds(tx, at)})
 		returning p.id`;
 	const proven: { id: string }[] = await tx`
 		select pe.id from peers pe
@@ -307,8 +321,8 @@ async function settle(tx: SQL): Promise<void> {
 			select 1 from person_instances pi
 				join person_instances mine on mine.person = pi.person and mine.instance = ${own.id}
 				join principals lp on lp.person = pi.person and lp.home is null
-			where pi.instance = pe.id and ${tx.unsafe(HOLDS)}
-				and (mine.expires_at is null or mine.expires_at > now()))`;
+			where pi.instance = pe.id and ${holds(tx, at)}
+				and (mine.expires_at is null or mine.expires_at > ${at}::timestamptz))`;
 	const ids = tx.array(proven.map(row => row.id), "TEXT");
 	await tx`update peers set proven = true, tier = 'mine' where id = any(${ids}::text[]) and not proven`;
 	const lapsed: { id: string }[] = await tx`
@@ -318,6 +332,62 @@ async function settle(tx: SQL): Promise<void> {
 		await peers.logUse(tx, { peer: peer.id, principal: null, op: "peer.identity", detail: "no longer certified as an instance of a person here: tier and grants ended", allowed: true });
 	}
 	await rekeyDirect(tx, dropped.map(row => row.id));
+	return lapsed.map(row => row.id);
+}
+
+/**
+ * Stops the subscriptions that rested on certificates {@link settle} found lapsed at `at`, and
+ * looks again when the next certificate that holds then runs out. A certificate running out
+ * writes nothing by itself: without the second half a peer stayed `mine` until something else
+ * happened to settle, and its subscriptions went on copying under the source's scopes.
+ *
+ * It looks again whether or not the stopping went through. A stop that fails must not take the
+ * timer with it: a lapse the timer started has no other timer behind it, and every certificate
+ * after it would run out unenforced until a restart or some unrelated settling. Nor is what the
+ * failed stop left running lost: the peer's tier has committed, and each pass of the subscription
+ * weighs the same rule before it asks for anything (replication's `pass`), so the first one stops
+ * it. That pass is the one thing certain to come while the subscription runs, which none of the
+ * others that stop by this rule are: the next expiry may not exist, and an attach or a person
+ * setting the peer happen when they happen.
+ *
+ * Answers the milliseconds until it looks again, or null when no certificate is due to run out.
+ */
+async function lapse(ctx: Peering, lapsed: readonly string[], at: Date): Promise<number | null> {
+	let delay: number | null = null;
+	try {
+		for (const peer of lapsed) await replication.stopLapsed(ctx, peer);
+	} finally {
+		delay = await lookAgain(ctx, at);
+	}
+	return delay;
+}
+
+/** Sets the timer for the next certificate that holds at `at` to run out; the delay, or null when none will. */
+async function lookAgain(ctx: Peering, at: Date): Promise<number | null> {
+	clearTimeout(expiry);
+	const rows: { next: Date | null }[] = await ctx.sql`
+		select min(expires_at) as next from person_instances where expires_at > ${at}::timestamptz`;
+	const next = rows[0]?.next ?? null;
+	if (next === null) return null;
+	// Reckoned from `at`, which `settle` decided by, and not from the time now: so the next expiry
+	// is always after it, and the timer cannot be set for no time and fire again at once. At least
+	// a millisecond, since a Date holds whole ones and an expiry under one past `at` reads back as
+	// `at` itself. A timer holds a signed 32-bit count of milliseconds at most; one further off than
+	// that runs early, finds nothing lapsed, and looks again.
+	const delay = Math.min(Math.max(next.getTime() - at.getTime(), 1), 2 ** 31 - 1);
+	expiry = setTimeout(() => void settleCertificates(ctx).catch(err => console.error("settling a certificate that ran out failed:", err)), delay);
+	return delay;
+}
+
+let expiry: Timer | undefined;
+
+/**
+ * Settles on its own, and stops what lapsed: at startup, and when a certificate runs out, both at
+ * knowd's time unless `at` says otherwise. Answers what {@link lapse} does: when it looks again.
+ */
+export async function settleCertificates(ctx: Peering, at = new Date()): Promise<number | null> {
+	const lapsed = await ctx.sql.begin(tx => settle(tx, at));
+	return lapse(ctx, lapsed, at);
 }
 
 /** Makes a principal the person a held certificate names, and renames the conversations it is in. */
@@ -346,10 +416,11 @@ async function keepRevocation(tx: SQL, said: Revoked, statement: string): Promis
 /** Who the people of this instance are, with the proof: what `peer.identity` carries. */
 async function ownIdentities(sql: SQL): Promise<PeerIdentity[]> {
 	const own = await peers.requireInstance(sql);
+	const at = new Date();
 	const locals: { id: string; name: string; person: string; certificate: string }[] = await sql`
 		select p.id, p.name, p.person, pi.certificate
 		from principals p join person_instances pi on pi.person = p.person and pi.instance = ${own.id}
-		where p.home is null and p.kind = 'user' and ${sql.unsafe(HOLDS)}
+		where p.home is null and p.kind = 'user' and ${holds(sql, at)}
 		order by p.name limit 20`;
 	const identities: PeerIdentity[] = [];
 	for (const local of locals) {
@@ -358,7 +429,7 @@ async function ownIdentities(sql: SQL): Promise<PeerIdentity[]> {
 				case when pe.id is not null and cardinality(pe.hints) > 0 then pe.hints else pi.hints end as hints,
 				case when pe.id is not null and cardinality(pe.relays) > 0 then pe.relays else pi.relays end as relays
 			from person_instances pi left join peers pe on pe.id = pi.instance and pe.status = 'accepted'
-			where pi.person = ${local.person}::uuid and pi.instance <> ${own.id} and ${sql.unsafe(HOLDS)}
+			where pi.person = ${local.person}::uuid and pi.instance <> ${own.id} and ${holds(sql, at)}
 			order by pi.instance limit 50`;
 		const revoked: { statement: string }[] = await sql`
 			select statement from person_revocations where person = ${local.person}::uuid order by at desc limit 100`;
@@ -378,7 +449,7 @@ async function ownIdentities(sql: SQL): Promise<PeerIdentity[]> {
  * person; certificates for other instances make those known as theirs. True when a revocation
  * arrived that was not known, which the others this instance is linked with should hear of.
  */
-async function takeIdentities(sql: SQL, peer: PeerRow, people: PeerIdentity[]): Promise<boolean> {
+async function takeIdentities(sql: SQL, peer: PeerRow, people: PeerIdentity[], at: Date): Promise<{ news: boolean; lapsed: string[] }> {
 	return sql.begin(async tx => {
 		let news = false;
 		for (const identity of people) {
@@ -403,8 +474,8 @@ async function takeIdentities(sql: SQL, peer: PeerRow, people: PeerIdentity[]): 
 			await bind(tx, identity.principal.id, said.person);
 		}
 		// What the peer no longer claims stays known as it was: a certificate holds until it runs out or is revoked.
-		await settle(tx);
-		return news;
+		const lapsed = await settle(tx, at);
+		return { news, lapsed };
 	});
 }
 
@@ -446,12 +517,17 @@ export async function exchangeIdentity(ctx: Peering, peer: PeerRow): Promise<voi
 	await takeInstance(sql, peer, said?.instance);
 	const theirs = said?.people;
 	if (!Array.isArray(theirs)) return;
+	let lapsed: string[] = [];
+	const at = new Date();
 	try {
-		if (await takeIdentities(sql, peer, theirs)) await announce(ctx, peer.id);
+		const taken = await takeIdentities(sql, peer, theirs, at);
+		lapsed = taken.lapsed;
+		if (taken.news) await announce(ctx, peer.id);
 		ctx.link.peers(await peers.gateList(sql));
 	} catch (err) {
 		console.warn(`${peer.name} described its people in a way this instance cannot accept:`, err instanceof Error ? err.message : err);
 	}
+	await lapse(ctx, lapsed, at);
 }
 
 /**
@@ -474,10 +550,13 @@ async function announce(ctx: Peering, except?: string): Promise<void> {
 export async function answerIdentity(ctx: Peering, peer: PeerRow, req: PeerReq<"peer.identity">): Promise<PeerResults["peer.identity"]> {
 	const { sql } = ctx;
 	await takeInstance(sql, peer, req.instance);
-	const news = await takeIdentities(sql, peer, req.people);
+	const at = new Date();
+	const { news, lapsed } = await takeIdentities(sql, peer, req.people, at);
 	await peers.logUse(sql, { peer: peer.id, principal: null, op: req.op, detail: `${req.people.length} people`, allowed: true });
 	// Not awaited: the peer waits for this answer, and the others can hear of a revocation a moment later.
 	if (news) void announce(ctx, peer.id).catch(err => console.error("passing a revocation on failed:", err));
+	// Nor this: stopping puts copies away, which is nothing the peer has to wait for.
+	void lapse(ctx, lapsed, at).catch(err => console.error("stopping what a lapsed certificate allowed failed:", err));
 	return { people: await ownIdentities(sql), instance: await ownInstance(sql) };
 }
 
@@ -518,19 +597,21 @@ async function hold(ctx: Peering, caller: Caller, seed: string): Promise<PersonI
 	const own = await peers.requireInstance(sql);
 	const key = publicOf(seed);
 	const id = personId(key);
-	await sql.begin(async tx => {
+	const at = new Date();
+	const lapsed = await sql.begin(async tx => {
 		await tx`
 			insert into persons (id, key, name, secret) values (${id}::uuid, ${key}, ${caller.principal.name}, ${seed})
 			on conflict (id) do update set secret = excluded.secret`;
 		const held: unknown[] = await tx`
-			select 1 from person_instances pi where pi.person = ${id}::uuid and pi.instance = ${own.id} and ${tx.unsafe(HOLDS)}`;
+			select 1 from person_instances pi where pi.person = ${id}::uuid and pi.instance = ${own.id} and ${holds(tx, at)}`;
 		if (held.length === 0) {
 			const said: Certified = { v: 1, t: "know-instance", person: key, name: caller.principal.name, instance: own.id, issued: new Date().toISOString(), expires: null };
 			await keepCertificate(tx, said, signed(seed, said));
 		}
 		await bind(tx, caller.principal.id, key);
-		await settle(tx);
+		return settle(tx, at);
 	});
+	await lapse(ctx, lapsed, at);
 	await announce(ctx);
 	return personInfo(sql, id);
 }
@@ -616,21 +697,23 @@ export async function adopt(ctx: Peering, caller: Caller, req: Req<"person.adopt
 	if (said.instance !== own.id) {
 		throw new KnowError(`that certificate is for another instance (${said.instance.slice(0, 12)}…), not this one (${own.id.slice(0, 12)}…): certify this instance's id`);
 	}
-	if (said.expires !== null && Date.parse(said.expires) <= Date.now()) throw new KnowError(`that certificate ran out at ${said.expires}; have a new one made`);
+	const at = new Date();
+	if (said.expires !== null && Date.parse(said.expires) <= at.getTime()) throw new KnowError(`that certificate ran out at ${said.expires}; have a new one made`);
 	const existing = await personOf(sql, caller.principal.id);
 	if (existing && existing.key !== said.person) {
 		throw new KnowError(`you are a person with another key here (${existing.key.slice(0, 16)}…), and one person has one key: this certificate is of a different one`);
 	}
 	const kept = certificate;
-	await sql.begin(async tx => {
+	const lapsed = await sql.begin(async tx => {
 		await keepCertificate(tx, said, kept);
 		const held: unknown[] = await tx`
-			select 1 from person_instances pi where pi.person = ${personId(said.person)}::uuid and pi.instance = ${own.id} and ${tx.unsafe(HOLDS)}`;
+			select 1 from person_instances pi where pi.person = ${personId(said.person)}::uuid and pi.instance = ${own.id} and ${holds(tx, at)}`;
 		if (held.length === 0) throw new KnowError("that certificate was revoked: its person said this instance is no longer theirs. Have a new one made");
 		await bind(tx, caller.principal.id, said.person);
 		await tx`delete from certificate_offers where person_key = ${said.person}`;
-		await settle(tx);
+		return settle(tx, at);
 	});
+	await lapse(ctx, lapsed, at);
 	await announce(ctx);
 	return personInfo(sql, personId(said.person));
 }
@@ -649,11 +732,18 @@ export async function revoke(ctx: Peering, caller: Caller, req: Req<"person.revo
 	if (known.length === 0) throw new KnowError(`${req.instance} is not known as an instance of yours; your instances are listed with their ids (person.status)`);
 	const said: Revoked = { v: 1, t: "know-revoke", person: person.key, instance, at: new Date().toISOString() };
 	const statement = signed(person.secret, said);
-	await sql.begin(async tx => {
+	const at = new Date();
+	const lapsed = await sql.begin(async tx => {
 		await keepRevocation(tx, said, statement);
-		await settle(tx);
+		return settle(tx, at);
 	});
 	ctx.link.peers(await peers.gateList(sql));
+	// What a revocation stops is what any lapse stops, by the one rule `lapse` applies: a
+	// subscription that keeps the source's scopes or asks for everything the person may read is
+	// only meaningful while the peer is certified as one of theirs. One with named scopes copied
+	// under a scope of this instance is what any linked instance may be subscribed to, and the
+	// revoked one is still linked; the same revocation heard by gossip leaves it running too.
+	await lapse(ctx, lapsed, at);
 	await announce(ctx);
 	return personInfo(sql, person.id);
 }
