@@ -196,7 +196,7 @@ export function entryBlock(entry: EntryResult, instances: Instances = NO_INSTANC
 	}
 	if (entry.imported !== null) {
 		const from = instances.get(entry.imported.instance) ?? entry.imported.instance;
-		lines.push(`  a copy of ${entry.id}@${from} as of its revision ${entry.imported.revision}, imported ${when(entry.imported.at)}; it does not follow the original (\`know import ${entry.id} --from ${from}\` brings it up to date)`);
+		lines.push(`  a local copy of ${entry.id}@${from}, last copied at its revision ${entry.imported.revision} on ${when(entry.imported.at)} (\`know import ${entry.id} --from ${from}\` copies it again)`);
 		const writers = sourceWriters(entry.imported, from);
 		if (writers !== null) lines.push(`  at the source: ${writers}`);
 		// A copy a subscription kept in step until that subscription stopped: nothing is coming to

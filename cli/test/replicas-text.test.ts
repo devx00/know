@@ -146,6 +146,13 @@ describe("who wrote a copy at its source", () => {
 			expect(text).not.toContain("undefined");
 		}
 	});
+
+	test("the copy is named a local copy of its source at the revision last copied, and nothing is claimed about following it", () => {
+		const text = entryBlock(entry({ instance: "aaaa", revision: 4, at: WHEN, stopped: null }), ACME);
+		expect(text).toContain("a local copy of");
+		expect(text).toContain("@acme, last copied at its revision 4 on");
+		expect(text).not.toContain("follow");
+	});
 });
 
 describe("know replicas replay", () => {

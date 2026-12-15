@@ -906,6 +906,14 @@ const ended = new Map<string, number>();
 /** When each subscription's timer is due, so that a nudge can tell whether one is due sooner. */
 const due = new Map<string, number>();
 
+/**
+ * When the subscription's pending timer is due, or undefined when none is pending. It exists so
+ * that a check can read what is scheduled; nothing in the daemon decides by it.
+ */
+export function scheduledAt(id: string): number | undefined {
+	return due.get(id);
+}
+
 // The least time between passes a nudge asks for, kept beside what it is taken from (`nudging.ts`
 // says why): defined here, evaluated while `nudging.ts` was still loading, it read a binding not
 // yet initialised whenever that module was the one loaded first.
@@ -1737,8 +1745,9 @@ async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Pl
 		// A new copy records what the scope was at the source, so that the next pull can tell a
 		// restriction there from a re-scoping here; without it the first restriction is read as
 		// "someone here changed it" and never followed. An entry that arrives already retired needs it
-		// as much as a live one. `followed_scope` is that baseline, and it is written here only for a
-		// new copy: after that only a holder that follows the source moves it ({@link followScope}).
+		// as much as a live one. `followed_scope` is that baseline, and it is written here only where
+		// there is none: for a new copy, or for one this instance had before any subscription held
+		// it. After that only a holder that follows the source moves it ({@link followScope}).
 		await tx`
 			insert into entry_origins (entry_id, instance, revision, imported_by, source_author, source_reviser, source_scope, followed_scope)
 			values (${entry.id}::uuid, ${row.peer}, ${entry.revision}, ${caller.principal.id}::uuid,
@@ -1751,6 +1760,15 @@ async function writeCopy(ctx: Peering, caller: Caller, row: ReplicaRow, item: Pl
 					-- without applying them, and moving the baseline under a source holder would make the
 					-- unchanged scope of the copy read to that holder as a re-scoping by a person.
 					source_scope = excluded.source_scope,
+					-- Except where there is no baseline at all, as on an entry imported by hand, whichever
+					-- holder adopts it, a local one included: setting one where there was none moves
+					-- nothing. It is the source's scope now, not the copy's: a copy that still carries
+					-- exactly that was not re-scoped here and follows the source from then on, and one a
+					-- person gave another scope differs from it, so reads as theirs and keeps it. Left
+					-- empty under a local holder, a source holder adopting it later would take the scope
+					-- the source has by then as the baseline, and a copy still at the earlier, wider one
+					-- would read as re-scoped here and never follow.
+					followed_scope = coalesce(entry_origins.followed_scope, excluded.followed_scope),
 					-- Something is keeping it in step again, whatever an earlier stop said of it.
 					stopped_reason = null`;
 		await hold(tx, row, entry.id, snapshot);
@@ -1802,8 +1820,9 @@ async function followScope(
 	if (row.scope_from !== "source") return;
 	const same = (one: readonly string[], other: readonly string[]): boolean =>
 		one.length === other.length && [...one].sort().join("\u0000") === [...other].sort().join("\u0000");
-	// Without a recorded baseline the copy predates it and nothing can be told apart: its scope is
-	// left alone, and the next pull after this one has the record to work from.
+	// Without a recorded baseline (a copy imported by hand that no holder has adopted yet, or one
+	// from before the record) nothing can be told apart: its scope is left alone, and the next pull
+	// after this one has the source's scope now to work from.
 	const last = before?.followed_scope ?? null;
 	// Hidden by a stop is wearing exactly what the put-away wrote over it; `stopped_scope` is then
 	// what it goes back to.

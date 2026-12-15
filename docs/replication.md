@@ -541,7 +541,9 @@ reader to discover:
   is the one way this design could leak. It is kept apart from `source_scope`, the provenance every
   holder refreshes: a `local` holder of the same copy brings the source's new scope without applying
   it, and had it moved the baseline, the `source` holder would read the copy's unchanged scope as a
-  person's re-scoping.
+  person's re-scoping. A copy whose baseline a `local` holder had already moved before this was
+  kept apart (migration 049) cannot be told from one a person re-scoped, so it is treated as one:
+  its scope stays as it is, neither widened nor reinterpreted, until a person changes it.
 - **A run asked for while a pass is going is kept, not dropped.** A nudge, or a person pressing
   run, usually arrives while the pass it belongs to is still finishing; dropping it would lose that
   write until the interval came round, which for a subscription set to a day is a day.
