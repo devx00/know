@@ -273,20 +273,24 @@ function backoff(ctx: Peering, attempts: number): number {
 }
 
 /**
- * What a failure to deliver a row means. `peer`: the peer as a whole cannot be reached now (the
- * link failed before the request went out, or its own end failed), so nothing else would get
- * through either and the pass stops. `row`: the request went out, or the peer's knowd failed on
- * it, so this row may be too slow, too big or broken there; only its lane waits. `final`: the
- * peer's last word on it.
+ * What a failure to deliver a row means. `row`: the peer's knowd answered, and answered
+ * `internal` for this request, so this row is what failed there and only its lane waits. `final`:
+ * the peer's last word on it. `peer`: everything else, and the pass stops for the whole peer.
+ *
+ * A `timeout` or a `lost` stream is the peer's, not the row's, although the request may have gone
+ * out: neither ends the connection (`link/src/node.rs`, the send path), the endpoint's 20s deadline
+ * against the receiving knowd's 30s bridge lets a healthy transport time out again and again, and a
+ * redial that succeeds can lose the next stream too. Taken as one row's failure, each would block
+ * only its lane and the pass would sweep on through every other lane at a full deadline each, for
+ * as long as new requests keep arriving. Anything thrown that is neither a refusal nor a link
+ * failure comes from this end's socket to its endpoint, which is no row's either.
  */
 type Failure = "peer" | "row" | "final";
 
 function failureOf(err: unknown, attempts: number): Failure {
 	if (err instanceof PeerRefusal) return err.code === "internal" ? "row" : "final";
-	if (!(err instanceof LinkFailure)) return "row";
-	if (err.maybeDelivered) return "row";
 	// The endpoint turning us away for a while is worth another try, for ever it is not.
-	if (err.code === "not_accepted" && attempts + 1 >= TURNED_AWAY_TRIES) return "final";
+	if (err instanceof LinkFailure && err.code === "not_accepted" && attempts + 1 >= TURNED_AWAY_TRIES) return "final";
 	return "peer";
 }
 

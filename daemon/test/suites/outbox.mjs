@@ -1,14 +1,17 @@
 // What an instance owes a peer and how it gets there, end to end over two daemons (`peer_outbox`,
-// `deliver` in daemon/src/crossing.ts): a request that keeps failing (`internal`) holds back only
-// later requests of its own lane (a direct channel), never another lane's, and a new request of
-// another lane goes out at once; a refusal for good (`unsupported`) holds back nothing; `peer.list`
-// shows what did not get through (`undeliverable`). The backoff a row earns on its own is kept in
-// memory only (lost on restart, when every row is tried again at once) and forgotten when the
-// peer's endpoint connects again, which is how these checks avoid waiting on production timers.
-// Two instances: alpha (ann) sends, bravo (pat; agent pb) receives; bravo's stand-in endpoint is
-// wrapped to fail on purpose for the requests a check names and to record the order of the rest.
-// Needs the stand-in endpoint, so it checks nothing under LINK=real. Ordering across a peer-wide
-// failure, `timeout`/`lost`, and a `pair` answer behind a `link` request are in outboxorder.mjs.
+// `deliver` in daemon/src/crossing.ts). The classification: `internal` from the peer's knowd is
+// the row's own failure and holds back only later requests of its own lane (a direct channel),
+// never another lane's; any other refusal (`unsupported` here) is final and holds back nothing;
+// everything else, every link failure included, backs off the whole peer. Checked: a request
+// failing `internal` holds back its own lane only, and a new request of another lane goes out at
+// once; a refusal for good holds back nothing; `peer.list` shows what did not get through
+// (`undeliverable`). The backoff a peer or a row earns is kept in memory only (lost on restart,
+// when every row is tried again at once) and forgotten when the peer's endpoint connects again,
+// which is how these checks avoid waiting on production timers. Two instances: alpha (ann) sends,
+// bravo (pat; agent pb) receives; bravo's stand-in endpoint is wrapped to fail on purpose for the
+// requests a check names and to record the order of the rest. Needs the stand-in endpoint, so it
+// checks nothing under LINK=real. Peer-wide failures (`unreachable`, `timeout`, `lost`), the
+// backoff's timing, and a `pair` answer behind a `link` request are in outboxorder.mjs.
 // Run with `bun daemon/test/run.mjs outbox`.
 import { check, connect, done, instances, linkBy, REAL, section, setDown, stopAll, until } from "../harness/lib.mjs";
 

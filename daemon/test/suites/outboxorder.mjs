@@ -1,20 +1,26 @@
 // The order a peer's queue is delivered in, in this process: the real `owe`/`deliverOwed` of
 // daemon/src/crossing.ts on a database of this run's, with a stand-in link that records every
 // attempt and fails the ones a check names, and a backoff scaled down to milliseconds through
-// `Peering.outbox` (production keeps 5s doubling to 5 minutes). Checked: a `pair` answer is not
-// held behind a `link` request while the peer is not accepted, and the `link` request waits for
-// acceptance; `timeout` and `lost` hold back only the row's own lane, in order, with attempts
-// spaced by the backoff rather than spinning, while another lane goes on; a peer that cannot be
-// reached at all (`unreachable`) reorders nothing across lanes, and gets nothing new before its
-// backoff runs out (a new request, the re-run after a pending send, `tell`), while `forgetWaits`
-// (its endpoint connecting again) lets what it is owed go at once. The backoff a peer or a row
-// earns is kept in memory only (lost on restart, when every row is tried again at once).
+// `Peering.outbox` (production keeps 5s doubling to 5 minutes). The classification checked:
+// `PeerRefusal` `internal` is the row's own failure, any other refusal is final, and everything
+// else (every `LinkFailure`, `timeout` and `lost` included, and any other error) backs off the
+// whole peer. Checked: a `pair` answer is not held behind a `link` request while the peer is not
+// accepted, and the `link` request waits for acceptance; `timeout` and `lost` back off the whole
+// peer, so nothing of it goes before its backoff runs out and then all goes in `seq` order;
+// `internal` holds back only the row's own lane, in order, with attempts spaced by the backoff
+// rather than spinning, while another lane goes on; a peer that cannot be reached at all
+// (`unreachable`) reorders nothing across lanes, and gets nothing new before its backoff runs out
+// (a new request, the re-run after a pending send, `tell`), while `forgetWaits` (its endpoint
+// connecting again) and an attach let what it is owed go at once. The backoff a peer or a row
+// earns is kept in memory only (lost on restart, when every row is tried again at once). The
+// spacing and count checks compare wall-clock gaps against the scaled backoff with a 3 ms
+// tolerance; what each section turns on is which requests were tried, how often, and in what order.
 // Run with `bun daemon/test/run.mjs outboxorder`.
 import { generateKeyPairSync } from "node:crypto";
 import { deliverAllOwed, deliverOwed, forgetWaits, owe, tell } from "../../src/crossing.ts";
 import { connect, migrate } from "../../src/db.ts";
 import { Hub } from "../../src/hub.ts";
-import { LinkFailure } from "../../src/link.ts";
+import { LinkFailure, PeerRefusal } from "../../src/link.ts";
 import * as peers from "../../src/peers.ts";
 import { check, done, dropMade, scratchDatabase, section, until } from "../harness/lib.mjs";
 
@@ -93,36 +99,75 @@ section("a pair answer is not held behind a link request while the peer is not a
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
 for (const code of ["timeout", "lost"]) {
-	section(`\`${code}\` holds back only its own lane, at the backoff`);
+	section(`\`${code}\` backs off the whole peer`);
+	// A backoff long enough that an attempt which jumped it stands out from one that waited.
+	const paced = { ...ctx, outbox: { retryMinMs: 200, retryMaxMs: 200 } };
 	const p = await peer("accepted");
-	const x = message("direct:one", `x, which the peer never answers (${code})`);
+	const x = message("direct:one", `x, which the peer does not answer once (${code})`);
+	const y = message("direct:one", "y, after x in the same channel");
+	const z = message("direct:two", "z, in another channel");
+	// x's one failing send waits until all three are queued, so that they are all in the pass it fails in.
+	let release = () => {};
+	const gate = new Promise(resolve => (release = resolve));
+	let failed = false;
+	behaviour.set(p, async key => {
+		if (key !== x.message.id || failed) return;
+		failed = true;
+		await gate;
+		throw new LinkFailure(code, `no response was read (${code}, on purpose)`);
+	});
+	await owe(paced, p, x, "link");
+	await until(() => tries(p, x.message.id).length > 0, 2_000, 5);
+	await owe(paced, p, y, "link");
+	await owe(paced, p, z, "link");
+	release();
+	await until(() => tries(p, x.message.id).some(one => one.failedAt !== null), 2_000, 5);
+	const notBefore = tries(p, x.message.id)[0].failedAt + 200;
+	check(`all three arrive once the backoff runs out (${code})`, (await until(() => [x, y, z].every(m => sent(p, m.message.id)), 2_000, 5)) === true, attempts);
+	const after = attempts.filter(one => one.peer === p).slice(1);
+	// Fails when `failureOf` answers `row` for it (the final `return "peer"`): z would be tried in the
+	// same pass, at once; and without the backoff check in deliverOwed, the re-run the two owes asked
+	// for would try again at once.
+	check(`nothing of the peer is tried before its backoff runs out (${code})`, after.length > 0 && after.every(one => one.at >= notBefore - SLACK), { notBefore, after });
+	check(
+		`then in the order they were queued: x, y, z (${code})`,
+		deliveredAt(p, x.message.id) === 0 && deliveredAt(p, y.message.id) === 1 && deliveredAt(p, z.message.id) === 2,
+		attempts.filter(one => one.peer === p),
+	);
+}
+
+// ───────────────────────────────────────────────────────────────────────────────────────────
+section("`internal` holds back only its own lane, at the backoff");
+{
+	const p = await peer("accepted");
+	const x = message("direct:one", "x, which the peer's knowd keeps failing on");
 	const y = message("direct:one", "y, after x in the same channel");
 	const z = message("direct:two", "z, in another channel");
 	let failX = true;
 	behaviour.set(p, key => {
-		if (key === x.message.id && failX) throw new LinkFailure(code, `no response was read (${code}, on purpose)`);
+		if (key === x.message.id && failX) throw new PeerRefusal("internal", "the knowd failed (on purpose)");
 	});
 	await owe(ctx, p, x, "link");
 	await owe(ctx, p, y, "link");
 	await owe(ctx, p, z, "link");
 	const reached = await until(() => tries(p, x.message.id).length >= 4, 3_000, 5);
 	const seen = tries(p, x.message.id);
-	check(`x is tried again (${code})`, reached === true, seen.length);
-	// Fails when `failureOf` answers `peer` for it (`if (err.maybeDelivered) return "row"`): the pass ends at x.
-	check(`another lane is delivered meanwhile (${code})`, sent(p, z.message.id), attempts);
+	check("x is tried again", reached === true, seen.length);
+	// Fails when `failureOf` answers `peer` for `internal` (`err.code === "internal" ? "row"`): the pass ends at x.
+	check("another lane is delivered meanwhile", sent(p, z.message.id), attempts);
 	// Fails without `blocked.add(lane)` after a row failure.
-	check(`the same lane is not: y waits behind x (${code})`, tries(p, y.message.id).length === 0, attempts);
+	check("the same lane is not: y waits behind x", tries(p, y.message.id).length === 0, attempts);
 	// Fails without the row's own wait (`waits.set(next.seq, at)`, or the `due > Date.now()` skip):
 	// every pass, including the ones owe started, would try x again at once.
 	const spacing = seen.slice(1).map((one, i) => ({ n: i + 1, waited: one.at - seen[i].at, least: gap(i + 1) }));
-	check(`x's attempts are spaced by the backoff (${code})`, spacing.every(s => s.waited >= s.least - SLACK), spacing);
+	check("x's attempts are spaced by the backoff", spacing.every(s => s.waited >= s.least - SLACK), spacing);
 	const window = seen.at(-1).at - seen[0].at;
 	let most = 1;
 	for (let spent = gap(1); spent <= window + SLACK * most; spent += gap(most + 1)) most += 1;
-	check(`and no more of them than the backoff allows in ${Math.round(window)}ms (${code})`, seen.length <= most, { tried: seen.length, most });
+	check(`and no more of them than the backoff allows in ${Math.round(window)}ms`, seen.length <= most, { tried: seen.length, most });
 	failX = false;
-	check(`once x gets through, y follows (${code})`, (await until(() => sent(p, y.message.id), 2_000, 5)) === true, attempts);
-	check(`x before y (${code})`, deliveredAt(p, x.message.id) !== -1 && deliveredAt(p, x.message.id) < deliveredAt(p, y.message.id), attempts.filter(one => one.peer === p));
+	check("once x gets through, y follows", (await until(() => sent(p, y.message.id), 2_000, 5)) === true, attempts);
+	check("x before y", deliveredAt(p, x.message.id) !== -1 && deliveredAt(p, x.message.id) < deliveredAt(p, y.message.id), attempts.filter(one => one.peer === p));
 }
 
 // ───────────────────────────────────────────────────────────────────────────────────────────
