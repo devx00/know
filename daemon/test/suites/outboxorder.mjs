@@ -11,7 +11,7 @@
 // earns is kept in memory only (lost on restart, when every row is tried again at once).
 // Run with `bun daemon/test/run.mjs outboxorder`.
 import { generateKeyPairSync } from "node:crypto";
-import { deliverOwed, forgetWaits, owe, tell } from "../../src/crossing.ts";
+import { deliverAllOwed, deliverOwed, forgetWaits, owe, tell } from "../../src/crossing.ts";
 import { connect, migrate } from "../../src/db.ts";
 import { Hub } from "../../src/hub.ts";
 import { LinkFailure } from "../../src/link.ts";
@@ -239,6 +239,19 @@ const since = (p, at) => attempts.filter(one => one.peer === p && one.at >= at);
 	const got = tries(one.p, one.row.message.id).find(a => a.ok);
 	// Fails without `peerNotBefore.delete(peer)` in forgetWaits: the pass would wait for the timer.
 	check("(iv) after forgetWaits it is delivered at once, before the backoff would have run out", got !== undefined && got.at < notBefore - SLACK, { notBefore, got });
+}
+
+{
+	// (iv) The same for this instance's own endpoint attaching anew: `deliverAllOwed` forgets every
+	// peer's backoff before it delivers, since an endpoint that was itself away made them all look away.
+	const one = await away("direct:iv-b");
+	const notBefore = await one.failed();
+	one.back();
+	await deliverAllOwed(slow);
+	await until(() => sent(one.p, one.row.message.id), 2_000, 5);
+	const got = tries(one.p, one.row.message.id).find(a => a.ok);
+	// Fails without `forgetWaits(row.peer)` in deliverAllOwed: the pass would wait for the timer.
+	check("(iv) after an attach (deliverAllOwed) it is delivered at once, before the backoff would have run out", got !== undefined && got.at < notBefore - SLACK, { notBefore, got });
 }
 
 
