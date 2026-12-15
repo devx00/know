@@ -1139,8 +1139,11 @@ const quiet = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"
 await sam.req({ op: "replica.set", id: quiet.id, run: true });
 await sam.req({ op: "replica.set", id: quiet.id, stopped: true });
 const toldBeforeQuiet = await noticesAboutStopping();
-// A subscription that ran while the source still served a feed, for the pass checked below.
-const capable = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.start"], every_seconds: 86400 });
+// A subscription that ran while the source still served a feed, for the pass checked below. A type
+// of its own: on `note.start` it would hold the copy the stop above put away, and a running holder
+// brings a copy back.
+await ops.req({ op: "type.define", name: "note.feedless", description: "what a subscription to a source that stops serving a feed asks for", schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+const capable = await sam.req({ op: "replica.create", peer: C.id, scopes: ["ops/*"], local_scope: ["webapp/*"], types: ["note.feedless"], every_seconds: 86400 });
 await until(async () => {
 	const one = await replicaOf(capable.id);
 	return one?.runs >= 1 && one.state !== "running" ? one : null;

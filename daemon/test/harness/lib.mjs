@@ -333,7 +333,7 @@ export class Client {
 			if (w === undefined) return;
 			this.waiting.delete(frame.id);
 			if (frame.ok) w.resolve(frame.result);
-			else w.reject(Object.assign(new Error(frame.error), { code: frame.code }));
+			else w.reject(Object.assign(new Error(frame.error), { code: frame.code, op: w.op }));
 		};
 		// Only what was sent on this socket: after a restart the client has a new one, and the old
 		// one's close must not take the new one's requests with it.
