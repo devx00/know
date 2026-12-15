@@ -67,7 +67,7 @@ export interface ActivityPage {
 
 const keys = {
 	types: ["types"],
-	type: (name: string, version: number | null) => ["type", name, version],
+	type: (name: string, version: number | null, instance: string | null) => ["type", name, version, instance],
 	/**
 	 * Prefix of everything that lists or counts entries, the views' own queries included: lists,
 	 * topic counts, graphs, link lists. Their shapes differ, so the prefix is only ever invalidated.
@@ -83,7 +83,7 @@ const keys = {
 	entryRevisions: (id: string) => ["entry", id, "revision"],
 	/** `revision` null: the current one. `instance` null: this instance's entry of that id. */
 	entryRevision: (id: string, revision: number | null, instance: string | null) => ["entry", id, "revision", revision, instance],
-	entryHistory: (id: string) => ["entry", id, "history"],
+	entryHistory: (id: string, instance: string | null) => ["entry", id, "history", instance],
 	/** Prefix of every incoming `entry.links` result. */
 	referrers: ["referrers"],
 	referrersOf: (id: string, instance: string | null) => ["referrers", id, instance],
@@ -128,12 +128,17 @@ export function useTypes() {
 	});
 }
 
-/** `version` null: the latest. */
-export function useType(name: string, version: number | null) {
+/** `version` null: the latest. `instance` null: this instance's schema, never a remote fallback. */
+export function useType(name: string, version: number | null, instance: string | null = null) {
 	const { connection } = useKnowd();
 	return useQuery({
-		queryKey: keys.type(name, version),
-		queryFn: () => connection.request(version === null ? { op: "type.get", name } : { op: "type.get", name, version }),
+		queryKey: keys.type(name, version, instance),
+		queryFn: () => connection.request({
+			op: "type.get",
+			name,
+			...(version === null ? {} : { version }),
+			...(instance === null ? {} : { instance }),
+		}),
 		enabled: useOnline(),
 	});
 }
@@ -157,12 +162,12 @@ export function useEntry(id: string, revision: number | null, instance: string |
 	});
 }
 
-/** Every revision of an entry, newest first. */
-export function useEntryHistory(id: string) {
+/** Every revision of an entry at its source, newest first. */
+export function useEntryHistory(id: string, instance: string | null = null) {
 	const { connection } = useKnowd();
 	return useQuery({
-		queryKey: keys.entryHistory(id),
-		queryFn: () => connection.request({ op: "entry.history", id }),
+		queryKey: keys.entryHistory(id, instance),
+		queryFn: () => connection.request({ op: "entry.history", id, ...(instance === null ? {} : { instance }) }),
 		enabled: useOnline(),
 	});
 }

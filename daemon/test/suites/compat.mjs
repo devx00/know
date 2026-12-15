@@ -133,10 +133,33 @@ check(
 personHere.close();
 
 await c.req({ op: "type.define", name: "fact", description: "a fact", schema: { type: "object", properties: { title: { type: "string" }, body: { type: "string" } }, required: ["title"] } });
-await agentC.req({ op: "entry.put", type: "fact", topic: "across.versions", title: "kept on the old instance", data: { title: "kept on the old instance", body: "found across versions" }, scope: ["*"] });
+const oldEntry = await agentC.req({ op: "entry.put", type: "fact", topic: "across.versions", title: "kept on the old instance", data: { title: "kept on the old instance", body: "found across versions" }, scope: ["*"] });
 await sleep(1000);
 const found = await agentA.req({ op: "entry.search", text: "kept on the old instance", instances: [cOnA.name], wait_ms: 6000 });
 check("a federated search answers across the two versions", found.entries.some(e => e.title === "kept on the old instance"), found.instances);
+
+section("wiki reads against the actual older peer");
+const sourceType = await c.req({ op: "type.get", name: "fact", version: 1 });
+const oldType = await agentA.req({ op: "type.get", name: "fact", version: 1, instance: C.id });
+check("remote type.get reads the older peer's source schema",
+	oldType.name === sourceType.name && oldType.version === sourceType.version
+	&& JSON.stringify(oldType.schema) === JSON.stringify(sourceType.schema)
+	&& oldType.schema.properties.body.type === "string");
+const noHistory = await refused(agentA.req({ op: "entry.history", id: oldEntry.id, instance: C.id }));
+check("the older peer explicitly refuses unsupported history rather than falling back locally",
+	noHistory !== null && /entry\.history/.test(noHistory.message) && /carries|support|refus/i.test(noHistory.message),
+	noHistory?.message);
+const stillReadable = await agentA.req({ op: "entry.get", id: oldEntry.id, revision: 1, instance: C.id });
+check("entry.get still reads the old source after unsupported history",
+	stillReadable.id === oldEntry.id && stillReadable.home === C.id && stillReadable.revision === 1
+	&& stillReadable.title === "kept on the old instance" && stillReadable.data.body === "found across versions");
+const stillFound = await agentA.req({
+	op: "entry.search", text: "kept on the old instance", instances: [C.id], local: false, wait_ms: 6000,
+});
+check("search still answers from the old source after unsupported history",
+	stillFound.entries.some(entry => entry.id === oldEntry.id && entry.home === C.id && entry.title === "kept on the old instance")
+	&& stillFound.instances.length === 1 && stillFound.instances[0].status === "answered",
+	stillFound.instances);
 
 const task = await agentA.req({ op: "task.create", title: "across versions", description: "assigned from the new build", assignee: `work@${cOnA.name}` });
 check("a task is assigned across them", task.assignee?.home === C.id, task.assignee);

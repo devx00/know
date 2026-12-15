@@ -1023,7 +1023,7 @@ export const Request = z.discriminatedUnion("op", [
 		notify: z.boolean().default(true),
 	}),
 	z.object({ op: z.literal("type.list") }),
-	z.object({ op: z.literal("type.get"), name: TypeName, version: z.number().int().positive().optional() }),
+	z.object({ op: z.literal("type.get"), name: TypeName, version: z.number().int().positive().optional(), ...elsewhere }),
 
 	/**
 	 * Records a new entry, or with `update: true` a new revision of an existing one.
@@ -1208,7 +1208,7 @@ export const Request = z.discriminatedUnion("op", [
 	 */
 	z.object({ op: z.literal("entry.get"), id: z.uuid(), revision: z.number().int().positive().optional(), ...elsewhere }),
 	/** Every revision of an entry, newest first: who made it, when, why, and how it was assessed. */
-	z.object({ op: z.literal("entry.history"), id: z.uuid() }),
+	z.object({ op: z.literal("entry.history"), id: z.uuid(), ...elsewhere }),
 	/**
 	 * Retires an entry whose subject no longer exists or holds. It disappears from default results;
 	 * its history stays. Anyone who can read it may; updating it later brings it back. Not for a
@@ -4108,6 +4108,7 @@ const acting = {
 export const PEER_ENTRY_OPS = [
 	"entry.query",
 	"entry.get",
+	"entry.history",
 	"entry.links",
 	"entry.topics",
 	"entry.tags",
@@ -4246,7 +4247,7 @@ export const PeerRequest = z.discriminatedUnion("op", [
 	 * send it, limited to the ops in {@link PEER_ENTRY_OPS} and without `instance`: nothing is
 	 * forwarded on. The receiver answers it under the sender's tier and grants:
 	 *
-	 * - reads (`entry.query`, `entry.get`, `entry.links`, `entry.topics`, `entry.tags`, `type.get`)
+	 * - reads (`entry.query`, `entry.get`, `entry.history`, `entry.links`, `entry.topics`, `entry.tags`, `type.get`)
 	 *   and feedback (`entry.upvote`, `entry.assess`) need `read`. Only entries in the granted scopes
 	 *   exist for the sender: others are left out of results, not returned as stubs, and naming one
 	 *   by id is refused with `not_granted` whether or not it exists. `scopes` in a query have to be

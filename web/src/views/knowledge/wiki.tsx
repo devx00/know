@@ -12,15 +12,15 @@ import { typeHref } from "../../route.ts";
 import { isPublic } from "../../scope.tsx";
 import { BranchMark, isNote, NoteMark, Score, Time } from "../../ui.tsx";
 import { SendToChannel, SharedCount, SharedIn } from "../channels/share.tsx";
+import { instanceLabel, usePeerNames, usePeers } from "../instances/queries.ts";
 import { QueryState, ScopeBadges } from "../tasks/parts.tsx";
 import { EntryData, RawData } from "./data.tsx";
-import { ImportedBanner } from "./elsewhere.tsx";
+import { Answers, HomeBanner, ImportedBanner } from "./elsewhere.tsx";
 import {
 	AccessRequest,
 	Assessments,
 	BranchBanner,
 	EntryFacts,
-	EntryPane,
 	Referrers,
 	RelatedScopes,
 	Retire,
@@ -31,9 +31,10 @@ import {
 import { MeaningFound, Similarity } from "./meaning.tsx";
 import { EntryNotes, NoteBody } from "./notes.tsx";
 import { type TopicToggles, TopicTree } from "./parts.tsx";
-import { useNav } from "./place.ts";
-import { meaningText, QUERY_MAX, useEntryList, useTopics } from "./queries.ts";
+import { NavContext, navFrom, useNav } from "./place.ts";
+import { meaningText, QUERY_MAX } from "./queries.ts";
 import { findTopic, isWithin, type TopicNode, topicPath, topicTree } from "./topics.ts";
+import { useWiki, wikiEntryKey, wikiIndexHref, type WikiQuery } from "./wiki-queries.ts";
 
 /** How many pages an index shows under each topic. */
 const SECTION_PAGES = 6;
@@ -46,40 +47,69 @@ const STALE = 0.55;
 type TopicLink = (topic: string) => string;
 
 export function WikiMode() {
-	const { spot, to } = useNav();
+	const { spot } = useNav();
 	const { find } = spot;
 	const [toggled, setToggled] = useState<TopicToggles>(new Map());
-	const topics = useTopics(find);
-	const roots = useMemo(() => topicTree(topics.data ?? []), [topics.data]);
-	const topicLink: TopicLink = topic => to({ find: { ...find, topic }, entry: null, revision: null });
+	const wiki = useWiki(find);
+	const roots = topicTree(wiki.counts);
+	const topicLink: TopicLink = topic => wikiIndexHref(spot, { topic }, spot.at, wiki.peers.data ?? []);
 	const tree = { roots, href: topicLink, toggled, onToggle: setToggled };
 	return (
-		// Side by side needs room for both: below `sm` the topics go above the page.
 		<Flex direction={{ base: "column", sm: "row" }} align={{ base: "stretch", sm: "flex-start" }} gap="lg" style={{ minHeight: 0 }}>
 			<Box component="nav" w={{ base: "100%", sm: RAIL }} style={{ flexShrink: 0 }} aria-label="Topics">
-				{/* The bar is drawn over the content: without the offset its 12px covered the counts on the right. */}
 				<ScrollArea.Autosize mah={{ base: "30vh", sm: "70vh" }} type="auto" offsetScrollbars="y">
-					<QueryState query={topics} empty={roots.length === 0 && "No entries match, so there are no topics."} />
-					{roots.length > 0 &&
-						// The tree is this instance's: an entry of a linked instance has no place in it.
-						(spot.entry === null || spot.at !== null ? (
-							<TopicTree {...tree} selected={find.topic.trim()} />
-						) : (
-							<PageTopicTree id={spot.entry} revision={spot.revision} tree={tree} />
-						))}
+					<TopicStatus wiki={wiki} empty={roots.length === 0} />
+					{roots.length > 0 && (
+						spot.entry === null ? <TopicTree {...tree} selected={find.topic.trim()} /> : (
+							<PageTopicTree id={spot.entry} revision={spot.revision} at={spot.at} tree={tree} />
+						)
+					)}
 				</ScrollArea.Autosize>
 			</Box>
 			<Box flex={1} miw={0} maw="80ch">
 				{spot.entry === null ? (
-					<WikiIndex roots={roots} counted={topics.data !== undefined} topicLink={topicLink} />
-				) : spot.at !== null ? (
-					// Read where it is kept, with what can be done to it from here: the same as beside a list.
-					<EntryPane key={`${spot.at} ${spot.entry}`} id={spot.entry} revision={spot.revision} at={spot.at} />
+					<WikiIndex roots={roots} wiki={wiki} topicLink={topicLink} />
 				) : (
-					<WikiPage key={spot.entry} id={spot.entry} revision={spot.revision} topicLink={topicLink} />
+					<WikiPage key={`${spot.at ?? ""} ${spot.entry}`} id={spot.entry} revision={spot.revision} at={spot.at} topicLink={topicLink} />
 				)}
 			</Box>
 		</Flex>
+	);
+}
+
+function TopicStatus({ wiki, empty }: { wiki: WikiQuery; empty: boolean }) {
+	return (
+		<Stack gap="xs" role="status">
+			{wiki.needsPeers && <QueryState query={wiki.peers} />}
+			{wiki.ready && wiki.origins.length === 0 && (
+				<Text size="sm" c="dimmed">No selected instance is linked. This instance is excluded.</Text>
+			)}
+			{wiki.topics.map((query, index) => (
+				<Stack key={wiki.origins[index] ?? "here"} gap={2}>
+					{(query.isPending || query.isFetching || query.error) && (
+						<Text size="xs" c="dimmed">Topics on {wiki.origins[index] ?? "this instance"}</Text>
+					)}
+					<QueryState query={query} />
+					{query.isFetching && !query.isPending && <Text size="xs" c="dimmed">Updating topic counts.</Text>}
+				</Stack>
+			))}
+			{wiki.counted && !wiki.complete && <Text size="xs" c="orange">Topic counts are partial or out of date.</Text>}
+			{wiki.complete && wiki.origins.length > 0 && empty && <Text size="sm" c="dimmed">No matching topics.</Text>}
+		</Stack>
+	);
+}
+
+function SearchStatus({ wiki }: { wiki: WikiQuery }) {
+	return (
+		<Stack gap="xs">
+			<QueryState query={wiki.ready ? wiki.pages : wiki.peers} />
+			{wiki.pages.isPlaceholderData && <Text size="sm" c="dimmed">Updating pages for the selected filters and instances.</Text>}
+			{wiki.pages.isFetching && !wiki.pages.isPending && !wiki.pages.isPlaceholderData && (
+				<Text size="sm" c="dimmed">Refreshing pages; showing the last answer.</Text>
+			)}
+			{wiki.answer && <Answers answers={wiki.answer.instances} local={wiki.sources.local} />}
+			{wiki.answer && !wiki.searchComplete && <Text size="sm" c="orange">Search results are partial, out of date or unavailable.</Text>}
+		</Stack>
 	);
 }
 
@@ -87,13 +117,15 @@ export function WikiMode() {
 function PageTopicTree({
 	id,
 	revision,
+	at,
 	tree,
 }: {
 	id: string;
 	revision: number | null;
+	at: string | null;
 	tree: { roots: readonly TopicNode[]; href: TopicLink; toggled: TopicToggles; onToggle(next: TopicToggles): void };
 }) {
-	const detail = useEntry(id, revision);
+	const detail = useEntry(id, revision, at);
 	return <TopicTree {...tree} selected={detail.data?.topic ?? ""} />;
 }
 
@@ -116,12 +148,15 @@ function Crumbs({ topic, topicLink }: { topic: string; topicLink: TopicLink }) {
 
 function PageItem({ entry }: { entry: EntryResult }) {
 	const nav = useNav();
+	const names = usePeerNames();
+	const at = entry.home === null ? null : (names.get(entry.home) ?? entry.home);
 	return (
 		<Stack gap={2}>
 			<Group gap={6} align="baseline" wrap="wrap">
-				<Anchor size="sm" fw={500} href={nav.entry(entry.id)}>
+				<Anchor size="sm" fw={500} href={nav.entry(entry.id, at)}>
 					{entry.restricted ? "Restricted entry" : entry.title}
 				</Anchor>
+				{entry.home !== null && <Badge size="xs" variant="light" color="grape">on {instanceLabel(entry.home, names)}</Badge>}
 				{isNote(entry) ? (
 					<NoteMark resolved={entry.retired} />
 				) : (
@@ -151,16 +186,15 @@ function PageItem({ entry }: { entry: EntryResult }) {
  * pages in the order asked for, then the pages filed under the topic itself. A search by meaning
  * gets its pages in one list instead, closest first: the topic counts know nothing of closeness.
  */
-function WikiIndex({ roots, counted, topicLink }: { roots: readonly TopicNode[]; counted: boolean; topicLink: TopicLink }) {
+function WikiIndex({ roots, wiki, topicLink }: { roots: readonly TopicNode[]; wiki: WikiQuery; topicLink: TopicLink }) {
 	const { find } = useNav().spot;
 	const topic = find.topic.trim();
-	// As many as one answer holds: the pages are shared out over the topics below.
-	const pages = useEntryList(find, QUERY_MAX);
-	const entries = pages.data ?? [];
+	const { pages, entries, counted } = wiki;
 	const node = topic === "" ? null : findTopic(roots, topic);
 	const below = topic === "" ? roots : (node?.children ?? []);
 	const total = topic === "" ? roots.reduce((sum, root) => sum + root.total, 0) : (node?.total ?? 0);
 	const here = entries.filter(entry => entry.topic === topic);
+	const uncounted = entries.filter(entry => entry.topic !== topic && !below.some(child => isWithin(entry.topic, child.topic)));
 	const searched = meaningText(find) !== null;
 	const ranked =
 		find.order === "top"
@@ -180,11 +214,11 @@ function WikiIndex({ roots, counted, topicLink }: { roots: readonly TopicNode[];
 		return (
 			<Stack gap="md" component="article">
 				{heading}
-				<QueryState query={pages} />
-				<MeaningFound query={pages} found={entries.length} />
+				<SearchStatus wiki={wiki} />
+				{wiki.searchComplete && <MeaningFound query={pages} found={entries.length} />}
 				<Stack gap="sm" opacity={pages.isPlaceholderData ? STALE : 1}>
 					{entries.map(entry => (
-						<PageItem key={entry.id} entry={entry} />
+						<PageItem key={wikiEntryKey(entry)} entry={entry} />
 					))}
 				</Stack>
 				{entries.length >= QUERY_MAX && (
@@ -201,7 +235,7 @@ function WikiIndex({ roots, counted, topicLink }: { roots: readonly TopicNode[];
 			{counted && (
 				<Group gap="md" align="baseline">
 					<Text size="xs" c="dimmed">
-						{count(total, "page")}
+						{count(total, "page")}{!wiki.complete && " (partial or out of date)"}
 					</Text>
 					{below.length > 0 && (
 						<Text size="xs" c="dimmed">
@@ -213,8 +247,8 @@ function WikiIndex({ roots, counted, topicLink }: { roots: readonly TopicNode[];
 					</Text>
 				</Group>
 			)}
-			<QueryState query={pages} />
-			{counted && pages.data && total === 0 && entries.length === 0 && (
+			<SearchStatus wiki={wiki} />
+			{wiki.complete && wiki.searchComplete && total === 0 && entries.length === 0 && (
 				<Text size="sm" c="dimmed">
 					{topic === "" ? "No pages match." : "No pages match at or below this topic."}
 				</Text>
@@ -245,7 +279,7 @@ function WikiIndex({ roots, counted, topicLink }: { roots: readonly TopicNode[];
 									)}
 									<Stack gap="xs">
 										{first.map(entry => (
-											<PageItem key={entry.id} entry={entry} />
+											<PageItem key={wikiEntryKey(entry)} entry={entry} />
 										))}
 									</Stack>
 									{child.total > first.length && (
@@ -264,9 +298,15 @@ function WikiIndex({ roots, counted, topicLink }: { roots: readonly TopicNode[];
 					<Title order={3}>{below.length > 0 ? "Pages filed under this topic itself" : "Pages"}</Title>
 					<Stack gap="sm" opacity={pages.isPlaceholderData ? STALE : 1}>
 						{here.map(entry => (
-							<PageItem key={entry.id} entry={entry} />
+							<PageItem key={wikiEntryKey(entry)} entry={entry} />
 						))}
 					</Stack>
+				</Stack>
+			)}
+			{uncounted.length > 0 && (
+				<Stack gap="sm">
+					<Title order={3}>Pages with unavailable topic counts</Title>
+					{uncounted.map(entry => <PageItem key={wikiEntryKey(entry)} entry={entry} />)}
 				</Stack>
 			)}
 			{entries.length >= QUERY_MAX && (
@@ -278,23 +318,31 @@ function WikiIndex({ roots, counted, topicLink }: { roots: readonly TopicNode[];
 	);
 }
 
-function WikiPage({ id, revision, topicLink }: { id: string; revision: number | null; topicLink: TopicLink }) {
-	const detail = useEntry(id, revision);
+function WikiPage({ id, revision, at, topicLink }: { id: string; revision: number | null; at: string | null; topicLink: TopicLink }) {
+	const nav = useNav();
+	const detail = useEntry(id, revision, at);
+	const peers = usePeers().data ?? [];
+	const within = useMemo(() => ({
+		...navFrom(nav.spot, at),
+		narrowed: (change: Partial<typeof nav.spot.find>) => wikiIndexHref(nav.spot, change, at, peers),
+	}), [nav.spot, at, peers]);
 	return (
-		<Stack gap="md" component="article">
-			<QueryState query={detail} />
-			{detail.data &&
-				(detail.data.restricted ? (
-					<StubPage entry={detail.data} topicLink={topicLink} />
-				) : isNote(detail.data) ? (
-					<>
-						<Crumbs topic={detail.data.topic} topicLink={topicLink} />
-						<NoteBody entry={detail.data} heading={title => <Title order={2}>{title}</Title>} />
-					</>
-				) : (
-					<Page entry={detail.data} topicLink={topicLink} />
-				))}
-		</Stack>
+		<NavContext.Provider value={within}>
+			<Stack gap="md" component="article">
+				<QueryState query={detail} />
+				{detail.data &&
+					(detail.data.restricted ? (
+						<StubPage entry={detail.data} topicLink={topicLink} />
+					) : isNote(detail.data) && detail.data.home === null ? (
+						<>
+							<Crumbs topic={detail.data.topic} topicLink={topicLink} />
+							<NoteBody entry={detail.data} heading={title => <Title order={2}>{title}</Title>} />
+						</>
+					) : (
+						<Page entry={detail.data} topicLink={topicLink} />
+					))}
+			</Stack>
+		</NavContext.Provider>
 	);
 }
 
@@ -306,14 +354,17 @@ function StubPage({ entry, topicLink }: { entry: EntryStub; topicLink: TopicLink
 			<BranchBanner entry={entry} />
 			{entry.summary !== null && <Prose text={entry.summary} />}
 			<EntryFacts entry={entry} />
-			<AccessRequest id={entry.id} />
+			{entry.home === null ? <AccessRequest id={entry.id} /> : (
+				<Text size="sm" c="dimmed">Access must be requested on the instance that holds this page.</Text>
+			)}
 		</Stack>
 	);
 }
 
 function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }) {
 	const nav = useNav();
-	const history = useEntryHistory(entry.id);
+	const history = useEntryHistory(entry.id, entry.home);
+	const peers = usePeers().data ?? [];
 	const current = entry.revision === entry.latest_revision;
 	const change = history.data?.find(revision => revision.revision === entry.revision)?.change ?? null;
 	// Which fold at the foot of the page is open; "history" is what the line above it opens.
@@ -325,9 +376,10 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 				{entry.title}
 			</Title>
 			<Group gap="sm" wrap="wrap" align="baseline">
-				<Anchor size="sm" href={typeHref(entry.type, entry.version)}>
-					{entry.type}
-				</Anchor>
+				{entry.home === null ? (
+					<Anchor size="sm" href={typeHref(entry.type, entry.version)}>{entry.type}</Anchor>
+				) : <Text size="sm">{entry.type}</Text>}
+				{isNote(entry) && <NoteMark resolved={entry.retired} />}
 				<Text size="xs" c="dimmed">
 					revised by {entry.revised_by.handle}
 				</Text>
@@ -338,7 +390,7 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 					</Badge>
 				)}
 				{entry.tags.map(tag => (
-					<Anchor key={tag} size="xs" href={nav.to({ find: { ...nav.spot.find, tags: [tag] }, entry: null, revision: null })}>
+					<Anchor key={tag} size="xs" href={wikiIndexHref(nav.spot, { tags: [tag] }, nav.home, peers)}>
 						<Badge size="xs" variant="light" color="gray" tt="none">
 							{tag}
 						</Badge>
@@ -347,7 +399,8 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 				{!isPublic(entry.scope) && <ScopeBadges scope={entry.scope} size="xs" />}
 				{entry.branch !== null && <BranchMark branch={entry.branch} />}
 			</Group>
-			<SendToChannel entry={entry.id} />
+			{entry.home === null && <SendToChannel entry={entry.id} />}
+			{entry.home !== null && <HomeBanner entry={entry} home={entry.home} />}
 			<ImportedBanner entry={entry} />
 			<RevisionBanner entry={entry} />
 			<BranchBanner entry={entry} />
@@ -357,8 +410,9 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 
 			<Stack gap="xs">
 				<Title order={3}>Referenced by</Title>
-				<Referrers id={entry.id} />
+				<Referrers id={entry.id} home={entry.home} />
 			</Stack>
+			{entry.home === null && <>
 			<Stack gap="xs">
 				<Title order={3}>Notes</Title>
 				<EntryNotes entry={entry} />
@@ -370,6 +424,7 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 				</Group>
 				<SharedIn id={entry.id} />
 			</Stack>
+			</>}
 			<Stack gap="xs">
 				<Title order={3}>Related scopes</Title>
 				{entry.related_scopes.length === 0 ? (
@@ -385,10 +440,11 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 			</Stack>
 
 			<Stack gap="xs" component="footer">
+				<QueryState query={history} />
 				<Text size="xs" c="dimmed">
 					Revision {entry.revision}
 					{!current && ` of ${entry.latest_revision}`}, made by {entry.revised_by.handle} on {fullTime(entry.revised_at)}
-					{change !== null ? `: ${change}` : entry.revision === 1 ? ". First recorded." : "."}{" "}
+					{change !== null ? `: ${change}` : entry.revision === 1 && history.data ? ". First recorded." : "."}{" "}
 					<Anchor size="xs" component="button" type="button" onClick={() => setOpen("history")}>
 						History
 					</Anchor>
@@ -403,7 +459,7 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 						</Accordion.Control>
 						<Accordion.Panel>
 							<Stack gap="md">
-								<Vote id={entry.id} />
+								<Vote id={entry.id} home={entry.home} />
 								<Text fw={600}>{current ? "Assessments" : `Assessments of revision ${entry.revision}`}</Text>
 								<Assessments entry={entry} />
 							</Stack>
@@ -424,7 +480,7 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 							</Stack>
 						</Accordion.Panel>
 					</Accordion.Item>
-					{current && !entry.retired && (
+					{entry.home === null && current && !entry.retired && (
 						<Accordion.Item value="retire">
 							<Accordion.Control>Retire</Accordion.Control>
 							<Accordion.Panel>

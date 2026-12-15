@@ -1566,8 +1566,10 @@ interface RevisionRow extends PrincipalColumns {
 /**
  * Every revision of the entry, newest first. A reader outside the entry's scope learns who revised
  * it when and how it was assessed, but neither titles nor change notes: both are content.
+ * With `peer`, history is readable-only: current entry visibility and the peer's read entitlement
+ * are checked in the same statement as the revisions. An empty list means missing or denied.
  */
-export async function entryHistory(sql: SQL, caller: Caller, id: string): Promise<EntryRevision[]> {
+export async function entryHistory(sql: SQL, caller: Caller, id: string, peer?: string): Promise<EntryRevision[]> {
 	const rows: RevisionRow[] = await sql`
 		select r.revision, r.revised_at, r.retired,
 			case when v.readable then r.change end as change,
@@ -1587,8 +1589,18 @@ export async function entryHistory(sql: SQL, caller: Caller, id: string): Promis
 		join principals p on p.id = r.revised_by
 		left join principals cp on cp.id = r.curated_by
 		where en.id = ${id}
+			and (${peer ?? null}::text is null or (v.readable and exists (
+				select 1 from peers pe
+				where pe.id = ${peer ?? null}::text and pe.status = 'accepted'
+					and (pe.tier = 'mine' or exists (
+						select 1 from peer_grants g
+						where g.peer = pe.id and (g.principal_id is null or g.principal_id = ${caller.principal.id}::uuid)
+							and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
+							and (g.read_all or g.write_all or cardinality(g.read_scopes) > 0 or cardinality(g.write_scopes) > 0)
+					))
+			)))
 		order by r.revision desc`;
-	if (rows.length === 0) throw unknownEntry(id);
+	if (rows.length === 0 && peer === undefined) throw unknownEntry(id);
 	return rows.map(r => ({
 		revision: r.revision,
 		revised_by: toPrincipal(r),

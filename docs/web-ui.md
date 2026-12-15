@@ -79,7 +79,7 @@ Every filter with several values is a list of checkboxes, so the choices are in 
 - Order: best match else newest, newest first, or highest weight first. Result size: 20, 50 or 100.
 - **Retired too**, to include retired entries and resolved notes.
 - **Notes**: hidden (the default), with notes, or only notes; in the URL `notes=include` or `notes=only`. The heading carries the number of notes that wait for review. See below.
-- **Instances**, when this instance is linked with others: where the list searches. See "Other instances" below.
+- **Instances**, in List and Wiki: where to search. See "Other instances" below.
 
 In the graph:
 
@@ -114,13 +114,15 @@ An entry outside a reader's scope shows only its stub, with a form to request ac
 
 ### Other instances
 
-With linked instances ([Collaboration between instances](collaboration.md)), the **List** can search them too.
+With linked instances ([Collaboration between instances](collaboration.md)), **List** and **Wiki** can search them too.
 
 - The **Instances** filter ticks where to look: this instance, my other instances (those linked as your own), every linked instance, or one by name. The default is this instance and your other ones; in the URL `in=here,all`, `in=here,<name>` and so on. Each instance answers from what it holds, as far as it lets you read.
 - Above the results a line says what each instance asked did: how many entries it answered with, that it refused and why, that it could not be reached or did not answer in time, or that it was skipped because it could not be reached a moment ago. An instance that did not answer is missing from the list, and the line is how you know.
 - A result from another instance is marked **on <instance>**, and its writers are shown as `handle@instance`.
-- **Tree**, **Wiki** and **Graph** show this instance only: topic counts and the graph are worked out by one instance, and only a result list can be put together from several. The rail says so in place of the filter.
-- An entry of another instance opens in the same drawer (`&at=<instance>` in the URL), with a banner saying where it is kept. It is read there each time. Upvotes and assessments are recorded there, under your name. Its references and the entries that refer to it are followed there. Its history, notes about it, where it was shared, its scope and retiring it are that instance's and are not offered.
+- **Wiki** reads linked knowledge as document pages, without importing it. Its topic tree combines complete topic counts from each selected instance, independently of the first 100 matching pages shown in the index. Open a topic to find its pages; topic and tag links keep the filters and selected instances. If a linked page was opened directly, those links also include its home instance. Topics whose pages fall beyond the result limit still appear in the tree. Counts ignore semantic closeness, just as they do for local knowledge.
+- Wiki reports topic-count failures separately from search failures and marks incomplete or out-of-date counts. An unavailable instance is not treated as an empty knowledge base, and excluding this instance never falls back to local pages.
+- **Tree** and **Graph** show this instance only. The rail links to Wiki instead of offering the instance selector.
+- An entry of another instance opens in the same drawer, or as a document page in Wiki (`&at=<instance>` in the URL), with a banner saying where it is kept. It is read there each time, using its source's schema. Upvotes and assessments are recorded there, under your name. References and referring entries stay there, even when a local copy has the same id. Wiki revision links and browser back/forward preserve that origin; an older peer that cannot provide history reports an error instead of displaying local history. Notes about it, sharing to local channels, changing its scope and retiring it are not offered.
 - **Import a copy here** copies it into this instance under the same id, with a scope you choose (everyone unless narrowed). The copy is this instance's own from then on. If the entry's type is not defined here it is defined from the other instance's, with the types it references; the entries it references have to be imported first, and the refusal names them.
 - An imported entry says so in a banner: where it came from, from which revision and when, with a link to the original and **Update the copy from the original**, which makes a new revision when the original changed. In lists it is marked **imported**.
 

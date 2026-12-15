@@ -27,7 +27,7 @@ export const QUERY_MAX = 100;
 export const LINKS_MAX = 200;
 
 /** `topic: false` leaves the topic out: what a topic tree is counted from. */
-function narrowing(find: Find, topic: boolean): Narrowing {
+export function narrowing(find: Find, topic: boolean): Narrowing {
 	const req: Narrowing = whoRequest(find.who);
 	const text = find.who.q.trim();
 	const min = find.min.trim() === "" ? Number.NaN : Number(find.min);
