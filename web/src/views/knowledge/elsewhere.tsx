@@ -190,11 +190,12 @@ export function ImportedBanner({ entry }: { entry: EntryDetail }) {
 			<Stack gap="xs">
 				<Text size="sm">
 					<Text span fw={600} inherit>
-						A copy.
+						A local copy.
 					</Text>{" "}
-					Imported from the linked instance {from}, from revision {imported.revision} of the
-					original, on {fullTime(imported.at)}. Since then it is this instance's own: it has its own scope, revisions and
-					feedback, and does not follow the original.{" "}
+					{/* Neutral on purpose: a copy may be kept in step by a subscription or be one imported once, and
+					    the banner cannot tell which, so it says only where it came from and when it was last copied. */}
+					Its source is the linked instance {from}; it was last copied at revision {imported.revision} of the original, on{" "}
+					{fullTime(imported.at)}.{" "}
 					{linked ? (
 						<Anchor size="sm" href={nav.entry(entry.id, names.get(imported.instance))}>
 							Open the original
