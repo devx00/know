@@ -561,7 +561,11 @@ describe("on Linux", () => {
 		// Started with the desktop and stopped with it: there is nothing to show a notification on, or open a terminal in, without one.
 		expect(notify).toContain("\nPartOf=graphical-session.target\nAfter=graphical-session.target\n");
 		expect(notify).toContain("\nWantedBy=graphical-session.target\n");
-		expect(written(box, actions, `${UNITS}/dev.know.handoff.service`)).toContain("\nWantedBy=graphical-session.target\n");
+		const handoff = written(box, actions, `${UNITS}/dev.know.handoff.service`);
+		expect(handoff).toContain("\nWantedBy=graphical-session.target\n");
+		// A session the watcher started is not ended with it: systemd would end every process of the unit otherwise.
+		expect(handoff).toContain("\nRestartSec=30\nKillMode=process\n\n[Install]\n");
+		for (const other of [link, notify, written(box, actions, `${UNITS}/dev.know.curate.service`)]) expect(other).not.toContain("KillMode");
 		const text = describePlan(box.host, state, actions, STAMP);
 		expect(text).toContain("the login service: %h/.local/bin/know notify");
 		expect(text).not.toContain("[Service]");

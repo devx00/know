@@ -174,9 +174,11 @@ export function plist(label: string, about: string, command: string, throttle: n
 /**
  * A systemd user unit that runs `command` from login until logout and is started again
  * `restart` seconds after it stops. `desktop`: it belongs to the graphical session, started with
- * it and stopped with it, because what it does needs a desktop to show it on.
+ * it and stopped with it, because what it does needs a desktop to show it on. `outlived`: what
+ * `command` starts goes on when the unit stops or is restarted; systemd otherwise ends every
+ * process a unit started with it, detached or not.
  */
-export function unit(description: string, about: string, command: string, restart: number, desktop: boolean): string {
+export function unit(description: string, about: string, command: string, restart: number, desktop: boolean, outlived = false): string {
 	const target = desktop ? "graphical-session.target" : "default.target";
 	return `# ${about}
 # Written by \`know setup\`: run \`know setup services\` to change or remove it, \`know setup --check\` to see its state.
@@ -187,7 +189,7 @@ ${desktop ? `PartOf=${target}\nAfter=${target}\n` : ""}
 ExecStart=${command}
 Restart=always
 RestartSec=${restart}
-
+${outlived ? "KillMode=process\n" : ""}
 [Install]
 WantedBy=${target}
 `;
@@ -207,13 +209,14 @@ export function linkServiceCommand(manager: ServiceManager, binary: string, home
 
 /**
  * The login services that run a command of `know`: what each is called, the words after `know`,
- * where its output goes under launchd, and whether it needs the desktop (a notification is shown
- * on it, a hand-off opens a terminal there).
+ * where its output goes under launchd, whether it needs the desktop (a notification is shown
+ * on it, a hand-off opens a terminal there), and whether what it starts outlives it (a session
+ * started for a hand-off is not ended by a restart of the watcher).
  */
 export const KNOW_SERVICES = {
-	curator: { what: "curator", words: ["curate", "--watch"], log: "know-curate.log", throttle: 30, desktop: false },
-	notify: { what: "notifier", words: ["notify"], log: "know-notify.log", throttle: 30, desktop: true },
-	handoff: { what: "hand-off watcher", words: ["handoff", "--watch"], log: "know-handoff.log", throttle: 30, desktop: true },
+	curator: { what: "curator", words: ["curate", "--watch"], log: "know-curate.log", throttle: 30, desktop: false, outlived: false },
+	notify: { what: "notifier", words: ["notify"], log: "know-notify.log", throttle: 30, desktop: true, outlived: false },
+	handoff: { what: "hand-off watcher", words: ["handoff", "--watch"], log: "know-handoff.log", throttle: 30, desktop: true, outlived: true },
 } as const;
 export type KnowService = keyof typeof KNOW_SERVICES;
 
@@ -231,6 +234,7 @@ interface ServiceSpec {
 	about: string;
 	throttle: number;
 	desktop: boolean;
+	outlived: boolean;
 }
 
 /**
@@ -238,7 +242,7 @@ interface ServiceSpec {
  * that command, unless `restart`: the program behind the command is being replaced.
  */
 function installService(state: State, manager: ServiceManager, service: Service, spec: ServiceSpec, restart = false): Step[] {
-	const { what, command, about, throttle, desktop } = spec;
+	const { what, command, about, throttle, desktop, outlived } = spec;
 	// launchd keeps a loaded job running; systemd leaves a unit that was stopped stopped until the next login.
 	const kept = manager === "launchd" || service.pid !== null || service.restarting;
 	if (service.loaded && service.command === command && !restart && kept) return [];
@@ -249,7 +253,7 @@ function installService(state: State, manager: ServiceManager, service: Service,
 					{
 						kind: "write",
 						path: service.file,
-						content: manager === "launchd" ? plist(service.label, about, command, throttle) : unit(`Know ${what}`, about, command, throttle, desktop),
+						content: manager === "launchd" ? plist(service.label, about, command, throttle) : unit(`Know ${what}`, about, command, throttle, desktop, outlived),
 						mode: 0o644,
 						what: `the login service: ${command}`,
 					},
@@ -309,7 +313,7 @@ function linkService(state: State, answers: Answers): Step[] {
 	if (binary === null) return [{ kind: "manual", what: "`know-link` is not installed, so there is nothing for a login service to run: install it first (`know setup link`)." }];
 	const command = linkServiceCommand(manager, binary, state.home, wantedReach(state, answers), switchesAfter(state, answers));
 	const about = serviceAbout(manager, "know-link run", state.services.link.label, "know-link.log");
-	return installService(state, manager, state.services.link, { what: "link endpoint", command, about, throttle: 10, desktop: false }, answers.link_install === true);
+	return installService(state, manager, state.services.link, { what: "link endpoint", command, about, throttle: 10, desktop: false, outlived: false }, answers.link_install === true);
 }
 
 /** What `COMPOSE_FILE` in `.env` has to be for knowd to take the link endpoint or not, keeping every other line. */
@@ -641,7 +645,7 @@ function byPath(state: State, answers: Answers, id: KnowService): Step[] {
 }
 
 function knowService(state: State, answers: Answers, id: KnowService): Step[] {
-	const { what, words, throttle, log, desktop } = KNOW_SERVICES[id];
+	const { what, words, throttle, log, desktop, outlived } = KNOW_SERVICES[id];
 	const typed = `know ${words.join(" ")}`;
 	const { manager } = state;
 	if (manager === null) return [{ kind: "manual", what: `${NO_MANAGER}. Start the ${what} from your own service manager: \`${typed}\`.` }];
@@ -650,7 +654,7 @@ function knowService(state: State, answers: Answers, id: KnowService): Step[] {
 		return [{ kind: "manual", what: `The \`know\` at ${state.know.path} has no \`${typed}\`: build the current one (docs/cli.md, "Building it"), then \`know setup services\`.` }];
 	}
 	const service = state.services[id];
-	const spec: ServiceSpec = { what, command: knowServiceCommand(manager, state.know.path, state.home, id), about: serviceAbout(manager, typed, service.label, log), throttle, desktop };
+	const spec: ServiceSpec = { what, command: knowServiceCommand(manager, state.know.path, state.home, id), about: serviceAbout(manager, typed, service.label, log), throttle, desktop, outlived };
 	return [...byPath(state, answers, id), ...installService(state, manager, service, spec)];
 }
 
