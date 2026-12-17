@@ -1,0 +1,77 @@
+name: CLI release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Stable tag to test-build only (for example v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+      KNOW_RELEASE_PUBLIC_KEY: ${{ github.repository == 'devx00/know' && github.event_name == 'push' && vars.KNOW_RELEASE_PUBLIC_KEY || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test cli/test web/test
+      - run: bun scripts/release.ts build "$RELEASE_TAG"
+      - name: Smoke-test Linux binary
+        run: test "$(dist/release/know-linux-x64 version --json | jq -r .version)" = "${RELEASE_TAG#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: know-release
+          path: dist/release/know-*
+          if-no-files-found: error
+
+  publish:
+    if: github.repository == 'devx00/know' && github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: know-release
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      KNOW_RELEASE_PUBLIC_KEY: ${{ vars.KNOW_RELEASE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/download-artifact@v4
+        with:
+          name: know-release
+          path: dist/release
+      - name: Verify tag is on upstream master
+        run: |
+          git fetch origin master
+          git merge-base --is-ancestor HEAD FETCH_HEAD
+      - name: Sign manifest
+        env:
+          KNOW_RELEASE_PRIVATE_KEY: ${{ secrets.KNOW_RELEASE_PRIVATE_KEY }}
+        run: bun scripts/release.ts sign "$RELEASE_TAG"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" dist/release/know-* --verify-tag --draft --generate-notes
+          gh release edit "$RELEASE_TAG" --draft=false --latest

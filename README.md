@@ -15,7 +15,7 @@ More pictures of the web UI are in [docs/web-ui.md](docs/web-ui.md), of the term
 Know can be used for coding work or other subjects described by its entry types. Each instance has one local owner and their agents; people collaborate through linked instances rather than separate authenticated accounts on one daemon.
 
 - **Runtime:** the supplied Compose stack runs Postgres with pgvector, Ollama and the Bun/TypeScript daemon. Use a Compose-compatible container runtime; colima is one option on macOS.
-- **CLI:** build from this checkout with Bun. CI pins Bun **1.4.5** and uses `bun install --frozen-lockfile`; use that version for the same dependency setup. The CLI package is private, and this repository's CI builds binaries but does not publish releases.
+- **CLI:** build from this checkout with Bun. CI pins Bun **1.4.5** and uses `bun install --frozen-lockfile`; use that version for the same dependency setup. The CLI package is private. Stable upstream tags can publish binaries to GitHub; see [CLI releases and updates](docs/releases.md).
 - **Optional linking:** `know-link` is a Rust transport endpoint built on iroh. Its manifest requires Rust **1.91** or newer. A standalone instance does not need it.
 - **Storage:** allow room for container images, the embedding model, database volumes and backups. Requirements grow with the data; no fixed memory or disk budget is promised.
 
