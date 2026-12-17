@@ -42,6 +42,11 @@ export interface TaskChange {
 	ready: Task[];
 	/** The change itself, for the work queues it frees other tasks for ({@link TaskCause}). */
 	cause: TaskCause;
+	/**
+	 * The event the change recorded, for an instance that holds the task's other half to record
+	 * under the same id, so that being told twice changes nothing. Null for a creation.
+	 */
+	recorded: { id: string; at: string } | null;
 }
 
 /** How often a change is re-planned when the task changed underneath it before giving up. */
@@ -173,19 +178,19 @@ async function decorate(sql: SQL, reader: string | null, tasks: readonly Task[])
 		select t.id, t.areas,
 			coalesce((
 				select json_agg(json_build_object('id', b.id, 'status', b.status,
-					'title', case when know_admits(b.scope, b.created_by, ${reader}::uuid) then b.title end)
+					'title', case when ${reader}::uuid is not null and know_admits(b.scope, b.created_by, ${reader}::uuid) then b.title end)
 					order by b.created_at, b.id)
 				from task_dependencies d join tasks b on b.id = d.blocker
 				where d.task = t.id), '[]'::json) as blocked_by,
 			coalesce((
 				select json_agg(json_build_object('id', w.id, 'status', w.status,
-					'title', case when know_admits(w.scope, w.created_by, ${reader}::uuid) then w.title end)
+					'title', case when ${reader}::uuid is not null and know_admits(w.scope, w.created_by, ${reader}::uuid) then w.title end)
 					order by w.created_at, w.id)
 				from task_dependencies d join tasks w on w.id = d.task
 				where d.blocker = t.id), '[]'::json) as blocks,
 			coalesce((
 				select json_agg(json_build_object('id', h.id, 'status', h.status,
-					'title', case when know_admits(h.scope, h.created_by, ${reader}::uuid) then h.title end,
+					'title', case when ${reader}::uuid is not null and know_admits(h.scope, h.created_by, ${reader}::uuid) then h.title end,
 					'areas', array(select unnest(t.areas) intersect select unnest(h.areas))))
 				from tasks h
 				where h.status = 'claimed' and h.id <> t.id and h.areas && t.areas), '[]'::json) as held
@@ -272,6 +277,17 @@ export async function visibleTask(sql: SQL, caller: Caller, id: string): Promise
 	const task = toTask(row);
 	await decorate(sql, caller.principal.id, [task]);
 	return task;
+}
+
+/**
+ * How a change finds the task it is made to, when that is not by the caller's scope
+ * ({@link visibleTask}): a principal of a linked instance reaches a task by what that instance is
+ * granted, which is the board's rule ({@link boardTask}). `reader` is whose eyes the tasks named
+ * on either side of its dependencies are shown to; null keeps every title back.
+ */
+export interface Sight {
+	see: () => Promise<Task>;
+	reader: string | null;
 }
 
 /** Row shape of the check in {@link requireAssignable}. */
@@ -523,9 +539,10 @@ async function change(
 	caller: Caller,
 	id: string,
 	plan: (task: Task) => Plan | Promise<Plan>,
+	sight: Sight = { see: () => visibleTask(sql, caller, id), reader: caller.principal.id },
 ): Promise<TaskChange> {
 	for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-		const seen = await visibleTask(sql, caller, id);
+		const seen = await sight.see();
 		const next = await plan(seen);
 		const status = next.status ?? seen.status;
 		const assignee = next.assignee === undefined ? (seen.assignee?.id ?? null) : next.assignee;
@@ -582,7 +599,7 @@ async function change(
 		} catch (err) {
 			if (!(err instanceof Blocked)) throw err;
 			// Someone else took what this change needed while it was being applied.
-			const now = await visibleTask(sql, caller, id);
+			const now = await sight.see();
 			requireReady(caller, now, next.takes ?? "changing", false);
 			throw new KnowError(
 				`${standing(now)}; it was changed by someone else while your request was being applied. Get the task to see where it stands, then try again`,
@@ -591,7 +608,7 @@ async function change(
 		const [row] = rows;
 		if (row) {
 			const task = toTask(row);
-			await decorate(sql, caller.principal.id, [task]);
+			await decorate(sql, sight.reader, [task]);
 			const told = await announce(sql, caller, id, next.notices);
 			return {
 				task,
@@ -599,6 +616,7 @@ async function change(
 				relays: relaysOf(seen, task, event, told),
 				ready: await becameReady(sql, seen, task),
 				cause: causeOf(caller.principal, event.kind, id),
+				recorded: { id: event.id, at: event.at },
 			};
 		}
 	}
@@ -695,8 +713,8 @@ function did(kind: TaskEvent["kind"], what: string): string {
 
 /**
  * What an assignee is told when a task becomes its own, here or (by its instance) elsewhere.
- * `elsewhere` is for the copy an assignee's instance holds: there only notes and a result go
- * back to the task's home, and releasing or reassigning it is refused.
+ * `elsewhere` is for the copy an assignee's instance holds: there notes, a result and giving the
+ * task back go to the task's home, and reassigning it is refused.
  */
 export function assignedNotice(
 	by: Principal,
@@ -706,7 +724,7 @@ export function assignedNotice(
 ): string {
 	const what = `${created ? "created and assigned" : "assigned"} you task ${task.id} "${task.title}"`;
 	const how = elsewhere
-		? "know_task_get to read it, know_task_update to note/complete; it lives on the instance it was assigned from, which is where it can be released or reassigned."
+		? "know_task_get to read it, know_task_update to note/complete/release; it lives on the instance it was assigned from, which is where it can be reassigned."
 		: "know_task_get to read it, know_task_update to note/complete/release.";
 	return `${by.handle} ${what}. ${how}\n${task.description}`;
 }
@@ -781,6 +799,7 @@ export async function createTask(sql: SQL, caller: Caller, req: Req<"task.create
 		relays: [],
 		ready: task.ready ? [task] : [],
 		cause: causeOf(me, "created", task.id),
+		recorded: null,
 	};
 }
 
@@ -929,6 +948,142 @@ export async function recentTasks(sql: SQL, reader: Principal, q: Recent): Promi
 	return tasks;
 }
 
+// ─── The board, for a principal of a linked instance ────────────────────────────────────────
+
+/**
+ * One task as a principal of a linked instance may reach it: a task of this instance that is open
+ * and on the board for it (`know_board_admits`: by its instance's grants, or for a `mine` instance
+ * as a local principal of the same name), or one it holds or held. Null for everything else,
+ * which does not exist for it.
+ */
+export async function boardTask(sql: SQL, actor: string, reader: string | null, id: string): Promise<Task | null> {
+	const rows: TaskRow[] = await sql`
+		select * from task_details
+		where id = ${id}::uuid and home is null
+			and (assignee_id = ${actor}::uuid or (status = 'open' and know_board_admits(scope, creator_id, ${actor}::uuid)))`;
+	const [row] = rows;
+	if (!row) return null;
+	const task = toTask(row);
+	await decorate(sql, reader, [task]);
+	return task;
+}
+
+/** What a principal of a linked instance asks of the board. */
+export interface BoardQuery {
+	status: "ready" | "open" | "blocked";
+	scope?: string[];
+	text?: string;
+	limit: number;
+}
+
+/**
+ * The open tasks on the board for a principal of a linked instance, in the order of
+ * {@link listTasks}: `ready` ones by how much they unblock, the others by their latest change.
+ */
+export async function boardTasks(sql: SQL, actor: string, reader: string | null, q: BoardQuery): Promise<Task[]> {
+	const ready = q.status === "ready" ? true : q.status === "blocked" ? false : null;
+	const scope = q.scope ? sql.array(q.scope, "TEXT") : null;
+	const text = q.text ?? null;
+	const rows: TaskRow[] = await sql`
+		select * from task_details
+		where home is null and status = 'open' and know_board_admits(scope, creator_id, ${actor}::uuid)
+			and (${ready}::boolean is null or know_task_ready(id) = ${ready}::boolean)
+			and (${scope}::text[] is null or scope && ${scope}::text[])
+			and (${text}::text is null or search @@ websearch_to_tsquery('english', ${text}))
+		order by
+			(case when ${ready}::boolean is true
+				then (select count(*) from task_dependencies d where d.blocker = task_details.id) end) desc nulls last,
+			(case when ${ready}::boolean is true then created_at end) asc nulls last,
+			updated_at desc, id
+		limit ${q.limit}`;
+	const tasks = rows.map(toTask);
+	await decorate(sql, reader, tasks);
+	return tasks;
+}
+
+/** Row shape of the lookup in {@link boardWatchers}. */
+interface WatcherRow {
+	peer: string;
+	principals: string[];
+}
+
+/**
+ * The principals of linked instances a task is on the board for, by instance: whom its becoming
+ * ready is news to over there. Only agents this instance has seen, which is everyone who ever
+ * asked its board; `except` is whoever made the change, who is not told of it.
+ */
+export async function boardWatchers(sql: SQL, task: Task, except: string): Promise<WatcherRow[]> {
+	return sql`
+		select p.home as peer, (array_agg(p.id order by p.last_seen desc nulls last))[1:200] as principals
+		from principals p join peers pe on pe.id = p.home
+		where pe.status = 'accepted' and p.kind = 'agent' and p.id <> ${except}::uuid
+			and know_board_admits(${sql.array(task.scope, "TEXT")}, ${task.created_by.id}::uuid, p.id)
+		group by p.home`;
+}
+
+/**
+ * The copy of a task that lives on `home` and that the local principal `by` has just claimed
+ * there: made, or taken up again when this instance held one before (for `by`, or for another
+ * of its principals whose turn is over). Null when the id is not such a copy's here, which a
+ * home that answered honestly cannot cause.
+ */
+export async function claimedCopy(sql: SQL, home: string, by: Principal, said: RemoteChange["task"], event: { id: string; at: string }): Promise<Task | null> {
+	const rows: TaskRow[] = await sql.begin(async tx => {
+		const taken: IdRow[] = await tx`
+			insert into tasks (id, title, description, scope, status, created_by, assignee, created_at, home)
+			values (${said.id}::uuid, ${said.title}, ${said.description}, ${sql.array([by.handle], "TEXT")}, 'claimed',
+				${said.created_by}::uuid, ${by.id}::uuid, ${said.created_at}::timestamptz, ${home})
+			on conflict (id) do update
+				set status = 'claimed', assignee = excluded.assignee, scope = excluded.scope, title = excluded.title,
+					description = excluded.description, updated_at = now()
+				where tasks.home = excluded.home
+			returning id`;
+		if (taken.length === 0) return [];
+		await tx`
+			insert into task_events (id, task, kind, by_principal, at)
+			values (${event.id}::uuid, ${said.id}::uuid, 'claimed', ${by.id}::uuid, ${event.at}::timestamptz)
+			on conflict (id) do nothing`;
+		return tx`select * from task_details where id = ${said.id}::uuid`;
+	});
+	return rows[0] ? toTask(rows[0]) : null;
+}
+
+/** Records on behalf of which local principals a board of a linked instance was asked: who may be told what becomes ready there. */
+export async function askedBoard(sql: SQL, peer: string, principal: string): Promise<void> {
+	await sql`
+		insert into board_askers (peer, principal_id) values (${peer}, ${principal}::uuid)
+		on conflict (peer, principal_id) do update set asked_at = now()`;
+}
+
+/** Of `among`, the local principals that asked the board of `peer` before. */
+export async function boardAskers(sql: SQL, peer: string, among: readonly string[]): Promise<string[]> {
+	if (among.length === 0) return [];
+	const rows: { principal_id: string }[] = await sql`
+		select principal_id from board_askers
+		where peer = ${peer} and principal_id = any(${sql.array([...among], "TEXT")}::text[]::uuid[])`;
+	return rows.map(row => row.principal_id);
+}
+
+/**
+ * What a work queue here is told when a task on the board of the linked instance `peer` becomes
+ * ready. It is not a task of this instance, so the notice says where to claim it.
+ */
+export function readyAbroadNotice(peer: string, task: { id: string; title: string; description: string; areas: readonly string[] }, cause: string | null): string {
+	const areas = task.areas.length === 0 ? "" : ` (areas: ${task.areas.join(", ")})`;
+	const why = cause === null ? "" : ` since ${cause}`;
+	return `task ${task.id} "${oneLine(task.title)}" on ${peer} is ready${why}${areas}. Claim it there before starting (know_task_update op "claim" with instance "${peer}"); a refused claim means another worker took it.\n${task.description}`;
+}
+
+/** What a principal of this instance is told of a ready task on another's board, as knowd's own notice. */
+export async function tellReadyAbroad(sql: SQL, to: readonly string[], text: string): Promise<Posted[]> {
+	if (to.length === 0) return [];
+	const from = await knowd(sql);
+	const posted: Posted[] = [];
+	// No task is named with the message: the task is not this instance's until it is claimed.
+	for (const id of to) posted.push(await sendDirect(sql, from, id, text));
+	return posted;
+}
+
 /** Row shape of the event select in {@link getTask}; the principal is whoever made the change. */
 interface EventRow extends PrincipalColumns {
 	kind: TaskEvent["kind"];
@@ -939,7 +1094,12 @@ interface EventRow extends PrincipalColumns {
 }
 
 export async function getTask(sql: SQL, caller: Caller, id: string): Promise<TaskDetail> {
-	const task = await visibleTask(sql, caller, id);
+	return withHistory(sql, await visibleTask(sql, caller, id));
+}
+
+/** A task with its history, for whoever was found allowed to read it. */
+export async function withHistory(sql: SQL, task: Task): Promise<TaskDetail> {
+	const id = task.id;
 	const rows: EventRow[] = await sql`
 		select e.kind, e.body, e.at,
 			p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
@@ -965,7 +1125,8 @@ export async function getTask(sql: SQL, caller: Caller, id: string): Promise<Tas
 	};
 }
 
-export async function claimTask(sql: SQL, caller: Caller, req: Req<"task.claim">): Promise<TaskChange> {
+/** `sight`: how a principal of a linked instance reaches the task; it claims by the same rule, in the same transaction. */
+export async function claimTask(sql: SQL, caller: Caller, req: Pick<Req<"task.claim">, "id" | "force">, sight?: Sight): Promise<TaskChange> {
 	const me = caller.principal;
 	const force = req.force === true;
 	return change(sql, caller, req.id, task => {
@@ -991,10 +1152,11 @@ export async function claimTask(sql: SQL, caller: Caller, req: Req<"task.claim">
 			event: { kind: "claimed", body: task.ready ? null : `forced by ${me.handle}: ${task.waiting_for?.text ?? "it was not ready"}` },
 			notices: [],
 		};
-	});
+	}, sight);
 }
 
-export async function releaseTask(sql: SQL, caller: Caller, id: string): Promise<TaskChange> {
+/** `sight`: as for {@link claimTask}. */
+export async function releaseTask(sql: SQL, caller: Caller, id: string, sight?: Sight): Promise<TaskChange> {
 	const me = caller.principal;
 	return change(sql, caller, id, task => {
 		requireHome(task, "releasing it");
@@ -1019,7 +1181,7 @@ export async function releaseTask(sql: SQL, caller: Caller, id: string): Promise
 				{ to: [holder?.id], text: `${me.handle} released ${label(task)}: it is open again.` },
 			],
 		};
-	});
+	}, sight);
 }
 
 /** Throws unless the caller may give `task`, as it stands, to `assignee`. */

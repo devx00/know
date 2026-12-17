@@ -79,10 +79,11 @@ check("the new side records what the baseline speaks", cOnA?.speaks?.protocol ==
 // and `task.edit` (a task of one of its principals is not rewritten here) and `channel.observe`
 // (it has no observing, so a direct channel towards it keeps the old shape, owners as participants
 // and all: it accepts a message only from a participant, so dropping them would stop its people
-// writing in their own agents' conversations). The flows below are what still works.
+// writing in their own agents' conversations), and `tasks.claim` (it has no board to ask, so
+// none of its open tasks is listed or claimed from here). The flows below are what still works.
 check(
 	"and misses only what this build has added since the baseline",
-	[...(cOnA?.missing ?? [])].sort().join(",") === "channel.observe,message.remove,replication,task.edit",
+	[...(cOnA?.missing ?? [])].sort().join(",") === "channel.observe,message.remove,replication,task.edit,tasks.claim",
 	cOnA?.missing,
 );
 
@@ -169,6 +170,17 @@ const noEdit = await refused(agentA.req({ op: "task.edit", id: task.id, title: "
 check("rewriting a task whose assignee is on the baseline is refused", noEdit !== null && noEdit.message.includes("older build of Know"), noEdit?.message);
 const unchanged = await agentA.req({ op: "task.get", id: task.id });
 check("and the task is left as it was", unchanged.title === "across versions", unchanged.title);
+// The baseline has no board to ask: listing it and claiming from it are refused here, naming
+// what it lacks, before anything is sent.
+const noBoard = await refused(agentA.req({ op: "task.list", instance: cOnA.name, status: "ready" }));
+check("the board of an instance from before `tasks.claim` is not asked", noBoard !== null && noBoard.message.includes("tasks.claim") && noBoard.message.includes("older build of Know"), noBoard?.message);
+const noTake = await refused(agentA.req({ op: "task.claim", id: crypto.randomUUID(), instance: cOnA.name }));
+check("nor is a task claimed from it", noTake !== null && noTake.message.includes("tasks.claim"), noTake?.message);
+// A grant that lets it take tasks here is recorded and changes nothing for it: a task that
+// becomes ready is not announced to an instance that could not read the announcement.
+await a.req({ op: "peer.grant", peer: cOnA.name, claim: ["api/*"] });
+const openTask = await agentA.req({ op: "task.create", title: "open across versions", description: "nobody over there is told" });
+check("a task that becomes ready beside such a grant is created as usual", openTask.status === "open" && openTask.ready === true, openTask.status);
 
 section("below the minimum: refused, and the owner told");
 // The new instance is started again with a raised minimum; the old one is then below it. The

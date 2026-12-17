@@ -64,6 +64,7 @@ Everything a peer that is not `mine` may do comes from grants. One grant is a po
 | `read` | the scopes whose entries it may search and read. Nothing else exists for it: entries outside them are left out of results rather than stubbed, and naming one by id is refused whether or not it exists |
 | `write`, `write_mode` | the scopes it may record in, applied at once (`direct`) or held as a proposal for someone here to accept (`proposed`) |
 | `tasks` | assigning tasks to the principals it reaches, and talking to them about those tasks |
+| `claim` | the scopes whose open tasks its agents may list, read and claim. Nothing else on the board exists for it, and a task's own `*` admits nobody from another instance. Whatever it claimed it may note on, complete and give back |
 | `expires` | when all of it ends |
 
 **Grants do not add up within one request.** One grant has to cover the whole need: contacting an agent unprompted requires a single grant that gives both `contact` and that agent. Grants accumulate across different requests, not inside one. Every decision, allowed or refused, is written to the peer log (`know peers log`), with the grant that allowed it.

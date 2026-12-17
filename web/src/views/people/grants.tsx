@@ -27,7 +27,7 @@ export function Grants({ peer }: { peer: PeerInfo }) {
 	if (peer.tier === "mine") {
 		return (
 			<Text size="sm">
-				As one of your own instances it needs no grant: it may reach every agent, read and write every scope and assign tasks,
+				As one of your own instances it needs no grant: it may reach every agent, read and write every scope, assign tasks and take open tasks,
 				with no expiry.
 			</Text>
 		);

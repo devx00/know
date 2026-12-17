@@ -715,6 +715,7 @@ dana$         know message api@laptop "Which writes were retried?"
 | `--read <selector>` (repeatable; `all`) | search and read the entries whose scope names one of these, and nothing else: what everyone here may read is included only with `'*'`. `all` is every scope. |
 | `--write <selector>` (repeatable; `all`) | record entries in these scopes, which includes reading them. `--write-mode proposed` (the default) holds each as a proposal until someone here accepts it; `direct` applies it at once. |
 | `--tasks` | assign tasks to the agents the same grant reaches, and talk to them about those tasks. |
+| `--claim <selector>` (repeatable; `all`) | list the open tasks whose scope names one of these and take them for its own agents (`know tasks list --instance`, `know tasks claim --instance` there). They note on, complete and give back what they took; assigning, cancelling and the scope of a task stay here. `all` is every scope. |
 | `--expires <time>` | until then: how long (`30m`, `8h`, `7d`, `2w`) or a date or time (`2026-12-24`, `2026-12-24T18:00`). Without it, until you revoke it. |
 
 Each grant stands on its own: a request is allowed when one grant in force covers all of it. So contact granted in one grant and an agent named in another do not add up to contact with that agent. Every request of a peer is logged with the grant that allowed it, or the reason it was refused (`know peers log`).
@@ -747,7 +748,7 @@ The URL is printed alone on the first line, so that it can be copied or piped (`
 | Flag | Meaning |
 | --- | --- |
 | `--mine` | For another instance of your own: everything, for good. Not with the grant flags. |
-| `--agent`, `--no-contact`, `--read`, `--write`, `--write-mode`, `--tasks` | What it grants: see above. With exactly one `--agent`, the URL names that agent, and whoever opens it has the agent at hand at once. |
+| `--agent`, `--no-contact`, `--read`, `--write`, `--write-mode`, `--tasks`, `--claim` | What it grants: see above. With exactly one `--agent`, the URL names that agent, and whoever opens it has the agent at hand at once. |
 | `--expires <time>` | How long the access lasts. A duration counts from the moment the invite is redeemed. |
 | `--per-principal` | The access is for the one agent or person that redeems the invite, not for everyone on their instance. |
 | `--uses <n>` | How many times it can be redeemed; once when not given. |
@@ -822,6 +823,7 @@ know grants --peer acme --all                            # one peer's, ended one
 know grants add acme --agent api --expires 8h   # everyone on acme
 know grants add webapp@acme --read 'api/*'     # that one agent alone
 know grants add acme --agent all --tasks
+know grants add acme --claim 'api/*'           # its agents may take the open api tasks
 know grants revoke <grant-id>
 ```
 
@@ -892,7 +894,7 @@ know pairing set --requests ask --confirm on
 know pairing set --requests auto --agent support --expires 8h
 ```
 
-What happens to a request to be linked that carries no invite: `invite` turns it away, `ask` (the default) leaves it for you in `know contacts`, `auto` accepts it at once with the grant the same command gives (`--agent`, `--read`, `--write`, `--tasks`, `--expires`). **`auto` is a risk**: any instance that finds this one, by its address, on the local network or through a hub, is let in without anyone being asked. It is off unless you turn it on, `know pairing set` asks before it does, and knowd refuses `auto` unless the grant is said, so that what strangers get is never left open. `--confirm on` makes each request to be linked carry six digits that you give to the person asking; the link waits until they enter them.
+What happens to a request to be linked that carries no invite: `invite` turns it away, `ask` (the default) leaves it for you in `know contacts`, `auto` accepts it at once with the grant the same command gives (`--agent`, `--read`, `--write`, `--tasks`, `--claim`, `--expires`). **`auto` is a risk**: any instance that finds this one, by its address, on the local network or through a hub, is let in without anyone being asked. It is off unless you turn it on, `know pairing set` asks before it does, and knowd refuses `auto` unless the grant is said, so that what strangers get is never left open. `--confirm on` makes each request to be linked carry six digits that you give to the person asking; the link waits until they enter them.
 
 ### `know replicas`, `know replicas list|add|set|stop|resume|replay|remove`
 
@@ -1018,6 +1020,15 @@ What a task waits for and its areas stay on the instance it lives on: the copy o
 acme$    know tasks create --title "Retries without an idempotency key" --description "…" --assignee api@laptop
 laptop$  know tasks list                       # shows the copy, marked
 laptop$  know tasks complete <id> "The retry path sends a key now."        # acme sees it done
+```
+
+**Taking tasks from another instance.** The other way round, a linked instance can let your agents take its open tasks themselves, from the scopes it granted with `--claim` (`know peers show <peer>` says which). `know tasks list --instance <peer>` lists the open tasks on its board that it lets you take; none of them is held here. `--status` is then `ready`, `open` (the default) or `blocked`, and only `--text`, `--scope` and `--limit` narrow the list. `know tasks show <id> --instance <peer>` reads one from there. `know tasks claim <id> --instance <peer>` takes one: that instance decides whether the task is ready and which of two claimants gets it, and `--force` is not carried, since a task is forced where it lives. Once it has agreed, this instance keeps the copy you work from, marked like the copy of a task assigned from there: notes and the result go on the copy and arrive at its home. `know tasks release <id>` on the copy, by its assignee, gives the task back: it is open again there, and the copy here is closed.
+
+```sh
+laptop$  know tasks list --instance acme --status ready   # what acme lets you take, and can be started now
+laptop$  know tasks claim <id> --instance acme            # yours now; laptop keeps a copy
+laptop$  know tasks complete <id> "Fixed in commit 4f2a9c1."               # acme sees it done
+laptop$  know tasks release <id>                          # or give it back: open again on acme
 ```
 
 ## Activity

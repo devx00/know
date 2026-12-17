@@ -124,8 +124,30 @@ function pickerLabel(principal: PrincipalInfo): string {
 	return parts.join(" · ");
 }
 
-/** What the agent is told when a work queue starts, or when its instructions are replaced. */
-function queuePrompt(me: string, queue: Queue, replaced: boolean): string {
+/**
+ * The linked instances that let this session take open tasks off their boards, by the names they
+ * have here. Each is asked what it grants, so one that cannot be reached now is left out, as is
+ * everything when this knowd or that instance is of a build without boards.
+ */
+async function boardsOf(client: Client): Promise<string[]> {
+	try {
+		const linked = (await client.request({ op: "peer.list" })).filter(peer => peer.status === "accepted" && !peer.missing.includes("tasks.claim"));
+		const granted = await Promise.allSettled(linked.map(peer => client.request({ op: "peer.granted", peer: peer.name })));
+		return linked.flatMap((peer, at) => {
+			const answer = granted[at];
+			const claim = answer?.status === "fulfilled" ? (answer.value?.claim ?? []) : [];
+			return claim === "all" || claim.length > 0 ? [peer.name] : [];
+		});
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * What the agent is told when a work queue starts, or when its instructions are replaced.
+ * `boards`: the linked instances an open queue may also take ready tasks from.
+ */
+function queuePrompt(me: string, queue: Queue, replaced: boolean, boards: readonly string[]): string {
 	const { instructions, open } = queue;
 	return [
 		replaced
@@ -142,9 +164,14 @@ function queuePrompt(me: string, queue: Queue, replaced: boolean): string {
 			? [
 					`- You also take tasks nobody holds: know_task_list with status "ready" lists what can be started now, in the order to take it. ${READY_RULE}`,
 					'- If a task you hold turns out to need another task done first, add that with know_task_update op "depend" and give yours back with op "release", instead of doing the other task\'s work inside yours.',
+					...(boards.length === 0
+						? []
+						: [
+								`- You also take ready tasks off the board${boards.length === 1 ? "" : "s"} of ${boards.join(", ")}, ${boards.length === 1 ? "a linked instance that lets" : "linked instances that let"} you: know_task_list with status "ready" and \`instance\` set to that name lists what can be started there, and know_task_update with op "claim" and the same \`instance\` takes one. That instance decides the claim; once it is yours it is in your own list, and note, complete and release take just its id. List each board once now, so that it tells you when a task on it becomes ready.`,
+							]),
 				]
 			: []),
-		`- New assignments arrive on their own and wake you${open ? ", and so does a task in your scope that becomes ready" : ""}. Do not poll and do not wait in a loop.`,
+		`- New assignments arrive on their own and wake you${open ? `, and so does a task in your scope${boards.length === 0 ? "" : ", or on a board you listed,"} that becomes ready` : ""}. Do not poll and do not wait in a loop.`,
 		'- For each task: read it with know_task_get, do the work under the instructions above, use op "note" for progress worth reporting or a question to its creator, and finish with op "complete" and a result that says what was done and where to find it. If you cannot do a task, say why in a note and give it back with op "release". Finish one before starting the next, unless the instructions above say otherwise.',
 		open
 			? "- When no ready task is left, say so in a sentence and stop. The next assignment, and the next task that becomes ready, wakes you."
@@ -355,9 +382,10 @@ export function registerWork(pi: ExtensionAPI, deps: WorkDeps): Work {
 			`${replaced ? `Work queue of ${me}: the instructions were replaced.` : `Work queue started as ${me}.`}${takes}${shortened} /workqueue status shows it, /workqueue stop ends it.`,
 			"info",
 		);
+		const boards = open ? await boardsOf(client) : [];
 		// Not awaited: it settles only when the turn it starts is over, and omp reports a prompt it dropped itself.
 		void pi
-			.sendUserMessage(queuePrompt(me, queue, replaced))
+			.sendUserMessage(queuePrompt(me, queue, replaced, boards))
 			.catch(err => pi.logger.warn(`know: /workqueue could not start a turn: ${err}`));
 	};
 

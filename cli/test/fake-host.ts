@@ -380,7 +380,7 @@ export function knowdMemory(): KnowdMemory {
 	};
 }
 
-const NO_POLICY: Policy = { contact: false, agents: "all", read: [], write: [], write_mode: "proposed", tasks: false, expires: null };
+const NO_POLICY: Policy = { contact: false, agents: "all", read: [], write: [], write_mode: "proposed", tasks: false, claim: [], expires: null };
 
 /** The person a name stands for here; the fake needs no more of a principal than its handle. */
 function localPerson(name: string): Principal {

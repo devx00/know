@@ -27,12 +27,13 @@ const GRANT_NOTE = [
 	"  --read         which scopes' entries it may search and read: those whose scope names one of these, and nothing else, not even what everyone here may read unless `*` is among them. `all` for every scope.",
 	"  --write        which scopes it may record entries in, which includes reading them; held as proposals for someone here to accept unless --write-mode direct.",
 	"  --tasks        it may assign tasks to the agents the same grant reaches, and talk to them about those tasks.",
+	"  --claim        which scopes' open tasks its agents may list and take for themselves (`know tasks list --instance` there): those whose scope names one of these. They note on, complete and give back what they took; assigning, cancelling and the scope of a task stay here. `all` for every scope.",
 	"  --expires      when all of it ends. Without it, it lasts until you revoke it (`know grants revoke`).",
 	"Each grant stands on its own: a request is allowed when one grant in force covers all of it. Every use of one is logged (`know peers log`). An instance of tier `mine` needs none: it may do all of this, for good.",
 ].join("\n");
 
-/** The policy fields of a request, as `--agent`, `--read`, `--write`, `--tasks` and `--expires` give them. */
-type PolicyInput = Pick<RequestOf<"peer.grant">, "contact" | "agents" | "read" | "write" | "write_mode" | "tasks" | "expires" | "expires_in">;
+/** The policy fields of a request, as `--agent`, `--read`, `--write`, `--tasks`, `--claim` and `--expires` give them. */
+type PolicyInput = Pick<RequestOf<"peer.grant">, "contact" | "agents" | "read" | "write" | "write_mode" | "tasks" | "claim" | "expires" | "expires_in">;
 
 export function policyFlags(expiry: string): FlagDef[] {
 	return [
@@ -57,6 +58,7 @@ export function policyFlags(expiry: string): FlagDef[] {
 			description: "With --write. `proposed` (when not given): what it records is held until someone here accepts it. `direct`: it is applied at once.",
 		},
 		{ name: "tasks", kind: "boolean", description: "With --agent: it may assign tasks to those agents." },
+		{ name: "claim", kind: "string", value: "selector|all", many: true, description: "A scope whose open tasks its agents may list and take for themselves; `all` for every scope." },
 		{ name: "expires", kind: "string", value: "time", description: expiry },
 	];
 }
@@ -98,6 +100,7 @@ export function policyOf(input: Input): PolicyInput {
 		write,
 		write_mode: mode,
 		tasks: input.on("tasks"),
+		claim: allOr(input, "claim"),
 		...lifetime(input.text("expires")),
 	};
 }
@@ -150,6 +153,8 @@ function grantedLines(granted: Granted): string[] {
 	if (direct !== "") lines.push(`record entries in ${direct}, applied at once`);
 	const proposed = scopes(without(granted.write, granted.write_direct, scope => scope));
 	if (proposed !== "") lines.push(`record entries in ${proposed}, each held as a proposal until someone there accepts it`);
+	const claimable = scopes(granted.claim);
+	if (claimable !== "") lines.push(`take open tasks from ${claimable} (\`know tasks list --instance <name>\` lists them)`);
 	return lines;
 }
 
@@ -165,7 +170,7 @@ function grantedText(granted: Granted | null, peer: string): string {
 	return [`On ${peer} you may (${until}):`, ...may.map(line => `  - ${line}`)].join("\n");
 }
 
-const EVERYTHING = "everything, for good (reach every agent, read and record in every scope, assign tasks)";
+const EVERYTHING = "everything, for good (reach every agent, read and record in every scope, assign tasks and take open ones)";
 
 function shortId(id: string): string {
 	return `${id.slice(0, 10)}…`;
@@ -558,7 +563,7 @@ function redeemableFor(value: string | undefined): number | null | undefined {
 async function invite(ctx: Context, input: Input): Promise<void> {
 	const mine = input.on("mine");
 	const policy = policyOf(input);
-	const granting = ["agent", "no-contact", "read", "write", "write-mode", "tasks", "expires", "per-principal"].filter(flag => input.on(flag) || input.texts(flag).length > 0);
+	const granting = ["agent", "no-contact", "read", "write", "write-mode", "tasks", "claim", "expires", "per-principal"].filter(flag => input.on(flag) || input.texts(flag).length > 0);
 	if (mine && granting.length > 0) {
 		throw new UsageError(`--mine is for another instance of your own, which may do everything here for good: it does not go with --${granting[0]}. Leave --mine out to invite someone else's instance to just that.`);
 	}
@@ -750,8 +755,8 @@ async function grantsList(ctx: Context, input: Input): Promise<void> {
 
 async function grantsAdd(ctx: Context, input: Input): Promise<void> {
 	const policy = policyOf(input);
-	if (policy.agents === undefined && policy.read === undefined && policy.write === undefined) {
-		throw new UsageError("Say what to grant: --agent, --read or --write (`know grants add --help` says what each means).");
+	if (policy.agents === undefined && policy.read === undefined && policy.write === undefined && policy.claim === undefined) {
+		throw new UsageError("Say what to grant: --agent, --read, --write or --claim (`know grants add --help` says what each means).");
 	}
 	const knowd = await ctx.knowd();
 	const { peer, principal } = await grantee(knowd, input.arg("whom"));

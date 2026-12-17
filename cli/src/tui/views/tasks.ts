@@ -365,7 +365,7 @@ class DetailPane extends Pane {
 					doc.field("Assignee", `${task.assignee.handle}${owner === null ? "" : `, an agent of ${owner}`} · ${where}`);
 				}
 				if (task.home !== null) {
-					doc.text(`From ${app.peerName(task.home)}: this is the copy here of a task that lives there. Notes and the result are carried home; assigning, releasing, cancelling and its scope are decided there.`, st.accent);
+					doc.text(`From ${app.peerName(task.home)}: this is the copy here of a task that lives there. Notes and the result are carried home, and its assignee can give it back; assigning, cancelling and its scope are decided there.`, st.accent);
 				}
 				doc.field("Scope", task.scope.join(", "));
 				if (task.status === "open") {

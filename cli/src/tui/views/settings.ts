@@ -397,6 +397,7 @@ function pairingSection(app: App): Section {
 			doc.field("Reads", grant.read === "all" ? "everything" : grant.read.length === 0 ? "nothing" : grant.read.join(", "));
 			doc.field("Writes", grant.write === "all" ? `everything, ${grant.write_mode}` : grant.write.length === 0 ? "nothing" : `${grant.write.join(", ")}, ${grant.write_mode}`);
 			doc.field("Tasks", grant.tasks ? "it may assign tasks to the agents it reaches" : "no");
+			doc.field("Claims", grant.claim === "all" ? "open tasks from everything" : grant.claim.length === 0 ? "nothing" : `open tasks from ${grant.claim.join(", ")}`);
 			doc.field("Ends", grant.expires === null ? "it does not end" : when(grant.expires));
 			doc.blank().note("e changes it.");
 		},

@@ -15,7 +15,7 @@ import { durationWords } from "./parts.tsx";
 /** The policy fields as a request takes them. */
 export type PolicyInput = Pick<
 	Extract<RequestInput, { op: "peer.grant" }>,
-	"contact" | "agents" | "read" | "write" | "write_mode" | "tasks" | "expires" | "expires_in"
+	"contact" | "agents" | "read" | "write" | "write_mode" | "tasks" | "claim" | "expires" | "expires_in"
 >;
 
 type Extent = "none" | "all" | "list";
@@ -33,6 +33,8 @@ export interface PolicyDraft {
 	writeScopes: string[];
 	writeMode: Policy["write_mode"];
 	tasks: boolean;
+	claim: Extent;
+	claimScopes: string[];
 	/** `""`: no expiry. `"date"`: at `until`. Else a number of seconds after the grant starts. */
 	lasts: string;
 	/** The value of a `datetime-local` input: local time without a zone. */
@@ -50,6 +52,8 @@ export const NO_POLICY: PolicyDraft = {
 	writeScopes: [],
 	writeMode: "proposed",
 	tasks: false,
+	claim: "none",
+	claimScopes: [],
 	lasts: "",
 	until: "",
 };
@@ -83,6 +87,8 @@ export function policyDraft(policy: Policy): PolicyDraft {
 		writeScopes: policy.write === "all" ? [] : policy.write,
 		writeMode: policy.write_mode,
 		tasks: policy.tasks,
+		claim: extentOf(policy.claim),
+		claimScopes: policy.claim === "all" ? [] : policy.claim,
 		lasts: policy.expires === null ? "" : "date",
 		until: policy.expires === null ? "" : localInput(policy.expires),
 	};
@@ -92,6 +98,8 @@ export function policyDraft(policy: Policy): PolicyDraft {
 export function policyProblem(draft: PolicyDraft): string | null {
 	if (draft.read === "list" && draft.readScopes.length === 0) return "Choose at least one scope it may read, or let it read none.";
 	if (draft.write === "list" && draft.writeScopes.length === 0) return "Choose at least one scope it may write to, or let it write to none.";
+	if (draft.claim === "list" && draft.claimScopes.length === 0)
+		return "Choose at least one scope its agents may take open tasks from, or let them take none.";
 	if (draft.lasts !== "date") return null;
 	const until = new Date(draft.until).getTime();
 	if (Number.isNaN(until)) return "Choose the date and time at which it ends.";
@@ -112,6 +120,7 @@ export function policyRequest(draft: PolicyDraft): PolicyInput {
 		write: scopesOf(draft.write, draft.writeScopes),
 		write_mode: draft.writeMode,
 		tasks: draft.tasks,
+		claim: scopesOf(draft.claim, draft.claimScopes),
 	};
 	if (draft.lasts === "date") req.expires = new Date(draft.until).toISOString();
 	else if (draft.lasts !== "") req.expires_in = Number(draft.lasts);
@@ -203,11 +212,24 @@ export function PolicyFields({ draft, onChange, starts }: { draft: PolicyDraft; 
 				checked={draft.tasks}
 				onChange={event => onChange({ ...draft, tasks: event.currentTarget.checked })}
 			/>
+			<ScopesField
+				legend="Takes open tasks from"
+				verb="take open tasks from"
+				extent={draft.claim}
+				scopes={draft.claimScopes}
+				choices={scopeChoices}
+				onChange={(claim, claimScopes) => onChange({ ...draft, claim, claimScopes })}
+			>
+				<Text size="xs" c="dimmed">
+					The scopes whose open tasks its agents may list and claim. This is separate from letting it assign tasks here.
+				</Text>
+			</ScopesField>
 			<Text size="sm" c="dimmed">
 				One grant has to cover all of a request, so give together what belongs together. Reading lets it search and read
 				the entries of those scopes, follow their links, and upvote and assess them; nothing else is readable to it, not
 				even what is public here, unless <Code>*</Code> is among them. Writing lets it record and revise entries in those
-				scopes and includes reading them. Tasks lets it assign tasks to the agents this same grant reaches.
+				scopes and includes reading them. Tasks lets it assign tasks to the agents this same grant reaches. Taking open
+				tasks lets its agents list the open tasks of those scopes and claim them to work on.
 			</Text>
 			<Fieldset legend={`How long it lasts, ${starts}`} variant="filled">
 				<Group align="flex-end" gap="sm">
@@ -353,7 +375,7 @@ function Lines({ children }: { children: ReactNode }) {
  * same list, e.g. for whom it is and when it ends.
  */
 export function PolicySummary({ policy, children }: { policy: Policy; children?: ReactNode }) {
-	const { agents, read, write } = policy;
+	const { agents, read, write, claim } = policy;
 	return (
 		<Lines>
 			<li>
@@ -397,6 +419,15 @@ export function PolicySummary({ policy, children }: { policy: Policy; children?:
 					(policy.write_mode === "direct" ? " (applied at once)." : " (held for someone here to accept).")}
 			</li>
 			<li>{policy.tasks ? "May assign tasks to the agents it can reach." : "May not assign tasks."}</li>
+			{claim === "all" ? (
+				<li>Its agents take open tasks from every scope.</li>
+			) : (
+				claim.length > 0 && (
+					<li>
+						Its agents take open tasks from <Scopes scopes={claim} />
+					</li>
+				)
+			)}
 			{children}
 		</Lines>
 	);
@@ -441,11 +472,11 @@ export function GrantedSummary({ granted, now }: { granted: Granted | null; now:
 		return (
 			<Text size="sm" c="dimmed">
 				Everything: it treats this instance as one of its owner's own, so you and the agents here may reach every agent
-				there, read and write every scope and assign tasks, with no expiry.
+				there, read and write every scope, assign tasks and take open tasks, with no expiry.
 			</Text>
 		);
 	}
-	const { read, write, write_direct: direct, expires } = granted;
+	const { read, write, claim, write_direct: direct, expires } = granted;
 	return (
 		<Lines>
 			<li>
@@ -492,6 +523,17 @@ export function GrantedSummary({ granted, now }: { granted: Granted | null; now:
 			</li>
 			<li>
 				You may assign tasks to <Whom agents={granted.assignable} nobody="nobody there" />.
+			</li>
+			<li>
+				{claim === "all" ? (
+					"You may take open tasks from every scope there."
+				) : claim.length === 0 ? (
+					"You may take open tasks from no scope there."
+				) : (
+					<>
+						You may take open tasks there from <Scopes scopes={claim} />
+					</>
+				)}
 			</li>
 			<li title="When several grants cover you, the earliest time at which one of them ends">
 				{expires === null ? "No part of this expires." : <Expiry expires={expires} now={now} />}

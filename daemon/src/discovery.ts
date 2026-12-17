@@ -76,7 +76,10 @@ async function instanceSettings(sql: SQL): Promise<InstanceSettingsRow> {
 		select description, browse_mdns, serves_hub, pairing_requests, pairing_confirm, pairing_auto_grant from instance`;
 	const [row] = rows;
 	if (!row) throw new Error("the instance row is missing");
-	return { ...row, pairing_auto_grant: readJson<InstanceSettingsRow["pairing_auto_grant"]>(row.pairing_auto_grant, null) };
+	const stored = readJson<InstanceSettingsRow["pairing_auto_grant"]>(row.pairing_auto_grant, null);
+	// A rule stored by a build from before `claim` has neither of its columns: it lets nobody take tasks.
+	const grant = stored === null ? null : { ...stored, claim_all: stored.claim_all ?? false, claim_scopes: stored.claim_scopes ?? [] };
+	return { ...row, pairing_auto_grant: grant };
 }
 
 export async function settings(sql: SQL): Promise<DiscoverySettings> {
@@ -801,6 +804,7 @@ export async function configurePairing(ctx: Peering, caller: Caller, req: Req<"p
 				write: input.write ?? [],
 				write_mode: input.write_mode ?? "proposed",
 				tasks: input.tasks ?? false,
+				claim: input.claim ?? [],
 			});
 			grant = JSON.stringify({ ...columns, expires_in: input.expires_in ?? null });
 		}

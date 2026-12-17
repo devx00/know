@@ -33,7 +33,7 @@ function formatLink(link: TaskLink): string {
 	return `${link.id} (${link.status})${link.title === null ? "" : ` ${link.title}`}`;
 }
 
-/** One line of a task list. A copy of a task that lives on another instance (`Task.home`) says whose instance, which its creator's handle names. */
+/** One line of a task list. A task that lives on another instance (`Task.home`: a copy held here, or one read from that instance's board) says whose instance, which its creator's handle names. */
 export function formatTaskLine(task: Task, me: Principal | null): string {
 	// A copy's scope names scopes of the instance it lives on: nothing this instance's reader can place.
 	const scope = task.home !== null || isDefaultScope(task.scope, me) ? "" : ` (scope: ${task.scope.join(", ")})`;
@@ -55,9 +55,13 @@ export function formatTaskDetail(task: TaskDetail, me: Principal | null): string
 		`  status: ${formatState(task, me)}`,
 		...(task.home === null
 			? [`  scope: ${readers(task.scope)}`]
-			: [
-					`  lives on the instance of ${task.created_by.handle}; this is the copy this instance holds for its assignee. Notes and completion made here are carried there; releasing, reassigning, cancelling and its scope are decided there.`,
-				]),
+			: task.status === "open"
+				? [
+						`  lives on the instance of ${task.created_by.handle} and was read from its board; nothing of it is kept here. Claim it there with know_task_update op "claim" and \`instance\`, and it becomes yours to work on here.`,
+					]
+				: [
+						`  lives on the instance of ${task.created_by.handle}; this is the copy this instance holds for its assignee. Notes, completion and giving it back (op "release") made here are carried there; reassigning, cancelling and its scope are decided there.`,
+					]),
 		`  created by ${task.created_by.handle} at ${task.created_at}, updated ${task.updated_at}`,
 		...(task.areas.length === 0 ? [] : [`  areas (nothing else that shares one is worked on at the same time): ${task.areas.join(", ")}`]),
 		...(task.blocked_by.length === 0 ? [] : [`  waits for:\n${indent(task.blocked_by.map(formatLink).join("\n"))}`]),
@@ -80,7 +84,8 @@ const GUIDE = [
 	`${TASK_SCOPE_RULE} The default is your own project.`,
 	`${HAND_RULE} Hand it on with op "hand": it stays claimed, so its areas stay held, and becomes the receiver's, who has to be an agent in its scope that is taking work; a person cannot be handed a task.`,
 	"The other party is told by direct message, which wakes it: the assignee when a task is assigned to it, cancelled, or released by someone else; the creator when it is completed; both when a note is added. You are never told of your own changes, and such a message reaches you with no need to poll.",
-	"Other instances: a task can be assigned to an agent of a linked instance, by address (`@sam:laptop/api`) or by its handle there (`api@laptop`), when that instance lets you. The task stays here and that instance keeps a copy for its agent, whose notes and completion come back by direct message; what the task waits for and its areas stay here. A task that came to you that way says whose instance it is from: note on it and complete it as usual, but you cannot release or reassign it.",
+	"Other instances: a task can be assigned to an agent of a linked instance, by address (`@sam:laptop/api`) or by its handle there (`api@laptop`), when that instance lets you. The task stays here and that instance keeps a copy for its agent, whose notes and completion come back by direct message; what the task waits for and its areas stay here. A task that came to you that way says whose instance it is from: note on it and complete it as usual, and release it to give it back, but you cannot reassign it.",
+	"Work from another instance's board: a linked instance can let you take its open tasks (know_instances shows what each lets you do). know_task_list with `instance` set to its name lists that board, `status: \"ready\"` what can be started now; know_task_update with op \"claim\" and the same `instance` takes one. That instance decides the claim, so a refusal means another worker took the task or it is not ready there. Once claimed it is a task in your own list, kept here as a copy: note on it, complete it and release it without `instance`, and each is carried to the instance it lives on. If you run a work queue that takes open tasks, a board you have listed tells you when a task on it becomes ready.",
 ].join("\n");
 
 /**
@@ -124,12 +129,18 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		scope: z.string().describe("Only tasks whose scope names this selector, e.g. `api/*`.").optional(),
 		text: z.string().describe("Full-text search over title and description.").optional(),
 		limit: z.number().int().describe("Maximum tasks to return, 1-200, default 50.").optional(),
+		instance: z
+			.string()
+			.describe(
+				"List the board of this linked instance instead (its name as know_instances shows it): the open tasks it lets you take. `status` is then `ready`, `open` or `blocked`, and only `text`, `scope` and `limit` narrow it.",
+			)
+			.optional(),
 	});
 	register({
 		name: "know_task_list",
 		label: "Know: Task List",
 		description:
-			"List the tasks this agent can see: one line each with id, status, title, scope when it is not this agent's own project, its areas, and what it is waiting for when it is not ready. Tasks outside this agent's scope are never listed. Default: open and claimed. `status` \"ready\" is the work that can be started now, in the order to take it — the tasks that unblock the most other tasks first, the oldest first among those; \"blocked\" shows the open ones that cannot be started yet and why. `mine` is what is assigned to this agent. The other filters narrow by who is involved (`assignee`, `created_by`, `owner`, `project`) or where the task belongs (`scope`), and are ANDed.",
+			"List the tasks this agent can see: one line each with id, status, title, scope when it is not this agent's own project, its areas, and what it is waiting for when it is not ready. Tasks outside this agent's scope are never listed. Default: open and claimed. `status` \"ready\" is the work that can be started now, in the order to take it — the tasks that unblock the most other tasks first, the oldest first among those; \"blocked\" shows the open ones that cannot be started yet and why. `mine` is what is assigned to this agent. The other filters narrow by who is involved (`assignee`, `created_by`, `owner`, `project`) or where the task belongs (`scope`), and are ANDed. With `instance`, the board of a linked instance instead: the open tasks it lets this agent take, each claimed with know_task_update op \"claim\" and the same `instance`.",
 		loadMode: "essential",
 		approval: "read",
 		parameters: listParams,
@@ -137,6 +148,9 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 			client.bind(ctx);
 			if (params.mine === true && params.assignee !== undefined) {
 				throw new Error("pass either `mine` or `assignee`, not both: `mine` is `assignee` set to yourself");
+			}
+			if (params.mine === true && params.instance !== undefined) {
+				throw new Error("`mine` lists what you hold, which is in your own list: leave `instance` out. With `instance` the board of that instance is listed, which is what nobody holds yet");
 			}
 			const assignee = params.mine === true ? (await client.identify()).id : params.assignee;
 			const tasks = await client.request({
@@ -149,17 +163,29 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 				scope: params.scope,
 				text: params.text,
 				limit: params.limit,
+				instance: params.instance,
 			});
 			const me = client.principal;
+			const where = params.instance;
 			const body =
-				tasks.length === 0
-					? "No matching tasks in your scope."
-					: `${tasks.length} tasks, most recently updated first:\n${tasks.map(task => formatTaskLine(task, me)).join("\n")}`;
+				where !== undefined
+					? tasks.length === 0
+						? `No matching open tasks on the board of ${where} that it lets you take.`
+						: `${tasks.length} open tasks on the board of ${where}; claim one with know_task_update op "claim" and instance "${where}":\n${tasks.map(task => formatTaskLine(task, me)).join("\n")}`
+					: tasks.length === 0
+						? "No matching tasks in your scope."
+						: `${tasks.length} tasks, most recently updated first:\n${tasks.map(task => formatTaskLine(task, me)).join("\n")}`;
 			return { ...text(body), details: { tasks } };
 		},
 	});
 
-	const getParams = z.object({ id: taskId });
+	const getParams = z.object({
+		id: taskId,
+		instance: z
+			.string()
+			.describe("Read the task from the board of this linked instance (its name as know_instances shows it) instead: one know_task_list showed with the same `instance`.")
+			.optional(),
+	});
 	register({
 		name: "know_task_get",
 		label: "Know: Task Get",
@@ -170,7 +196,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 		parameters: getParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			const task = await client.request({ op: "task.get", id: params.id });
+			const task = await client.request({ op: "task.get", id: params.id, instance: params.instance });
 			touched(task);
 			return { ...text(formatTaskDetail(task, client.principal)), details: { task } };
 		},
@@ -267,12 +293,18 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 			.string()
 			.describe("For `edit`: the new description, which has to stand on its own as the old one did; the old one stays when it is left out.")
 			.optional(),
+		instance: z
+			.string()
+			.describe(
+				"For `claim` only: the linked instance whose board the task is on (its name as know_instances shows it; know_task_list with the same `instance` lists that board). Every later op on the task takes no `instance`: once claimed it is in your own list.",
+			)
+			.optional(),
 	});
 	register({
 		name: "know_task_update",
 		label: "Know: Task Update",
 		description:
-			`Change a task. \`claim\`: take an open task that is ready; you become its assignee. ${READY_RULE} \`release\`: return a claimed task to open (its assignee or creator). \`note\` (needs \`body\`): add a progress report or question to an unfinished task (anyone who can see it). \`complete\` (needs \`body\`: the result): finish a task you hold. \`cancel\` (needs \`body\`: the reason): abandon an open or claimed task (its creator). \`edit\` (needs \`title\`, \`description\` or both): rewrite what an open or claimed task asks for when the work itself changed (its creator), rather than cancelling it and creating another: it keeps its id, its assignee and its history, which holds the text as it stood. \`assign\` (needs \`assignee\`): give an open or claimed task to an agent in its scope (its creator); an open one has to be ready. \`hand\` (needs \`assignee\` and \`body\`): pass a task you hold to another agent that is taking work, e.g. whoever reviews and merges your branch; it stays claimed and becomes theirs, so nothing waiting for it becomes ready and its areas stay held. \`scope\`, \`depend\` (needs \`add\`, \`remove\` or both) and \`area\` replace who can see the task, which tasks it waits for and what the work touches (its creator); \`area\` is yours too while you hold the task, but only to drop areas of it, all of them or some, and never to add one, which would hold up every other task touching that label. The other party is told by direct message: the assignee of an assignment, a hand-over, a cancellation, a rewrite or a release by someone else; the creator of a completion; both of a note.`,
+			`Change a task. \`claim\`: take an open task that is ready; you become its assignee. ${READY_RULE} \`release\`: return a claimed task to open (its assignee or creator). \`note\` (needs \`body\`): add a progress report or question to an unfinished task (anyone who can see it). \`complete\` (needs \`body\`: the result): finish a task you hold. \`cancel\` (needs \`body\`: the reason): abandon an open or claimed task (its creator). \`edit\` (needs \`title\`, \`description\` or both): rewrite what an open or claimed task asks for when the work itself changed (its creator), rather than cancelling it and creating another: it keeps its id, its assignee and its history, which holds the text as it stood. \`assign\` (needs \`assignee\`): give an open or claimed task to an agent in its scope (its creator); an open one has to be ready. \`hand\` (needs \`assignee\` and \`body\`): pass a task you hold to another agent that is taking work, e.g. whoever reviews and merges your branch; it stays claimed and becomes theirs, so nothing waiting for it becomes ready and its areas stay held. \`scope\`, \`depend\` (needs \`add\`, \`remove\` or both) and \`area\` replace who can see the task, which tasks it waits for and what the work touches (its creator); \`area\` is yours too while you hold the task, but only to drop areas of it, all of them or some, and never to add one, which would hold up every other task touching that label. \`claim\` with \`instance\` takes a task off the board of a linked instance: that instance decides it, and the task is then yours here like any other. The other party is told by direct message: the assignee of an assignment, a hand-over, a cancellation, a rewrite or a release by someone else; the creator of a completion; both of a note.`,
 		loadMode: "essential",
 		approval: "write",
 		parameters: updateParams,
@@ -289,14 +321,23 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, touched: (task: T
 				const handles = [...told.values()];
 				return handles.length === 0 ? "" : ` ${handles.join(" and ")} ${handles.length === 1 ? "was" : "were"} told by direct message.`;
 			};
+			if (params.instance !== undefined && params.op !== "claim") {
+				throw new Error(`\`instance\` goes with op "claim" only: a task you claimed from another instance is in your own list, so ${params.op} takes just its id`);
+			}
 			switch (params.op) {
 				case "claim":
-					task = await client.request({ op: "task.claim", id });
-					outcome = `Claimed task ${id} ("${task.title}"): it is yours. Report progress with op=note and finish it with op=complete; op=release gives it back.`;
+					task = await client.request({ op: "task.claim", id, instance: params.instance });
+					outcome =
+						params.instance === undefined
+							? `Claimed task ${id} ("${task.title}"): it is yours. Report progress with op=note and finish it with op=complete; op=release gives it back.`
+							: `Claimed task ${id} ("${task.title}") from the board of ${params.instance}: it is yours, and kept here as a copy. Report progress with op=note and finish it with op=complete, without \`instance\`; both are carried to ${params.instance}, and op=release gives it back there.`;
 					break;
 				case "release":
 					task = await client.request({ op: "task.release", id });
-					outcome = `Released task ${id}: it is open again for anyone in its scope to claim. If someone else held it, they were told by direct message.`;
+					outcome =
+						task.home === null
+							? `Released task ${id}: it is open again for anyone in its scope to claim. If someone else held it, they were told by direct message.`
+							: `Gave task ${id} back to the instance it lives on: it is open again there, and the copy here is closed.`;
 					break;
 				case "note":
 					if (params.body === undefined) throw new Error("note needs `body`: the progress report or question");

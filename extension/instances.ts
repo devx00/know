@@ -70,6 +70,9 @@ function describePolicy(policy: Policy): string {
 		parts.push(`record in ${describeScopes(policy.write)} (${policy.write_mode === "direct" ? "applied at once" : "as proposals to be accepted"})`);
 	}
 	if (policy.tasks) parts.push("assign tasks");
+	// A knowd from before `claim` says nothing of it.
+	const claim = policy.claim ?? [];
+	if (claim === "all" || claim.length > 0) parts.push(`take open tasks from ${describeScopes(claim)}`);
 	const until = policy.expires === null ? "with no end date" : `until ${policy.expires}`;
 	return parts.length === 0 ? "nothing beyond being linked" : `${parts.join("; ")}; ${until}`;
 }
@@ -222,6 +225,9 @@ export function describeGranted(granted: Granted | null, name: string): string {
 		parts.push(`record in ${describeScopes(granted.write)} (${how})`);
 	}
 	if (some(assignable)) parts.push(`assign tasks to ${who(assignable)}`);
+	// A knowd from before `claim` says nothing of it.
+	const claim = granted.claim ?? [];
+	if (some(claim)) parts.push(`take open tasks from ${describeScopes(claim)} off its board (know_task_list with instance "${name}")`);
 	if (parts.length === 0) return `${name} is linked with this instance and grants you nothing beyond that so far.`;
 	return `What ${name} lets you do there: ${parts.join("; ")}. ${granted.expires === null ? "None of it has an end date" : `The first of it ends ${granted.expires}`}.`;
 }

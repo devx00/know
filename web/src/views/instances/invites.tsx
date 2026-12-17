@@ -167,7 +167,7 @@ function NewInvite({ onCreated }: { onCreated(invite: Created): void }) {
 				{kind === "mine" && (
 					<Warning>
 						Whoever opens this link within the time below becomes an instance trusted with everything: it may reach every
-						agent here, read and write every scope and assign tasks, for good. Hand it only to yourself. It can be used once.
+						agent here, read and write every scope, assign tasks and take open tasks, for good. Hand it only to yourself. It can be used once.
 					</Warning>
 				)}
 				{kind === "peer" && (
@@ -300,7 +300,7 @@ function InviteCard({ invite, now }: { invite: InviteInfo; now: number }) {
 				{invite.note !== null && <Text size="sm">{invite.note}</Text>}
 				{invite.tier === "mine" ? (
 					<Text size="sm" c="dimmed">
-						Gives everything: whoever uses it may reach every agent, read and write every scope and assign tasks, with no
+						Gives everything: whoever uses it may reach every agent, read and write every scope, assign tasks and take open tasks, with no
 						expiry.
 					</Text>
 				) : (
