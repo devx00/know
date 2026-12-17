@@ -16,6 +16,8 @@ Ed25519 manifest signing authenticates the Know updater's downloads. It is separ
 
 Download the binary for your platform from the official release and verify its provenance before the first installation. The embedded release key secures subsequent updates, not this initial download. Place a standalone, user-owned executable at `~/.local/bin/know`; do not overwrite an existing source symlink. Package-manager and source installs should keep using their existing update method.
 
+The updater refuses an install that another user could change: the home directory, `~/.local`, `~/.local/bin` and the binary have to be yours and writable by nobody else. With a umask of `002`, which some Linux distributions give users by default, `mkdir -p ~/.local/bin` makes directories the group can write to; the refusal names the path and the `chmod go-w` that fixes it.
+
 - `know update --status`: show whether auto-updates are enabled, the last manual or automatic install attempt and its result, and whether a previous binary is available. Add `--json` for structured output. This is local only: it never checks GitHub, installs anything, or rewrites the status file.
 - `know update --check`: look for a newer stable release.
 - `know update`: verify and install it. The new version runs on the next invocation.

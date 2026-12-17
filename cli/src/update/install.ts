@@ -12,10 +12,10 @@ function managed(): string {
 	if (!process.getuid || realpathSync(process.execPath) !== target) throw new Error("Updates require a standalone binary installed at ~/.local/bin/know.");
 	for (const path of [home, dirname(dirname(target)), dirname(target), target]) {
 		const stat = lstatSync(path);
-		if (stat.uid !== process.getuid() || (stat.mode & 0o022) !== 0 ||
-			(path === target ? !stat.isFile() : !stat.isDirectory())) {
-			throw new Error("Managed install must use user-owned, non-symlink paths not writable by other users.");
+		if (stat.uid !== process.getuid() || (path === target ? !stat.isFile() : !stat.isDirectory())) {
+			throw new Error(`Updates need ${path} to be a ${path === target ? "file" : "directory"} of yours, not a symlink.`);
 		}
+		if ((stat.mode & 0o022) !== 0) throw new Error(`Updates need ${path} to be writable by you alone: chmod go-w "${path}"`);
 	}
 	return target;
 }
