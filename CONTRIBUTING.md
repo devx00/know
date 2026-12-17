@@ -53,7 +53,7 @@ bun run --cwd web dev
 What exists:
 
 ```sh
-bunx tsc --noEmit            # protocol, config, daemon, extension, cli
+bunx tsc --noEmit            # protocol, config, daemon, extension, cli, scripts
 bunx tsc --noEmit -p web     # the web UI
 bun test cli/test            # CLI argument parsing, the setup wizard and a curation pass (29 tests)
 cargo test --manifest-path link/Cargo.toml   # the link endpoint (59 tests, 4 of them ignored)
