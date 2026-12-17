@@ -19,3 +19,15 @@ Download the binary for your platform from the official release and verify its p
 - `know update --enable-auto` / `know update --disable-auto`: opt in or out. After a successful interactive command, an opted-in installation can check and install in the background at most once per 24 hours. No background service or daemon setting is changed. CI, JSON, and source invocations don't start checks.
 
 Installation verifies the download before swapping the executable, and keeps the old binary at `~/.local/bin/know.previous`. If a crash leaves `~/.local/bin/know.update-lock`, remove it only after checking that no updater is running. For manual rollback, first disable automatic updates and then restore the retained binary; flipping it back does not change any daemon state or database schema.
+
+## Local end-to-end test
+
+From the checkout, use Bun 1.4.5: `bun install --frozen-lockfile`, then `bun run test:updater`.
+This compiles two fixture-only CLI versions with a throwaway key, serves signed release
+metadata and the binary on loopback, and installs into a temporary home directory. No
+GitHub token, production key, daemon, or real install is used. It checks the opt-in,
+version change, previous binary, daily limit, check-only mode, rejection of downgrade
+and tampered signatures or payloads, and refusal to replace a source symlink. On Linux
+with util-linux `script`, it also exercises the ordinary interactive CLI's background
+launch; otherwise it exercises the same auto-update worker directly. The fixture entry
+point is not linked into shipped binaries.

@@ -11,6 +11,7 @@ import { findCommand, helpFor } from "./commands/index.ts";
 import { createContext } from "./context.ts";
 import { autoExecutable, installUpdate } from "./update/install.ts";
 import { homedir } from "node:os";
+import { spawn } from "node:child_process";
 
 async function main(argv: readonly string[]): Promise<void> {
 	// Global flags may come before the command's name: `know --json search ...`.
@@ -36,11 +37,14 @@ async function main(argv: readonly string[]): Promise<void> {
 		if (ctx.interactive && !ctx.json && !["update", "version", "help"].includes(command.path[0] ?? "")) {
 			const target = autoExecutable();
 			if (target) {
-				try { Bun.spawn([target, "--internal-auto-update"], { cwd: homedir(), stdin: "ignore", stdout: "ignore", stderr: "ignore" }).unref(); }
+				try {
+					const worker = spawn(target, ["--internal-auto-update"], { cwd: homedir(), stdio: "ignore", detached: true });
+					worker.on("error", () => {});
+					worker.unref();
+				}
 				catch { /* Updating should never break the command that just ran. */ }
 			}
 		}
-
 	} finally {
 		close();
 	}

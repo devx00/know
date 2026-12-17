@@ -5,7 +5,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p web",
     "build:web": "bun run --cwd web build",
-    "build:cli": "bun build --compile cli/src/main.ts --outfile dist/know"
+    "build:cli": "bun build --compile cli/src/main.ts --outfile dist/know",
+    "test:updater": "bun scripts/test-updater.ts"
   },
   "devDependencies": {
     "@babel/parser": "7.29.15",
