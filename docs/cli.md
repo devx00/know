@@ -1052,5 +1052,5 @@ All take `--project <name>`; the default is `identity.project`, else the reposit
 | --- | --- |
 | `know tui [--view <page>] [--mouse]` | The terminal UI: the web UI's pages, live, from the keyboard. See [tui.md](tui.md). |
 | `know open [--print]` | Opens the web UI in the browser; `--print` only prints its address. |
-| `know version` | Prints the version. |
+| `know version` | Prints the version. `know --version` does the same. |
 | `know help [<command>...]` | Describes the commands, a group of them, or one: `know help config set`. |
