@@ -73,8 +73,9 @@ DATABASE_URL=postgres://know:know@127.0.0.1:5432/postgres bun daemon/test/run.mj
 | `limits` | 43 | the caps on an entry's text, locally and carried from a linked instance, and `message.remove` across two instances |
 | `harden` | 23 | `auto` with no grant, the pairing rate limit, `accepted_by`, how a request is answered by hand, the client protocol door |
 | `decline` | 6 | a declined request told to an asker that was away |
+| `board` | 56 | open tasks taken from another instance: the `claim` grant, list, read, claim, give back, the ready announcements, an instance held as `mine`, an older peer |
 | `checks` | 76 | the single-daemon check scripts beside it: `tasks` (42), `workers` (26), `update` (8) |
-| `compat` | 22 | this working tree against the baseline tag `peer-protocol-1`, both ways |
+| `compat` | 40 | this working tree against the baseline tag `peer-protocol-1`, both ways |
 | `timing` | 14 | two writes decided before a round trip, landing after something newer: a removed peer whose identity answer arrives late, and another instance's acceptance timed into this one's own request while digits are owed |
 | `harness` | 14 | the harness's own rules: what a pinned database prefix or run tag may name, how far a drop reaches, and what the stale sweep may drop |
 

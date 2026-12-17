@@ -183,6 +183,8 @@ const NEEDS: Partial<Record<PeerRequest["op"], Capability>> = {
 	"peer.confirm": "confirm.code",
 	"peer.entry": "entries",
 	"peer.task": "tasks",
+	"peer.board": "tasks.claim",
+	"peer.board.ready": "tasks.claim",
 	"peer.proposal": "proposals",
 	"peer.read": "inbox.read",
 	"peer.feed": "replication",
@@ -530,10 +532,12 @@ export interface PolicyColumns {
 	write_scopes: string[];
 	write_mode: Policy["write_mode"];
 	tasks: boolean;
+	claim_all: boolean;
+	claim_scopes: string[];
 }
 
 /** The policy fields of a request, as `peer.grant` and `invite.create` carry them. */
-type PolicyInput = Pick<Req<"peer.grant">, "contact" | "agents" | "read" | "write" | "write_mode" | "tasks">;
+type PolicyInput = Pick<Req<"peer.grant">, "contact" | "agents" | "read" | "write" | "write_mode" | "tasks" | "claim">;
 
 /** A request's policy as it is stored: the agents it names resolved to local principals. */
 export async function policyColumns(sql: SQL, input: PolicyInput): Promise<PolicyColumns> {
@@ -546,7 +550,8 @@ export async function policyColumns(sql: SQL, input: PolicyInput): Promise<Polic
 	}
 	const read = input.read === "all" ? [] : [...new Set(input.read)];
 	const write = input.write === "all" ? [] : [...new Set(input.write)];
-	await requireGroups(sql, [...read, ...write]);
+	const claim = input.claim === "all" ? [] : [...new Set(input.claim)];
+	await requireGroups(sql, [...read, ...write, ...claim]);
 	return {
 		contact: input.contact,
 		reach_all: input.agents === "all",
@@ -557,6 +562,8 @@ export async function policyColumns(sql: SQL, input: PolicyInput): Promise<Polic
 		write_scopes: write,
 		write_mode: input.write_mode,
 		tasks: input.tasks,
+		claim_all: input.claim === "all",
+		claim_scopes: claim,
 	};
 }
 
@@ -569,6 +576,7 @@ export function toPolicy(r: PolicyColumns & { agents: Principal[] }, expires: Da
 		write: r.write_all ? "all" : r.write_scopes,
 		write_mode: r.write_mode,
 		tasks: r.tasks,
+		claim: r.claim_all ? "all" : r.claim_scopes,
 		expires: expires?.toISOString() ?? null,
 	};
 }
@@ -615,7 +623,7 @@ async function selectGrants(sql: SQL, q: { peer?: string; id?: string }): Promis
 	const id = q.id ?? null;
 	const rows: GrantRow[] = await sql`
 		select g.id, g.peer, g.contact, g.reach_all, g.reach, g.read_all, g.read_scopes, g.write_all, g.write_scopes,
-			g.write_mode, g.tasks, g.expires_at, g.invite, g.created_at, g.revoked_at,
+			g.write_mode, g.tasks, g.claim_all, g.claim_scopes, g.expires_at, g.invite, g.created_at, g.revoked_at,
 			(g.revoked_at is null and (g.expires_at is null or g.expires_at > now())) as live,
 			coalesce((
 				select jsonb_agg(know_principal(a) order by a.handle) from principals a where a.id = any (g.reach)
@@ -644,10 +652,11 @@ interface NewGrant extends PolicyColumns {
 export async function insertGrant(sql: SQL, g: NewGrant): Promise<string> {
 	const rows: { id: string }[] = await sql`
 		insert into peer_grants (peer, principal_id, contact, reach_all, reach, read_all, read_scopes, write_all,
-			write_scopes, write_mode, tasks, expires_at, invite, created_by)
+			write_scopes, write_mode, tasks, claim_all, claim_scopes, expires_at, invite, created_by)
 		values (${g.peer}, ${g.principal}::uuid, ${g.contact}, ${g.reach_all}, ${sql.array(g.reach, "TEXT")}::text[]::uuid[],
 			${g.read_all}, ${sql.array(g.read_scopes, "TEXT")}::text[], ${g.write_all},
-			${sql.array(g.write_scopes, "TEXT")}::text[], ${g.write_mode}, ${g.tasks}, ${g.expiresAt}::timestamptz,
+			${sql.array(g.write_scopes, "TEXT")}::text[], ${g.write_mode}, ${g.tasks}, ${g.claim_all},
+			${sql.array(g.claim_scopes, "TEXT")}::text[], ${g.expiresAt}::timestamptz,
 			${g.invite}::uuid, ${g.createdBy}::uuid)
 		returning id`;
 	const [row] = rows;
@@ -659,7 +668,7 @@ export async function insertGrant(sql: SQL, g: NewGrant): Promise<string> {
 function grantsNothing(p: PolicyColumns): boolean {
 	return (
 		!p.contact && !p.reach_all && p.reach.length === 0 && !p.read_all && p.read_scopes.length === 0 &&
-		!p.write_all && p.write_scopes.length === 0 && !p.tasks
+		!p.write_all && p.write_scopes.length === 0 && !p.tasks && !p.claim_all && p.claim_scopes.length === 0
 	);
 }
 
@@ -687,7 +696,7 @@ export async function grantPeer(sql: SQL, caller: Caller, req: Req<"peer.grant">
 	const columns = await policyColumns(sql, req);
 	if (grantsNothing(columns)) {
 		throw new KnowError(
-			"this grant would grant nothing: set at least one of `contact`, `agents`, `read`, `write` or `tasks`. To take access away, revoke a grant (peer.revoke)",
+			"this grant would grant nothing: set at least one of `contact`, `agents`, `read`, `write`, `tasks` or `claim`. To take access away, revoke a grant (peer.revoke)",
 		);
 	}
 	const expiresAt =
@@ -834,6 +843,10 @@ export interface Need {
 	writeAny?: string[];
 	/** Assigning tasks. */
 	tasks?: boolean;
+	/** Asking the board at all; which tasks are on it is `know_board_admits`'s to say. */
+	board?: boolean;
+	/** Taking a task whose scope is these selectors off the board: the grant has to name one. */
+	claim?: string[];
 }
 
 /** Whether a peer's request is allowed, and by which grant. `mode`: how a write it allows is applied. */
@@ -859,6 +872,7 @@ export async function judge(sql: SQL, peer: PeerRow, actor: string, need: Need):
 	const reach = sql.array(need.reach ?? [], "TEXT");
 	const writeAll = need.writeAll === undefined ? null : sql.array(need.writeAll, "TEXT");
 	const writeAny = need.writeAny === undefined ? null : sql.array(need.writeAny, "TEXT");
+	const claim = need.claim === undefined ? null : sql.array(need.claim, "TEXT");
 	// A live grant before an expired one, and of live ones one that writes directly; of expired
 	// ones the latest, which is what the refusal names.
 	const rows: CoveringRow[] = await sql`
@@ -872,6 +886,8 @@ export async function judge(sql: SQL, peer: PeerRow, actor: string, need: Need):
 			and (${writeAll}::text[] is null or g.write_all or g.write_scopes @> ${writeAll}::text[])
 			and (${writeAny}::text[] is null or g.write_all or g.write_scopes && ${writeAny}::text[])
 			and (not ${need.tasks ?? false}::boolean or g.tasks)
+			and (not ${need.board ?? false}::boolean or g.claim_all or cardinality(g.claim_scopes) > 0)
+			and (${claim}::text[] is null or g.claim_all or g.claim_scopes && ${claim}::text[])
 		order by live desc, (g.write_mode = 'direct') desc, g.expires_at desc nulls first
 		limit 1`;
 	const [covering] = rows;
@@ -1252,7 +1268,7 @@ async function selectInvites(sql: SQL, id?: string): Promise<InviteInfo[]> {
 	const only = id ?? null;
 	const rows: InviteRow[] = await sql`
 		select i.id, i.tier, i.contact, i.reach_all, i.reach, i.read_all, i.read_scopes, i.write_all, i.write_scopes,
-			i.write_mode, i.tasks, i.grant_expires_at, i.grant_expires_in, i.per_principal, i.uses, i.used,
+			i.write_mode, i.tasks, i.claim_all, i.claim_scopes, i.grant_expires_at, i.grant_expires_in, i.per_principal, i.uses, i.used,
 			i.valid_until, i.note, i.created_at, i.revoked_at, i.code_until,
 			(i.revoked_at is null and i.used < i.uses and (i.valid_until is null or i.valid_until > now())) as usable,
 			coalesce((
@@ -1299,11 +1315,12 @@ export async function createInvite(sql: SQL, caller: Caller, req: Req<"invite.cr
 	const token = newToken();
 	const rows: { id: string }[] = await sql`
 		insert into invites (token_hash, principal_id, tier, contact, reach_all, reach, read_all, read_scopes, write_all,
-			write_scopes, write_mode, tasks, grant_expires_at, grant_expires_in, per_principal, uses, valid_until, note,
-			created_by)
+			write_scopes, write_mode, tasks, claim_all, claim_scopes, grant_expires_at, grant_expires_in, per_principal,
+			uses, valid_until, note, created_by)
 		values (${tokenHash(token)}, ${principal?.id ?? null}::uuid, ${req.tier}, ${p.contact}, ${p.reach_all},
 			${sql.array(p.reach, "TEXT")}::text[]::uuid[], ${p.read_all}, ${sql.array(p.read_scopes, "TEXT")}::text[],
-			${p.write_all}, ${sql.array(p.write_scopes, "TEXT")}::text[], ${p.write_mode}, ${p.tasks},
+			${p.write_all}, ${sql.array(p.write_scopes, "TEXT")}::text[], ${p.write_mode}, ${p.tasks}, ${p.claim_all},
+			${sql.array(p.claim_scopes, "TEXT")}::text[],
 			${req.expires ?? null}::text::timestamptz, ${req.expires_in ?? null}::int, ${req.per_principal}, ${req.uses},
 			now() + make_interval(secs => ${req.valid_for}::int), ${req.note ?? null}, ${caller.principal.id}::uuid)
 		returning id`;
@@ -1358,7 +1375,7 @@ export async function redeemInvite(tx: SQL, token: string): Promise<RedeemedInvi
 		update invites set used = used + 1
 		where token_hash = ${hash} and revoked_at is null and used < uses and (valid_until is null or valid_until > now())
 		returning id, principal_id, tier, contact, reach_all, reach, read_all, read_scopes, write_all, write_scopes,
-			write_mode, tasks, grant_expires_at, grant_expires_in, per_principal, created_by`;
+			write_mode, tasks, claim_all, claim_scopes, grant_expires_at, grant_expires_in, per_principal, created_by`;
 	const [invite] = rows;
 	if (invite) return invite;
 	const spent: SpentRow[] = await tx`
@@ -1553,6 +1570,8 @@ export async function resolveContact(sql: SQL, caller: Caller, req: Req<"contact
 				write_scopes: [],
 				write_mode: "proposed",
 				tasks: false,
+				claim_all: false,
+				claim_scopes: [],
 				expiresAt,
 				invite: null,
 				createdBy: me,
@@ -1724,12 +1743,13 @@ export async function grantedTo(sql: SQL, peer: PeerRow, actor: string | null): 
 			write_direct: "all",
 			write_mode: "direct",
 			tasks: true,
+			claim: "all",
 			expires: null,
 		};
 	}
 	const grants: LiveGrantRow[] = await sql`
 		select g.contact, g.reach_all, g.reach, g.read_all, g.read_scopes, g.write_all, g.write_scopes, g.write_mode,
-			g.tasks, g.expires_at
+			g.tasks, g.claim_all, g.claim_scopes, g.expires_at
 		from peer_grants g
 		where g.peer = ${peer.id} and (g.principal_id is null or g.principal_id = ${actor}::uuid)
 			and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())`;
@@ -1757,6 +1777,7 @@ export async function grantedTo(sql: SQL, peer: PeerRow, actor: string | null): 
 		write_direct: direct,
 		write_mode: write.length > 0 && (direct === "all" || (write !== "all" && write.every(scope => direct.includes(scope)))) ? "direct" : "proposed",
 		tasks: assignable.length > 0,
+		claim: grants.some(g => g.claim_all) ? "all" : [...new Set(grants.flatMap(g => g.claim_scopes))],
 		expires: ends.length === 0 ? null : new Date(Math.min(...ends)).toISOString(),
 	};
 }
@@ -1830,7 +1851,7 @@ export async function redeemCode(tx: SQL, code: string): Promise<RedeemedInvite>
 		where code_hash = ${codeHash(code)} and code_until > now() and revoked_at is null and used < uses
 			and (valid_until is null or valid_until > now())
 		returning id, principal_id, tier, contact, reach_all, reach, read_all, read_scopes, write_all, write_scopes,
-			write_mode, tasks, grant_expires_at, grant_expires_in, per_principal, created_by`;
+			write_mode, tasks, claim_all, claim_scopes, grant_expires_at, grant_expires_in, per_principal, created_by`;
 	const [invite] = rows;
 	if (invite) return invite;
 	throw new PeerError(

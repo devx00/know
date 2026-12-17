@@ -4,9 +4,11 @@ import { type Command, type Input, UsageError } from "../args.ts";
 import type { Client } from "../client.ts";
 import type { Context } from "../context.ts";
 import { dim, listing, taskDetail, taskLine } from "../format.ts";
-import { choice, given, idByPrefix, instanceNames, limitFlag, type Listed, ownerFlags, ownerOf, PRINCIPAL_FORMS, SELECTORS, scopeFlag, seeing } from "./shared.ts";
+import { choice, given, idByPrefix, INSTANCE_FORMS, instanceNames, limitFlag, type Listed, ownerFlags, ownerOf, PRINCIPAL_FORMS, SELECTORS, scopeFlag, seeing } from "./shared.ts";
 
 const STATUSES = ["active", "open", "ready", "blocked", "claimed", "done", "cancelled", "all"] as const;
+/** The statuses a linked instance's board is listed by. */
+const BOARD_STATUSES = ["ready", "open", "blocked"] as const;
 const ID = { name: "id", description: "The task's id, or the start of it (`know tasks`)." } as const;
 
 /** What a reference names among the tasks this session can see: the words for one that names none or several. */
@@ -21,8 +23,11 @@ async function taskIds(knowd: Client, refs: readonly string[]): Promise<string[]
 	return ids;
 }
 
-/** The whole id of a task, from a whole one or the start of one. */
-async function taskId(knowd: Client, ref: string): Promise<string> {
+/** The whole id of a task, from a whole one or the start of one. With `instance`: of a task on that linked instance's board. */
+async function taskId(knowd: Client, ref: string, instance?: string): Promise<string> {
+	if (instance !== undefined) {
+		return idByPrefix(ref, { ...WHICH, lists: `\`know tasks list --instance ${instance}\`` }, () => knowd.request({ op: "task.list", status: "open", limit: 200, instance }));
+	}
 	const [id] = await taskIds(knowd, [ref]);
 	if (id === undefined) throw new Error(`no id for task ${ref}`);
 	return id;
@@ -33,6 +38,9 @@ const ORDERING =
 
 const AREA_RULE =
 	"Its creator, or a person, can replace the whole list. The agent holding the task can drop areas of it, some or all of them, because what the work turns out to touch is what the one doing it learns first; it cannot add one, since an area reaches out and holds up every other task that touches the same label. Either way the task's history keeps what the areas were.";
+
+const BOARD =
+	"A linked instance can let your agents take open tasks from it (`know peers show <peer>` says from which scopes). `know tasks list --instance <peer>` lists them, and `know tasks claim <id> --instance <peer>` takes one: that instance decides whether it is ready and who gets it, and this one then keeps a copy to work from, marked as such. Notes and the result go on the copy and arrive there; `know tasks release` gives the task back.";
 
 const ACROSS =
 	"A task can be assigned to an agent or person of a linked instance (`@dana:laptop/api`, `api@laptop`) when that instance granted you tasks for it. Its instance then holds a copy, marked as such there: the assignee, or a person of that instance, notes on it and completes it on the copy, and both arrive here. Everything else about the task (assigning it to someone else, cancelling, its scope) is done here, where it lives.";
@@ -53,29 +61,40 @@ async function change(ctx: Context, what: string | ((task: Task) => string), run
 }
 
 async function list(ctx: Context, input: Input, forced?: (typeof STATUSES)[number]): Promise<void> {
+	const instance = input.text("instance");
+	const status = forced ?? choice(STATUSES, input.text("status"));
+	if (instance !== undefined) {
+		if (status !== undefined && choice(BOARD_STATUSES, status) === undefined) {
+			throw new UsageError(`--instance lists the open tasks on that instance's board: --status takes ready, open or blocked with it; got \`${status}\`.`);
+		}
+		const narrowing = ["assignee", "created-by", "owner", "project"].find(flag => input.text(flag) !== undefined);
+		if (narrowing !== undefined) throw new UsageError(`--instance lists what that instance's board holds for you, narrowed only by --text and --scope: it does not go with --${narrowing}.`);
+	}
 	const knowd = await ctx.knowd();
 	const tasks = await knowd.request({
 		op: "task.list",
-		status: forced ?? choice(STATUSES, input.text("status")),
+		status,
 		assignee: input.text("assignee"),
 		text: input.text("text"),
 		created_by: input.text("created-by"),
 		...ownerOf(input),
 		scope: input.text("scope"),
 		limit: input.number("limit"),
+		instance,
 	});
 	const names = await instanceNames(
 		knowd,
 		tasks.map(task => task.home),
 	);
-	ctx.show(tasks, () => listing(tasks.map(task => taskLine(task, names)), "No tasks match.", "\n"));
+	ctx.show(tasks, () => listing(tasks.map(task => taskLine(task, names, instance !== undefined)), "No tasks match.", "\n"));
 }
 
 async function show(ctx: Context, input: Input): Promise<void> {
+	const instance = input.text("instance");
 	const knowd = await ctx.knowd();
-	const task = await knowd.request({ op: "task.get", id: await taskId(knowd, input.arg("id")) });
+	const task = await knowd.request({ op: "task.get", id: await taskId(knowd, input.arg("id"), instance), instance });
 	const names = await instanceNames(knowd, [task.home]);
-	ctx.show(task, () => taskDetail(task, names));
+	ctx.show(task, () => taskDetail(task, names, instance !== undefined));
 }
 
 async function create(ctx: Context, input: Input): Promise<void> {
@@ -105,13 +124,19 @@ async function assign(ctx: Context, input: Input): Promise<void> {
 }
 
 async function claim(ctx: Context, input: Input): Promise<void> {
+	const instance = input.text("instance");
+	if (instance !== undefined && input.on("force")) throw new UsageError("--force does not go with --instance: a task is forced where it lives.");
 	await change(ctx, "Claimed: it is yours now.", async knowd =>
-		knowd.request({ op: "task.claim", id: await taskId(knowd, input.arg("id")), force: input.on("force") ? true : undefined }),
+		knowd.request({ op: "task.claim", id: await taskId(knowd, input.arg("id"), instance), force: input.on("force") ? true : undefined, instance }),
 	);
 }
 
 async function release(ctx: Context, input: Input): Promise<void> {
-	await change(ctx, "Released: it is open again.", async knowd => knowd.request({ op: "task.release", id: await taskId(knowd, input.arg("id")) }));
+	await change(
+		ctx,
+		task => (task.home === null ? "Released: it is open again." : "Given back: it is open again where it lives."),
+		async knowd => knowd.request({ op: "task.release", id: await taskId(knowd, input.arg("id")) }),
+	);
 }
 
 async function note(ctx: Context, input: Input): Promise<void> {
@@ -172,6 +197,8 @@ export const TASKS: readonly Command[] = [
 	{
 		path: ["tasks", "list"],
 		summary: "List tasks, most recently updated first.",
+		details:
+			"With --instance it lists the open tasks on that linked instance's board that it lets you take, none of them held here: --status is then `ready`, `open` (when not given) or `blocked`, and only --text and --scope narrow it. `know tasks claim <id> --instance <peer>` takes one.",
 		flags: [
 			{
 				name: "status",
@@ -185,6 +212,7 @@ export const TASKS: readonly Command[] = [
 			...ownerFlags("tasks", "created by or assigned to"),
 			{ name: "scope", kind: "string", value: "selector", description: `Only tasks whose scope names this selector: ${SELECTORS}.` },
 			{ name: "text", kind: "string", value: "words", description: "Only tasks whose title or description matches." },
+			{ name: "instance", kind: "string", value: "peer", description: `List the open tasks this linked instance lets you take instead of the tasks here: ${INSTANCE_FORMS}.` },
 			limitFlag(200, 50),
 		],
 		run: list,
@@ -201,7 +229,14 @@ export const TASKS: readonly Command[] = [
 		],
 		run: (ctx, input) => list(ctx, input, "ready"),
 	},
-	{ path: ["tasks", "show"], summary: "Show one task with its history.", args: [ID], run: show },
+	{
+		path: ["tasks", "show"],
+		summary: "Show one task with its history.",
+		details: "With --instance it shows a task on that linked instance's board, or one you hold there, as that instance has it.",
+		args: [ID],
+		flags: [{ name: "instance", kind: "string", value: "peer", description: `Read the task from this linked instance instead of here: ${INSTANCE_FORMS}.` }],
+		run: show,
+	},
 	{
 		path: ["tasks", "create"],
 		summary: "Create a task, open for anyone in its scope to claim unless it is assigned.",
@@ -238,12 +273,21 @@ export const TASKS: readonly Command[] = [
 	{
 		path: ["tasks", "claim"],
 		summary: "Take an open task yourself.",
-		details: ORDERING,
+		details: `${ORDERING}\n\n${BOARD}`,
 		args: [ID],
-		flags: [{ name: "force", kind: "boolean", description: "Take it although it is not ready; recorded in its history. People only." }],
+		flags: [
+			{ name: "force", kind: "boolean", description: "Take it although it is not ready; recorded in its history. People only. Not with --instance." },
+			{ name: "instance", kind: "string", value: "peer", description: `Take it off the board of this linked instance (\`know tasks list --instance\`): ${INSTANCE_FORMS}.` },
+		],
 		run: claim,
 	},
-	{ path: ["tasks", "release"], summary: "Return a claimed task to open.", args: [ID], run: release },
+	{
+		path: ["tasks", "release"],
+		summary: "Return a claimed task to open.",
+		details: "On the copy of a task that lives on a linked instance, its assignee gives it back: it is open again there, and the copy here is closed.",
+		args: [ID],
+		run: release,
+	},
 	{
 		path: ["tasks", "note"],
 		summary: "Add a progress note or a question to a task.",

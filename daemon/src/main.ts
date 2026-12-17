@@ -720,14 +720,16 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 
 		case "task.create":
 			return settleTask(caller, await tasklink.createTask(crossing, caller, req));
+		// With `instance`, the board of a linked instance: its open tasks, as far as it lets the caller take them.
 		case "task.list":
-			return tasks.listTasks(sql, caller, req);
+			return tasklink.listTasks(crossing, caller, req);
 		case "task.get":
-			return tasks.getTask(sql, caller, req.id);
+			return tasklink.getTask(crossing, caller, req);
 		case "task.claim":
-			return settleTask(caller, await tasks.claimTask(sql, caller, req));
+			return settleTask(caller, await tasklink.claimTask(crossing, caller, req));
+		// The copy of a task that lives elsewhere is given back by asking its home.
 		case "task.release":
-			return settleTask(caller, await tasklink.relay(crossing, caller, await tasks.releaseTask(sql, caller, req.id)));
+			return settleTask(caller, await tasklink.releaseTask(crossing, caller, req.id));
 		case "task.assign":
 			return settleTask(caller, await tasklink.assignTask(crossing, caller, req));
 		// Local only, and the task stays claimed: nothing is relayed and nothing becomes ready.
@@ -867,13 +869,15 @@ async function execute(session: Session, req: SessionRequest): Promise<Results[S
 
 /**
  * Delivers what a committed task change owes: the notices posted to direct channels, the tasks it
- * made ready to the work queues that take open tasks, and the change itself to watchers.
+ * made ready to the work queues that take open tasks, here and on the linked instances that may
+ * take them, and the change itself to watchers.
  */
 async function settleTask(caller: Caller, change: tasks.TaskChange): Promise<Task> {
 	for (const notice of change.notices) hub.publish({ kind: "message", ...notice });
 	for (const woken of await tasks.wakeReady(sql, caller, change.ready, hub.openQueues(), change.cause)) {
 		hub.publish({ kind: "message", ...woken });
 	}
+	await tasklink.announceAbroad(crossing, change.ready, change.cause, caller.principal.id);
 	hub.announce({ push: "activity", kind: "task", task: change.task });
 	return change.task;
 }

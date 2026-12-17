@@ -239,6 +239,10 @@ export async function answerPeer(ctx: Peering, from: string, alpn: LinkAlpn, raw
 			return federation.answerProposal(ctx, peer, req);
 		case "peer.task":
 			return tasklink.answerTask(ctx, me, peer, req);
+		case "peer.board":
+			return tasklink.answerBoard(ctx, me, peer, req);
+		case "peer.board.ready":
+			return tasklink.answerReady(ctx, peer, req);
 		case "peer.answered":
 			return answered(ctx, peer, req);
 		case "peer.identity":
@@ -358,6 +362,8 @@ async function pair(ctx: Peering, me: peers.Instance, from: string, req: PeerReq
 								write_scopes: columns?.write_scopes ?? [],
 								write_mode: columns?.write_mode ?? "proposed",
 								tasks: columns?.tasks ?? false,
+								claim_all: columns?.claim_all ?? false,
+								claim_scopes: columns?.claim_scopes ?? [],
 								peer: taken.id,
 								principal: null,
 								expiresAt: columns?.expires_in == null ? null : new Date(Date.now() + columns.expires_in * 1000),
@@ -1198,6 +1204,8 @@ async function toGranted(sql: SQL, said: unknown): Promise<Granted | null> {
 		write_direct: scopes(g.write_direct),
 		write_mode: g.write_mode === "direct" ? "direct" : "proposed",
 		tasks: g.tasks === true,
+		// An instance from before `claim` says nothing of it: it lets nobody take work from its board.
+		claim: scopes(g.claim),
 		expires: typeof g.expires === "string" ? g.expires : null,
 	};
 }

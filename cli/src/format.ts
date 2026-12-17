@@ -429,7 +429,8 @@ function taskRef(link: TaskLink): string {
 	return `${link.id.slice(0, 8)} (${link.status})${link.title === null ? "" : ` ${link.title}`}`;
 }
 
-export function taskLine(task: Task, instances: Instances = NO_INSTANCES): string {
+/** `board`: the task was read from the board of the instance it lives on (`--instance`), so an open one is not held here. */
+export function taskLine(task: Task, instances: Instances = NO_INSTANCES, board = false): string {
 	const who = task.assignee === null ? "unassigned" : `assigned to ${task.assignee.handle}`;
 	// Of an open task, whether it can be started now is what a person is looking for.
 	const state = task.status !== "open" ? task.status : task.ready ? "open · ready" : "open · blocked";
@@ -442,7 +443,9 @@ export function taskLine(task: Task, instances: Instances = NO_INSTANCES): strin
 	if (task.home === null) return lines.join("\n");
 	const home = instances.get(task.home) ?? `the instance ${task.home.slice(0, 10)}…`;
 	lines.push(
-		`  the copy here of a task that lives on ${home}: its assignee, or a person here, notes on it and completes it here, and ${home} is told; assigning, releasing, cancelling and its scope are decided there`,
+		board && task.status === "open"
+			? `  on the board of ${home}, which lets you take it: \`know tasks claim ${task.id.slice(0, 8)} --instance ${instances.get(task.home) ?? task.home.slice(0, 10)}\` makes it yours and keeps a copy here to work from`
+			: `  the copy here of a task that lives on ${home}: its assignee, or a person here, notes on it and completes it here, and its assignee can give it back (\`know tasks release\`), and ${home} is told; assigning, cancelling and its scope are decided there`,
 	);
 	return lines.join("\n");
 }
@@ -459,7 +462,7 @@ export function activityBlock(item: Activity | Exclude<ActivityPush, { kind: "pr
 	}
 }
 
-export function taskDetail(task: TaskDetail, instances: Instances = NO_INSTANCES): string {
+export function taskDetail(task: TaskDetail, instances: Instances = NO_INSTANCES, board = false): string {
 	const events = task.events.map(event => {
 		const head = `  ${dim(when(event.at))} ${event.kind} by ${event.by.handle}`;
 		if (event.assignee !== null) return `${head}: ${event.assignee.handle}`;
@@ -468,7 +471,7 @@ export function taskDetail(task: TaskDetail, instances: Instances = NO_INSTANCES
 	const waits =
 		task.blocked_by.length === 0 ? [] : [`Waits for:\n${task.blocked_by.map(link => `  ${taskRef(link)}`).join("\n")}`];
 	const blocks = task.blocks.length === 0 ? [] : [`Waited for by:\n${task.blocks.map(link => `  ${taskRef(link)}`).join("\n")}`];
-	return [taskLine(task, instances), indent(task.description, "  "), ...waits, ...blocks, `History:\n${events.join("\n")}`].join("\n\n");
+	return [taskLine(task, instances, board), indent(task.description, "  "), ...waits, ...blocks, `History:\n${events.join("\n")}`].join("\n\n");
 }
 
 export function requestBlock(request: AccessRequest): string {
@@ -539,6 +542,8 @@ export function allowances(policy: Policy): string[] {
 		lines.push(`record entries in ${policy.write === "all" ? "every scope" : policy.write.join(", ")}, ${how}`);
 	}
 	if (policy.tasks && agents !== "") lines.push(`assign tasks to ${agents}`);
+	if (policy.claim === "all") lines.push("take open tasks from every scope here");
+	else if (policy.claim.length > 0) lines.push(`take open tasks from ${policy.claim.join(", ")}`);
 	return lines;
 }
 

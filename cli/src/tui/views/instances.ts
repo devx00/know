@@ -24,7 +24,7 @@ export const CAME_ABOUT: Record<NonNullable<PeerInfo["accepted_by"]> | "unknown"
 	unknown: "not recorded (linked before this was kept)",
 };
 
-type PolicyInput = Pick<Extract<RequestInput, { op: "peer.grant" }>, "contact" | "agents" | "read" | "write" | "write_mode" | "tasks" | "expires_in" | "expires">;
+type PolicyInput = Pick<Extract<RequestInput, { op: "peer.grant" }>, "contact" | "agents" | "read" | "write" | "write_mode" | "tasks" | "claim" | "expires_in" | "expires">;
 
 const GROUP = "Instances";
 const LOG_PAGE = 100;
@@ -53,6 +53,7 @@ export function policyWords(policy: Policy, subject = "It"): string[] {
 		`Reads ${scopes(policy.read, "nothing, not even what is public")}.`,
 		policy.write !== "all" && policy.write.length === 0 ? "Writes nothing." : `Writes ${scopes(policy.write, "nothing")}, ${policy.write_mode === "direct" ? "applied at once" : "held as proposals for someone to accept"}.`,
 		policy.tasks ? "May assign tasks to the agents it reaches." : "May not assign tasks.",
+		`Takes open tasks from ${scopes(policy.claim, "nothing")}.`,
 		policy.expires === null ? "Does not end." : `Ends ${when(policy.expires)}.`,
 	];
 }
@@ -73,12 +74,13 @@ export function policyFields(app: App, policy: Policy | null): Field[] {
 		{ kind: "text", id: "write", label: "Write scopes", value: policy === null ? "" : scopesText(policy.write), hint: `The scopes it may record in. Writing includes reading. ${scopeHint}` },
 		{ kind: "choice", id: "write_mode", label: "Writes are", value: policy?.write_mode ?? "proposed", options: [{ value: "proposed", label: "held as proposals for someone here to accept" }, { value: "direct", label: "applied at once" }] },
 		{ kind: "toggle", id: "tasks", label: "Tasks", value: policy?.tasks ?? false, hint: "May assign tasks to the agents it reaches, which also lets it talk to them about those tasks." },
+		{ kind: "text", id: "claim", label: "Claim scopes", value: policy === null ? "" : scopesText(policy.claim), hint: "The scopes whose open tasks its agents may list and take for themselves. Selectors separated by spaces, `all` for everything, or empty for nothing." },
 	];
 }
 
 export function policyProblem(values: Values): string | null {
 	if (values.text("reach") === "chosen" && values.list("agents").length === 0) return "Choose the agents it reaches, or set Agents to none.";
-	for (const id of ["read", "write"]) {
+	for (const id of ["read", "write", "claim"]) {
 		const text = values.text(id);
 		const problem = text === "all" ? null : scopeProblem(text, true);
 		if (problem !== null) return problem;
@@ -97,6 +99,7 @@ export function policyFrom(values: Values): PolicyInput {
 		write: scopes(values.text("write")),
 		write_mode: values.text("write_mode") === "direct" ? "direct" : "proposed",
 		tasks: values.on("tasks"),
+		claim: scopes(values.text("claim")),
 		...(lasts > 0 ? { expires_in: lasts } : {}),
 	};
 }

@@ -18,10 +18,8 @@ import {
 	isUuid,
 	type LinkedEntry,
 	PEER_ENTRY_OPS,
-	principalHandle,
 	type PeerEntryRequest,
 	type PeerNotice,
-	type PeerPrincipal,
 	type PeerRequest,
 	type PeerResults,
 	type Principal,
@@ -35,7 +33,7 @@ import {
 import type { SQL } from "bun";
 import type { Caller } from "./caller.ts";
 import * as channels from "./channels.ts";
-import { actorOf, explain, learn, linkedPeer, type Peering, takeNotice, tell, unusable, vouchedIn } from "./crossing.ts";
+import { actorOf, explain, linkedPeer, type Peering, readings, takeNotice, tell, unusable } from "./crossing.ts";
 import * as inbox from "./inbox.ts";
 import { LinkFailure, PeerRefusal } from "./link.ts";
 import { nudge } from "./nudging.ts";
@@ -481,14 +479,7 @@ async function ask(ctx: Peering, caller: Caller, peer: PeerRow, request: PeerEnt
 		peer,
 		budgetMs,
 	)) as Partial<PeerResults["peer.entry"]> | null;
-	const described = vouchedIn(answer?.principals ?? [], peer.name);
-	await learn(
-		sql,
-		peer,
-		described.filter(principal => principal.home === peer.id),
-	);
-	const known = new Map((await peers.principalsById(sql, described.map(principal => principal.id))).map(principal => [principal.id, principal]));
-	const told = new Map(described.map((principal): [string, PeerPrincipal] => [principal.id, principal]));
+	const { known, local } = await readings(sql, own.id, peer, answer?.principals ?? []);
 	const posted: unknown[] = Array.isArray(answer?.notices) ? answer.notices : [];
 	return {
 		result: answer?.result,
@@ -507,26 +498,7 @@ async function ask(ctx: Peering, caller: Caller, peer: PeerRow, request: PeerEnt
 				typeof notice.body === "string" &&
 				notice.body !== "",
 		),
-		local: principal => {
-			const here = known.get(principal.id);
-			if (here) return here;
-			const said = told.get(principal.id);
-			// Never as one of this instance's own: a principal it does not know is not that.
-			const home = said === undefined || said.home === own.id ? peer.id : said.home;
-			const at = home === peer.id ? peer.name : home.slice(0, 12);
-			const kind = said?.kind ?? principal.kind;
-			const project = said?.project ?? principal.project;
-			const name = said?.name ?? principal.name;
-			return {
-				id: principal.id,
-				handle: `${principalHandle(kind === "agent" && project !== null ? { kind, project, name } : { kind: "user", name })}@${at}`,
-				kind,
-				project,
-				name,
-				owner: said?.owner ?? principal.owner,
-				home,
-			};
-		},
+		local,
 	};
 }
 

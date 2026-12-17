@@ -4,7 +4,7 @@
  * the queue of requests a peer is owed while it cannot be reached.
  */
 
-import { type LinkAlpn, PeerPrincipal, type PeerRequest, type Principal, Speaks } from "@know/protocol";
+import { type LinkAlpn, PeerPrincipal, type PeerRequest, type Principal, principalHandle, Speaks } from "@know/protocol";
 import type { SQL } from "bun";
 import * as channels from "./channels.ts";
 import type { Hub } from "./hub.ts";
@@ -80,6 +80,52 @@ export async function learn(sql: SQL, peer: PeerRow, vouched: PeerPrincipal[]): 
 		if (!(err instanceof PeerError)) throw err;
 		throw unusable(peer.name, err.message);
 	}
+}
+
+/** How the principals a peer's answer mentions read here. */
+export interface Readings {
+	/** Those this instance knows now, by id. */
+	known: Map<string, Principal>;
+	/** A principal as this instance knows it; one it cannot know (of a third instance) as the peer described it. */
+	local: (principal: Principal) => Principal;
+}
+
+/**
+ * Takes in the principals a peer's answer describes: its own become known here, and every
+ * principal the answer mentions can then be read as this instance shows it.
+ */
+export async function readings(sql: SQL, own: string, peer: PeerRow, vouched: unknown): Promise<Readings> {
+	const described = vouchedIn(vouched, peer.name);
+	await learn(
+		sql,
+		peer,
+		described.filter(principal => principal.home === peer.id),
+	);
+	const known = new Map((await peers.principalsById(sql, described.map(principal => principal.id))).map(principal => [principal.id, principal]));
+	const told = new Map(described.map((principal): [string, PeerPrincipal] => [principal.id, principal]));
+	return {
+		known,
+		local: principal => {
+			const here = known.get(principal.id);
+			if (here) return here;
+			const said = told.get(principal.id);
+			// Never as one of this instance's own: a principal it does not know is not that.
+			const home = said === undefined || said.home === own ? peer.id : said.home;
+			const at = home === peer.id ? peer.name : home.slice(0, 12);
+			const kind = said?.kind ?? principal.kind;
+			const project = said?.project ?? principal.project;
+			const name = said?.name ?? principal.name;
+			return {
+				id: principal.id,
+				handle: `${principalHandle(kind === "agent" && project !== null ? { kind, project, name } : { kind: "user", name })}@${at}`,
+				kind,
+				project,
+				name,
+				owner: said?.owner ?? principal.owner,
+				home,
+			};
+		},
+	};
 }
 
 /** Throws unless `as` is among the principals the request vouches for. */
@@ -197,6 +243,18 @@ export async function tell(ctx: Peering, peer: PeerRow, req: PeerRequest): Promi
 		if (later) return owe(ctx, peer.id, req);
 		console.warn(`${peer.name} did not take ${req.op}:`, err instanceof Error ? err.message : err);
 	}
+}
+
+/**
+ * Says something to a peer that is worth nothing later: sent once, now, and neither queued nor
+ * waited for. What is news only while it is fresh goes this way, so that an instance that was
+ * away does not come back to a backlog of it.
+ */
+export function mention(ctx: Peering, peer: PeerRow, req: PeerRequest): void {
+	void ctx.link.send(peer.id, "link", req, peer, FIRST_TRY_MS).catch(err => {
+		if (err instanceof LinkFailure && err.code === "unreachable") return;
+		console.warn(`${peer.name} did not take ${req.op}:`, err instanceof Error ? err.message : err);
+	});
 }
 
 /** Starts delivering what is owed to a peer, unless that is under way. */

@@ -128,8 +128,10 @@ export const MIN_PEER_PROTOCOL = holdWindow("MIN_PEER_PROTOCOL", PEER_PROTOCOL, 
  * `channel.observe`: a person is no party to the conversations of their agents but observes
  * them, so neither side puts the owners of its principals into a direct channel; an instance
  * without it is given them, as it was before.
+ * `tasks.claim`: `peer.board` and `peer.board.ready`, by which the principals of one instance
+ * list, claim and give back the open tasks of another and are told when one becomes ready.
  */
-export const CAPABILITIES = ["instance.name", "confirm.code", "desk", "hub", "tasks", "task.edit", "proposals", "entries", "inbox.read", "message.remove", "replication", "channel.observe"] as const;
+export const CAPABILITIES = ["instance.name", "confirm.code", "desk", "hub", "tasks", "task.edit", "proposals", "entries", "inbox.read", "message.remove", "replication", "channel.observe", "tasks.claim"] as const;
 /** A name of {@link CAPABILITIES}, or one a newer instance has that this build does not know. */
 export type Capability = (typeof CAPABILITIES)[number] | (string & {});
 /**
@@ -881,6 +883,7 @@ const policy = {
 	write: z.union([z.literal("all"), z.array(ScopeSelector).max(20)]).default([]),
 	write_mode: z.enum(["direct", "proposed"]).default("proposed"),
 	tasks: z.boolean().default(false),
+	claim: z.union([z.literal("all"), z.array(ScopeSelector).max(20)]).default([]),
 	/** When the grant ends. Not together with `expires_in`; neither: it does not end. */
 	expires: z.iso.datetime({ offset: true }).optional(),
 	/** The grant ends this many seconds after it starts: now, or for an invite when it is redeemed. */
@@ -1694,9 +1697,15 @@ export const Request = z.discriminatedUnion("op", [
 	/**
 	 * Tasks in the caller's scope. `active` is open and claimed. `ready` is open with every task it
 	 * waits for done and no area of it held by a claimed task; `blocked` is the rest of open. Most
-	 * recently updated first, except `ready`, which puts the tasks that unblock the most other tasks
-	 * first and the oldest first among those.
-	 */
+ * recently updated first, except `ready`, which puts the tasks that unblock the most other tasks
+ * first and the oldest first among those.
+ *
+ * With `instance`: the board of that linked instance instead, as far as it lets the caller take
+ * work from it (`claim` of a grant there, {@link Granted}): its open tasks in the scopes it
+ * granted, each with `home` set, none of them stored here. `status` is then `ready`, `open` or
+ * `blocked` (`active`, the default, reads as `open`), and of the filters only `text`, `scope`
+ * and `limit` apply. What that instance refuses, and one that cannot be reached, fail the request.
+ */
 	z.object({
 		op: z.literal("task.list"),
 		status: z.enum(["active", "open", "ready", "blocked", "claimed", "done", "cancelled", "all"]).default("active"),
@@ -1711,16 +1720,30 @@ export const Request = z.discriminatedUnion("op", [
 		/** Only tasks whose scope names this selector, or any of these. */
 		scope: anyOf(ScopeSelector).optional(),
 		limit: z.number().int().min(1).max(200).default(50),
+		...elsewhere,
 	}),
-	/** One task with its history. */
-	z.object({ op: z.literal("task.get"), id: z.uuid() }),
+	/**
+	 * One task with its history. With `instance`: a task on the board of that linked instance, or
+	 * one the caller holds there, read from it.
+	 */
+	z.object({ op: z.literal("task.get"), id: z.uuid(), ...elsewhere }),
 	/**
 	 * Takes an open task: the caller becomes its assignee. A task that is not ready ({@link Task.ready})
 	 * is refused, naming what it waits for or the claimed task that holds one of its areas. `force`
 	 * takes it regardless and is recorded in its history; people only.
+	 *
+	 * With `instance`: takes a task off the board of that linked instance (`task.list` with
+	 * `instance` shows it). That instance decides: whether the task is ready, and which of two
+	 * claimants gets it. Once it has agreed, this instance keeps the copy its assignee works from
+	 * (`Task.home`), as for a task assigned from there; notes and the result are carried back, and
+	 * `task.release` gives it back. `force` is not carried: a task is forced where it lives.
 	 */
-	z.object({ op: z.literal("task.claim"), id: z.uuid(), force: z.boolean().optional() }),
-	/** Returns a claimed task to open. Its assignee, its creator or a person may. */
+	z.object({ op: z.literal("task.claim"), id: z.uuid(), force: z.boolean().optional(), ...elsewhere }),
+	/**
+	 * Returns a claimed task to open. Its assignee, its creator or a person may. On the copy of a
+	 * task that lives on a linked instance, only its assignee may: that instance is asked, the task
+	 * is open again there, and the copy here is closed.
+	 */
 	z.object({ op: z.literal("task.release"), id: z.uuid() }),
 	/**
 	 * Gives an open or claimed task to a principal in its scope, or to one of a linked instance as
@@ -2899,9 +2922,11 @@ export interface Task {
 	waiting_for: TaskWait | null;
 	/**
 	 * Null for a task of this instance. Otherwise this is the copy of a task that lives on that
-	 * linked instance, assigned to a principal of this one: the assignee notes on it and completes
-	 * it here as on any task, and each of those is carried to its home; everything else about it
-	 * (assigning, cancelling, its scope) is decided there.
+	 * linked instance, assigned to a principal of this one or claimed by it there: the assignee
+	 * notes on it and completes it here as on any task, and each of those is carried to its home,
+	 * as is giving it back (`task.release`); everything else about it (assigning, cancelling, its
+	 * scope) is decided there. Also set on a task read from that instance's board (`task.list` and
+	 * `task.get` with `instance`), which is not stored here until it is claimed.
 	 */
 	home: InstanceId | null;
 }
@@ -3054,6 +3079,7 @@ export interface InstanceInfo {
  * | `read` | the scopes whose entries it may search and read: an entry is readable when its scope names one of them. Nothing else is, not even what is public here, unless `*` is among them |
  * | `write`, `write_mode` | the scopes it may record in (create entries with a scope made of these, revise entries whose scope names one), applied at once (`direct`) or held as a proposal for a local principal to accept (`proposed`). Writing a scope includes reading it |
  * | `tasks` | it may assign tasks to the principals it reaches, which also lets it talk to them about those tasks |
+ * | `claim` | the scopes whose open tasks its principals may list and claim: a task is on the board for them when its scope names one of these. They note on, complete and give back what they claimed, and its instance is told when a task there becomes ready. Nothing else of a task is theirs: assigning, cancelling, its scope, what it waits for |
  * | `expires` | when all of this ends |
  *
  * A peer of tier `mine` needs no grant: it may do all of it, for good.
@@ -3065,6 +3091,7 @@ export interface Policy {
 	write: "all" | string[];
 	write_mode: "direct" | "proposed";
 	tasks: boolean;
+	claim: "all" | string[];
 	expires: string | null;
 }
 
@@ -4390,6 +4417,65 @@ export const PeerRequest = z.discriminatedUnion("op", [
 		...acting,
 	}),
 	/**
+	 * The receiver's board, for the sender's principal `as`: the open tasks the receiver lets it
+	 * take. Needs `tasks.claim` ({@link CAPABILITIES}). What is on the board for `as` is decided by
+	 * the receiver's grants: a task whose scope names a selector of a live grant's `claim` (for the
+	 * sender, or for `as` alone); a peer of tier `mine` sees what a local principal of the same
+	 * project and name would. Everything else does not exist for it: naming such a task by id is
+	 * refused with `not_granted` whether or not there is one.
+	 *
+	 * - `list`: the open tasks on the board, `ready` ones in the order to take them.
+	 * - `get`: one task on the board, or one `as` holds, with its history.
+	 * - `claim`: `as` becomes the assignee, by the same rule and in the same transaction as a local
+	 *   claim, so of two claimants one is refused, and so is a task that is not ready. Asked again
+	 *   by the principal that holds the task it succeeds and changes nothing, so that a sender that
+	 *   missed the answer can ask again. The sender then keeps a copy, as for a task assigned to
+	 *   its principal, and `peer.task` carries notes and the result as it does for those.
+	 * - `release`: `as` gives back a task it holds; it is open again. Needs no grant: a principal
+	 *   whose grant ended can still return what it took. Asked for a task `as` does not hold (any
+	 *   more), or cannot see, or for no task at all, it succeeds and changes nothing: the sender
+	 *   closes its copy either way, and the answer says nothing about the task.
+	 */
+	z.object({
+		op: z.literal("peer.board"),
+		ask: z.discriminatedUnion("kind", [
+			z.object({
+				kind: z.literal("list"),
+				status: z.enum(["ready", "open", "blocked"]).default("ready"),
+				scope: z.array(ScopeSelector).min(1).max(20).optional(),
+				text: z.string().min(1).max(500).optional(),
+				limit: z.number().int().min(1).max(200).default(50),
+			}),
+			z.object({ kind: z.literal("get"), id: z.uuid() }),
+			z.object({ kind: z.literal("claim"), id: z.uuid() }),
+			z.object({ kind: z.literal("release"), id: z.uuid() }),
+		]),
+		...acting,
+	}),
+	/**
+	 * A task of the sender has just become ready, and the sender lets principals of the receiver
+	 * take it: the counterpart, across a link, of what a local work queue that takes open tasks is
+	 * told. Needs `tasks.claim`. `to`: the principals of the receiver the task is on the board for,
+	 * as far as the sender knows them, without the one whose own change freed the task. `cause` is
+	 * what happened, as the sender words it for its own queues.
+	 *
+	 * The receiver passes it on, as a notice of its own, to those of its principals that run a
+	 * work queue taking open tasks and have asked the sender's board before; to nobody else, so
+	 * that the sender reaches no session that never took work from it. Nothing is stored otherwise
+	 * and nothing is owed: one that was not delivered is not sent again.
+	 */
+	z.object({
+		op: z.literal("peer.board.ready"),
+		task: z.object({
+			id: z.uuid(),
+			title: z.string().min(1).max(300),
+			description: z.string().min(1).max(8000),
+			areas: z.array(TaskArea).max(20).default([]),
+		}),
+		cause: z.string().min(1).max(500).nullable(),
+		to: z.array(z.uuid()).min(1).max(200),
+	}),
+	/**
 	 * The answer to something the receiver's principal `to` asked of the sender and a person there
 	 * had to decide: to be linked (`about` null), or to contact the sender's principal `about`.
 	 * `notice` tells `to`, as for `peer.proposal`. Taken only while the receiver knows of such a
@@ -4545,6 +4631,18 @@ export interface PeerResults {
 	"peer.nudge": Record<string, never>;
 	"peer.proposal": Record<string, never>;
 	"peer.task": Record<string, never>;
+	/**
+	 * `result`: for `list` the tasks, for `get` the task with its history ({@link TaskDetail}), for
+	 * `claim` and `release` the task as it stands after (null for a `release` of a task that is
+	 * not on the board for the principal), each as the answering instance shows it to a client
+	 * of its own (its own principals with `home` null). `event`: what `claim` or
+	 * `release` recorded there, for the sender to record on its copy under the same id; null when
+	 * nothing was recorded (`list`, `get`, and a claim of a task the principal already held).
+	 * `principals`: everyone `result` mentions.
+	 */
+	"peer.board": { result: Task[] | TaskDetail | Task | null; event: { id: string; at: string } | null; principals: PeerPrincipal[] };
+	/** `told`: how many of the receiver's principals were told. */
+	"peer.board.ready": { told: number };
 	"peer.answered": Record<string, never>;
 	"peer.identity": { people: PeerIdentity[]; instance?: { name: string } & Speaks };
 	"peer.certificate": Record<string, never>;

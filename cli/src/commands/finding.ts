@@ -232,9 +232,9 @@ async function pairingSet(ctx: Context, input: Input): Promise<void> {
 	const requests = choice(REQUESTS, input.text("requests"));
 	const confirm = onOff(input.text("confirm"), "--confirm");
 	const policy = policyOf(input);
-	const granting = policy.agents !== undefined || policy.read !== undefined || policy.write !== undefined;
-	if (requests === undefined && confirm === undefined && !granting) throw new UsageError("Say what to change: --requests invite|ask|auto, --confirm on|off, or with `auto` what is granted (--agent, --read, --write).");
-	if (granting && requests !== "auto") throw new UsageError("--agent, --read, --write and --tasks say what an automatically accepted instance is granted: give them with --requests auto.");
+	const granting = policy.agents !== undefined || policy.read !== undefined || policy.write !== undefined || policy.claim !== undefined;
+	if (requests === undefined && confirm === undefined && !granting) throw new UsageError("Say what to change: --requests invite|ask|auto, --confirm on|off, or with `auto` what is granted (--agent, --read, --write, --claim).");
+	if (granting && requests !== "auto") throw new UsageError("--agent, --read, --write, --tasks and --claim say what an automatically accepted instance is granted: give them with --requests auto.");
 	if (requests === "auto") {
 		await ctx.confirm(`${AUTO_RISK}\nTurn automatic acceptance on${granting ? ", with the grant given" : ", granting nothing (linked only)"}?`);
 	}

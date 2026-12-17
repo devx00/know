@@ -71,10 +71,10 @@ describe("what an assignee is told", () => {
 		);
 	});
 
-	test("the copy of a task that lives elsewhere is not told to release it", () => {
+	test("the copy of a task that lives elsewhere can be given back, and is not told to reassign it", () => {
 		const notice = assignedNotice(worker, task, true, true);
 		expect(notice).toBe(
-			`infra/api created and assigned you task ${TASK} "Rotate the deploy keys". know_task_get to read it, know_task_update to note/complete; it lives on the instance it was assigned from, which is where it can be released or reassigned.\nThey are a year old.`,
+			`infra/api created and assigned you task ${TASK} "Rotate the deploy keys". know_task_get to read it, know_task_update to note/complete/release; it lives on the instance it was assigned from, which is where it can be reassigned.\nThey are a year old.`,
 		);
 	});
 });
