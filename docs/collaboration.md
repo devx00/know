@@ -353,7 +353,7 @@ A public address is not given out as a hint unless a relay or port mapping is on
 
 **Codes `link.send` fails with.** Besides the four of the contract: `bad_request` when `to` is not in the peer list (on `link`), is this instance, or the request cannot be read (`alpn`, `req` without `op`, `timeout_ms` of 0); `unsupported` for an op that is not `link.send`. `timeout_ms` is capped at five minutes. An instance that closes its connection while shutting down, or whose connection breaks, is `lost`.
 
-**Starting at login (macOS).** `link/macos/dev.know.link.plist` is the launch agent, usable as it is:
+**Starting at login.** `know setup services` installs the link endpoint as a login service with the reach chosen in `know setup link`: a launch agent on macOS, a systemd user unit (`~/.config/systemd/user/dev.know.link.service`, logging to the journal) on Linux. By hand on macOS, `link/macos/dev.know.link.plist` is the launch agent, usable as it is:
 
 ```sh
 cargo install --path link --locked        # the binary goes to ~/.cargo/bin/know-link

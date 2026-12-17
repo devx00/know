@@ -129,7 +129,7 @@ know-link name            # prints it
 - **Other instances address this one by it.** An instance that links with this one records a name for it then. Changing the name afterwards changes what this instance calls itself, not what addresses written elsewhere say.
 - **So choose it before linking anything.** Pick something that will still be right when the machine changes networks: `laptop`, `office-mac`.
 
-The endpoint then has to run and knowd has to take it. `know setup link` does both: it installs a login service on macOS, names `compose.link.yaml` in the checkout's `.env`, and asks before restarting the stack. By hand, see [collaboration.md](collaboration.md). `know instance` shows the result: the name, the instance's id, and whether the link endpoint is attached. An instance without an endpoint has no id and cannot be linked; everything else works.
+The endpoint then has to run and knowd has to take it. `know setup link` does both: it installs a login service (launchd on macOS, systemd on Linux), names `compose.link.yaml` in the checkout's `.env`, and asks before restarting the stack. By hand, see [collaboration.md](collaboration.md). `know instance` shows the result: the name, the instance's id, and whether the link endpoint is attached. An instance without an endpoint has no id and cannot be linked; everything else works.
 
 ## 4. Local discovery, if you want it
 
@@ -235,6 +235,6 @@ Every command and flag named here was checked against `know <command> --help` an
 - **The tour.** None of its steps was run: each would have written to a knowledge base in use. Whether the example search clears the default similarity is therefore unknown, which is why the step names `--min-similarity 0`.
 - **Search falling back to exact words** when the embedding model is away. It is what `know search --help` and [concepts.md](concepts.md) say.
 - **The macOS Local Network prompt, and mDNS not crossing a VPN.** From [collaboration.md](collaboration.md). On the machine, discovery worked without any prompt being seen, and both instances it saw were on the same network segment.
-- **Linux.** The login service `know setup` installs is macOS only; elsewhere `know-link run` has to be started by your own service manager. Nothing here was run on Linux.
+- **Linux.** Sections 1 and 3 were also followed on Pop!_OS 24.04, with Docker Engine in place of colima (`sudo systemctl enable --now docker` where this page says `colima start`). There `know setup` installs the login services as systemd user units ([setup.md](setup.md#services-login-services)).
 
 What was observed there: the wizard's `--check`, the health check, `know open --print`, the instance name being set before the endpoint's first run and changed later, discovery being turned on and seen on the wire with `dns-sd`, the announced line and its fields, a person adopted across two instances, and a message sent to that person from the other instance arriving in the inbox here.

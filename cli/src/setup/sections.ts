@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { FAILURES_TOLD, failingText, readFailing } from "../curate/pass.ts";
 import { STARTER_TYPES } from "../starter.ts";
 import { AnswerError, type AnswerKey, type Answers, type AutoGrant, DISCOVERY_METHODS, type ServiceChoice, type Shows, setAnswer, showsText } from "./answers.ts";
-import { autoGrantOf, commandLine, KNOW_SERVICES, linkFlags, missingStarterTypes, SERVICE_ANSWER, Secret, type Secrets, switchesAfter, wantedReach } from "./plan.ts";
+import { autoGrantOf, commandLine, KNOW_SERVICES, linkFlags, missingStarterTypes, NO_MANAGER, SERVICE_ANSWER, Secret, type Secrets, switchesAfter, ternHandoff, wantedReach } from "./plan.ts";
 import { isCurrent, type LinkSwitches, NOTIFIER_PATH, type Notifier, type Reach, SERVICE_IDS, type Service, type ServiceId, type State } from "./state.ts";
-import type { Ui } from "./ui.ts";
+import type { Option, Ui } from "./ui.ts";
 
 /**
  * `ok`: set up and working. `off`: a feature that is not in use, which is a choice. `info`: a
@@ -84,12 +84,25 @@ function olderBuild(switches: LinkSwitches): string[] {
 	];
 }
 
-function serviceFindings(service: Service, what: string, state: State): Finding[] {
-	if (state.platform !== "darwin") return [info(`${what}: login services are set up for macOS (launchd) only; on this system use your own service manager.`)];
-	if (service.content === null && !service.loaded) return [off(`${what}: no login service (${service.plist} is not there).`)];
+/** `desktop`: a service that starts with the graphical session under systemd, rather than at login. */
+function serviceFindings(service: Service, what: string, state: State, desktop: boolean): Finding[] {
+	if (state.manager === null) return [info(`${what}: ${NO_MANAGER}; on this system use your own service manager.`)];
+	if (service.content === null && !service.loaded) return [off(`${what}: no login service (${service.file} is not there).`)];
 	const runs = service.command === null ? "" : `\n  runs: ${service.command}`;
-	if (service.content === null) return [warn(`${what}: launchd has ${service.label} loaded, but its file ${service.plist} is gone: it will not come back at the next login.${runs}`, "`know setup services` installs it again.")];
-	if (!service.loaded) return [problem(`${what}: ${service.plist} is installed but launchd has not loaded it.${runs}`, `launchctl bootstrap gui/${state.uid} ${service.plist}`)];
+	if (state.manager === "systemd") {
+		const name = `${service.label}.service`;
+		const log = `\`journalctl --user -u ${service.label}\``;
+		if (service.content === null) return [warn(`${what}: systemd has ${name} enabled, but its file ${service.file} is gone: it will not come back at the next login.${runs}`, "`know setup services` installs it again.")];
+		if (!service.loaded) return [problem(`${what}: ${service.file} is installed but not enabled: systemd does not start it at login.${runs}`, `systemctl --user enable --now ${name}`)];
+		if (service.pid === null && service.restarting) return [problem(`${what}: enabled, but not running right now: systemd starts it again, and its log says why it stopped (${log}).${runs}`)];
+		if (service.pid === null) {
+			const next = desktop ? "when the graphical session next starts (`graphical-session.target`, which not every desktop starts)" : "at the next login";
+			return [problem(`${what}: enabled, but stopped: systemd starts it ${next}, not before. Its log says why it stopped (${log}).${runs}`, `systemctl --user start ${name}`)];
+		}
+		return [ok(`${what}: login service ${name}, running (pid ${service.pid}).${runs}`)];
+	}
+	if (service.content === null) return [warn(`${what}: launchd has ${service.label} loaded, but its file ${service.file} is gone: it will not come back at the next login.${runs}`, "`know setup services` installs it again.")];
+	if (!service.loaded) return [problem(`${what}: ${service.file} is installed but launchd has not loaded it.${runs}`, `launchctl bootstrap gui/${state.uid} ${service.file}`)];
 	if (service.pid === null) return [problem(`${what}: loaded, but not running right now: launchd starts it again, and its log says why it stopped.${runs}`)];
 	return [ok(`${what}: login service ${service.label}, running (pid ${service.pid}).${runs}`)];
 }
@@ -146,7 +159,8 @@ const DAEMON: Section = {
 	check: state => {
 		if (state.daemon.down !== null) {
 			const start = state.repo === null ? "`docker compose up -d` in your checkout of Know" : `\`docker compose up -d\` in ${state.repo}`;
-			return [problem(`knowd does not answer at ${state.daemon.url}: ${state.daemon.down}.`, `${start}. The container runtime has to be up first (\`colima start\`; \`brew services start colima\` starts it at login).`)];
+			const runtime = state.platform === "darwin" ? "`colima start`; `brew services start colima` starts it at login" : "`sudo systemctl enable --now docker` starts Docker Engine now and at every boot";
+			return [problem(`knowd does not answer at ${state.daemon.url}: ${state.daemon.down}.`, `${start}. The container runtime has to be up first (${runtime}).`)];
 		}
 		return [
 			ok(`knowd answers at ${state.daemon.url}.`),
@@ -408,11 +422,12 @@ const PAIRING: Section = {
 /** What shows a notification with the backend that is set, and whether a login service would find it. */
 function notifierFinding(state: State): Finding {
 	const { backend, command } = state.config.notify;
-	const { terminalNotifier, osascript } = state.notifiers;
+	const { terminalNotifier, osascript, busctl } = state.notifiers;
 	const fix = "`know setup notifications`.";
 	// The notifier runs from the login service, which launchd starts with neither your PATH nor your shell's.
 	const elsewhere = (program: string, found: Notifier): string =>
 		found.shell === null ? "" : ` Your shell has one at ${found.shell}, which a login service would not find: \`${program}\` has to be where launchd looks (${NOTIFIER_PATH.join(", ")}).`;
+	const desktop = `A notification is shown by the desktop: freedesktop.org notifications over D-Bus, sent with ${busctl.service}.`;
 	switch (backend) {
 		case "none":
 			return off("Nothing is shown when something arrives for you (`notify.backend` is `none`); it waits in your inbox.");
@@ -424,10 +439,14 @@ function notifierFinding(state: State): Finding {
 				: ok(`A notification is shown by terminal-notifier (${terminalNotifier.service}).`);
 		case "osascript":
 			return osascript.service === null ? problem("`notify.backend` is `osascript`, which this system does not have.", fix) : ok(`A notification is shown by macOS itself (${osascript.service}).`);
+		case "busctl":
+			return busctl.service === null ? problem("`notify.backend` is `busctl`, which `know notify` would not find: it comes with systemd, on Linux.", fix) : ok(desktop);
 		case "auto":
 			if (command !== null) return ok(`A notification runs your command: ${command}`);
 			if (terminalNotifier.service !== null) return ok(`A notification is shown by terminal-notifier (${terminalNotifier.service}).`);
 			if (osascript.service !== null) return ok(`A notification is shown by macOS itself (${osascript.service}); terminal-notifier is not where \`know notify\` looks.${elsewhere("terminal-notifier", terminalNotifier)}`);
+			if (busctl.service !== null) return ok(desktop);
+			if (state.platform === "linux") return warn("Nothing here can show a notification: `busctl`, which comes with systemd, is not where `know notify` looks, and no `notify.command` is set.", fix);
 			return warn(`Nothing here can show a notification: neither terminal-notifier nor \`osascript\` is where \`know notify\` looks, and no \`notify.command\` is set.${elsewhere("terminal-notifier", terminalNotifier)}`, fix);
 	}
 }
@@ -447,25 +466,48 @@ const NOTIFICATIONS: Section = {
 	},
 	ask: async (state, ui, answers) => {
 		const { notify, handoff } = state.config;
-		const { terminalNotifier, osascript } = state.notifiers;
-		const chosen = await ui.pick<typeof notify.backend>(
+		const { terminalNotifier, osascript, busctl } = state.notifiers;
+		const linux = state.platform === "linux";
+		const options: Option<typeof notify.backend>[] = [
+			linux
+				? { value: "auto", label: `auto: your own command when one is set, else the desktop's own notifications through busctl (${busctl.service === null ? "not there" : busctl.service}).` }
+				: {
+						value: "auto",
+						label: `auto: your own command when one is set, else terminal-notifier where \`know notify\` looks for it (${terminalNotifier.service === null ? "not there" : terminalNotifier.service}), else macOS's own notification.`,
+					},
+			{ value: "terminal-notifier", label: "terminal-notifier: that program only; a failure is reported instead of trying another way." },
+			{ value: "osascript", label: `osascript: macOS's own \`display notification\`${osascript.service === null ? " (not on this system)" : ""}.` },
+			{ value: "busctl", label: `busctl: the desktop's own notifications (freedesktop.org, over D-Bus), sent with systemd's busctl${busctl.service === null ? " (not on this system)" : ""}.` },
+			{ value: "command", label: "command: a command of your own, run for each notification." },
+			{ value: "none", label: "none: nothing is shown. What arrives still waits in your inbox." },
+		];
+		// What the other system has is not offered, unless it is what is set now.
+		const foreign = linux ? ["terminal-notifier", "osascript"] : ["busctl"];
+		const chosen = await ui.pick(
 			"How a notification is shown:",
-			[
-				{
-					value: "auto",
-					label: `auto: your own command when one is set, else terminal-notifier where \`know notify\` looks for it (${terminalNotifier.service === null ? "not there" : terminalNotifier.service}), else macOS's own notification.`,
-				},
-				{ value: "terminal-notifier", label: "terminal-notifier: that program only; a failure is reported instead of trying another way." },
-				{ value: "osascript", label: `osascript: macOS's own \`display notification\`${osascript.service === null ? " (not on this system)" : ""}.` },
-				{ value: "command", label: "command: a command of your own, run for each notification." },
-				{ value: "none", label: "none: nothing is shown. What arrives still waits in your inbox." },
-			],
+			options.filter(option => !foreign.includes(option.value) || option.value === notify.backend),
 			notify.backend,
 		);
 		if (chosen !== undefined && chosen !== notify.backend) answers.notify_backend = chosen;
 		const backend = chosen ?? notify.backend;
 		if (backend === "command" || (backend === "auto" && notify.command !== null)) {
 			await askText(ui, answers, "notify_command", "Your command (run through `sh -c`; it gets KNOW_NOTIFY_TITLE and KNOW_NOTIFY_BODY in its environment, and the notification as JSON on standard input)", notify.command);
+		}
+		// An interactive harness needs a terminal, which a login service has none of: Tern can open one.
+		const tern = state.tern === null || state.omp.harness === null ? null : ternHandoff(state.tern, state.omp.harness);
+		if (tern !== null && tern !== handoff.command) {
+			const where = await ui.pick<"tern" | "own">(
+				"Where a session started for a handed-off message runs:",
+				[
+					{ value: "tern", label: `in a new Tern tab, in the hand-off's directory and with its project: ${tern}` },
+					{ value: "own", label: `the command of your own, asked next (now: ${handoff.command})` },
+				],
+				"own",
+			);
+			if (where === "tern") {
+				answers.handoff_command = tern;
+				return;
+			}
 		}
 		await askText(ui, answers, "handoff_command", "The command that starts an agent session for a handed-off message (the brief is appended as one argument)", handoff.command);
 	},
@@ -656,7 +698,7 @@ const SERVICES: Section = {
 		const findings = SERVICE_IDS.flatMap(id => {
 			const service = state.services[id];
 			if (!runnable(state, id) && service.content === null && !service.loaded) return [off(`${SERVICE_TEXT[id].what}: no login service, and the \`know\` on PATH has no command for one to run yet.`)];
-			return serviceFindings(service, SERVICE_TEXT[id].what, state);
+			return serviceFindings(service, SERVICE_TEXT[id].what, state, id !== "link" && KNOW_SERVICES[id].desktop);
 		});
 		const { switches, reach } = state.link;
 		const passed = [...(state.services.link.command ?? "").matchAll(/(?<=\s)--[a-z][a-z-]*/g)].map(match => match[0]);
@@ -670,8 +712,8 @@ const SERVICES: Section = {
 		return findings;
 	},
 	ask: async (state, ui, answers) => {
-		if (state.platform !== "darwin") {
-			ui.say("Login services are set up for macOS (launchd) only. On this system, start the programs from your own service manager.");
+		if (state.manager === null) {
+			ui.say(`${NO_MANAGER}. On this system, start the programs from your own service manager.`);
 			return;
 		}
 		for (const id of SERVICE_IDS) {

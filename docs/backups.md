@@ -87,7 +87,7 @@ What each step is for:
 
 - **knowd** applies `daemon/migrations/*.sql` in name order at startup, once each, inside one transaction and under an advisory lock, so two daemons starting at the same time cannot both apply them. There is no way back: take a dump before upgrading if the data matters.
 - **The CLI** is a compiled binary. It is not updated by `git pull`; rebuild it, or `know version` will keep reporting the old one. Build with bun 1.4 or newer — see [troubleshooting.md](troubleshooting.md) for what an older bun does to `bun.lock`.
-- **`know-link`** is a separate binary too, and the login service keeps running the old one until it is restarted: `launchctl kickstart -k gui/$(id -u)/dev.know.link` on macOS with the plist from `link/macos/`.
+- **`know-link`** is a separate binary too, and the login service keeps running the old one until it is restarted: `launchctl kickstart -k gui/$(id -u)/dev.know.link` on macOS with the plist from `link/macos/`, `systemctl --user restart dev.know.link` on Linux.
 - **The omp extension** is loaded from source, so a session that was already running still holds the old code: restart the session.
 - **The web UI** is built into the knowd image, so `--build knowd` covers it.
 

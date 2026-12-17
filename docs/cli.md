@@ -416,7 +416,7 @@ know curate --instructions   # print what the model is told
 
 `know curate --watch` stays up and follows the pending notes as knowd reports them. It starts a pass once `curation.min_notes` are pending, or once the oldest has waited `curation.max_wait`, and not while `curation.enabled` is false. It reads the configuration again before each decision, reconnects when knowd goes away and comes back, and logs what each pass did on standard output (with `--json`: one object per pass, the log on standard error). After a pass that resolved nothing it holds off, 15 minutes at first and longer each time, so a note nobody can decide does not start pass after pass.
 
-To run it in the background on macOS, as a launchd agent:
+To run it in the background from login to logout, `know setup services` installs it as a login service (a launchd agent on macOS, a systemd user unit on Linux) and names the omp harness by its path. By hand on macOS:
 
 ```sh
 know config set --global inference.command "$(command -v omp)"   # launchd has no shell PATH
@@ -425,7 +425,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.know.curate.plist
 tail -f ~/Library/Logs/know-curate.log
 ```
 
-The file ([cli/macos/dev.know.curate.plist](../cli/macos/dev.know.curate.plist)) says how to remove it. On a server, beside knowd under compose: see [configuration.md](configuration.md#running-curation-under-compose).
+The file ([cli/macos/dev.know.curate.plist](../cli/macos/dev.know.curate.plist)) says how to remove it. On Linux its log is the journal: `journalctl --user -u dev.know.curate -f`. On a server, beside knowd under compose: see [configuration.md](configuration.md#running-curation-under-compose).
 
 ## Scopes and access
 
@@ -635,7 +635,7 @@ What a blocked sender asks of this instance is refused at the door and logged (`
 
 ## Notifications and hand-off
 
-knowd can neither show you a notification nor start a program on your machine. Two commands that stay up do: run them yourself, or from login to logout as launchd agents ([cli/macos/dev.know.notify.plist](../cli/macos/dev.know.notify.plist), [cli/macos/dev.know.handoff.plist](../cli/macos/dev.know.handoff.plist); each file says how to install and remove it). Both reconnect by themselves when knowd is away.
+knowd can neither show you a notification nor start a program on your machine. Two commands that stay up do: run them yourself, or from login to logout as login services, which `know setup services` installs (launchd agents on macOS, systemd user units bound to the desktop session on Linux; by hand on macOS, [cli/macos/dev.know.notify.plist](../cli/macos/dev.know.notify.plist) and [cli/macos/dev.know.handoff.plist](../cli/macos/dev.know.handoff.plist) each say how to install and remove it). Both reconnect by themselves when knowd is away.
 
 ### `know notify`
 
@@ -651,13 +651,14 @@ Tells you of what asks you: a message whose recipients name you, a request from 
 
 | Backend | How |
 | --- | --- |
-| `auto` (default) | `notify.command` when set, else `terminal-notifier` when it is there, else `osascript`. When one fails the next is tried. |
+| `auto` (default) | `notify.command` when set, else `terminal-notifier` when it is there, else `osascript`, else `busctl`. When one fails the next is tried. |
 | `terminal-notifier` | Notification Center through that program (`brew install terminal-notifier`); a click opens the web UI. |
 | `osascript` | macOS's own `display notification`. Nothing to install. |
+| `busctl` | The desktop's own notifications on Linux: a freedesktop.org `Notify` call over D-Bus, sent with systemd's `busctl`. Nothing to install on a systemd desktop. The body is sent as text, never as markup. |
 | `command` | `notify.command`, through `sh -c`, with `KNOW_NOTIFY_TITLE`, `KNOW_NOTIFY_BODY`, `KNOW_NOTIFY_KIND`, `KNOW_NOTIFY_FROM`, `KNOW_NOTIFY_ID` and the whole notification as JSON on standard input (its `actions` say which request each choice sends). A non-zero exit counts as not delivered. |
 | `none` | Nothing is shown. |
 
-Each program is looked for on `PATH` first and then in `/opt/homebrew/bin` and `/usr/local/bin`, because a launchd service has neither your shell's `PATH` nor Homebrew's. The start line and `know notify --test` name the binary they use (`telling by terminal-notifier (/opt/homebrew/bin/terminal-notifier), then osascript (/usr/bin/osascript)`), so you can see which one a login service actually runs.
+Each program is looked for on `PATH` first and then in `/opt/homebrew/bin` and `/usr/local/bin`, because a login service has neither your shell's `PATH` nor Homebrew's. The start line and `know notify --test` name the binary they use (`telling by terminal-notifier (/opt/homebrew/bin/terminal-notifier), then osascript (/usr/bin/osascript)`), so you can see which one a login service actually runs.
 
 A system notification only tells: you act with `know inbox`, `know contacts`, `know proposals`, the web UI or `know tui`. In an omp session the Know extension tells you there itself; a notification is shown once per machine, by whichever of the two gets to it first, and not again after a restart.
 
@@ -666,12 +667,18 @@ A system notification only tells: you act with `know inbox`, `know contacts`, `k
 ```sh
 know handoff                # hand-offs that wait to be started; --all for started and failed ones
 know handoff --watch        # stay up and start a session for each
-know config set --global handoff.command "$(command -v omp)"   # launchd has no shell PATH
+know config set --global handoff.command "$(command -v omp)"   # a login service has no shell PATH
+know setup notifications    # offers a Tern tab for each session when Tern is installed
 ```
 
 `--watch` takes each hand-off (of several machines watching, one gets it) and runs `handoff.command`, by default `omp`, with the brief as its one argument, in the directory the hand-off names, else your home directory: `omp "<brief>"`. The brief says who wrote, what they wrote, your instruction and how to answer. The session counts as started when it connects to knowd (through the Know extension) from that directory, and is reported with the agent it is; when the command fails, or no session appears within `--wait` seconds (60), the hand-off is reported as failed with the reason. `know handoff --all` and the inbox item show either.
 
-The session runs as you, with everything your harness lets an agent do on that machine, on a message someone else wrote: hand over only what you would paste into an agent yourself. The command gets `KNOW_HANDOFF_ID`, `KNOW_HANDOFF_BRIEF`, `KNOW_HANDOFF_CWD` and `KNOW_HANDOFF_PROJECT`. An interactive harness needs a terminal, which a background service has none of, so point `handoff.command` at something that opens one for it.
+The session runs as you, with everything your harness lets an agent do on that machine, on a message someone else wrote: hand over only what you would paste into an agent yourself. The command gets `KNOW_HANDOFF_ID`, `KNOW_HANDOFF_BRIEF`, `KNOW_HANDOFF_CWD` and `KNOW_HANDOFF_PROJECT`. An interactive harness needs a terminal, which a background service has none of, so point `handoff.command` at something that opens one for it, and hand it what it needs by name when it starts the session in an environment of its own. With Tern, as `know setup notifications` writes it:
+
+```sh
+know config set --global handoff.command \
+  '/path/to/tern new tab --cwd "$KNOW_HANDOFF_CWD" --keep-open -- /usr/bin/env KNOW_PROJECT="$KNOW_PROJECT" /path/to/omp'
+```
 
 ## Linked instances
 
