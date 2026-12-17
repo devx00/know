@@ -56,6 +56,7 @@ What exists:
 bunx tsc --noEmit            # protocol, config, daemon, extension, cli, scripts
 bunx tsc --noEmit -p web     # the web UI
 bun test cli/test            # CLI argument parsing, the setup wizard and a curation pass (29 tests)
+bun run test:updater         # `know update` end to end, against a signed release served on loopback
 cargo test --manifest-path link/Cargo.toml   # the link endpoint (59 tests, 4 of them ignored)
 DATABASE_URL=postgres://know:know@127.0.0.1:5432/postgres bun daemon/test/run.mjs   # the daemon suites
 ```

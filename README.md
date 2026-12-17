@@ -212,6 +212,7 @@ MCP exposes agent tools without server pushes; clients must retrieve messages an
 | [docs/desk.md](docs/desk.md) | The desk: one agent that takes reports from instances that are not linked, whose reports reach it, and the risk. |
 | [docs/security.md](docs/security.md) | What an instance trusts, what a grant covers, what discovery reveals, what is stored in the clear. |
 | [docs/backups.md](docs/backups.md) | Backing up and restoring the database and `~/.know/`, and upgrading. |
+| [docs/releases.md](docs/releases.md) | Signed CLI releases: installing one, `know update`, and how a release is published. |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Failures with known causes and fixes. |
 | [docs/architecture.md](docs/architecture.md) | For contributors: the protocol, daemon modules, migrations, feeds and pushes, how to add an operation. |
 | [examples/types/hardware/](examples/types/hardware/) | Example entry types for devices, firmware and findings about them. |
@@ -222,7 +223,7 @@ MCP exposes agent tools without server pushes; clients must retrieve messages an
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development procedures. The [CI workflow](.github/workflows/ci.yml) currently runs:
 
-- TypeScript checks for the root project and web UI, CLI tests, and web/CLI builds.
+- TypeScript checks for the root project and web UI, CLI tests, the updater's end-to-end test (also on Linux arm64 and macOS runners), and web/CLI builds.
 - Rust formatting, Clippy and tests for `know-link`.
 - Database-backed daemon suites using Postgres/pgvector, including federation, discovery/hub behavior, replication and compatibility/upgrade checks.
 
@@ -233,6 +234,7 @@ Useful commands for targeted work:
 ```sh
 bun run typecheck
 bun test cli/test
+bun run test:updater
 cargo test --manifest-path link/Cargo.toml --locked
 # Requires a disposable Postgres service; creates test databases:
 bun daemon/test/run.mjs replication

@@ -10,7 +10,7 @@ Official CLI releases come only from [devx00/know](https://github.com/devx00/kno
 
 If signing fails, the workflow does not publish. If the publication job leaves a draft, rerunning just the failed job can continue only when GitHub reports the exact expected uploaded assets and SHA-256 digests. The workflow does not clobber assets. For a partial or different draft, inspect it on GitHub and remove only the incomplete draft release, not its tag, before retrying. Do not manually publish a partial release. Enable release immutability in repository settings if available.
 
-Ed25519 manifest signing authenticates the Know updater's downloads. It is separate from Apple Developer ID code signing and notarization, which this workflow does not configure. Native macOS smoke tests do not certify Gatekeeper behavior for a browser-downloaded binary. Before the first macOS release, the maintainer should verify the distribution and first-install experience on an actual Mac.
+Ed25519 manifest signing authenticates the Know updater's downloads. It is separate from Apple Developer ID code signing and notarization, which this workflow does not configure. Native macOS smoke tests do not certify Gatekeeper behaviour for a browser-downloaded binary. Before the first macOS release, the maintainer should verify the distribution and first-install experience on an actual Mac.
 
 ## Users
 

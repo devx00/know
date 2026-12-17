@@ -1059,5 +1059,6 @@ All take `--project <name>`; the default is `identity.project`, else the reposit
 | --- | --- |
 | `know tui [--view <page>] [--mouse]` | The terminal UI: the web UI's pages, live, from the keyboard. See [tui.md](tui.md). |
 | `know open [--print]` | Opens the web UI in the browser; `--print` only prints its address. |
+| `know update [--check] [--status] [--enable-auto] [--disable-auto]` | Installs the latest signed release over a standalone binary at `~/.local/bin/know` and keeps the old one as `know.previous`. `--check` only looks; `--status` says how the last attempt went, without asking GitHub; `--enable-auto` lets an interactive command update in the background, at most once a day, and `--disable-auto` stops it. One flag at a time. See [releases.md](releases.md). |
 | `know version` | Prints the version. `know --version` does the same. |
 | `know help [<command>...]` | Describes the commands, a group of them, or one: `know help config set`. |
