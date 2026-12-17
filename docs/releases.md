@@ -14,9 +14,12 @@ If signing fails, the workflow does not publish. If the publication job leaves a
 
 Download the binary for your platform from the official release and verify its provenance before the first installation. The embedded release key secures subsequent updates, not this initial download. Place a standalone, user-owned executable at `~/.local/bin/know`; do not overwrite an existing source symlink. Package-manager and source installs should keep using their existing update method.
 
+- `know update --status`: show whether auto-updates are enabled, the last manual or automatic install attempt and its result, and whether a previous binary is available. Add `--json` for structured output. This is local only: it never checks GitHub, installs anything, or rewrites the status file.
 - `know update --check`: look for a newer stable release.
 - `know update`: verify and install it. The new version runs on the next invocation.
 - `know update --enable-auto` / `know update --disable-auto`: opt in or out. After a successful interactive command, an opted-in installation can check and install in the background at most once per 24 hours. No background service or daemon setting is changed. CI, JSON, and source invocations don't start checks.
+
+Only the latest managed install attempt is kept, in `~/.local/bin/know.update-status.json`; check-only and skipped background invocations do not replace it.
 
 Installation verifies the download before swapping the executable, and keeps the old binary at `~/.local/bin/know.previous`. If a crash leaves `~/.local/bin/know.update-lock`, remove it only after checking that no updater is running. For manual rollback, first disable automatic updates and then restore the retained binary; flipping it back does not change any daemon state or database schema.
 

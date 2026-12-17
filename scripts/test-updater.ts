@@ -80,27 +80,49 @@ try {
 			return { stdout, stderr };
 		}
 		const version = async (binary = installed) => JSON.parse((await invoke(["version", "--json"], binary)).stdout).version;
+		const status = async () => JSON.parse((await invoke(["update", "--status", "--json"])).stdout);
 		await symlink(original, installed);
 		assert.match((await invoke(["update", "--enable-auto"], installed, 1)).stderr, /standalone binary|non-symlink/);
+		assert.equal((await status()).managed, false);
 		await unlink(installed);
 		await copyFile(original, installed);
+		const fresh = await status();
+		assert.equal(fresh.managed, true);
+		assert.equal(fresh.autoUpdate, false);
+		assert.equal(fresh.attempt, null);
+		assert.equal(count, 0, "status does not fetch metadata");
+		assert.match((await invoke(["update", "--status", "--check"], installed, 1)).stderr, /only one update option/);
 
 		await invoke(["--internal-auto-update"]);
 		assert.equal(count, 0, "auto-update is opt-in");
 		assert.match((await invoke(["update", "--check"])).stdout, /v0\.2\.0 is available/);
 		assert.equal(await version(), "0.1.0");
 		assert.equal(assets, 0, "check does not download the binary");
+		assert.equal((await status()).attempt, null, "check-only is not an install attempt");
 
 		fault = "signature";
 		assert.match((await invoke(["update"], installed, 1)).stderr, /Invalid release manifest signature/);
 		assert.equal(assets, 0, "bad signature stops before binary download");
+		const rejected = await status();
+		assert.equal(rejected.attempt.outcome, "failed");
+		assert.equal(rejected.attempt.mode, "manual");
+		assert.equal(rejected.attempt.release, "v0.2.0");
+		assert.match(rejected.attempt.error, /Invalid release manifest signature/);
 		fault = "digest";
 		assert.match((await invoke(["update"], installed, 1)).stderr, /does not match the signed manifest/);
 		assert.equal(await version(), "0.1.0");
 		await assert.rejects(stat(previous), { code: "ENOENT" });
+		await invoke(["update", "--enable-auto"]);
+		await writeFile(`${installed}.update-checked`, "0", { mode: 0o600 });
+		await invoke(["--internal-auto-update"], installed, 1);
+		const backgroundFailure = await status();
+		assert.equal(backgroundFailure.autoUpdate, true);
+		assert.equal(backgroundFailure.attempt.mode, "automatic");
+		assert.equal(backgroundFailure.attempt.outcome, "failed");
+		assert.match(backgroundFailure.attempt.error, /does not match the signed manifest/);
+		assert.equal(await version(), "0.1.0");
 		fault = "none";
 		await writeFile(`${installed}.update-checked`, "0", { mode: 0o600 });
-		await invoke(["update", "--enable-auto"]);
 
 		// Linux's util-linux script supplies a real terminal to the foreground command so
 		// we can verify the normal CLI actually launches its detached auto-update worker.
@@ -110,8 +132,12 @@ try {
 			const terminalOutput = await new Response(p.stdout).text();
 			assert.equal(await p.exited, 0);
 			const deadline = Date.now() + 15_000;
-			while (await version() === "0.1.0" && Date.now() < deadline) await Bun.sleep(100);
-			assert.equal(await version(), "0.2.0", `interactive CLI did not update (metadata requests: ${count}, asset requests: ${assets}, tty output: ${terminalOutput.trim()})`);
+			let observed = await status();
+			while ((observed.attempt?.outcome !== "installed" || observed.lockPresent) && Date.now() < deadline) {
+				await Bun.sleep(100);
+				observed = await status();
+			}
+			assert.equal(observed.attempt?.outcome, "installed", `interactive CLI did not update (metadata requests: ${count}, asset requests: ${assets}, tty output: ${terminalOutput.trim()})`);
 			console.log("Verified the foreground CLI launched its background updater.");
 		} else {
 			await invoke(["--internal-auto-update"]);
@@ -120,6 +146,13 @@ try {
 
 		assert.equal(await version(), "0.2.0");
 		assert.equal(await version(previous), "0.1.0");
+		const applied = await status();
+		assert.equal(applied.version, "0.2.0");
+		assert.equal(applied.previousAvailable, true);
+		assert.equal(applied.attempt.mode, "automatic");
+		assert.equal(applied.attempt.outcome, "installed");
+		assert.equal(applied.attempt.release, "v0.2.0");
+		assert.equal(applied.attempt.error, null);
 		const before = count;
 		await invoke(["--internal-auto-update"]);
 		assert.equal(count, before, "check is suppressed for 24 hours");
@@ -128,6 +161,11 @@ try {
 		release = old;
 		assert.match((await invoke(["update"])).stdout, /up to date/);
 		assert.equal(await version(), "0.2.0", "downgrades are rejected");
-		console.log("PASS: check-only, opt-in, safe install, rollback copy, daily cap, bad signature/hash, no downgrade, and symlink refusal.");
+		assert.equal((await status()).attempt.outcome, "up-to-date");
+		const statusFile = `${installed}.update-status.json`;
+		await writeFile(statusFile, "not JSON");
+		assert.match((await status()).recordError, /Could not read/);
+		assert.equal(await readFile(statusFile, "utf8"), "not JSON", "status is read-only");
+		console.log("PASS: check-only, opt-in, safe install, rollback copy, daily cap, bad signature/hash, no downgrade, symlink refusal, and offline status.");
 	} finally { srv.stop(true); }
 } finally { await rm(root, { recursive: true, force: true }); }

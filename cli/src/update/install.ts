@@ -2,7 +2,8 @@ import { closeSync, constants, existsSync, fsyncSync, lstatSync, statSync, openS
 import { link, mkdtemp, open, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { download, findUpdate, RELEASE_KEY, TARGETS, type Target } from "./release.ts";
+import { download, findUpdate, RELEASE_KEY, TARGETS, type Target, VERSION } from "./release.ts";
+import { type Attempt, readAttempt, recordAttempt } from "./status.ts";
 
 function managed(): string {
 	const target = join(homedir(), ".local", "bin", "know");
@@ -36,6 +37,23 @@ export function setAuto(enabled: boolean): void {
 	} else {
 		try { unlinkSync(file); } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
 	}
+}
+
+export function updateStatus() {
+	let target: string;
+	try { target = managed(); }
+	catch (err) {
+		return {
+			version: VERSION, managed: false as const,
+			reason: err instanceof Error ? err.message : String(err),
+		};
+	}
+	let previousAvailable = false;
+	try { previousAvailable = lstatSync(`${target}.previous`).isFile(); } catch { /* no previous binary */ }
+	return {
+		version: VERSION, managed: true as const, autoUpdate: existsSync(marker(target)),
+		previousAvailable, lockPresent: existsSync(`${target}.update-lock`), ...readAttempt(target),
+	};
 }
 
 export function autoExecutable(): string | null {
@@ -73,6 +91,7 @@ export async function installUpdate(auto = false): Promise<string | null> {
 		if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Another update is running. If it was interrupted, see docs/releases.md.");
 		throw err;
 	}
+	let attempt: Attempt | null = null;
 	try {
 		// An invocation from the replaced inode must not perform an update against a stale version.
 		const requested = lstatSync(target);
@@ -80,10 +99,16 @@ export async function installUpdate(auto = false): Promise<string | null> {
 			throw new Error("Know was replaced. Run the installed binary again.");
 		}
 		if (auto && (!existsSync(marker(target)) || !due(target))) return null;
+		attempt = {
+			checkedAt: new Date().toISOString(), finishedAt: null, mode: auto ? "automatic" : "manual",
+			outcome: "checking", release: null, error: null,
+		};
+		await recordAttempt(target, attempt);
 		const check = openSync(stamp(target), constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
 		try { writeFileSync(check, String(Date.now())); fsyncSync(check); } finally { closeSync(check); }
 		const tag = await findUpdate();
-		if (!tag) return null;
+		if (!tag) { attempt.outcome = "up-to-date"; return null; }
+		attempt.release = tag;
 		const platform = `${process.platform}-${process.arch}` as Target;
 		if (!TARGETS.includes(platform)) throw new Error("No official release for this platform.");
 		const bytes = await download(tag, platform, RELEASE_KEY);
@@ -91,10 +116,21 @@ export async function installUpdate(auto = false): Promise<string | null> {
 		if (latest.dev !== requested.dev || latest.ino !== requested.ino || latest.mtimeMs !== requested.mtimeMs) {
 			throw new Error("Know changed during the update. Run it again.");
 		}
-		if (auto && !existsSync(marker(target))) return null;
+		if (auto && !existsSync(marker(target))) { attempt.outcome = "cancelled"; return null; }
 		await replaceBinary(target, bytes);
+		attempt.outcome = "installed";
 		return tag;
+	} catch (err) {
+		if (attempt) {
+			attempt.outcome = "failed";
+			attempt.error = err instanceof Error ? err.message : String(err);
+		}
+		throw err;
 	} finally {
+		if (attempt) {
+			attempt.finishedAt = new Date().toISOString();
+			await recordAttempt(target, attempt);
+		}
 		closeSync(fd);
 		unlinkSync(lock);
 	}
