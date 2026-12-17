@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OFFICIAL_REPO, TARGETS } from "../cli/src/update/release.ts";
@@ -22,7 +22,8 @@ const publicPem = publicKey.export({ type: "spki", format: "pem" }).toString();
 const old = { tag_name: "v0.1.0", draft: false, prerelease: false };
 const next = { tag_name: tag, draft: false, prerelease: false };
 let release = next;
-let fault: "none" | "signature" | "digest" = "none";
+let fault: "none" | "signature" | "digest" | "unavailable" | "short" | "redirect" = "none";
+let heldAsset: { arrived: () => void; resume: Promise<void> } | undefined;
 let count = 0;
 let assets = 0;
 
@@ -54,7 +55,7 @@ try {
 	const base = `/github.com/${OFFICIAL_REPO}/releases/download/${tag}`;
 	const srv = Bun.serve({
 		hostname: "127.0.0.1", port: 0,
-		fetch(req) {
+		async fetch(req) {
 			const path = new URL(req.url).pathname;
 			if (path === `/api.github.com/repos/${OFFICIAL_REPO}/releases/latest`) {
 				count++; return Response.json(release);
@@ -65,9 +66,18 @@ try {
 			}
 			if (path === `${base}/know-${target}`) {
 				assets++;
-				return new Response(null, { status: 302, headers: { location: "https://release-assets.githubusercontent.com/fixture" } });
+				const hold = heldAsset;
+				if (hold) {
+					hold.arrived();
+					await hold.resume;
+				}
+				if (fault === "unavailable") return new Response(null, { status: 503 });
+				const location = fault === "redirect" ? "https://not-github.invalid/fixture" : "https://release-assets.githubusercontent.com/fixture";
+				return new Response(null, { status: 302, headers: { location } });
 			}
-			if (path === "/release-assets.githubusercontent.com/fixture") return new Response(Bun.file(replacement));
+			if (path === "/release-assets.githubusercontent.com/fixture") {
+				return new Response(fault === "short" ? Buffer.from("truncated binary") : Bun.file(replacement));
+			}
 			return new Response("Unknown fixture route", { status: 404 });
 		},
 	});
@@ -95,6 +105,12 @@ try {
 
 		await invoke(["--internal-auto-update"]);
 		assert.equal(count, 0, "auto-update is opt-in");
+		const marker = `${installed}.auto-update`;
+		await symlink(original, marker);
+		assert.equal((await status()).autoUpdate, false, "non-regular markers do not opt in");
+		await invoke(["--internal-auto-update"]);
+		assert.equal(count, 0, "symlink marker does not trigger an update");
+		await unlink(marker);
 		assert.match((await invoke(["update", "--check"])).stdout, /v0\.2\.0 is available/);
 		assert.equal(await version(), "0.1.0");
 		assert.equal(assets, 0, "check does not download the binary");
@@ -108,6 +124,44 @@ try {
 		assert.equal(rejected.attempt.mode, "manual");
 		assert.equal(rejected.attempt.release, "v0.2.0");
 		assert.match(rejected.attempt.error, /Invalid release manifest signature/);
+		// Hold the first updater after it acquires the lock and verifies the manifest.
+		// The competitor must fail before fetching metadata or changing the first
+		// worker's status. The held asset then returns an upstream failure.
+		fault = "unavailable";
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		heldAsset = { arrived: entered.resolve, resume: resume.promise };
+		const first = invoke(["update"], installed, 1);
+		try {
+			const signal = AbortSignal.timeout(5_000);
+			await Promise.race([
+				entered.promise,
+				first.then(({ stderr }) => { throw new Error(`First update exited before asset request: ${stderr}`); }),
+				new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
+			]);
+			const prior = await status();
+			assert.equal(prior.lockPresent, true);
+			assert.equal(prior.attempt.outcome, "checking");
+			const seen = count;
+			assert.match((await invoke(["update"], installed, 1)).stderr, /Another update is running/);
+			assert.equal(count, seen, "concurrent updater fails before fetching anything");
+			assert.deepEqual((await status()).attempt, prior.attempt, "concurrent rejection preserves active status");
+		} finally {
+			resume.resolve();
+			heldAsset = undefined;
+			assert.match((await first).stderr, /HTTP 503/);
+		}
+		assert.equal((await status()).lockPresent, false);
+		assert.equal(await version(), "0.1.0");
+		await assert.rejects(stat(previous), { code: "ENOENT" });
+
+		fault = "redirect";
+		assert.match((await invoke(["update"], installed, 1)).stderr, /Unexpected release download host/);
+		fault = "short";
+		assert.match((await invoke(["update"], installed, 1)).stderr, /does not match the signed manifest/);
+		assert.equal(await version(), "0.1.0");
+		await assert.rejects(stat(previous), { code: "ENOENT" });
+
 		fault = "digest";
 		assert.match((await invoke(["update"], installed, 1)).stderr, /does not match the signed manifest/);
 		assert.equal(await version(), "0.1.0");
@@ -159,13 +213,20 @@ try {
 		assert.ok(Number(await readFile(`${installed}.update-checked`, "utf8")) > 0);
 
 		release = old;
+		const stamp = `${installed}.update-checked`;
+		const sentinel = join(home, "stamp-sentinel");
+		await writeFile(sentinel, "unrelated file", { mode: 0o600 });
+		await unlink(stamp);
+		await link(sentinel, stamp);
 		assert.match((await invoke(["update"])).stdout, /up to date/);
+		assert.equal(await readFile(sentinel, "utf8"), "unrelated file", "the updater must replace, not truncate, a linked stamp");
+		assert.ok(Number(await readFile(stamp, "utf8")) > 0);
 		assert.equal(await version(), "0.2.0", "downgrades are rejected");
 		assert.equal((await status()).attempt.outcome, "up-to-date");
 		const statusFile = `${installed}.update-status.json`;
 		await writeFile(statusFile, "not JSON");
 		assert.match((await status()).recordError, /Could not read/);
 		assert.equal(await readFile(statusFile, "utf8"), "not JSON", "status is read-only");
-		console.log("PASS: check-only, opt-in, safe install, rollback copy, daily cap, bad signature/hash, no downgrade, symlink refusal, and offline status.");
+		console.log("PASS: check-only, opt-in, safe install, rollback copy, daily cap, bad signature/hash, no downgrade, symlink refusal, offline status, concurrent lock, failed/short downloads, redirect policy, and local state-file checks.");
 	} finally { srv.stop(true); }
 } finally { await rm(root, { recursive: true, force: true }); }

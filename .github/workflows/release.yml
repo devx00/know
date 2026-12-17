@@ -13,38 +13,87 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
-  group: cli-release-${{ github.ref }}
+  group: cli-release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  verify:
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
-      KNOW_RELEASE_PUBLIC_KEY: ${{ github.repository == 'devx00/know' && github.event_name == 'push' && vars.KNOW_RELEASE_PUBLIC_KEY || '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - name: Validate version
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: github.repository == 'devx00/know' && github.event_name == 'push'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify tag is on upstream master
+        if: github.repository == 'devx00/know' && github.event_name == 'push'
+        run: |
+          test "$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)"
+          git fetch --no-tags origin refs/heads/master
+          git merge-base --is-ancestor HEAD FETCH_HEAD
+
+  build:
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, runner: ubuntu-24.04 }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
+          - { platform: darwin-x64, runner: macos-15-intel }
+          - { platform: darwin-arm64, runner: macos-15 }
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+      RELEASE_PLATFORM: ${{ matrix.platform }}
+      KNOW_RELEASE_PUBLIC_KEY: ${{ github.repository == 'devx00/know' && github.event_name == 'push' && vars.KNOW_RELEASE_PUBLIC_KEY || '' }}
+      KNOW_REQUIRE_RELEASE_KEY: ${{ github.repository == 'devx00/know' && github.event_name == 'push' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun test cli/test web/test
-      - run: bun run test:updater
-      - run: bun scripts/release.ts build "$RELEASE_TAG"
-      - name: Smoke-test Linux binary
-        run: test "$(dist/release/know-linux-x64 version --json | jq -r .version)" = "${RELEASE_TAG#v}"
-      - uses: actions/upload-artifact@v4
+      - name: Run full checks
+        if: matrix.platform == 'linux-x64'
+        run: |
+          bun run typecheck
+          bun test cli/test web/test
+          bun run test:updater
+      - run: bun scripts/release.ts build "$RELEASE_TAG" "$RELEASE_PLATFORM"
+      - name: Smoke-test native binary
+        run: |
+          test "$(bun -p 'process.platform + "-" + process.arch')" = "$RELEASE_PLATFORM"
+          test "$("dist/release/know-$RELEASE_PLATFORM" version --json | jq -r .version)" = "${RELEASE_TAG#v}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: know-release
-          path: dist/release/know-*
+          name: know-release-${{ matrix.platform }}
+          path: |
+            dist/release/know-${{ matrix.platform }}
+            dist/release/build-${{ matrix.platform }}.json
           if-no-files-found: error
+          overwrite: true
 
   publish:
-    if: github.repository == 'devx00/know' && github.event_name == 'push'
+    if: github.repository == 'devx00/know' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     environment: know-release
     permissions:
       contents: write
@@ -52,19 +101,24 @@ jobs:
       RELEASE_TAG: ${{ github.ref_name }}
       KNOW_RELEASE_PUBLIC_KEY: ${{ vars.KNOW_RELEASE_PUBLIC_KEY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: know-release
+          pattern: know-release-*
           path: dist/release
-      - name: Verify tag is on upstream master
+          merge-multiple: true
+      - name: Recheck tag and upstream ancestry before signing
         run: |
-          git fetch origin master
+          remote_tag="$(git ls-remote --exit-code --refs origin "refs/tags/$RELEASE_TAG" | cut -f1)"
+          test "$remote_tag" = "$(git rev-parse --verify "refs/tags/$RELEASE_TAG")"
+          test "$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)"
+          git fetch --no-tags origin refs/heads/master
           git merge-base --is-ancestor HEAD FETCH_HEAD
       - name: Sign manifest
         env:
@@ -74,5 +128,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$RELEASE_TAG" dist/release/know-* --verify-tag --draft --generate-notes
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+          assets=(dist/release/know-linux-x64 dist/release/know-linux-arm64
+                  dist/release/know-darwin-x64 dist/release/know-darwin-arm64
+                  dist/release/know-manifest.json dist/release/know-manifest.sig)
+          if ! release="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isPrerelease,tagName)"; then
+            gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
+            release="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isPrerelease,tagName)"
+          fi
+          # Fail closed on an existing published, partial, or different draft. A rerun may
+          # publish a complete, byte-identical draft without reuploading or overwriting assets.
+          id="$(jq -er --arg tag "$RELEASE_TAG" 'select(.isDraft and (.isPrerelease | not) and .tagName == $tag) | .databaseId' <<<"$release")"
+          expected="$(for asset in "${assets[@]}"; do
+            printf '%s sha256:%s uploaded\n' "${asset##*/}" "$(sha256sum "$asset" | cut -d' ' -f1)"
+          done | LC_ALL=C sort)"
+          actual="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" |
+            jq -r '.[] | "\(.name) \(.digest) \(.state)"' | LC_ALL=C sort)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Draft assets are incomplete or different. Do not publish; inspect the draft and remove only that draft before retrying."
+            exit 1
+          fi
+          remote_tag="$(git ls-remote --exit-code --refs origin "refs/tags/$RELEASE_TAG" | cut -f1)"
+          test "$remote_tag" = "$(git rev-parse --verify "refs/tags/$RELEASE_TAG")"
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft=false

@@ -40,7 +40,7 @@ export function authenticate(raw: Uint8Array, signature: Uint8Array, key: string
 	for (const target of TARGETS) {
 		const asset = m.assets[target];
 		if (!asset || asset.name !== `know-${target}` || !Number.isSafeInteger(asset.bytes) ||
-			asset.bytes <= 0 || asset.bytes > MAX_BINARY || !/^[a-f0-9]{64}$/.test(asset.sha256)) {
+			asset.bytes <= 0 || asset.bytes > MAX_BINARY || typeof asset.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(asset.sha256)) {
 			throw new Error(`Invalid release asset: ${target}.`);
 		}
 	}
@@ -53,44 +53,44 @@ export function verifyAsset(bytes: Uint8Array, asset: Asset): void {
 	}
 }
 
-export async function bounded(url: string, limit: number): Promise<Uint8Array> {
+export async function bounded(url: string, limit: number, timeoutMs = 15_000): Promise<Uint8Array> {
 	let next = new URL(url);
-	const signal = AbortSignal.timeout(limit > 65536 ? 60_000 : 5_000);
+	const signal = AbortSignal.timeout(timeoutMs);
 	for (let i = 0; i < 4; i++) {
 		if (next.protocol !== "https:" || next.username || next.password || next.port ||
 			!["api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].includes(next.hostname)) {
 			throw new Error("Unexpected release download host.");
 		}
-		const response = await fetch(next, { signal, redirect: "manual", headers: { "User-Agent": "know-updater" } });
+		const headers: Record<string, string> = { "User-Agent": "know-updater" };
+		if (next.hostname === "api.github.com") headers.Accept = "application/vnd.github+json";
+		const response = await fetch(next, { signal, redirect: "manual", headers });
 		if ([301, 302, 303, 307, 308].includes(response.status)) {
 			const redirect = response.headers.get("location");
-			await response.body?.cancel();
+			await response.body?.cancel().catch(() => {});
 			if (!redirect) throw new Error("Invalid release download redirect.");
 			next = new URL(redirect, next);
 			continue;
 		}
 		if (!response.ok || !response.body) {
-			await response.body?.cancel();
+			await response.body?.cancel().catch(() => {});
 			throw new Error(`GitHub release request failed (HTTP ${response.status}).`);
 		}
-		const chunks: Uint8Array[] = [];
+		// One bounded buffer, rather than retaining all chunks and copying a full second binary.
+		const output = new Uint8Array(limit);
 		const reader = response.body.getReader();
 		let size = 0;
 		try {
 			while (true) {
 				const result = await reader.read();
 				if (result.done) break;
+				if (size + result.value.byteLength > limit) throw new Error("Release download exceeds its size limit.");
+				output.set(result.value, size);
 				size += result.value.byteLength;
-				if (size > limit) throw new Error("Release download exceeds its size limit.");
-				chunks.push(result.value);
 			}
 		} finally {
-			await reader.cancel();
+			await reader.cancel().catch(() => {});
 		}
-		const result = new Uint8Array(size);
-		let offset = 0;
-		for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.byteLength; }
-		return result;
+		return output.subarray(0, size);
 	}
 	throw new Error("Too many release download redirects.");
 }
@@ -98,7 +98,7 @@ export async function bounded(url: string, limit: number): Promise<Uint8Array> {
 export async function findUpdate(current = VERSION): Promise<string | null> {
 	const raw = await bounded(`https://api.github.com/repos/${OFFICIAL_REPO}/releases/latest`, 512 * 1024);
 	const info = JSON.parse(new TextDecoder().decode(raw)) as { tag_name?: unknown; draft?: unknown; prerelease?: unknown };
-	if (typeof info.tag_name !== "string" || info.draft !== false || info.prerelease !== false) throw new Error("Unexpected GitHub release metadata.");
+	if (!info || typeof info.tag_name !== "string" || info.draft !== false || info.prerelease !== false) throw new Error("Unexpected GitHub release metadata.");
 	return newer(info.tag_name, current) ? info.tag_name : null;
 }
 
@@ -111,7 +111,7 @@ export async function download(tag: string, target: Target, key: string): Promis
 		bounded(`${base}/know-manifest.sig`, 64),
 	]);
 	const asset = authenticate(manifest, signature, key, tag).assets[target];
-	const bytes = await bounded(`${base}/${asset.name}`, asset.bytes);
+	const bytes = await bounded(`${base}/${asset.name}`, asset.bytes, 300_000);
 	verifyAsset(bytes, asset);
 	return bytes;
 }
