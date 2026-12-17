@@ -18,14 +18,14 @@ Download the binary for your platform from the official release and verify its p
 
 The updater refuses an install that another user could change: the home directory, `~/.local`, `~/.local/bin` and the binary have to be yours and writable by nobody else. With a umask of `002`, which some Linux distributions give users by default, `mkdir -p ~/.local/bin` makes directories the group can write to; the refusal names the path and the `chmod go-w` that fixes it.
 
-- `know update --status`: show whether auto-updates are enabled, the last manual or automatic install attempt and its result, and whether a previous binary is available. Add `--json` for structured output. This is local only: it never checks GitHub, installs anything, or rewrites the status file.
+- `know update --status`: show whether auto-updates are enabled, the last manual or automatic install attempt and its result, whether a previous binary is available, and whether an update is running now. Add `--json` for structured output. This is local only: it never checks GitHub, installs anything, or rewrites the status file.
 - `know update --check`: look for a newer stable release.
 - `know update`: verify and install it. The new version runs on the next invocation.
 - `know update --enable-auto` / `know update --disable-auto`: opt in or out. After a successful interactive command, an opted-in installation can check and install in the background at most once per 24 hours. No background service or daemon setting is changed. CI, JSON, and source invocations don't start checks.
 
 Only the latest managed install attempt is kept, in `~/.local/bin/know.update-status.json`; check-only and skipped background invocations do not replace it.
 
-Installation verifies the download before swapping the executable, and keeps the old binary at `~/.local/bin/know.previous`. If a crash leaves `~/.local/bin/know.update-lock`, remove it only after checking that no updater is running. For manual rollback, first disable automatic updates and then restore the retained binary; flipping it back does not change any daemon state or database schema.
+Installation verifies the download before swapping the executable, and keeps the old binary at `~/.local/bin/know.previous`. One update runs at a time. Each holds a lock on `~/.local/bin/know.update-lock` until it ends, and the system releases the lock when the update's process ends, even if it is killed or the machine shuts down, so nothing is left to clear. Another update waits a second for the lock, then stops with "Another update is running." The file stays between updates; do not remove it while an update runs. For manual rollback, first disable automatic updates and then restore the retained binary; flipping it back does not change any daemon state or database schema.
 
 ## Local end-to-end test
 

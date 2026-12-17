@@ -15,7 +15,7 @@ async function update(ctx: Context, input: Input): Promise<void> {
 			if (!a) lines.push(state.recordError ?? "No update attempt recorded.");
 			else {
 				const result = {
-					checking: state.lockPresent ? "in progress or interrupted" : "interrupted",
+					checking: state.updating ? "in progress" : "interrupted",
 					"up-to-date": "already up to date",
 					installed: `installed ${a.release}`,
 					failed: `failed: ${a.error ?? "unknown error"}`,

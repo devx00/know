@@ -1,7 +1,8 @@
-import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, openSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, lstatSync, openSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { takeLock, updating } from "./lock.ts";
 import { download, findUpdate, RELEASE_KEY, TARGETS, type Target, VERSION } from "./release.ts";
 import { type Attempt, readAttempt, recordAttempt } from "./status.ts";
 
@@ -80,7 +81,7 @@ export function updateStatus() {
 	try { previousAvailable = lstatSync(`${target}.previous`).isFile(); } catch { /* no previous binary */ }
 	return {
 		version: VERSION, managed: true as const, autoUpdate: autoEnabled(target),
-		previousAvailable, lockPresent: existsSync(`${target}.update-lock`), ...readAttempt(target),
+		previousAvailable, updating: updating(target), ...readAttempt(target),
 	};
 }
 
@@ -115,13 +116,11 @@ const started = (() => { try { return process.platform === "linux" ? statSync("/
 
 export async function installUpdate(auto = false): Promise<string | null> {
 	const target = managed();
-	const lock = `${target}.update-lock`;
-	let fd: number;
-	try { fd = openSync(lock, "wx", 0o600); }
-	catch (err) {
-		if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Another update is running. If it was interrupted, see docs/releases.md.");
-		throw err;
-	}
+	if (auto && (!autoEnabled(target) || !due(target))) return null;
+	// Noted first, so that a background update that cannot go on, because another holds the lock or
+	// for any other reason, waits for the next day instead of starting again after every command.
+	await noteCheck(target);
+	const unlock = takeLock(target);
 	let attempt: Attempt | null = null;
 	try {
 		// An invocation from the replaced inode must not perform an update against a stale version.
@@ -130,13 +129,11 @@ export async function installUpdate(auto = false): Promise<string | null> {
 		if (!started || started.dev !== requested.dev || started.ino !== requested.ino) {
 			throw new Error("Know was replaced. Run the installed binary again.");
 		}
-		if (auto && (!autoEnabled(target) || !due(target))) return null;
 		attempt = {
 			checkedAt: new Date().toISOString(), finishedAt: null, mode: auto ? "automatic" : "manual",
 			outcome: "checking", release: null, error: null,
 		};
 		await recordAttempt(target, attempt);
-		await noteCheck(target);
 		const tag = await findUpdate();
 		if (!tag) { attempt.outcome = "up-to-date"; return null; }
 		attempt.release = tag;
@@ -168,7 +165,6 @@ export async function installUpdate(auto = false): Promise<string | null> {
 			attempt.finishedAt = new Date().toISOString();
 			await recordAttempt(target, attempt);
 		}
-		closeSync(fd);
-		unlinkSync(lock);
+		unlock();
 	}
 }

@@ -5,6 +5,7 @@ import { createReadStream } from "node:fs";
 import { copyFile, link, mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { takeLock } from "../cli/src/update/lock.ts";
 import { OFFICIAL_REPO, TARGETS } from "../cli/src/update/release.ts";
 
 const root = await mkdtemp(join(tmpdir(), "know-updater-e2e-"));
@@ -140,7 +141,7 @@ try {
 				new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
 			]);
 			const prior = await status();
-			assert.equal(prior.lockPresent, true);
+			assert.equal(prior.updating, true);
 			assert.equal(prior.attempt.outcome, "checking");
 			const seen = count;
 			assert.match((await invoke(["update"], installed, 1)).stderr, /Another update is running/);
@@ -151,9 +152,30 @@ try {
 			heldAsset = undefined;
 			assert.match((await first).stderr, /HTTP 503/);
 		}
-		assert.equal((await status()).lockPresent, false);
+		assert.equal((await status()).updating, false);
 		assert.equal(await version(), "0.1.0");
 		await assert.rejects(stat(previous), { code: "ENOENT" });
+
+		// An update killed mid-download holds the lock no longer: the system dropped it with the
+		// process. The status calls the attempt interrupted, and the next update runs.
+		const arrived = Promise.withResolvers<void>();
+		const freed = Promise.withResolvers<void>();
+		heldAsset = { arrived: arrived.resolve, resume: freed.promise };
+		const killed = Bun.spawn([installed, "update"], { env, cwd: home, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+		try {
+			await Promise.race([
+				arrived.promise,
+				killed.exited.then(code => { throw new Error(`The update to kill ended (${code}) before it asked for the binary.`); }),
+			]);
+			killed.kill("SIGKILL");
+			await killed.exited;
+		} finally {
+			freed.resolve();
+			heldAsset = undefined;
+		}
+		assert.equal((await status()).updating, false);
+		assert.match((await invoke(["update", "--status"])).stdout, /manual attempt at .*: interrupted\./);
+		assert.match((await invoke(["update"], installed, 1)).stderr, /HTTP 503/, "the next update ran");
 
 		fault = "redirect";
 		assert.match((await invoke(["update"], installed, 1)).stderr, /Unexpected release download host/);
@@ -176,7 +198,18 @@ try {
 		assert.match(backgroundFailure.attempt.error, /does not match the signed manifest/);
 		assert.equal(await version(), "0.1.0");
 		fault = "none";
-		await writeFile(`${installed}.update-checked`, "0", { mode: 0o600 });
+		// While another update holds the lock, a background update is refused, and still notes its
+		// check, so that it is not started again after every command.
+		const stamp = `${installed}.update-checked`;
+		const unlock = takeLock(installed);
+		try {
+			await writeFile(stamp, "0", { mode: 0o600 });
+			assert.equal((await status()).updating, true);
+			assert.match((await invoke(["--internal-auto-update"], installed, 1)).stderr, /Another update is running/);
+			assert.ok(Number(await readFile(stamp, "utf8")) > 0, "a background update that cannot run waits for the next day");
+		} finally { unlock(); }
+		assert.equal((await status()).updating, false);
+		await writeFile(stamp, "0", { mode: 0o600 });
 
 		// Linux's util-linux script supplies a real terminal to the foreground command so
 		// we can verify the normal CLI actually launches its detached auto-update worker.
@@ -187,7 +220,7 @@ try {
 			assert.equal(await p.exited, 0);
 			const deadline = Date.now() + 15_000;
 			let observed = await status();
-			while ((observed.attempt?.outcome !== "installed" || observed.lockPresent) && Date.now() < deadline) {
+			while ((observed.attempt?.outcome !== "installed" || observed.updating) && Date.now() < deadline) {
 				await Bun.sleep(100);
 				observed = await status();
 			}
@@ -213,7 +246,6 @@ try {
 		assert.ok(Number(await readFile(`${installed}.update-checked`, "utf8")) > 0);
 
 		release = old;
-		const stamp = `${installed}.update-checked`;
 		const sentinel = join(home, "stamp-sentinel");
 		await writeFile(sentinel, "unrelated file", { mode: 0o600 });
 		await unlink(stamp);
@@ -227,6 +259,6 @@ try {
 		await writeFile(statusFile, "not JSON");
 		assert.match((await status()).recordError, /Could not read/);
 		assert.equal(await readFile(statusFile, "utf8"), "not JSON", "status is read-only");
-		console.log("PASS: check-only, opt-in, safe install, rollback copy, daily cap, bad signature/hash, no downgrade, symlink refusal, offline status, concurrent lock, failed/short downloads, redirect policy, and local state-file checks.");
+		console.log("PASS: check-only, opt-in, safe install, rollback copy, daily cap, bad signature/hash, no downgrade, symlink refusal, offline status, concurrent lock, lock freed on kill, failed/short downloads, redirect policy, and local state-file checks.");
 	} finally { srv.stop(true); }
 } finally { await rm(root, { recursive: true, force: true }); }

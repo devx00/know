@@ -37,7 +37,7 @@
 ### CLI releases and updates
 
 - A stable version tag pushed to devx00/know (`v0.2.0`) builds the CLI for Linux and macOS, x64 and arm64, each on a runner of its own platform, and publishes the binaries as a GitHub release with a manifest of their names, sizes and SHA-256 digests signed with Ed25519. The private key, the `know-release` environment that holds it and the tags are the maintainer's; a fork's run builds without the key and publishes nothing. [docs/releases.md](docs/releases.md) has the setup.
-- `know update` installs the latest release over a standalone binary at `~/.local/bin/know` once the manifest's signature and the binary's digest check out, and keeps the old one as `know.previous`; `know update --check` only looks. A symlink into a checkout, a path another user could write to and a build without the release key are refused, so a binary built from source is rebuilt as before.
+- `know update` installs the latest release over a standalone binary at `~/.local/bin/know` once the manifest's signature and the binary's digest check out, and keeps the old one as `know.previous`; `know update --check` only looks. A symlink into a checkout, a path another user could write to and a build without the release key are refused, so a binary built from source is rebuilt as before. Two updates never run at once, and an update killed or cut off by a shutdown holds up no later one: the lock is one the system releases when an update's process ends.
 - `know update --enable-auto` lets an interactive command start an update in the background once it is done, at most once a day; nothing is updated in the background until it is turned on. `know update --status` says how the last update went, without asking GitHub.
 
 ## 0.1.0 — 2026-12-11
