@@ -15,7 +15,7 @@ A reading order, not a catalogue. Each page answers one question.
 ## Use it
 
 5. [cli.md](cli.md) — every `know` command with examples. The reference you will come back to.
-6. [tui.md](tui.md) — `know tui`: the same pages from the keyboard.
+6. [tui.md](tui.md) — `know tern` in Tern and `know tui` in any terminal.
 7. [web-ui.md](web-ui.md) — what each page of the web UI shows and what you can do there.
 8. [extension.md](extension.md) — the omp extension: what tools an agent gets, what the `/know`, `/workqueue` and `/delegate` commands do, and what is injected into a session.
 9. [mcp.md](mcp.md) — how an agent that is not omp connects, and what it gives up (nothing is pushed to it).

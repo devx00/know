@@ -42,17 +42,17 @@ export type Step =
 	| { kind: "secret"; path: string; secret: Secret; what: string }
 	| { kind: "remove"; path: string; what: string }
 	| {
-			kind: "run";
-			argv: string[];
-			cwd?: string;
-			what: string;
-			/** Recreates containers of the compose stack: asked about by itself, and done last. */
-			stack?: boolean;
-			/** Tried again this many times, a second apart: launchd refuses a job it is still unloading. */
-			retries?: number;
-			/** A file that must be there first, waited for briefly. */
-			needs?: string;
-	  }
+		kind: "run";
+		argv: string[];
+		cwd?: string;
+		what: string;
+		/** Recreates containers of the compose stack: asked about by itself, and done last. */
+		stack?: boolean;
+		/** Tried again this many times, a second apart: launchd refuses a job it is still unloading. */
+		retries?: number;
+		/** A file that must be there first, waited for briefly. */
+		needs?: string;
+	}
 	| { kind: "knowd"; request: "discovery-default"; listed: boolean }
 	| { kind: "knowd"; request: "starter-types"; names: string[] }
 	/** What this instance can be found by, and what each way of being found shows. */
@@ -250,14 +250,14 @@ function installService(state: State, manager: ServiceManager, service: Service,
 		service.command === command
 			? []
 			: [
-					{
-						kind: "write",
-						path: service.file,
-						content: manager === "launchd" ? plist(service.label, about, command, throttle) : unit(`Know ${what}`, about, command, throttle, desktop, outlived),
-						mode: 0o644,
-						what: `the login service: ${command}`,
-					},
-				];
+				{
+					kind: "write",
+					path: service.file,
+					content: manager === "launchd" ? plist(service.label, about, command, throttle) : unit(`Know ${what}`, about, command, throttle, desktop, outlived),
+					mode: 0o644,
+					what: `the login service: ${command}`,
+				},
+			];
 	if (manager === "systemd") {
 		const name = `${service.label}.service`;
 		return [
@@ -498,12 +498,12 @@ function pairing(state: State, answers: Answers): Step[] {
 		...(change.requests === undefined
 			? []
 			: [
-					change.requests === "ask"
-						? "a request to be linked that carries no invite waits for you"
-						: change.requests === "invite"
-							? "only an invite or a pairing code links an instance; a request without one is turned away"
-							: "ANY instance that asks to be linked is accepted at once, without anyone being told",
-				]),
+				change.requests === "ask"
+					? "a request to be linked that carries no invite waits for you"
+					: change.requests === "invite"
+						? "only an invite or a pairing code links an instance; a request without one is turned away"
+						: "ANY instance that asks to be linked is accepted at once, without anyone being told",
+			]),
 		...(change.confirm === undefined
 			? []
 			: [change.confirm ? "each request carries six digits, which you give the person asking and they enter" : "a request is no longer confirmed with digits you hand over"]),
@@ -615,6 +615,21 @@ function extension(state: State, answers: Answers): Step[] {
 	return [{ kind: "run", argv: [harness, "plugin", "link", source], what: "every omp session started from now on loads the Know extension and connects to knowd" }];
 }
 
+function tern(state: State, answers: Answers): Step[] {
+	const choice = answers.tern_plugin;
+	if (choice === undefined) return [];
+	const plugin = state.ternPlugin;
+	if (state.tern === null || plugin === null) throw new AnswerError("`tern_plugin` needs a Tern with plugin support on PATH.");
+	if (plugin.copied) throw new AnswerError("Tern has a copy of the Know plugin. Setup only manages links. To switch, review the copy and remove it with `tern plugin remove know` first.");
+	if (choice === "unlink") {
+		return plugin.target === null ? [] : [{ kind: "run", argv: [state.tern, "plugin", "unlink", "know"], what: "remove the palette shortcuts; `know tern` still works" }];
+	}
+	if (plugin.source === null) throw new AnswerError("No Know checkout with the Tern plugin was found. Name one with --repo.");
+	if (!plugin.runnable) throw new AnswerError("Put a build of `know` with `know tern` on PATH for the palette to run.");
+	if (plugin.target === plugin.source && plugin.ready) return [];
+	return [{ kind: "run", argv: [state.tern, "plugin", "link", plugin.source], what: "open Know or one of its pages in a new tab from Tern's command palette" }];
+}
+
 /**
  * The `handoff.command` that opens each handed-off session in a new Tern tab. A tab is started by
  * Tern's own session daemon, so nothing of the watcher's environment reaches it: the directory and
@@ -684,6 +699,7 @@ export const PLANNERS: Readonly<Record<string, (state: State, answers: Answers, 
 	suggestions,
 	types,
 	extension,
+	tern,
 	services,
 };
 

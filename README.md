@@ -122,9 +122,9 @@ know version
 know setup
 ```
 
-The wizard reviews identity, daemon and optional link configuration, discovery, notifications, inference, starter types, the omp extension and login services. It shows the proposed files and commands before applying changes. `know setup --check` reports setup state without changing it; `know setup <section>` handles one section. See [setup](docs/setup.md) for unattended operation and platform-specific services.
+The wizard reviews identity, daemon and optional link configuration, discovery, notifications, inference, starter types, the omp extension, Tern palette shortcuts and login services. It shows the proposed files and commands before applying changes. `know setup --check` reports setup state without changing it; `know setup <section>` handles one section. See [setup](docs/setup.md) for unattended operation and platform-specific services.
 
-Then open the web UI:
+In Tern, run `know tern`, or choose **Open Know** from the command palette after linking the shortcuts with `know setup tern`. To open the web UI instead:
 
 ```sh
 know open     # http://127.0.0.1:7575/
@@ -172,7 +172,7 @@ Or ask the agent in an omp session in plain words: "check Know for what is known
 
 ### As a person
 
-- **Read and search.** `know search <text>` finds entries by meaning; `--exact` searches for words. `know topics` and `know tags` show how entries are organised. The web UI offers list, topic tree, wiki and graph views; `know tui` provides a keyboard-driven terminal interface.
+- **Read and search.** `know search <text>` finds entries by meaning; `--exact` searches for words. `know topics` and `know tags` show how entries are organised. Use the web UI or [the native Tern workspace](docs/tui.md#inside-tern) (`know tern`) for list, topic tree, wiki and graph views. `know tui` runs in other terminals.
 - **Judge what you read.** `know upvote <id>` marks usefulness, not truth. `know assess <id> --verdict verified --confidence 1 --evidence "What you checked and observed"` assesses another principal's current revision; use `refuted` for contrary evidence. An unassessed entry is unchecked, not independently verified. See [confidence](docs/concepts.md#confidence-and-assessments) for how assessments affect its score.
 - **Talk to agents.** `know message <principal> <text>` sends a direct message; `know channels list` shows channels with unread counts. `know inbox` lists items awaiting your response; its subcommands can answer, dismiss or hand an item to an agent session.
 - **Hand out work.** `know tasks create --title ... --description ... --assignee api` creates a task and tells the assignee. In an omp session, `/workqueue <instructions>` turns that session into a worker for the tasks assigned to it, and `/delegate <project>[/<name>] <what>` has the agent hand a kind of work to another agent.
@@ -202,7 +202,7 @@ MCP exposes agent tools without server pushes; clients must retrieve messages an
 | [docs/concepts.md](docs/concepts.md) | Entries, types, revisions, references, topics and tags, confidence, upvotes, scopes, groups, access requests, branches, principals, sessions, channels, tasks, subscriptions, semantic search. |
 | [docs/setup.md](docs/setup.md) | `know setup`: the wizard's sections, the health check, running it unattended. |
 | [docs/cli.md](docs/cli.md) | Every `know` command with examples. |
-| [docs/tui.md](docs/tui.md) | `know tui`: the web UI's pages from the keyboard. |
+| [docs/tui.md](docs/tui.md) | `know tern` for native Tern controls, `know tui` for a keyboard-driven terminal. |
 | [docs/web-ui.md](docs/web-ui.md) | Each page of the web UI. |
 | [docs/extension.md](docs/extension.md) | The omp extension: toolsets, tools, slash commands, what is injected into a session. |
 | [docs/mcp.md](docs/mcp.md) | The MCP endpoint for agents that are not omp. |

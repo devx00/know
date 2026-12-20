@@ -69,7 +69,7 @@ function isRepo(dir: string): boolean {
  * from (`cli/src`), else the nearest ancestor of the working directory that is one.
  */
 export function findRepo(cwd: string, named: string | undefined): string | null {
-	if (named !== undefined) return isRepo(resolve(named)) ? resolve(named) : null;
+	if (named !== undefined) return isRepo(resolve(named)) ? realpathSync(resolve(named)) : null;
 	const starts: string[] = [];
 	try {
 		starts.push(dirname(realpathSync(process.execPath)));

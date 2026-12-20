@@ -86,7 +86,7 @@ export class Terminal {
 
 	/** Puts `text` on the system clipboard through the terminal (OSC 52); terminals that do not support it ignore it. */
 	copy(text: string): void {
-		this.write(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
+		process.stdout.write(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
 	}
 
 	#enter(): void {

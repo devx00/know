@@ -1,7 +1,10 @@
 /** Activity: everything committed, newest first, with what happens added at the top as it happens. */
-import type { Activity, RequestInput } from "@know/protocol";
-import { removedLine, when } from "../../format.ts";
-import { type Committed, type Place, View } from "../app.ts";
+import type { Activity, ChannelSummary, RequestInput } from "@know/protocol";
+import { type Node, span, ui } from "@stencil-hq/tern";
+import { partyNames, removedLine, when } from "../../format.ts";
+import { appliedCount, narrowedBy, Search, whoButtons } from "../../tern/tasks.ts";
+import type { Native } from "../../tern/ui.ts";
+import { type App, type Committed, type Place, View } from "../app.ts";
 import { Feed } from "../feed.ts";
 import { entryLabel, entryMarks, narrowed, noWho, type Who, whoFields, whoFrom, whoParts, whoRequest } from "../show.ts";
 import type { KeyEvent } from "../term/input.ts";
@@ -14,6 +17,7 @@ type Kind = Activity["kind"];
 
 const PAGE = 50;
 const KINDS = ["entry", "message", "task"] as const satisfies readonly Kind[];
+const KIND_LABELS: Record<Kind, string> = { entry: "Entries", message: "Messages", task: "Tasks" };
 /** How long live items that only the daemon can place are collected before it is asked: one question for a burst. */
 const ASK_WAIT_MS = 400;
 
@@ -37,6 +41,41 @@ function itemOf(push: Committed): Activity {
 			return { kind: "message", at: push.message.created_at, message: push.message };
 		case "task":
 			return { kind: "task", at: push.task.updated_at, task: push.task };
+	}
+}
+
+/**
+ * A row of the native stream, worded as the web UI words it: who did what and where on the first
+ * line, what it is called on the second. `channels` tell a direct channel's message from a topic channel's.
+ */
+function nativeRow(app: App, item: Activity, channels: readonly ChannelSummary[] | undefined): Line[] {
+	const at = seg(`  ${when(item.at)}`, st.dim);
+	switch (item.kind) {
+		case "entry": {
+			const { entry } = item;
+			const deed = entry.retired ? "retired an entry" : entry.revision === 1 ? "recorded an entry" : `made revision ${entry.revision} of an entry`;
+			return [
+				[seg(entry.revised_by.handle, st.who), seg(` ${deed} · ${entry.topic} · ${entry.type}`, st.dim), at],
+				[...entryMarks(app, entry), seg(entryLabel(entry), st.bold)],
+			];
+		}
+		case "message": {
+			const { message } = item;
+			const channel = channels?.find(candidate => candidate.name === message.channel);
+			const place = channel?.kind === "direct" ? `to ${partyNames(channel.participants, message.created_by.id).join(", ")}` : `in #${message.channel}`;
+			const about = message.request !== null ? " about an access request" : message.task !== null ? " about a task" : message.entry !== null ? " sharing an entry" : "";
+			return [
+				[seg(message.created_by.handle, st.who), seg(` ${place}${about}`, st.dim), at],
+				[seg(message.removed != null ? removedLine(message) : message.body === "" && message.entry !== null ? "(shared an entry)" : oneLine(message.body))],
+			];
+		}
+		case "task": {
+			const { task } = item;
+			return [
+				[seg(`task ${task.status}`, st.accent), seg(` · ${task.assignee === null ? "unassigned" : `assigned to ${task.assignee.handle}`} · created by ${task.created_by.handle}`, st.dim), at],
+				[seg(task.title, st.bold)],
+			];
+		}
 	}
 }
 
@@ -121,6 +160,16 @@ export class ActivityView extends View {
 	feed = this.#makeFeed();
 	readonly #stream = new StreamPane(this);
 	#ask: Timer | undefined;
+	readonly #search = new Search(
+		"activity-search",
+		"Search titles, messages and tasks",
+		() => this.who.q,
+		text => {
+			// Spaces around what is typed are kept while it is typed, and ask nothing new.
+			if (text.trim() === this.who.q.trim()) this.who = { ...this.who, q: text };
+			else this.#narrow({ ...this.who, q: text }, this.kinds);
+		},
+	);
 
 	panes(): Pane[] {
 		// Asked for here, so that the stream starts with the view and not with its constructor's place in the program.
@@ -144,7 +193,10 @@ export class ActivityView extends View {
 		});
 	}
 
-	#refilter(): void {
+	/** Takes new filters: another stream, asked for from its newest page. */
+	#narrow(who: Who, kinds: Kind[]): void {
+		this.who = who;
+		this.kinds = kinds;
 		this.feed = this.#makeFeed();
 		this.feed.refresh();
 	}
@@ -167,8 +219,8 @@ export class ActivityView extends View {
 
 	override go(place: Place): void {
 		if (place.view !== "activity" || place.agent === undefined) return;
-		this.who = { ...noWho(), agent: [place.agent] };
-		this.#refilter();
+		this.#search.drop();
+		this.#narrow({ ...noWho(), agent: [place.agent] }, this.kinds);
 	}
 
 	override status(): Line | null {
@@ -193,9 +245,8 @@ export class ActivityView extends View {
 						],
 						submit: "Apply",
 						run: async values => {
-							this.who = whoFrom(values);
-							this.kinds = KINDS.filter(kind => values.list("kinds").includes(kind));
-							this.#refilter();
+							this.#search.drop();
+							this.#narrow(whoFrom(values), KINDS.filter(kind => values.list("kinds").includes(kind)));
 							return undefined;
 						},
 					}),
@@ -204,12 +255,85 @@ export class ActivityView extends View {
 				key: "X",
 				label: "clear filters",
 				quiet: true,
-				run: () => {
-					this.who = noWho();
-					this.kinds = [];
-					this.#refilter();
-				},
+				run: () => this.#clear(),
 			},
 		];
+	}
+
+	#clear(): void {
+		this.#search.drop();
+		this.#narrow(noWho(), []);
+	}
+
+	/** The stream as the web UI has it: the search and the filters over it, a row per thing committed, and the way to what came before. */
+	native(ctx: Native): Node {
+		const app = this.app;
+		const feed = this.feed;
+		// Asked for here, as `panes` does: the stream starts with the view.
+		if (!feed.loaded && !feed.loading && feed.error === null) feed.refresh();
+		const stream = this.#stream;
+		stream.list.set(feed.items);
+		const some = this.kinds.length > 0 && this.kinds.length < KINDS.length;
+		const applied = appliedCount(this.who) + (some ? 1 : 0);
+		const channels = app.channels().data;
+		return ui.col(
+			{ gap: "md" },
+			ui.row(
+				{ key: "bar", gap: "sm", align: "center", wrap: true },
+				ui.col({ grow: 1, min: { w: "24ch" } }, this.#search.node(ctx)),
+				ui.buttons(
+					{ size: "sm", label: "Which of entries, messages and tasks are listed", title: "Which of entries, messages and tasks are listed; none pressed is everything" },
+					KINDS.map(kind =>
+						ui.button(
+							{
+								key: kind,
+								on: this.kinds.includes(kind),
+								onClick: () => {
+									// In the order the view lists them, whatever order they were pressed in.
+									this.#narrow(this.who, KINDS.filter(other => (other === kind) !== this.kinds.includes(other)));
+									ctx.blur();
+								},
+							},
+							KIND_LABELS[kind],
+						),
+					),
+				),
+				whoButtons(
+					ctx,
+					() => this.who,
+					next => this.#narrow(next, this.kinds),
+				),
+			),
+			narrowedBy(ctx, this.who, some ? [`kinds ${this.kinds.join(", ")}`] : [], applied, () => this.#clear()),
+			ui.text(
+				{ key: "about", measure: "prose" },
+				span(
+					"New entries and revisions, messages in topic and direct channels, and tasks by their latest change, newest first. What is committed while this is open appears at the top. User, agent and project narrow by who revised the entry, posted the message, or created or is assigned the task; a scope leaves out direct channels, which have none.",
+					"muted",
+				),
+			),
+			ui.text({ key: "count" }, span(`${feed.items.length}${feed.more ? "+" : ""} items, newest first${feed.loading ? " · loading…" : ""}`, "muted")),
+			feed.error === null ? null : ui.text({ key: "error" }, span(feed.error, "error")),
+			ctx.list(
+				stream.list,
+				item => nativeRow(app, item, channels),
+				feed.loaded ? "Nothing matches these filters." : feed.error === null ? "Loading…" : "The stream could not be read.",
+				() => stream.open(),
+			),
+			feed.more
+				? ui.button(
+						{
+							key: "older",
+							busy: feed.loading,
+							title: "Load the page of activity before the oldest shown (o)",
+							onClick: () => {
+								feed.older();
+								ctx.blur();
+							},
+						},
+						"Load older",
+					)
+				: null,
+		);
 	}
 }

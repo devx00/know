@@ -161,6 +161,8 @@ export interface State {
 	notifiers: { terminalNotifier: Notifier; osascript: Notifier; busctl: Notifier };
 	/** The `tern` program, which can open a terminal for a session that a login service starts; null when it is not on PATH. */
 	tern: string | null;
+	/** Null when Tern is absent or cannot report its plugins directory. */
+	ternPlugin: { source: string | null; target: string | null; copied: boolean; ready: boolean; runnable: boolean } | null;
 	services: Record<ServiceId, Service>;
 }
 
@@ -384,6 +386,24 @@ async function omp(host: Host): Promise<Omit<State["omp"], "command">> {
 	return { harness, plugin: { path: found.path, target, enabled: found.enabled !== false } };
 }
 
+async function ternPlugin(host: Host, tern: string, runnable: boolean): Promise<State["ternPlugin"]> {
+	const result = await host.look([tern, "plugin", "dir", "--json"]);
+	const location = result?.code === 0 ? parseJson(result.stdout) : null;
+	if (!isRecord(location) || typeof location.dir !== "string") return null;
+	// `plugin list` reports readiness but not whether the package is linked or copied.
+	const target = host.read(join(location.dir, "know.path"))?.trim() ?? null;
+	const copied = host.mode(join(location.dir, "know")) !== null;
+	const source = host.repo === null ? null : join(host.repo, "tern");
+	const available = source !== null && host.mode(join(source, "plugin.toml")) !== null && host.mode(join(source, "window.luau")) !== null;
+	let ready = false;
+	if (target !== null || copied) {
+		const listed = await host.look([tern, "plugin", "list", "--json"]);
+		const list = listed === null ? null : parseJson(listed.stdout);
+		ready = isRecord(list) && Array.isArray(list.plugins) && list.plugins.some(p => isRecord(p) && p.id === "know" && p.status === "ready" && p.window === true);
+	}
+	return { source: available ? source : null, target, copied, ready, runnable };
+}
+
 async function knowd(host: Host, config: Config, down: string | null, user: string | null): Promise<Pick<State, "knowd" | "knowdWhy">> {
 	if (down !== null) return { knowd: null, knowdWhy: "knowd is not reachable" };
 	if (user === null) return { knowd: null, knowdWhy: "there is no `user.name` to ask knowd as" };
@@ -448,6 +468,7 @@ export async function probe(host: Host, asUser?: string): Promise<State> {
 	const { manager, dir } = await serviceManager(host);
 	const linkService = await service(host, manager, dir, SERVICE_LABELS.link);
 	const know = host.which("know");
+	const tern = host.which("tern");
 	const has = async (command: string): Promise<boolean> => know !== null && (await host.look([know, command, "--help"]))?.code === 0;
 	const keyPath = config.inference.key_file === null ? null : expandHome(config.inference.key_file, host.home);
 	return {
@@ -479,7 +500,8 @@ export async function probe(host: Host, asUser?: string): Promise<State> {
 			osascript: host.platform === "darwin" ? notifier(host, "osascript") : { service: null, shell: null },
 			busctl: host.platform === "linux" ? notifier(host, "busctl") : { service: null, shell: null },
 		},
-		tern: host.which("tern"),
+		tern,
+		ternPlugin: tern === null ? null : await ternPlugin(host, tern, await has("tern")),
 		services: {
 			link: linkService,
 			curator: await service(host, manager, dir, SERVICE_LABELS.curator),

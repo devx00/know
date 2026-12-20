@@ -1,0 +1,7 @@
+schema = 1
+id = "know"
+name = "Know"
+version = "0.1.0"
+description = "Open the Know workspace or jump to a page in a new Tern tab."
+icon = "layers"
+window = "window.luau"

@@ -5,7 +5,9 @@
  * people on them are not here: they are the People page.
  */
 import type { AccessRequest, BranchInfo, EntryDetail, EntryStub, Group, Handoff, Proposal, ScopeInfo, TypeSummary } from "@know/protocol";
+import type { Node } from "@stencil-hq/tern";
 import { count, elapsed, when, yaml } from "../../format.ts";
+import type { Native } from "../../tern/ui.ts";
 import { type App, type Place, View, WAITING_POLL_MS } from "../app.ts";
 import type { KeyEvent } from "../term/input.ts";
 import type { Canvas } from "../term/screen.ts";
@@ -13,7 +15,7 @@ import { type Line, oneLine } from "../term/text.ts";
 import { type Action, ListBox, Pane, seg, st } from "../ui.ts";
 import { instanceSections } from "./instances.ts";
 import { identitySections, pendingIdentity } from "./identity.ts";
-import { listPanes, type Section } from "./section.ts";
+import { ItemsPane, listPanes, type Section } from "./section.ts";
 import { settingsSections } from "./settings.ts";
 
 const GROUP_MEMBER = /^[a-z0-9][a-z0-9._-]*\/(\*|[a-z0-9][a-z0-9._-]*)$/;
@@ -474,10 +476,14 @@ function typesSection(app: App): Section {
 			doc.text(yaml(type.schema));
 			doc.blank().note("Types are defined with `know types define` or by an agent, not here.");
 		},
-		actions: type => [
-			{ key: "[", label: "older version", help: "Read the version before.", run: () => step(type, -1) },
-			{ key: "]", label: "newer version", help: "Read the version after.", run: () => step(type, 1) },
-		],
+		actions: type => {
+			// Only where there is a version to step to.
+			const version = type === undefined ? 1 : (shown.get(type.name) ?? type.version);
+			return [
+				...(version > 1 ? [{ key: "[", label: "older version", help: "Read the version before.", run: () => step(type, -1) }] : []),
+				...(type !== undefined && version < type.version ? [{ key: "]", label: "newer version", help: "Read the version after.", run: () => step(type, 1) }] : []),
+			];
+		},
 	});
 	return { id: "types", label: "Types", panes: () => panes, select: id => (items.want = id) };
 }
@@ -510,17 +516,21 @@ class MenuPane extends Pane {
 		return row === undefined || "heading" in row ? undefined : row;
 	}
 
+	#row(row: MenuRow): Line[] {
+		if ("heading" in row) return [[seg(row.heading, st.dim)]];
+		const waiting = row.waiting?.() ?? 0;
+		return [[seg(`${row.group === undefined ? "" : "  "}${row.label}`), seg(waiting > 0 ? `  ●${waiting}` : "", st.warn)]];
+	}
+
 	render(c: Canvas, focused: boolean): void {
-		this.list.render(
-			c,
-			focused,
-			row => {
-				if ("heading" in row) return [[seg(row.heading, st.dim)]];
-				const waiting = row.waiting?.() ?? 0;
-				return [[seg(`${row.group === undefined ? "" : "  "}${row.label}`), seg(waiting > 0 ? `  ●${waiting}` : "", st.warn)]];
-			},
-			"",
-		);
+		this.list.render(c, focused, row => this.#row(row), "");
+	}
+
+	/** The sections to choose from, as Tern draws them: choosing one goes into it. */
+	native(ctx: Native): Node {
+		return ctx.list(this.list, row => this.#row(row), "", () => {
+			this.view.focus = 1;
+		});
 	}
 
 	override key(event: KeyEvent): boolean {
@@ -560,6 +570,16 @@ export class ConfigView extends View {
 
 	panes(): Pane[] {
 		return [this.#menu, ...(this.#menu.section?.panes() ?? [])];
+	}
+
+	/** The sections, the chosen one's list and what is read beside it, side by side; narrow, one at a time. */
+	native(ctx: Native): Node {
+		const section = this.#menu.section;
+		const [items] = section?.panes() ?? [];
+		return ctx.panes(
+			[{ title: "Config", grow: 1, body: this.#menu.native(ctx) }, ...(section !== undefined && items instanceof ItemsPane ? items.parts(ctx, this, 1, section.id) : [])],
+			this,
+		);
 	}
 
 	override go(place: Place): void {

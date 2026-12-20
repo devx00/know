@@ -371,8 +371,8 @@ const PAIRING: Section = {
 					: problem(`ANY instance that asks to be linked is accepted at once, without anyone being told, and ${GRANT_TEXT[grant]}.`, "`know setup pairing` turns this off; it lets in whoever finds this instance."),
 			confirm
 				? ok(
-						"A request to be linked carries six digits that only you are shown: whoever asks is linked once they have entered the digits you gave them by another channel, which is what proves the request comes from who you think.",
-					)
+					"A request to be linked carries six digits that only you are shown: whoever asks is linked once they have entered the digits you gave them by another channel, which is what proves the request comes from who you think.",
+				)
 				: off("A request to be linked asks the other side for nothing, so nothing proves that the instance asking is the one you were told about.", "`know setup pairing` turns the digits on."),
 			...(requests === "auto" ? [] : [info(`what an instance accepted without anyone being asked would get: ${GRANT_TEXT[grant]}.`)]),
 		];
@@ -472,9 +472,9 @@ const NOTIFICATIONS: Section = {
 			linux
 				? { value: "auto", label: `auto: your own command when one is set, else the desktop's own notifications through busctl (${busctl.service === null ? "not there" : busctl.service}).` }
 				: {
-						value: "auto",
-						label: `auto: your own command when one is set, else terminal-notifier where \`know notify\` looks for it (${terminalNotifier.service === null ? "not there" : terminalNotifier.service}), else macOS's own notification.`,
-					},
+					value: "auto",
+					label: `auto: your own command when one is set, else terminal-notifier where \`know notify\` looks for it (${terminalNotifier.service === null ? "not there" : terminalNotifier.service}), else macOS's own notification.`,
+				},
 			{ value: "terminal-notifier", label: "terminal-notifier: that program only; a failure is reported instead of trying another way." },
 			{ value: "osascript", label: `osascript: macOS's own \`display notification\`${osascript.service === null ? " (not on this system)" : ""}.` },
 			{ value: "busctl", label: `busctl: the desktop's own notifications (freedesktop.org, over D-Bus), sent with systemd's busctl${busctl.service === null ? " (not on this system)" : ""}.` },
@@ -665,6 +665,36 @@ const EXTENSION: Section = {
 	},
 };
 
+const TERN: Section = {
+	id: "tern",
+	title: "Tern command palette",
+	about: "Add Open Know and a shortcut for each page to Tern. These run `know tern` in a new tab only when chosen. A link follows this checkout as you upgrade.",
+	check: state => {
+		const plugin = state.ternPlugin;
+		if (state.tern === null) return [off("Tern is not on PATH.")];
+		if (plugin === null) return [warn("Tern could not report its plugins directory.", "Check `tern plugin dir --json`.")];
+		if (plugin.target === null && !plugin.copied) return [off("No Know shortcuts in Tern.", "`know setup tern`.")];
+		const findings: Finding[] = [];
+		if (!plugin.ready) findings.push(problem("Tern did not report the Know plugin as ready.", "Check `tern plugin list` and `tern plugin reload know`."));
+		else if (plugin.copied) findings.push(info("Tern has an installed copy of the Know plugin. It does not follow checkout updates."));
+		else findings.push(ok(`Know is linked in Tern from ${plugin.target}.`));
+		if (!plugin.runnable) findings.push(problem("The palette cannot run `know tern`.", "Put the current `know` on PATH."));
+		if (plugin.target && plugin.source && plugin.target !== plugin.source) findings.push(info(`Another checkout is linked. To switch to ${plugin.source}, run \`know setup tern\`.`));
+		return findings;
+	},
+	ask: async (state, ui, answers) => {
+		const plugin = state.ternPlugin;
+		if (!plugin || plugin.copied) return;
+		const options: Option<"link" | "unlink">[] = [];
+		if (plugin.source && plugin.runnable) options.push({ value: "link", label: `link the palette commands from ${plugin.source}.` });
+		else ui.say(plugin.source === null ? "To link the plugin, name a checkout containing tern/ with --repo." : "To link the plugin, put a build with `know tern` on PATH.");
+		if (plugin.target !== null) options.push({ value: "unlink", label: "unlink the palette commands." });
+		if (options.length === 0) return;
+		const chosen = await ui.pick("Know in Tern:", options, plugin.target !== null && plugin.target === plugin.source ? "link" : null);
+		if (chosen !== undefined) answers.tern_plugin = chosen;
+	},
+};
+
 async function askService(ui: Ui, service: Service, what: string, runs: string): Promise<ServiceChoice | undefined> {
 	const there = service.content !== null || service.loaded;
 	return await ui.pick<ServiceChoice>(
@@ -728,4 +758,4 @@ const SERVICES: Section = {
 	},
 };
 
-export const SECTIONS: readonly Section[] = [IDENTITY, DAEMON, LINK, INSTANCE, DISCOVERY, PAIRING, NOTIFICATIONS, CURATION, INFERENCE, SUGGESTIONS, TYPES, EXTENSION, SERVICES];
+export const SECTIONS: readonly Section[] = [IDENTITY, DAEMON, LINK, INSTANCE, DISCOVERY, PAIRING, NOTIFICATIONS, CURATION, INFERENCE, SUGGESTIONS, TYPES, EXTENSION, TERN, SERVICES];

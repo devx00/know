@@ -162,7 +162,7 @@ export interface CommandDeps {
 }
 
 /** A subcommand was given arguments it cannot use; reported with that subcommand's usage. */
-export class UsageError extends Error {}
+export class UsageError extends Error { }
 
 /**
  * Draws a command's output in the transcript and saves it with the session, without ever sending
@@ -525,8 +525,8 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 			...(conventions.guides.length === 0
 				? []
 				: [
-						`Conventions for recording, shown to the agent with the knowledge base guide: ${conventions.guides.map(guide => `${guide.path} (${guide.layer === "global" ? "yours" : "the project's"})`).join(", ")}`,
-					]),
+					`Conventions for recording, shown to the agent with the knowledge base guide: ${conventions.guides.map(guide => `${guide.path} (${guide.layer === "global" ? "yours" : "the project's"})`).join(", ")}`,
+				]),
 			...(conventions.problem === null ? [] : [`Conventions for recording: could not be read: ${conventions.problem}`]),
 			`Toolsets loaded: ${loaded.length > 0 ? loaded.join(", ") : "none"}${unloaded.length > 0 ? ` (not loaded: ${unloaded.join(", ")})` : ""}`,
 			...deps.work.describe(),
@@ -546,8 +546,8 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 				...(last === null
 					? []
 					: [
-							`  last connected as ${last.principal.handle}, with ${last.subscriptions.length} subscriptions and ${last.channels.length} joined channels`,
-						]),
+						`  last connected as ${last.principal.handle}, with ${last.subscriptions.length} subscriptions and ${last.channels.length} joined channels`,
+					]),
 				describeSearch(null),
 				...local,
 			].join("\n");
@@ -715,11 +715,24 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 		return undefined;
 	};
 
+	const ternPages = ["knowledge", "inbox", "channels", "tasks", "activity", "agents", "people", "config"];
+	const tern = async (args: string, ctx: ExtensionCommandContext): Promise<undefined> => {
+		const view = args.trim();
+		if (view && !ternPages.includes(view)) throw new UsageError(`Choose a page: ${ternPages.join(", ")}`);
+		const know = Bun.which("know");
+		if (!know) throw new Error("Install the know CLI on PATH to open the native Tern workspace.");
+		const command = ["new", "tab", "--cwd", ctx.cwd, "--", know, "tern"];
+		if (view) command.push("--view", view);
+		const result = await pi.exec("tern", command, { timeout: OPEN_TIMEOUT_MS });
+		if (result.code !== 0) throw new Error(`Could not open a Tern tab: ${result.stderr.trim() || `tern exited with code ${result.code}`}`);
+		return undefined;
+	};
+
 	const search = async (args: string, ctx: ExtensionCommandContext): Promise<string | undefined> => {
 		let query = args.trim();
 		let share = false;
 		let notes = false;
-		for (;;) {
+		for (; ;) {
 			const [flag, rest] = shift(query);
 			if (flag === "--share") share = true;
 			else if (flag === "--notes") notes = true;
@@ -1072,6 +1085,7 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					complete: index => (index === 0 ? ["reset", ...selectors()] : selectors()),
 				},
 				{ name: "open", usage: "", description: "open the Know web UI in the browser", run: open },
+				{ name: "tern", usage: "[view]", description: "open the native Know workspace in a new Tern tab", run: tern, complete: index => index === 0 ? ternPages : [] },
 				{
 					name: "help",
 					usage: "",
@@ -1223,10 +1237,10 @@ export function registerCommands(pi: ExtensionAPI, deps: CommandDeps): void {
 					complete: index =>
 						index === 0
 							? (known.subscriptions ?? client.lastHello?.subscriptions ?? []).flatMap(subscription => [
-									...(subscription.filter.topic === undefined ? [] : [subscription.filter.topic]),
-									...(subscription.filter.tags ?? []).map(tag => `#${tag}`),
-									subscription.id,
-								])
+								...(subscription.filter.topic === undefined ? [] : [subscription.filter.topic]),
+								...(subscription.filter.tags ?? []).map(tag => `#${tag}`),
+								subscription.id,
+							])
 							: [],
 				},
 				{

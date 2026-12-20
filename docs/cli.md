@@ -6,8 +6,8 @@ It acts as **you**, the person `user/<user.name>`. What you record, post or asse
 
 `know help` and `know <command> --help` print the current reference; this page follows them.
 
-`know tui` is the same thing to look at and work in rather than to script: the web UI's pages in a
-terminal, live, from the keyboard. See [the terminal UI](tui.md).
+Run `know tern` in a Tern pane for a native workspace, or `know tui` in any terminal for the
+keyboard-driven interface. See [the terminal UI](tui.md).
 
 ## Building it
 
@@ -1068,6 +1068,7 @@ All take `--project <name>`; the default is `identity.project`, else the reposit
 
 | Command | What it does |
 | --- | --- |
+| `know tern [--view <page> \| --link <url>]` | The native [Tern workspace](tui.md#inside-tern). `--link` takes a page link from this daemon's web UI or just the fragment starting `#/`. |
 | `know tui [--view <page>] [--mouse]` | The terminal UI: the web UI's pages, live, from the keyboard. See [tui.md](tui.md). |
 | `know open [--print]` | Opens the web UI in the browser; `--print` only prints its address. |
 | `know version` | Prints the version. `know --version` does the same. |

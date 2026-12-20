@@ -110,7 +110,7 @@ function identitySection(app: App): Section {
 		app.form({
 			title: "Hold your key on this instance",
 			intro: "Makes this instance hold your secret key, and certifies this instance with it. Then this instance can certify and revoke your others.",
-			fields: [{ kind: "area", id: "secret", label: "Secret key", hint: "As it was handed over by Export on the instance that holds it." }],
+			fields: [{ kind: "text", secret: true, id: "secret", label: "Secret key", hint: "As it was handed over by Export on the instance that holds it." }],
 			submit: "Import",
 			check: values => (values.text("secret").trim().length < 40 ? "Paste the whole secret key." : null),
 			run: async values => changed(`This instance holds ${(await app.request({ op: "person.import", secret: values.text("secret").trim() })).name}'s key.`),
@@ -220,7 +220,7 @@ function blocksSection(app: App): Section {
 			intro: "What a blocked sender asks of this instance is refused at the door and logged; nothing reaches anyone here. Blocking a person covers the agents that work for them, and all their instances when they have a person key.",
 			fields: [
 				{ kind: "choice", id: "what", label: "Block", options: [{ value: "principal", label: "one principal" }, { value: "person", label: "a person and their agents" }, { value: "instance", label: "a whole instance" }] },
-				{ kind: "pick", id: "who", label: "Who", options: app.principalChoices(), when: values => values.text("what") !== "instance" && values.text("address") === "", hint: "A principal here or of a linked instance." },
+				{ kind: "pick", id: "who", label: "Who", ...app.recipients(), when: values => values.text("what") !== "instance" && values.text("address") === "", hint: "A principal here or of a linked instance." },
 				{ kind: "text", id: "address", label: "Or address", when: values => values.text("what") !== "instance", hint: "A name knowd resolves: @pat, @pat:laptop, @pat:laptop/api, api/review." },
 				{ kind: "pick", id: "instance", label: "Instance", options: app.peers().map(peer => ({ value: peer.id, label: peer.name })), when: values => values.text("what") === "instance" },
 				{ kind: "choice", id: "for", label: "For", options: FOR },
@@ -279,18 +279,18 @@ function blocksSection(app: App): Section {
 			{ key: "n", label: "block someone", help: "Block a principal, a person with their agents, or a whole instance.", run: create },
 			...(block?.active === true
 				? [
-						{
-							key: "v",
-							label: "lift",
-							help: "End the block now: what that sender asks is taken again.",
-							run: () =>
-								app.confirm(`Lift the block on ${subject(block)}`, "What they ask of this instance is taken again from now on.", "Lift it", async () => {
-									await app.request({ op: "block.lift", id: block.id });
-									app.store.invalidate("blocks|");
-									return `${subject(block)} is no longer blocked.`;
-								}),
-						},
-					]
+					{
+						key: "v",
+						label: "lift",
+						help: "End the block now: what that sender asks is taken again.",
+						run: () =>
+							app.confirm(`Lift the block on ${subject(block)}`, "What they ask of this instance is taken again from now on.", "Lift it", async () => {
+								await app.request({ op: "block.lift", id: block.id });
+								app.store.invalidate("blocks|");
+								return `${subject(block)} is no longer blocked.`;
+							}),
+					},
+				]
 				: []),
 			{ key: "t", label: all ? "only in force" : "show all", help: "List the blocks that ended or were lifted too.", run: () => (all = !all) },
 		],

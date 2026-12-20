@@ -9,12 +9,18 @@ import type { App } from "../app.ts";
 import type { Res } from "../store.ts";
 import { type Line, oneLine } from "../term/text.ts";
 import { type Action, seg, st } from "../ui.ts";
-import { policyFields, policyFrom, policyProblem } from "./instances.ts";
+import { policyFields, policyFrom, policyProblem, policyWords } from "./instances.ts";
 import { listPanes, type Section } from "./section.ts";
 
 const GROUP = "Instances";
 /** Nothing here is pushed, so what is on screen is asked for again this often. */
 const REFRESH_MS = 15_000;
+/** How long a pairing code made here is good for, in seconds. */
+const CODE_VALID_S = 600;
+const CODE = /^[A-Z0-9]{4}-?[A-Z0-9]{4}$/;
+const INSTANCE_ID = /^[0-9a-f]{64}$/;
+/** The ways a request to be linked from a stranger is taken, from the most careful on. */
+const TAKEN = ["invite", "ask", "auto"] as const;
 
 const METHODS: readonly { method: DiscoveryMethod; label: string; about: string }[] = [
 	{ method: "url", label: "By address", about: "Whoever has this instance's know:// address can ask it. An address grants nothing." },
@@ -204,8 +210,8 @@ function foundSection(app: App): Section {
 			intro: `Its owner decides. ${found.instance.pairing.requests === "invite" ? "It takes requests only with an invite or a pairing code, so without one this is turned away." : found.instance.pairing.requests === "auto" ? "It accepts requests at once." : "It records the request for a person there."}${found.instance.pairing.confirm ? " It asks for a confirmation code: its owner gives you six digits by some other channel, and you enter them under Linked (K on its card)." : ""} Finding an instance is not enough to ask it: give the pairing code you were read out, or its know:// address.`,
 			fields: [
 				{ kind: "choice", id: "by", label: "By", options: [{ value: "code", label: "a pairing code (ABCD-EFGH)" }, { value: "url", label: "its know:// address or an invite link" }] },
-				{ kind: "text", id: "code", label: "Code", placeholder: "ABCD-EFGH", when: values => values.text("by") === "code" },
-				{ kind: "text", id: "url", label: "Address", placeholder: "know://…", when: values => values.text("by") === "url" },
+				{ kind: "text", secret: true, id: "code", label: "Code", placeholder: "ABCD-EFGH", when: values => values.text("by") === "code" },
+				{ kind: "text", secret: true, id: "url", label: "Address", placeholder: "know://…", when: values => values.text("by") === "url" },
 				{ kind: "choice", id: "tier", label: "It is", options: [{ value: "peer", label: "someone else's instance" }, { value: "mine", label: "one of my own: trusted with everything, for good" }] },
 				{ kind: "text", id: "note", label: "Note", hint: "Shown to its owner with the request." },
 			],
@@ -281,36 +287,38 @@ function foundSection(app: App): Section {
 			...(found === undefined
 				? []
 				: [
-						{ key: "r", label: "ask again", help: "Ask that instance what it shows right now.", run: () => app.act(app.request({ op: "discovery.look", instance: found.instance.id, hints: found.instance.hints }).then(() => {
+					{
+						key: "r", label: "ask again", help: "Ask that instance what it shows right now.", run: () => app.act(app.request({ op: "discovery.look", instance: found.instance.id, hints: found.instance.hints }).then(() => {
 							app.store.invalidate("settings|found");
 							return "Asked.";
-						})) },
-						...(found.linked ? [] : [{ key: "c", label: "ask to be linked", help: "Ask that instance to link with this one; its owner decides.", run: () => connect(found) }]),
-						// Through the hub that listed it: the hub carries the request, so neither side
-						// has to be reachable by the other first. Only for one found that way.
-						...(found.linked || found.hub === null
-							? []
-							: [
-									{
-										key: "i",
-										label: "ask the hub to introduce",
-										help: "The hub that listed this instance carries a request to it, so that its owner can accept without either side knowing where the other is.",
-										run: () =>
-											app.form({
-												title: `Ask ${app.peerName(found.hub ?? "")} to introduce you`,
-												intro: `The hub hands your card to ${found.instance.name}, whose owner then decides. Nothing is granted by it, and the hub learns nothing it did not already list.`,
-												fields: [{ kind: "text", id: "note", label: "Note", hint: "Shown to its owner with the introduction." }],
-												submit: "Ask",
-												run: async values => {
-													const note = values.text("note");
-													await app.request({ op: "hub.introduce", hub: found.hub ?? "", instance: found.instance.id, ...(note === "" ? {} : { note }) });
-													return `Asked ${app.peerName(found.hub ?? "")} to introduce you to ${found.instance.name}; its owner decides.`;
-												},
-											}),
-									},
-								]),
-						{ key: "y", label: "copy id", quiet: true, run: () => app.copy(found.instance.id, "the instance's id") },
-					]),
+						}))
+					},
+					...(found.linked ? [] : [{ key: "c", label: "ask to be linked", help: "Ask that instance to link with this one; its owner decides.", run: () => connect(found) }]),
+					// Through the hub that listed it: the hub carries the request, so neither side
+					// has to be reachable by the other first. Only for one found that way.
+					...(found.linked || found.hub === null
+						? []
+						: [
+							{
+								key: "i",
+								label: "ask the hub to introduce",
+								help: "The hub that listed this instance carries a request to it, so that its owner can accept without either side knowing where the other is.",
+								run: () =>
+									app.form({
+										title: `Ask ${app.peerName(found.hub ?? "")} to introduce you`,
+										intro: `The hub hands your card to ${found.instance.name}, whose owner then decides. Nothing is granted by it, and the hub learns nothing it did not already list.`,
+										fields: [{ kind: "text", id: "note", label: "Note", hint: "Shown to its owner with the introduction." }],
+										submit: "Ask",
+										run: async values => {
+											const note = values.text("note");
+											await app.request({ op: "hub.introduce", hub: found.hub ?? "", instance: found.instance.id, ...(note === "" ? {} : { note }) });
+											return `Asked ${app.peerName(found.hub ?? "")} to introduce you to ${found.instance.name}; its owner decides.`;
+										},
+									}),
+							},
+						]),
+					{ key: "y", label: "copy id", quiet: true, run: () => app.copy(found.instance.id, "the instance's id") },
+				]),
 			{
 				key: "t",
 				label: via === null ? "one method" : "every method",
@@ -331,7 +339,7 @@ function foundSection(app: App): Section {
 	return { id: "found", label: "What it found", group: GROUP, panes: () => panes, select: id => (items.want = id) };
 }
 
-type PairingRow = { kind: "requests" } | { kind: "confirm" } | { kind: "grant" };
+type PairingRow = { kind: "requests" } | { kind: "confirm" } | { kind: "grant" } | { kind: "code" } | { kind: "enter" };
 
 function pairingSection(app: App): Section {
 	const read = (): Res<PairingSettings> => app.use("settings|pairing", () => app.request({ op: "pairing.settings" }), REFRESH_MS);
@@ -353,17 +361,86 @@ function pairingSection(app: App): Section {
 				return "Saved: that is what an instance let in without you is granted.";
 			},
 		});
+	/** A short code for someone to type in on their instance, in place of a long invite link. */
+	const createCode = (): void =>
+		app.act(
+			app.request({ op: "invite.create", short: true, tier: "peer", uses: 1, valid_for: CODE_VALID_S }).then(made => {
+				app.store.invalidate("inst|");
+				const { code, code_until: until } = made.invite;
+				const link = made.code_url;
+				if (code === null) return "knowd made an invite without a code: it is listed under Invites.";
+				app.read("The pairing code: shown this once", doc => {
+					doc.text(code, st.bold);
+					doc.link("Copy the code to the clipboard", () => app.copy(code, "the pairing code"), "copy");
+					doc.blank().text(`It can be used once${until === null ? "" : `, until ${when(until)}`}; a few wrong guesses end it. Whoever you give it to enters it under Pairing on their instance, with this instance's id.`);
+					doc.field("This instance's id", app.use("inst|instance", () => app.request({ op: "instance.get" })).data?.id ?? "(not known yet)", st.dim);
+					if (link !== undefined) {
+						doc.blank().text("The same code as one link, for someone who can be sent one: it links at once, as an invite link does, and runs out with the code. An instance older than this one reads it as a plain address and asks to be linked.", st.dim);
+						doc.text(link, st.bold);
+						doc.link("Copy the link that carries the code", () => app.copy(link, "the link with the pairing code"), "copy-link");
+					}
+					doc.blank().note("It links their instance and grants it nothing: give it a grant once it is linked, on People.");
+				});
+				return undefined;
+			}),
+		);
+	const found = (): readonly Found[] => app.use("settings|found|any", () => app.request({ op: "discovery.found" }), REFRESH_MS).data ?? [];
+	/** Entering a code someone else made. A code names no instance, so the instance is chosen with it. */
+	const redeem = (): void =>
+		app.form({
+			title: "Enter a pairing code",
+			intro: "A code someone made on their instance, to link this one with it. A code names no instance, so the instance it is for is chosen with it.",
+			fields: [
+				{ kind: "text", secret: true, id: "code", label: "Code", placeholder: "ABCD-EFGH", hint: "The code you were given." },
+				{
+					kind: "pick",
+					id: "found",
+					label: "It is for",
+					value: "",
+					options: () => [{ value: "", label: "(not one of those found: its id is given below)" }, ...found().filter(one => !one.linked).map(one => ({ value: one.instance.id, label: `${one.instance.name} (${one.instance.id.slice(0, 10)})` }))],
+					hint: "The instance the code is for, among those this one has found: its addresses go with it.",
+				},
+				{ kind: "text", id: "instance", label: "Instance id", when: values => values.text("found") === "", hint: "64 hex characters, as its owner reads it under Config, Invites." },
+			],
+			submit: "Pair",
+			check: values =>
+				!CODE.test(values.text("code").toUpperCase())
+					? "A pairing code is eight letters and digits, shown as ABCD-EFGH."
+					: values.text("found") === "" && !INSTANCE_ID.test(values.text("instance").toLowerCase())
+						? "Say which instance the code is for: pick one that was found, or paste its id."
+						: null,
+			run: async values => {
+				const picked = values.text("found");
+				const instance = picked === "" ? values.text("instance").toLowerCase() : picked;
+				// Where the instance was found here its addresses go with the code: it need not be dialable by its id alone.
+				const linked = await app.request({ op: "peer.connect", code: values.text("code").toUpperCase(), instance, hints: found().find(one => one.instance.id === instance)?.instance.hints ?? [] });
+				app.store.invalidate("inst|");
+				app.store.invalidate("settings|found");
+				const granted = linked.granted;
+				const wants = linked.confirm ? "It also wants digits: ask its owner for the six digits by a way you know reaches them, and enter them on its card on People. Nothing is granted there until they have accepted and the digits have arrived." : "";
+				if (!linked.accepted || granted === null) return `${linked.accepted ? `Linked with ${linked.peer.name}.` : `Asked ${linked.peer.name}: its owner has to accept before anything can be sent there.`} ${wants}`.trimEnd();
+				app.read(`Linked with ${linked.peer.name}`, doc => {
+					doc.text(`What ${linked.peer.name} grants this instance:`);
+					for (const line of policyWords(granted, "This instance")) doc.text(line, st.plain, 2);
+					if (wants !== "") doc.blank().text(wants, st.warn);
+				});
+				return undefined;
+			},
+		});
 	const { items, panes } = listPanes<PairingRow>({
 		title: () => "How it takes requests to be linked",
 		load: () => {
 			const settings = read();
-			return { data: settings.data === undefined ? undefined : [{ kind: "requests" } as const, { kind: "confirm" } as const, { kind: "grant" } as const], error: settings.error, loading: settings.loading };
+			return { data: settings.data === undefined ? undefined : [{ kind: "requests" } as const, { kind: "confirm" } as const, { kind: "grant" } as const, { kind: "code" } as const, { kind: "enter" } as const], error: settings.error, loading: settings.loading };
 		},
 		key: row => row.kind,
+		header: () => (read().data?.requests === "auto" ? [[seg("Requests are accepted at once: anyone who finds or reaches this instance is let in with the grant set here, without you being asked.", st.warn)]] : []),
 		row: (row): Line[] => {
 			const settings = read().data;
 			if (row.kind === "requests") return [[seg("Requests from strangers", st.bold), seg(`  ${settings?.requests ?? ""}`, settings?.requests === "auto" ? st.bad : st.plain)], [seg(`  ${settings === undefined ? "" : words[settings.requests]}`, st.dim)]];
 			if (row.kind === "confirm") return [[seg("Confirmation code", st.bold), seg(settings?.confirm === true ? "  required" : "  not required", settings?.confirm === true ? st.good : st.dim)], [seg("  the person asking must enter six digits that you give them by another channel", st.dim)]];
+			if (row.kind === "code") return [[seg("Pairing code", st.bold)], [seg("  eight characters to read out in place of an invite link: good once, for ten minutes", st.dim)]];
+			if (row.kind === "enter") return [[seg("Enter a pairing code", st.bold)], [seg("  a code someone made on their instance, and the instance it is for", st.dim)]];
 			return [
 				[seg("What an automatically accepted instance gets", st.bold), seg(settings?.auto_grant == null ? "  nothing" : "  a grant is set", settings?.auto_grant == null ? st.dim : st.warn)],
 				[seg(settings?.auto_grant == null ? "  without one, requests cannot be accepted at once" : "  e changes it; it is never tier mine", st.dim)],
@@ -375,14 +452,26 @@ function pairingSection(app: App): Section {
 			const settings = read().data;
 			if (row.kind === "requests") {
 				doc.text("Requests from strangers", st.bold);
-				for (const value of ["invite", "ask", "auto"] as const) doc.field(value === settings?.requests ? `▸ ${value}` : value, words[value], value === "auto" ? st.warn : 0);
-				doc.blank().note("t steps through them. `auto` is a security risk, is off unless it is turned on, and needs the grant below.");
+				for (const value of TAKEN) doc.field(value === settings?.requests ? `▸ ${value}` : value, words[value], value === "auto" ? st.warn : 0);
+				doc.blank().note("t chooses one. `auto` is a security risk, is off unless it is turned on, and is offered only once the grant below is set.");
 				return;
 			}
 			if (row.kind === "confirm") {
 				doc.text("Confirmation code", st.bold);
 				doc.text("Six digits this instance makes for each request to be linked that carries no invite and no pairing code. They are shown to you on the request, under Linked; you give them to the person asking by some other channel, and they enter them on their instance. They are never sent anywhere by Know, so whoever cannot reach you cannot be linked, and five wrong tries close the request.");
 				doc.blank().note("t turns it on or off.");
+				return;
+			}
+			if (row.kind === "code") {
+				doc.text("Pairing code", st.bold);
+				doc.text("A code of eight characters that links one other instance with this one, for ten minutes. Read it out or type it into a chat with the person you mean; they enter it under Pairing on their instance. It links their instance and grants it nothing: give it a grant once it is linked.");
+				doc.blank().note("n creates one. It is shown once and can be used once.");
+				return;
+			}
+			if (row.kind === "enter") {
+				doc.text("Enter a pairing code", st.bold);
+				doc.text("For a code someone made on their instance. A code names no instance, so the instance it is for goes with it: one this instance has found, or its id as its owner reads it. The answer says whether the instances are linked or the request waits, whether the other instance also wants digits its owner has to give you, and what the link grants this instance there.");
+				doc.blank().note("c enters one.");
 				return;
 			}
 			doc.text("What an automatically accepted instance gets", st.bold);
@@ -405,28 +494,32 @@ function pairingSection(app: App): Section {
 			const settings = read().data;
 			if (settings === undefined || row === undefined) return [];
 			if (row.kind === "requests") {
-				const order = ["invite", "ask", "auto"] as const;
-				const next = order[(order.indexOf(settings.requests) + 1) % order.length] ?? "invite";
+				const take = (next: PairingSettings["requests"]): void => {
+					const save = async (): Promise<string> => {
+						await app.request({ op: "pairing.configure", requests: next });
+						app.store.invalidate("settings|pairing");
+						return `Requests: ${words[next]}.`;
+					};
+					if (next === "auto") app.confirm("Accept requests at once", "Anyone who finds this instance becomes linked with it without you being asked, with the grant below. This is a security risk and is why it is off by default.", "Turn it on", save);
+					else app.act(save());
+				};
 				return [
 					{
 						key: "t",
-						label: `take: ${next}`,
+						label: "how they are taken",
 						help: "How requests to be linked from instances you have not invited are taken: only with an invite or a code, waiting for you, or accepted at once (a risk).",
-						run: () => {
-							const save = async (): Promise<string> => {
-								await app.request({ op: "pairing.configure", requests: next });
-								app.store.invalidate("settings|pairing");
-								return `Requests: ${words[next]}.`;
-							};
-							if (next === "auto") {
-								app.confirm(
-									"Accept requests at once",
-									`Anyone who finds this instance becomes linked with it without you being asked, with the grant below${settings.auto_grant === null ? ", which is not set yet, so the daemon will refuse this until it is" : ""}. This is a security risk and is why it is off by default.`,
-									"Turn it on",
-									save,
-								);
-							} else app.act(save());
-						},
+						run: () =>
+							app.pick({
+								title: "Requests from strangers",
+								multi: false,
+								chosen: [settings.requests],
+								// Accepting at once is offered only once something is granted: knowd refuses it otherwise.
+								source: { options: TAKEN.filter(value => value !== "auto" || settings.auto_grant !== null || settings.requests === "auto").map(value => ({ value, label: `${value}: ${words[value]}` })) },
+								done: ([chosen]) => {
+									const next = TAKEN.find(value => value === chosen);
+									if (next !== undefined && next !== settings.requests) take(next);
+								},
+							}),
 					},
 					{ key: "e", label: "its grant", help: "What an instance let in without you may do here.", quiet: true, run: () => grantForm(settings) },
 				];
@@ -447,24 +540,26 @@ function pairingSection(app: App): Section {
 					},
 				];
 			}
+			if (row.kind === "code") return [{ key: "n", label: "create a code", help: "Make a pairing code: shown once, usable once, good for ten minutes.", run: createCode }];
+			if (row.kind === "enter") return [{ key: "c", label: "enter a code", help: "Link with the instance a pairing code is for.", run: redeem }];
 			return [
 				{ key: "e", label: "change the grant", help: "What an instance let in without you may do here.", run: () => grantForm(settings) },
 				...(settings.auto_grant === null
 					? []
 					: [
-							{
-								key: "x",
-								label: "grant nothing",
-								help: "Take the grant away; requests can then not be accepted at once.",
-								run: () =>
-									app.act(
-										app.request({ op: "pairing.configure", auto_grant: null }).then(() => {
-											app.store.invalidate("settings|pairing");
-											return "Nothing is granted to an instance let in without you.";
-										}),
-									),
-							},
-						]),
+						{
+							key: "x",
+							label: "grant nothing",
+							help: "Take the grant away; requests can then not be accepted at once.",
+							run: () =>
+								app.act(
+									app.request({ op: "pairing.configure", auto_grant: null }).then(() => {
+										app.store.invalidate("settings|pairing");
+										return "Nothing is granted to an instance let in without you.";
+									}),
+								),
+						},
+					]),
 			];
 		},
 	});
