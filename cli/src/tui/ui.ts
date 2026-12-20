@@ -58,9 +58,9 @@ export abstract class Pane {
 	typing(): boolean {
 		return false;
 	}
-	paste(_text: string): void {}
+	paste(_text: string): void { }
 	/** A click at (`x`, `y`) of the area it was drawn in. */
-	click(_x: number, _y: number): void {}
+	click(_x: number, _y: number): void { }
 }
 
 /** A list with one row selected. Rows are all `rowHeight` lines tall. */
@@ -68,7 +68,8 @@ export class ListBox<T> {
 	items: readonly T[] = [];
 	index = 0;
 	#top = 0;
-	#rows = 1;
+	/** Items on a page in the current renderer, for Page Up and Page Down. */
+	pageSize = 1;
 	/** Rows that cannot be selected: headings between groups. */
 	heading: (item: T) => boolean = () => false;
 	/** Whether the selection is marked while the list does not have the keys: off for a list that is one of several side by side. */
@@ -77,7 +78,7 @@ export class ListBox<T> {
 	constructor(
 		readonly rowHeight: number,
 		readonly keyOf: (item: T) => string,
-	) {}
+	) { }
 
 	get selected(): T | undefined {
 		return this.items[this.index];
@@ -126,11 +127,11 @@ export class ListBox<T> {
 				this.#settle(1);
 				break;
 			case "pgup":
-				this.index = Math.max(0, this.index - this.#rows);
+				this.index = Math.max(0, this.index - this.pageSize);
 				this.#settle(-1);
 				break;
 			case "pgdn":
-				this.index = Math.min(last, this.index + this.#rows);
+				this.index = Math.min(last, this.index + this.pageSize);
 				this.#settle(1);
 				break;
 			case "home":
@@ -154,19 +155,19 @@ export class ListBox<T> {
 	}
 
 	render(c: Canvas, focused: boolean, row: (item: T, selected: boolean, width: number) => readonly Line[], empty: string): void {
-		this.#rows = Math.max(1, Math.floor(c.h / this.rowHeight));
+		this.pageSize = Math.max(1, Math.floor(c.h / this.rowHeight));
 		if (this.items.length === 0) {
 			wrap(empty, c.w - 2).forEach((text, y) => c.line(y, [seg(` ${text}`, st.dim)]));
 			return;
 		}
 		if (this.index < this.#top) this.#top = this.index;
-		if (this.index >= this.#top + this.#rows) this.#top = this.index - this.#rows + 1;
+		if (this.index >= this.#top + this.pageSize) this.#top = this.index - this.pageSize + 1;
 		// A heading above the first row scrolls into view with it.
 		if (this.#top > 0 && this.index === this.#top && this.heading(this.items[this.#top - 1] as T)) this.#top--;
-		this.#top = Math.max(0, Math.min(this.#top, Math.max(0, this.items.length - this.#rows)));
+		this.#top = Math.max(0, Math.min(this.#top, Math.max(0, this.items.length - this.pageSize)));
 		// The last column is the scroll bar's.
 		const body = c.sub(0, 0, c.w - 1, c.h);
-		for (let shown = 0; shown < this.#rows; shown++) {
+		for (let shown = 0; shown < this.pageSize; shown++) {
 			const at = this.#top + shown;
 			const item = this.items[at];
 			if (item === undefined) break;
@@ -180,10 +181,10 @@ export class ListBox<T> {
 				if (selected) body.text(0, y, "▌", focused ? st.accent : st.dim);
 			}
 		}
-		if (this.items.length > this.#rows) {
+		if (this.items.length > this.pageSize) {
 			// Where the window is within the list, on the right edge.
 			const track = c.h;
-			const size = Math.max(1, Math.round((this.#rows / this.items.length) * track));
+			const size = Math.max(1, Math.round((this.pageSize / this.items.length) * track));
 			const start = Math.round((this.#top / this.items.length) * track);
 			for (let y = start; y < Math.min(track, start + size); y++) c.text(c.w - 1, y, "▐", st.dim);
 		}
@@ -211,7 +212,7 @@ export interface DocLine {
 /** Builds a document for a width: text is wrapped as it is added. */
 export class DocBuilder {
 	readonly lines: DocLine[] = [];
-	constructor(readonly width: number) {}
+	constructor(readonly width: number) { }
 
 	blank(): this {
 		if (this.lines.length > 0 && this.lines.at(-1)?.line !== "") this.lines.push({ line: "" });
@@ -380,7 +381,7 @@ export class TextInput {
 	#cursor = 0;
 	#scroll = 0;
 
-	constructor(readonly multiline = false) {}
+	constructor(readonly multiline = false) { }
 
 	get value(): string {
 		return this.#chars.join("");
@@ -448,6 +449,7 @@ export class TextInput {
 				return true;
 			}
 			case "ctrl-j":
+			case "shift-enter":
 			case "alt-enter":
 				if (!this.multiline) return false;
 				this.paste("\n");

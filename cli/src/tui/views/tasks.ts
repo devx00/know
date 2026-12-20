@@ -1,6 +1,9 @@
 /** Tasks: a board with one column per status, and the selected task beside it. */
-import type { RequestInput, Task, TaskStatus } from "@know/protocol";
-import { count, elapsed, when } from "../../format.ts";
+import type { PrincipalInfo, RequestInput, Task, TaskDetail, TaskEvent, TaskLink, TaskStatus } from "@know/protocol";
+import { type ActionEvent, type MenuEntry, type Node, span, type ToggleEvent, ui } from "@stencil-hq/tern";
+import { count, elapsed, oneLine, when } from "../../format.ts";
+import { appliedCount, narrowedBy, Search, whoButtons } from "../../tern/tasks.ts";
+import type { Native } from "../../tern/ui.ts";
 import { type App, docFor, type Place, SCOPE_HINT, scopeOf, scopeProblem, View } from "../app.ts";
 import { narrowed, noWho, presence, type Who, whoFields, whoFrom, whoParts, whoRequest } from "../show.ts";
 import type { KeyEvent } from "../term/input.ts";
@@ -29,10 +32,135 @@ interface Column {
 	hidden: number;
 }
 
-/** Everything that can be done to a task, as the keys of whichever pane shows it. */
-function taskActions(view: TasksView, task: Task | undefined): Action[] {
+/** The native board's lanes, as the web UI has them: the two open ones are told apart by `Task.ready`. */
+const LANES = [
+	{ key: "ready", status: "open", label: "Ready", hint: "Open, nothing in the way", tone: "success", empty: "Nothing is waiting to be taken." },
+	{ key: "blocked", status: "open", label: "Blocked", hint: "Open, waiting on something", tone: "warning", empty: "Nothing is held up." },
+	{ key: "claimed", status: "claimed", label: "Claimed", hint: "Someone is on it", tone: "accent", empty: "Nobody is working on a task." },
+	{ key: "done", status: "done", label: "Done", hint: "Finished", tone: "muted", empty: "Nothing has been completed." },
+	{ key: "cancelled", status: "cancelled", label: "Cancelled", hint: "Taken off", tone: "error", empty: "Nothing has been cancelled." },
+] as const satisfies readonly { key: string; status: TaskStatus; label: string; hint: string; tone: string; empty: string }[];
+/** Finished tasks pile up: their lanes can be folded away, and start with the latest few. */
+const FINISHED = ["done", "cancelled"] as const satisfies readonly (typeof LANES)[number]["key"][];
+type Finished = (typeof FINISHED)[number];
+const FINISHED_SHOWN = 15;
+const FINISHED_MORE = 30;
+const EXCERPT_CHARS = 280;
+const STATUS_TONES: Record<TaskStatus, string> = { open: "success", claimed: "accent", done: "muted", cancelled: "error" };
+/** What moving a task to a status amounts to, as a card's menu says it. */
+const MOVES: Record<TaskStatus, string> = { open: "Open: release it", claimed: "Claimed: claim it for yourself", done: "Done: asks for the result", cancelled: "Cancelled: asks for the reason" };
+/** What a card's menu offers besides moving it, by the key of the action it runs. */
+const MENU_ACTS = [
+	["a", "Assign…"],
+	["o", "Add a note…"],
+	["i", "Rewrite…"],
+	["s", "Replace the scope…"],
+	["w", "Wait for another task…"],
+	["u", "Stop waiting for a task…"],
+	["e", "Replace the areas…"],
+	["y", "Copy the id"],
+] as const;
+const TABS = ["task", "order", "history"] as const;
+type Tab = (typeof TABS)[number];
+/** How the actions that the native task shows on their own are named there. */
+const NAMES: Readonly<Record<string, string>> = { s: "replace scope", y: "copy id", w: "wait for a task", e: "replace areas" };
+
+interface Lane {
+	look: (typeof LANES)[number];
+	/** Which of the finished lanes it is, if it is one. */
+	fin: Finished | undefined;
+	tasks: readonly Task[];
+	/** Those of `tasks` that are listed: a finished lane starts with the latest few. */
+	shown: readonly Task[];
+	/** A request for its status came back full: there may be more tasks than these. */
+	capped: boolean;
+}
+
+/** Why a task cannot be moved to a status, as dropping its card on that column is refused in the web UI; null when it can. */
+function refusal(task: Task, to: TaskStatus): string | null {
+	// The copy of a task that lives on a linked instance: only its home releases or cancels it.
+	if (task.home !== null && (to === "open" || to === "cancelled")) return `Only the instance it lives on ${to === "open" ? "releases" : "cancels"} it.`;
+	return to === "done" && task.status !== "claimed" ? "Only a claimed task can be completed." : null;
+}
+
+/**
+ * The keys of the actions a task in this state takes, as the web UI offers them: nothing changes
+ * a finished task but its scope, and the copy of a linked instance's task takes only what is
+ * carried home, a note and the result.
+ */
+function actsFor(task: Task): string {
+	if (task.home !== null) return task.status === "claimed" ? "ody" : "y";
+	if (task.status === "open") return "caoixweusy";
+	return task.status === "claimed" ? "raoidxweusy" : "sy";
+}
+
+const MENUS = new Map<string, readonly MenuEntry[]>();
+
+/** A card's menu: where the task can be moved, as dropping it there does, and what else its state takes. One list per kind of task, not per card. */
+function menuOf(task: Task): readonly MenuEntry[] {
+	const waits = task.blocked_by.length > 0;
+	const kind = `${task.status}|${task.home === null}|${waits}`;
+	const known = MENUS.get(kind);
+	if (known !== undefined) return known;
+	const items: MenuEntry[] = [];
+	if (task.status === "open" || task.status === "claimed") {
+		items.push({ header: "Move to" });
+		for (const status of STATUSES) {
+			if (status !== task.status) items.push({ id: `to-${status}`, label: MOVES[status], disabled: refusal(task, status) ?? false, danger: status === "cancelled" });
+		}
+		items.push("-");
+	}
+	const acts = actsFor(task);
+	for (const [key, label] of MENU_ACTS) {
+		if (acts.includes(key) && (key !== "u" || waits)) items.push({ id: `do-${key}`, label });
+	}
+	MENUS.set(kind, items);
+	return items;
+}
+
+/** What `event.by` did; for `assigned`, to whom. */
+function deed(event: TaskEvent): string {
+	switch (event.kind) {
+		case "created":
+			return "created the task";
+		case "claimed":
+			return "claimed it";
+		case "released":
+			return "released it";
+		case "assigned":
+			return event.assignee === null ? "assigned it" : `assigned it to ${event.assignee.handle}`;
+		case "handed":
+			return event.assignee === null ? "handed it on" : `handed it to ${event.assignee.handle}`;
+		case "note":
+			return "added a note";
+		case "completed":
+			return "completed it";
+		case "cancelled":
+			return "cancelled it";
+		case "edited":
+			return "rewrote what it asks for";
+		case "scope":
+			return "changed the scope";
+		case "depends":
+			return "changed what it waits for";
+		case "area":
+			return "changed what it touches";
+	}
+}
+
+/** Who has the task and where they are: on it, connected, or on a linked instance. Null when nobody has it. */
+function assigneeText(app: App, task: Task): string | null {
+	if (task.assignee === null) return null;
+	const assignee = app.people().find(principal => principal.id === task.assignee?.id);
+	const owner = app.handleOf(task.assignee.owner ?? null);
+	const working = assignee?.sessions.some(session => session.state.task === task.id) === true;
+	const where = task.assignee.home !== null ? `on ${app.peerName(task.assignee.home)}, which keeps a copy for it` : working ? "connected and working on this task" : presence(assignee)[0];
+	return `${task.assignee.handle}${owner === null ? "" : `, an agent of ${owner}`} · ${where}`;
+}
+
+/** What changes a task, each as the request it is or the form that asks for its words. */
+function taskOps(view: TasksView, task: Task) {
 	const app = view.app;
-	if (task === undefined) return [];
 	const done = (verb: string) => (now: Task): string => {
 		app.store.invalidate("task");
 		view.follow(now);
@@ -59,6 +187,15 @@ function taskActions(view: TasksView, task: Task | undefined): Action[] {
 		else if (to === "done") complete();
 		else cancel();
 	};
+	const unwait = (blocker: string): void => app.act(app.request({ op: "task.depend", id: task.id, remove: [blocker] }).then(done("no longer waits for it")));
+	return { done, ask, complete, cancel, claim, release, move, unwait };
+}
+
+/** Everything that can be done to a task, as the keys of whichever pane shows it. */
+function taskActions(view: TasksView, task: Task | undefined): Action[] {
+	const app = view.app;
+	if (task === undefined) return [];
+	const { done, ask, complete, cancel, claim, release, move, unwait } = taskOps(view, task);
 
 	return [
 		{ key: ">", label: "forward", help: "Move the task to the next column: open → claimed (you claim it) → done (asks for the result).", run: () => move(task.status === "open" ? "claimed" : task.status === "claimed" ? "done" : undefined) },
@@ -95,7 +232,7 @@ function taskActions(view: TasksView, task: Task | undefined): Action[] {
 				app.form({
 					title: "Assign the task",
 					intro: `“${task.title}”. The assignee must be in its scope (${task.scope.join(", ")}); one of a linked instance works on a copy there.`,
-					fields: [{ kind: "pick", id: "assignee", label: "Assignee", value: task.assignee?.id ?? "", options: () => app.principalChoices() }],
+					fields: [{ kind: "pick", id: "assignee", label: "Assignee", value: task.assignee?.id ?? "", ...app.recipients() }],
 					submit: "Assign",
 					check: values => (values.text("assignee") === "" ? "Choose the assignee." : null),
 					run: values => app.request({ op: "task.assign", id: task.id, assignee: values.text("assignee") }).then(now => done(`is assigned to ${now.assignee?.handle ?? "nobody"}`)(now)),
@@ -184,7 +321,7 @@ function taskActions(view: TasksView, task: Task | undefined): Action[] {
 					source: { options: task.blocked_by.map(link => ({ value: link.id, label: link.title ?? link.id, hint: link.status })) },
 					done: ([blocker]) => {
 						if (blocker === undefined) return;
-						app.act(app.request({ op: "task.depend", id: task.id, remove: [blocker] }).then(done("no longer waits for it")));
+						unwait(blocker);
 					},
 				});
 			},
@@ -234,24 +371,28 @@ class BoardPane extends Pane {
 	/** The task the selection goes to once it is listed: in the column of `status`, or wherever it is when that is null. */
 	want: { id: string; status: TaskStatus | null } | null = null;
 
-	render(c: Canvas, focused: boolean): void {
-		const view = this.view;
-		const board = view.board();
-		const people = view.app.people();
-		board.columns.forEach((column, at) => this.lists[at]?.set(column.tasks));
-		if (!this.#placed && board.total > 0) {
+	/** Takes what each column lists, and brings the selection to the task it was told to follow. */
+	sync(columns: readonly (readonly Task[])[], total: number): void {
+		columns.forEach((tasks, at) => this.lists[at]?.set(tasks));
+		if (!this.#placed && total > 0) {
 			this.#placed = true;
 			this.column = Math.max(0, this.lists.findIndex(list => list.items.length > 0));
 		}
 		const want = this.want;
-		if (want !== null) {
-			// A task that was just moved is still listed where it was until the lists are answered again: it is followed to where it belongs.
-			const at = want.status === null ? this.lists.findIndex(list => list.items.some(task => task.id === want.id)) : STATUSES.indexOf(want.status);
-			if (this.lists[at]?.select(want.id) === true) {
-				this.column = at;
-				this.want = null;
-			}
+		if (want === null) return;
+		// A task that was just moved is still listed where it was until the lists are answered again: it is followed to where it belongs.
+		const at = want.status === null ? this.lists.findIndex(list => list.items.some(task => task.id === want.id)) : STATUSES.indexOf(want.status);
+		if (this.lists[at]?.select(want.id) === true) {
+			this.column = at;
+			this.want = null;
 		}
+	}
+
+	render(c: Canvas, focused: boolean): void {
+		const view = this.view;
+		const board = view.board();
+		const people = view.app.people();
+		this.sync(board.columns.map(column => column.tasks), board.total);
 		const shown = Math.max(1, Math.min(STATUSES.length, Math.floor((c.w + 1) / (COLUMN_MIN + 1))));
 		const from = Math.max(0, Math.min(this.column - shown + 1 > this.#shown.from ? this.column - shown + 1 : Math.min(this.#shown.from, this.column), STATUSES.length - shown));
 		const wide = Math.floor((c.w - (shown - 1)) / shown);
@@ -329,6 +470,8 @@ class DetailPane extends Pane {
 	override min = 44;
 	override grow = 2;
 	readonly #doc = new Doc();
+	/** The tab the native task shows, and of which task: another task starts on its first. */
+	#tab: { id: string; tab: Tab } = { id: "", tab: "task" };
 	constructor(readonly view: TasksView) {
 		super();
 	}
@@ -355,15 +498,8 @@ class DetailPane extends Pane {
 					return;
 				}
 				doc.text(task.title, st.bold);
-				const assignee = app.people().find(principal => principal.id === task.assignee?.id);
-				const owner = app.handleOf(task.assignee?.owner ?? null);
 				doc.line([seg(STATUS_LABELS[task.status], task.status === "done" ? st.good : task.status === "cancelled" ? st.dim : st.accent), seg(` · updated ${elapsed(task.updated_at)} ago`, st.dim)]);
-				if (task.assignee === null) doc.field("Assignee", task.status === "open" ? "nobody yet: anyone in its scope can claim it (c)" : "nobody");
-				else {
-					const working = assignee?.sessions.some(session => session.state.task === task.id) === true;
-					const where = task.assignee.home !== null ? `on ${app.peerName(task.assignee.home)}, which keeps a copy for it` : working ? "connected and working on this task" : presence(assignee)[0];
-					doc.field("Assignee", `${task.assignee.handle}${owner === null ? "" : `, an agent of ${owner}`} · ${where}`);
-				}
+				doc.field("Assignee", assigneeText(app, task) ?? (task.status === "open" ? "nobody yet: anyone in its scope can claim it (c)" : "nobody"));
 				if (task.home !== null) {
 					doc.text(`From ${app.peerName(task.home)}: this is the copy here of a task that lives there. Notes and the result are carried home, and its assignee can give it back; assigning, cancelling and its scope are decided there.`, st.accent);
 				}
@@ -404,6 +540,166 @@ class DetailPane extends Pane {
 	override actions(): Action[] {
 		return taskActions(this.view, this.#task()?.data).map(action => ({ ...action, quiet: false }));
 	}
+
+	/** The task as the web UI's drawer has it: how it stands, what can be done to it, and its description, order and history behind tabs. */
+	native(ctx: Native): Node {
+		const view = this.view;
+		const app = view.app;
+		const detail = this.#task();
+		const task = detail?.data;
+		const close = ctx.button("Close", () => app.back(), "quiet", "Back to the board (esc)");
+		if (detail === null || task === undefined) {
+			return ui.col({ gap: "sm" }, close, ui.text(span(detail?.error ?? "Loading…", detail?.error == null ? "muted" : "error")));
+		}
+		const acts = actsFor(task);
+		const actions = taskActions(view, task).filter(action => acts.includes(action.key));
+		const pick = (keys: string): Action[] => actions.filter(action => keys.includes(action.key)).map(action => ({ ...action, label: NAMES[action.key] ?? action.label, quiet: false }));
+		const live = task.status === "open" || task.status === "claimed";
+		const home = task.home === null ? null : app.peerName(task.home);
+		const tab = this.#tab.id === task.id ? this.#tab.tab : "task";
+		// One primary action: what this task most wants next. Rewriting and cancelling are a step away.
+		const main = pick("crdaoix").map(action => ({ ...action, label: action.key === "a" && task.assignee !== null ? "reassign" : action.label, quiet: action.key === "i" || action.key === "x" }));
+		return ui.col(
+			{ gap: "md" },
+			ui.row(
+				{ key: "marks", gap: "xs", align: "center", wrap: true },
+				ui.badge({ tone: STATUS_TONES[task.status] }, task.status),
+				task.status === "open" ? ui.badge({ tone: task.ready ? "success" : "warning" }, task.ready ? "ready" : "blocked") : null,
+				home === null ? null : ui.badge({ tone: "accent" }, `from ${home}`),
+				task.scope.map(selector => ui.badge(selector)),
+				ui.spacer({ grow: 1 }),
+				close,
+			),
+			ui.text({ key: "title" }, span(task.title, "title")),
+			home === null
+				? null
+				: ui.card(
+					{ key: "home", tone: "accent", head: `Lives on ${home}` },
+					ui.text("This task lives on that linked instance and was assigned to a principal of this one: what is here is a copy. Notes and the result, from its assignee or a person here, are carried there; assigning, releasing, cancelling and its scope are decided there."),
+				),
+			task.status === "open" && !task.ready && task.waiting_for !== null ? ui.card({ key: "wait", tone: "warning", head: "Not ready" }, ui.text(task.waiting_for.text)) : null,
+			ui.kv({
+				key: "who",
+				items: [
+					{ k: "Assignee", v: assigneeText(app, task) ?? "nobody yet" },
+					{ k: "Created by", v: task.created_by.handle },
+					{ k: "Updated", v: `${elapsed(task.updated_at)} ago` },
+				],
+			}),
+			main.length > 0
+				? ctx.actions(main, { primary: task.status === "open" ? "c" : "d" })
+				: ui.text({ key: "inert" }, span(live ? `Nothing can be done to it from here: that is ${home ?? "its home"}'s to do.` : `This task is ${task.status}${home === null ? ": only its scope can still change" : ""}.`, "muted")),
+			ui.tabs({
+				key: "tabs",
+				active: tab,
+				items: [
+					{ id: "task", label: "Task" },
+					{ id: "order", label: `Order · ${task.blocked_by.length + task.blocks.length}` },
+					{ id: "history", label: `History · ${task.events.length}` },
+				],
+				onSelect: event => {
+					const next = TABS.find(candidate => candidate === event.item);
+					if (next !== undefined) this.#tab = { id: task.id, tab: next };
+					ctx.blur();
+				},
+			}),
+			tab === "task" ? this.#about(ctx, task, pick, home) : tab === "order" ? this.#order(ctx, task, pick, home === null && live) : this.#history(ctx, task),
+			detail.error === null ? null : ui.text({ key: "error" }, span(detail.error, "error")),
+		);
+	}
+
+	#about(ctx: Native, task: TaskDetail, pick: (keys: string) => Action[], home: string | null): Node {
+		return ui.col(
+			{ key: "task", gap: "md" },
+			ui.text(span("Description", "muted")),
+			ctx.markdown(task.description, `task:${task.id}:description`),
+			task.areas.length === 0
+				? null
+				: ui.row(
+					{ gap: "xs", align: "center", wrap: true },
+					ui.text(span("Touches", "muted")),
+					task.areas.map(area => ui.badge({ title: "No other task with this label is worked on at the same time" }, area)),
+				),
+			ui.rule(),
+			ui.row({ gap: "xs", align: "center", wrap: true }, ui.text(span("Scope", "muted")), task.scope.map(selector => ui.badge(selector))),
+			ui.text(
+				span(
+					home === null
+						? "Only the principals in the scope, its creator and people can see this task; to everyone else it does not exist. An assignee of a linked instance sees a copy on its own instance, whatever the scope."
+						: "Here only its assignee and people see it.",
+					"muted",
+				),
+			),
+			ctx.actions(pick("s")),
+			ui.rule(),
+			ui.kv({
+				items: [
+					{ k: "Created", v: when(task.created_at) },
+					{ k: "Updated", v: when(task.updated_at) },
+					{ k: "Id", v: [span(task.id, "mono")] },
+				],
+			}),
+			ctx.actions(pick("y")),
+		);
+	}
+
+	/** What the task waits for and what waits on it; its creator, and any person, may change both while it is not finished. */
+	#order(ctx: Native, task: TaskDetail, pick: (keys: string) => Action[], editable: boolean): Node {
+		const view = this.view;
+		const links = (tasks: readonly TaskLink[], empty: string, blockers: boolean): Node =>
+			tasks.length === 0
+				? ui.text(span(empty, "muted"))
+				: ui.col(
+					{ gap: "xs" },
+					tasks.map(link =>
+						ui.row(
+							{ gap: "sm", align: "center", wrap: true },
+							view.link(ctx, link),
+							ui.text(span(`(${link.status}${blockers && link.status === "cancelled" ? ", which never becomes done: take it off to unblock this task" : ""})`, "muted")),
+							blockers && editable ? ctx.button("Stop waiting", () => taskOps(view, task).unwait(link.id), "quiet", "Take it off, so this task can go ahead without it") : null,
+						),
+					),
+				);
+		const held = task.waiting_for?.areas ?? [];
+		return ui.col(
+			{ key: "order", gap: "md" },
+			ui.text(span("Waits for", "strong")),
+			links(task.blocked_by, "Nothing is in the way.", true),
+			held.length === 0
+				? null
+				: ui.col(
+					{ gap: "xs" },
+					ui.text(span("Areas held elsewhere", "strong")),
+					held.map(({ area, held_by }) => ui.row({ gap: "sm", align: "center", wrap: true }, ui.badge(area), ui.text(span("held by", "muted")), view.link(ctx, held_by))),
+				),
+			ui.text(span("Waited for by", "strong")),
+			links(task.blocks, "Nothing waits for this.", false),
+			editable ? ui.rule() : null,
+			editable
+				? ui.text(
+					span(
+						"A task is ready when every task it waits for is done and no claimed task holds one of its areas. An area is a free label for what the work touches, e.g. daemon/peers; labels are flat, so daemon and daemon/peers are unrelated, and there are no wildcards.",
+						"muted",
+					),
+				)
+				: null,
+			ctx.actions(pick("we")),
+		);
+	}
+
+	#history(ctx: Native, task: TaskDetail): Node {
+		return ui.col(
+			{ key: "history", gap: "md" },
+			task.events.map((event, at) =>
+				ui.col(
+					{ gap: "xs" },
+					ui.text({ title: when(event.at) }, span(event.by.handle, "strong"), span(` ${deed(event)} · ${elapsed(event.at)} ago`, "muted")),
+					// Events have no id, and are only ever added at the end: where one stands names it.
+					event.body === null ? null : ctx.markdown(event.body, `task:${task.id}:event:${at}`),
+				),
+			),
+		);
+	}
 }
 
 export class TasksView extends View {
@@ -411,6 +707,23 @@ export class TasksView extends View {
 	role: Role = "either";
 	folded = true;
 	open: string | null = null;
+	/** Only open tasks that can be started now: the blocked ones are left out of the answer. */
+	ready = false;
+	/** How many tasks each finished lane of the native board lists while it is folded. */
+	readonly #limits: Record<Finished, number> = { done: FINISHED_SHOWN, cancelled: FINISHED_SHOWN };
+	/** The finished lanes of the native board that are folded away. */
+	#collapsed = new Set<Finished>(["cancelled"]);
+	/** What the native board showed last: the task a card's event is about is found here. */
+	#shown: readonly Task[] = [];
+	#cursor: string | undefined;
+	readonly #search = new Search(
+		"tasks-search",
+		"Search titles and descriptions",
+		() => this.who.q,
+		text => {
+			this.who = { ...this.who, q: text };
+		},
+	);
 	readonly #board = new BoardPane(this);
 	readonly #detail = new DetailPane(this);
 
@@ -430,8 +743,8 @@ export class TasksView extends View {
 		this.focus = 1;
 	}
 
-	/** One `task.list` per column (two when an agent is matched either way), merged: a task goes in the column of its own status. */
-	board(): { columns: Column[]; total: number; loading: boolean; error: string | null } {
+	/** One `task.list` per status (two when an agent is matched either way), merged, most recently updated first. */
+	tasks(): { ordered: Task[]; capped: Set<TaskStatus>; loading: boolean; error: string | null } {
 		const app = this.app;
 		const { owner, project } = whoRequest(this.who);
 		const base: TaskListRequest = { op: "task.list", limit: COLUMN_LIMIT };
@@ -449,7 +762,8 @@ export class TasksView extends View {
 		let error: string | null = null;
 		for (const status of STATUSES) {
 			for (const by of involved) {
-				const req: TaskListRequest = { ...base, ...by, status };
+				// Only the open column changes: `ready` asks for the open tasks that can be started now.
+				const req: TaskListRequest = { ...base, ...by, status: this.ready && status === "open" ? "ready" : status };
 				const list = app.use(`tasks|board|${JSON.stringify(req)}`, () => app.request(req));
 				loading ||= list.loading && list.data === undefined;
 				error ??= list.error;
@@ -461,6 +775,12 @@ export class TasksView extends View {
 			}
 		}
 		const ordered = [...latest.values()].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+		return { ordered, capped, loading, error };
+	}
+
+	/** The board's columns: a task goes in the column of its own status. */
+	board(): { columns: Column[]; total: number; loading: boolean; error: string | null } {
+		const { ordered, capped, loading, error } = this.tasks();
 		const columns = STATUSES.map((status): Column => {
 			const tasks = ordered.filter(task => task.status === status);
 			const fold = this.folded && (status === "done" || status === "cancelled") && tasks.length > FOLDED;
@@ -472,6 +792,7 @@ export class TasksView extends View {
 	override status(): Line | null {
 		const parts = whoParts(this.app, this.who);
 		if (this.who.agent.length > 0 && this.role !== "either") parts.push(`as ${this.role}`);
+		if (this.ready) parts.push("ready work only");
 		return narrowed(parts);
 	}
 
@@ -485,7 +806,10 @@ export class TasksView extends View {
 
 	override go(place: Place): void {
 		if (place.view !== "tasks") return;
-		if (place.agent !== undefined) this.who = { ...noWho(), agent: [place.agent] };
+		if (place.agent !== undefined) {
+			this.#search.drop();
+			this.who = { ...noWho(), agent: [place.agent] };
+		}
 		if (place.task !== undefined) {
 			this.open = place.task;
 			this.#board.want = { id: place.task, status: null };
@@ -501,7 +825,7 @@ export class TasksView extends View {
 				{ kind: "text", id: "title", label: "Title" },
 				{ kind: "area", id: "description", label: "Description", hint: "What has to be done and how to tell it is done." },
 				{ kind: "text", id: "scope", label: "Scope", placeholder: "everyone", hint: `Who can see and act on it. Empty: everyone. ${SCOPE_HINT}` },
-				{ kind: "pick", id: "assignee", label: "Assignee", options: () => [{ value: "", label: "(nobody: open for anyone in scope to claim)" }, ...app.principalChoices()], hint: "Optional. One of a linked instance (listed under “On <instance>”) works on a copy there, if that instance lets this one assign tasks." },
+				{ kind: "pick", id: "assignee", label: "Assignee", ...app.recipients("optional"), hint: "Optional. One of a linked instance (listed under “On <instance>”) works on a copy there, if that instance lets this one assign tasks." },
 			],
 			submit: "Create",
 			check: values => (values.text("title") === "" ? "Give the task a title." : values.text("description") === "" ? "Describe what has to be done." : scopeProblem(values.text("scope"), true)),
@@ -510,7 +834,7 @@ export class TasksView extends View {
 				const assignee = values.text("assignee");
 				const task = await app.request({ op: "task.create", title: values.text("title"), description: values.text("description"), ...(scope.length > 0 ? { scope } : {}), ...(assignee === "" ? {} : { assignee }) });
 				app.store.invalidate("task");
-				this.open = task.id;
+				this.go({ view: "tasks", task: task.id });
 				return `“${truncate(task.title, 40)}” was created${task.assignee === null ? "" : ` and assigned to ${task.assignee.handle}`}.`;
 			},
 		});
@@ -527,16 +851,280 @@ export class TasksView extends View {
 				run: () =>
 					app.form({
 						title: "Filters: Tasks",
-						fields: [...whoFields(app, this.who), { kind: "choice", id: "role", label: "Agent is", value: this.role, options: [{ value: "either", label: "assignee or creator" }, { value: "assignee", label: "the assignee" }, { value: "creator", label: "the creator" }] }],
+						fields: [
+							...whoFields(app, this.who),
+							{ kind: "choice", id: "role", label: "Agent is", value: this.role, options: [{ value: "either", label: "assignee or creator" }, { value: "assignee", label: "the assignee" }, { value: "creator", label: "the creator" }] },
+							{ kind: "toggle", id: "ready", label: "Ready work only", value: this.ready, hint: "Open, every task it waits for done, no area held by a claimed task." },
+						],
 						submit: "Apply",
 						run: async values => {
 							this.who = whoFrom(values);
 							this.role = ROLES.find(role => role === values.text("role")) ?? "either";
+							this.ready = values.on("ready");
+							this.#search.drop();
 							return undefined;
 						},
 					}),
 			},
-			{ key: "X", label: "clear filters", quiet: true, run: () => (this.who = noWho()) },
+			{ key: "X", label: "clear filters", quiet: true, run: () => this.#clear() },
 		];
+	}
+
+	#clear(): void {
+		this.#search.drop();
+		this.who = noWho();
+		this.role = "either";
+		this.ready = false;
+	}
+
+	override remember(): unknown {
+		return { collapsed: [...this.#collapsed] };
+	}
+
+	override restore(state: unknown): void {
+		if (typeof state !== "object" || state === null || !("collapsed" in state) || !Array.isArray(state.collapsed)) return;
+		const kept: readonly unknown[] = state.collapsed;
+		this.#collapsed = new Set(FINISHED.filter(key => kept.includes(key)));
+	}
+
+	/** A task named from another, as the way to it. */
+	link(ctx: Native, link: TaskLink): Node {
+		return ctx.button(link.title ?? link.id.slice(0, 8), () => this.app.go({ view: "tasks", task: link.id }), "quiet", "Open that task");
+	}
+
+	/** The task a native event is about: a card's id, and that of whatever is inside it, holds the task's. */
+	#taskOf(id: string | undefined): Task | undefined {
+		if (id === undefined) return undefined;
+		const parts = id.split(".");
+		return this.#shown.find(task => parts.includes(task.id));
+	}
+
+	// One handler of each kind for every card: what it is about is read from the event.
+	readonly #openCard = (event: ActionEvent): void => {
+		const task = this.#taskOf(event.id);
+		if (task !== undefined) this.app.go({ view: "tasks", task: task.id });
+	};
+
+	readonly #cardAct = (event: ActionEvent): void => {
+		const task = this.#taskOf(event.id);
+		if (task === undefined) return;
+		const to = STATUSES.find(status => event.act === `to-${status}`);
+		if (to !== undefined) taskOps(this, task).move(to);
+		else taskActions(this, task).find(action => event.act === `do-${action.key}`)?.run();
+		this.app.redraw();
+	};
+
+	readonly #cardActs: Readonly<Record<string, (event: ActionEvent) => void>> = Object.fromEntries(
+		[...STATUSES.map(status => `to-${status}`), ...MENU_ACTS.map(([key]) => `do-${key}`)].map(act => [act, this.#cardAct]),
+	);
+
+	/** A card was dropped on a lane: what the web UI does when one is dropped on a column. */
+	#drop(event: ActionEvent, to: TaskStatus): void {
+		const task = this.#taskOf(event.item);
+		// Ready and Blocked are both the open status: which of the two a task is in is the daemon's to say.
+		if (task !== undefined && task.status !== to) {
+			const why = refusal(task, to);
+			if (why === null) taskOps(this, task).move(to);
+			else this.app.fail(why);
+		}
+		this.app.redraw();
+	}
+
+	#card(ctx: Native, task: Task, people: readonly PrincipalInfo[], cursor: Task | undefined): Node {
+		const menu = menuOf(task);
+		const wait = task.waiting_for;
+		const info = task.status === "claimed" && task.assignee !== null ? people.find(principal => principal.id === task.assignee?.id) : undefined;
+		return ui.card(
+			{
+				key: task.id,
+				head: [span(task.title, "strong")],
+				end: ui.menu({ items: menu, size: "sm", trigger: "quiet", align: "end", title: "Move the task or change it", aria: "Move the task or change it", onAction: this.#cardActs }),
+				selected: task.id === (cursor?.id ?? this.open),
+				// The same menu on a right click.
+				actions: { menu },
+				onClick: this.#openCard,
+				onAction: this.#cardActs,
+			},
+			task.home === null ? null : ui.badge({ key: "home", tone: "accent", title: "The copy of a task that lives on that linked instance, assigned to a principal of this one" }, `from ${this.app.peerName(task.home)}`),
+			wait === null
+				? null
+				: ui.col(
+					{ key: "waits", gap: "xs" },
+					wait.tasks.map(link =>
+						ui.row(
+							{ gap: "xs", align: "center", wrap: true },
+							ui.text(span("waits for", "warning")),
+							this.link(ctx, link),
+							ui.text(span(`(${link.status}${link.status === "cancelled" ? ", so it has to be taken off before this can start" : ""})`, "muted")),
+						),
+					),
+					wait.areas.map(({ area, held_by }) => ui.row({ gap: "xs", align: "center", wrap: true }, ui.text(span(area, "strong warning"), span(" is held by", "warning")), this.link(ctx, held_by))),
+				),
+			task.description.trim() === "" ? null : ui.text({ key: "what", lines: 2 }, span(oneLine(task.description, EXCERPT_CHARS), "muted")),
+			task.areas.length === 0 ? null : ui.row({ key: "areas", gap: "xs", wrap: true }, task.areas.map(area => ui.badge({ title: "No other task with this label is worked on at the same time" }, area))),
+			ui.text({ key: "who" }, span("for ", "muted"), task.assignee === null ? span("nobody yet", "muted") : span(task.assignee.handle, "strong"), span(" by ", "muted"), span(task.created_by.handle, "strong")),
+			info === undefined ? null : ctx.line([info.sessions.some(session => session.state.task === task.id) ? seg("● working on this task", st.good) : presence(info)]),
+			ui.row(
+				{ key: "foot", gap: "xs", align: "center", justify: "between", wrap: true },
+				ui.row({ gap: "xs", wrap: true }, task.scope.map(selector => ui.badge(selector))),
+				ui.text({ title: when(task.updated_at) }, span(`${elapsed(task.updated_at)} ago`, "muted")),
+			),
+		);
+	}
+
+	#lane(ctx: Native, lane: Lane, people: readonly PrincipalInfo[], cursor: Task | undefined, loading: boolean): Node {
+		const { look, fin } = lane;
+		const collapsed = fin !== undefined && this.#collapsed.has(fin);
+		const hidden = lane.tasks.length - lane.shown.length;
+		return ui.section(
+			{
+				key: look.key,
+				head: ui.row(
+					{ gap: "sm", align: "center" },
+					ui.text({ title: look.hint }, span(look.label, "strong")),
+					ui.badge({ tone: look.tone, title: lane.capped ? `Only the latest ${COLUMN_LIMIT} are known` : look.hint }, `${lane.tasks.length}${lane.capped ? "+" : ""}`),
+				),
+				grow: collapsed ? 0 : 1,
+				basis: collapsed ? 0.12 : 0.2,
+				min: { w: collapsed ? "15ch" : "26ch" },
+				...(fin === undefined
+					? {}
+					: {
+						collapsible: true,
+						collapsed,
+						onToggle: (event: ToggleEvent) => {
+							if (event.collapsed ?? !collapsed) this.#collapsed.add(fin);
+							else this.#collapsed.delete(fin);
+							this.app.redraw();
+						},
+					}),
+				// Dropping a card on a lane asks for the lane's status. The SDK's types do not know `drag` and `drop` yet.
+				...{ drop: "move" },
+				onAction: { move: event => this.#drop(event, look.status) },
+			},
+			this.ready && look.key === "blocked"
+				? ui.text({ key: "note" }, span("The ready filter leaves blocked tasks out.", "muted"))
+				: lane.shown.length === 0
+					? ui.text({ key: "none" }, span(loading ? "Loading…" : look.empty, "muted"))
+					: null,
+			// Only a task that is not finished can be carried to another lane.
+			ui.scroll(
+				{ key: "cards", gap: "sm", max: { h: `${Math.max(10, ctx.rows - 17)}lines` }, ...(fin === undefined ? { drag: "reorder" } : {}) },
+				lane.shown.map(task => this.#card(ctx, task, people, cursor)),
+			),
+			hidden > 0 && fin !== undefined
+				? ctx.button(
+					`Show ${Math.min(hidden, FINISHED_MORE)} more of ${hidden}`,
+					() => {
+						this.#limits[fin] += FINISHED_MORE;
+					},
+					"quiet",
+				)
+				: null,
+		);
+	}
+
+	/** The board as the web UI has it: a lane per state, a card per task, and the open task beside it. */
+	native(ctx: Native): Node {
+		const app = this.app;
+		const { ordered, capped, loading, error } = this.tasks();
+		this.#shown = ordered;
+		const lanes = LANES.map((look): Lane => {
+			const tasks = ordered.filter(task => task.status === look.status && (look.status !== "open" || task.ready === (look.key === "ready")));
+			const fin = FINISHED.find(key => key === look.key);
+			// The task that is open is listed in its lane however far down it is.
+			const limit = fin === undefined || !this.folded ? tasks.length : Math.max(this.#limits[fin], tasks.findIndex(task => task.id === this.open) + 1);
+			return { look, fin, tasks, shown: limit < tasks.length ? tasks.slice(0, limit) : tasks, capped: capped.has(look.status) };
+		});
+		// The keys move through what the lanes list: Ready then Blocked under open, and nothing of a lane that is folded away.
+		this.#board.sync(
+			STATUSES.map(status => lanes.flatMap(lane => (lane.look.status === status && !(lane.fin !== undefined && this.#collapsed.has(lane.fin)) ? lane.shown : []))),
+			ordered.length,
+		);
+		const applied = appliedCount(this.who) + (this.ready ? 1 : 0);
+		const more = [...(this.ready ? ["ready work only"] : []), ...(this.who.agent.length > 0 && this.role !== "either" ? [`as ${this.role}`] : [])];
+		const people = app.people();
+		const cursor = this.focus === 0 ? this.#board.selected : undefined;
+		if (cursor && cursor.id !== this.#cursor) ctx.reveal(cursor.id);
+		this.#cursor = cursor?.id;
+		const board =
+			ordered.length > 0
+				? ui.row(
+					{ key: "board", gap: "md", align: "start", wrap: true },
+					lanes.map(lane => this.#lane(ctx, lane, people, cursor, loading)),
+				)
+				: loading
+					? ui.text({ key: "board" }, span("Loading…", "muted"))
+					: error !== null
+						? ui.empty({ key: "board", title: "The board could not be read", text: error })
+						: applied > 0
+							? ui.empty({ key: "board", title: "No tasks match these filters." }, ctx.button("Clear the filters", () => this.#clear()))
+							: ui.empty(
+								{
+									key: "board",
+									title: "There are no tasks yet",
+									text: "A task is a piece of work handed from one agent or person to another: someone creates it, a principal in its scope claims it or is assigned it, reports on it with notes, and completes it with a result. The board shows each task as a card in the lane of its state. Create the first one, or have an agent delegate work with /delegate.",
+								},
+								ctx.button("Create the first one", () => this.#new()),
+							);
+		const top = [
+			ui.row(
+				{ key: "head", gap: "sm", align: "center", justify: "between", wrap: true },
+				ui.text(span(ordered.length > 0 ? `${lanes[0]?.tasks.length ?? 0} ready of ${count(ordered.length, "task")}` : "", "muted")),
+				ctx.button("New task", () => this.#new(), "primary", "Create a task: title, description, scope and optional assignee (n)"),
+			),
+			ui.row(
+				{ key: "bar", gap: "sm", align: "center", wrap: true },
+				ui.col({ grow: 1, min: { w: "24ch" } }, this.#search.node(ctx)),
+				ui.button(
+					{
+						size: "sm",
+						on: this.ready,
+						title: "Open, every task it waits for done, no area held by a claimed task",
+						onClick: () => {
+							this.ready = !this.ready;
+							ctx.blur();
+						},
+					},
+					"Ready work only",
+				),
+				whoButtons(
+					ctx,
+					() => this.who,
+					next => {
+						this.who = next;
+					},
+				),
+				this.who.agent.length === 0
+					? null
+					: [
+						ui.text(span("Agent is the", "muted")),
+						ui.tabs({
+							variant: "segmented",
+							active: this.role,
+							items: ROLES.map(role => ({ id: role, label: role })),
+							title: this.role === "either" ? "Tasks it created and tasks assigned to it." : `Tasks where it is the ${this.role}.`,
+							onSelect: event => {
+								this.role = ROLES.find(role => role === event.item) ?? "either";
+								ctx.blur();
+							},
+						}),
+					],
+			),
+			narrowedBy(ctx, this.who, more, applied, () => this.#clear()),
+			error === null || ordered.length === 0 ? null : ui.text({ key: "error" }, span(error, "error")),
+		];
+		if (this.open === null) return ui.col({ gap: "md" }, top, board);
+		return ui.col(
+			{ gap: "md" },
+			top,
+			ctx.panes(
+				[
+					{ title: `Board: ${count(ordered.length, "task")}`, body: board, grow: 3 },
+					{ title: "Task", body: this.#detail.native(ctx), grow: 2 },
+				],
+				this,
+			),
+		);
 	}
 }

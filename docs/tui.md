@@ -13,6 +13,40 @@ It connects to `daemon.url` as the person `user/<user.name>` (`know config get u
 same principal the rest of the command line acts as, and asks knowd to `watch`: everything that is
 recorded, posted or changed, and everyone who connects, appears without asking for it.
 
+## Inside Tern
+
+Run `know tern` in a Tern pane. This opens a full-screen workspace with Tern's own controls,
+text selection and theme. It does not start a browser. As in the web UI, you connect as the
+owner of the configured daemon. If the instance has no owner, choose one before connecting.
+
+```sh
+know tern
+know tern --view channels
+know tern --link '#/knowledge/wiki?topic=api.retries'
+```
+
+Choose a page from the sidebar (a menu in narrow panes), or use the number keys in the same
+order as below. `--view` accepts `knowledge`, `inbox`, `channels`, `tasks`, `activity`, `agents`
+(Directory), `people` and `config` (Settings). With neither flag, the two terminal interfaces
+share the last page and the filters kept between runs.
+
+Use **Ctrl-K** to search pages, entries, tasks, conversations and people, or paste a link from
+the configured daemon's web UI. A link opens a page, entry, topic, conversation or task, not a
+new connection. **Alt-Left** and **Alt-Right** revisit places. Use **?** for the current page's
+keys, **Esc** to back out, and **Ctrl-C** to quit from anywhere.
+
+In **Knowledge → Graph**, click the background to expand the picture in Tern's viewer.
+Pinch to zoom and drag to pan; Escape returns to the live graph. In the graph itself,
+drag the Zoom slider or use `+` and `-`, pan with the arrow keys, and press `0` to fit.
+Click a node and choose **Focus** to center and enlarge it, or **Open** to read it.
+
+From omp, `/know tern` opens a new Tern tab; `/know tern tasks` goes straight to the board.
+For Tern's command palette, put `know` on PATH and run `know setup tern` to link this
+checkout's shortcuts. Choose **Open Know** or a page from the Know group.
+`know setup tern --yes --tern-plugin unlink` removes the shortcuts without changing your data.
+
+The rest of this page covers the keyboard-driven `know tui` interface.
+
 ## The screen
 
 ```

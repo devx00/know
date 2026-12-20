@@ -18,6 +18,7 @@ import { REPLICAS } from "./replicas.ts";
 import { CONFIG_KEYS_HELP, PROJECT } from "./project.ts";
 import { SETUP } from "./setup.ts";
 import { TASKS } from "./tasks.ts";
+import { runTern } from "../tern/index.ts";
 import { runTui, VIEW_NAMES } from "../tui/index.ts";
 
 export const VERSION = "0.1.0";
@@ -57,12 +58,22 @@ const OTHER: readonly Command[] = [
 		run: open,
 	},
 	{
+		path: ["tern"],
+		summary: "Open Know as a native full-screen workspace inside Tern.",
+		details: "Use the sidebar or keys 1–8 to switch pages, Ctrl-K to search, ? for shortcuts, and q or Ctrl-C to leave. Outside Tern use `know tui` or `know open`.",
+		flags: [
+			{ name: "view", kind: "string", value: "name", choices: VIEW_NAMES, description: "Where to start instead of the last page." },
+			{ name: "link", kind: "string", value: "url", description: "Jump to a Know page, entry, topic, task or conversation from its web link." },
+		],
+		run: runTern,
+	},
+	{
 		path: ["tui"],
 		summary: "The terminal UI: everything the web UI shows and does, from the keyboard.",
 		details:
-			"Seven pages, as in the web UI: Knowledge, Inbox, Channels, Tasks, Activity, Agents, Config (the keys 1 to 7). Every page lists its keys on the bottom line and `?` lists all of them. It stays connected, shows what happens as it happens, and reconnects by itself. q or Ctrl-C leaves. docs/tui.md describes it.",
+			"Eight pages: Knowledge, Inbox, Channels, Tasks, Activity, Agents, People, Config (the keys 1 to 8). Every page lists its keys on the bottom line and `?` lists all of them. It stays connected, shows what happens as it happens, and reconnects by itself. q or Ctrl-C leaves. docs/tui.md describes it.",
 		flags: [
-			{ name: "view", kind: "string", value: "name", choices: VIEW_NAMES, description: "The page to start on; knowledge when not given." },
+			{ name: "view", kind: "string", value: "name", choices: VIEW_NAMES, description: "Where to start instead of the last page." },
 			{ name: "mouse", kind: "boolean", description: "Take the mouse: click tabs, panes and rows, scroll with the wheel. Off by default, because the terminal's own text selection then needs Shift (or Option)." },
 		],
 		run: runTui,

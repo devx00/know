@@ -4,6 +4,8 @@
  * shown side by side as the terminal has room for.
  */
 import type { ActivityPush, ChannelSummary, Message, NoteStatus, PeerInfo, Principal, PrincipalInfo, RequestInput, Results, ServerPush, TypeSummary } from "@know/protocol";
+import type { Node } from "@stencil-hq/tern";
+import type { Native } from "../tern/ui.ts";
 import type { ConnectOptions } from "../client.ts";
 import { Connection } from "./conn.ts";
 import { type Choice, Form, type FormSpec, type Host, type Modal, Picker, type PickerSpec, Reader } from "./forms.ts";
@@ -19,13 +21,24 @@ export type ViewId = "knowledge" | "inbox" | "channels" | "tasks" | "activity" |
 
 /** Somewhere a view can be asked to show: what a link in the web UI leads to. */
 export type Place =
-	| { view: "knowledge"; entry?: { id: string; instance: string | null }; notes?: "include" | "only" }
-	| { view: "channels"; channel?: string; seq?: number; text?: string }
+	| {
+		view: "knowledge";
+		entry?: { id: string; instance: string | null; revision?: number };
+		mode?: "list" | "tree" | "wiki" | "graph";
+		topic?: string;
+		find?: {
+			q?: string; meaning?: boolean; close?: "loose" | "normal" | "strict";
+			type?: string[]; tags?: string[]; scope?: string[]; owner?: string[]; agent?: string[]; project?: string[];
+			min?: string; retired?: boolean; instances?: string[]; order?: "default" | "newest" | "top"; limit?: 20 | 50 | 100;
+		};
+		notes?: "include" | "only";
+	}
+	| { view: "channels"; channel?: string; seq?: number; text?: string; kind?: "all" | "topic" | "direct"; involving?: string; create?: "topic" | "direct"; search?: string; here?: boolean }
 	| { view: "tasks"; task?: string; agent?: string }
 	| { view: "activity"; agent?: string }
 	| { view: "agents"; text?: string }
 	| { view: "people"; instance?: string; person?: string; text?: string }
-	| { view: "inbox"; item?: string }
+	| { view: "inbox"; item?: string; all?: boolean }
 	| { view: "config"; section?: string; item?: string };
 
 /** Something committed, as `watch` pushes it. */
@@ -34,9 +47,10 @@ export type Committed = Exclude<ActivityPush, { kind: "presence" }>;
 export abstract class View {
 	/** Which of `panes()` has the keys. */
 	focus = 0;
-	constructor(readonly app: App) {}
+	constructor(readonly app: App) { }
 	/** The view's columns as they are now, left to right. */
 	abstract panes(): Pane[];
+	abstract native(ctx: Native): Node;
 	/** What keys do in the view whichever pane has them. */
 	actions(): Action[] {
 		return [];
@@ -46,11 +60,11 @@ export abstract class View {
 		return null;
 	}
 	/** Something was committed while the view exists. */
-	live(_push: Committed): void {}
+	live(_push: Committed): void { }
 	/** A message changed in place: it was removed here, or the other instance removed its copy. */
-	removed(_message: Message): void {}
+	removed(_message: Message): void { }
 	/** A connection was made: whatever was pushed before it was missed. */
-	fresh(): void {}
+	fresh(): void { }
 	/**
 	 * What the view wants kept between runs (filters, the mode it was in), and taking it back on
 	 * the next run. A view that keeps nothing says nothing.
@@ -58,12 +72,12 @@ export abstract class View {
 	remember(): unknown {
 		return undefined;
 	}
-	restore(_state: unknown): void {}
+	restore(_state: unknown): void { }
 	/** Escape: closes the innermost thing that is open. False when nothing was. */
 	back(): boolean {
 		return false;
 	}
-	go(_place: Place): void {}
+	go(_place: Place): void { }
 }
 
 /**
@@ -80,6 +94,8 @@ export interface ViewDef {
 
 export interface AppOptions {
 	connect: ConnectOptions;
+	/** A graphical client can settle the instance owner before its first hello. */
+	identify?(app: App): Promise<{ user: string; claim: boolean }>;
 	views: readonly ViewDef[];
 	start: ViewId;
 	/** What the last run kept, per view id; see `remember.ts`. */
@@ -131,6 +147,10 @@ export class App implements Host {
 	readonly #modals: Modal[] = [];
 	readonly #done = Promise.withResolvers<void>();
 	#current: ViewId;
+	#present?: () => void;
+	readonly #past: Place[] = [];
+	readonly #future: Place[] = [];
+	#place: Place;
 	#said: { text: string; bad: boolean; at: number } | null = null;
 	#scheduled = false;
 	#clock: Timer | undefined;
@@ -144,6 +164,7 @@ export class App implements Host {
 	constructor(options: AppOptions) {
 		this.#defs = options.views;
 		this.#current = options.start;
+		this.#place = { view: options.start };
 		this.#kept = options.remembered ?? {};
 		this.#screen = new Screen(options.colors);
 		this.#term = new Terminal(options.mouse, {
@@ -154,6 +175,7 @@ export class App implements Host {
 			},
 		});
 		this.conn = new Connection(options.connect, {
+			identify: options.identify?.bind(undefined, this),
 			changed: fresh => {
 				if (fresh) {
 					this.store.invalidate();
@@ -175,8 +197,9 @@ export class App implements Host {
 	}
 
 	/** Runs until the person quits. */
-	run(): Promise<void> {
-		this.#term.start();
+	run(present?: () => void): Promise<void> {
+		this.#present = present;
+		if (!present) this.#term.start();
 		this.store.start();
 		this.conn.start();
 		this.#clock = setInterval(() => this.redraw(), CLOCK_MS);
@@ -200,10 +223,11 @@ export class App implements Host {
 	 * put the filters on disc as they are typed, and nothing here is worth a file write that often.
 	 */
 	#remember(): void {
-		const views: Record<string, unknown> = {};
+		const views = { ...this.#kept };
 		for (const [id, view] of this.#views) {
 			const kept = view.remember();
 			if (kept !== undefined) views[id] = kept;
+			else delete views[id];
 		}
 		writeRemembered({ view: this.#current, views });
 	}
@@ -225,7 +249,14 @@ export class App implements Host {
 		this.#scheduled = true;
 		setImmediate(() => {
 			this.#scheduled = false;
-			if (!this.#stopped) this.#render();
+			if (this.#stopped) return;
+			if (!this.#present) return this.#render();
+			this.store.frame();
+			try {
+				this.#present();
+			} catch (error) {
+				this.#done.reject(error);
+			}
 		});
 	}
 
@@ -288,7 +319,7 @@ export class App implements Host {
 
 	copy(text: string, what: string): void {
 		this.#term.copy(text);
-		this.say(`Copied ${what} to the clipboard, if this terminal lets programs do that (OSC 52): ${text}`);
+		this.say(`Copied ${what} to the clipboard, if this terminal lets programs do that (OSC 52).`);
 	}
 
 	get view(): View {
@@ -305,7 +336,60 @@ export class App implements Host {
 		return view;
 	}
 
+	get current(): ViewId {
+		return this.#current;
+	}
+
+	get modal(): Modal | undefined {
+		return this.#modals.at(-1);
+	}
+
+	get notice(): { text: string; bad: boolean } | null {
+		if (this.#said && !this.#said.bad && Date.now() - this.#said.at > SAID_MS) this.#said = null;
+		return this.#said;
+	}
+
+	dismiss(): void {
+		this.#said = null;
+		this.redraw();
+	}
+
+	/** Keyboard events share the pane actions and modal stack in either presentation. */
+	input(event: KeyEvent): void {
+		this.#input(event);
+	}
+
+	back(): void {
+		if (this.modal) this.modal.key({ kind: "key", name: "esc", text: "" });
+		else if (!this.view.back()) {
+			if (this.view.focus > 0) this.view.focus--;
+			else this.history(-1);
+		}
+		this.redraw();
+	}
+
+	canMove(by: -1 | 1): boolean {
+		return (by < 0 ? this.#past : this.#future).length > 0;
+	}
+
+	history(by: -1 | 1): void {
+		const place = (by < 0 ? this.#past : this.#future).pop();
+		if (!place) return;
+		(by < 0 ? this.#future : this.#past).push(this.#place);
+		this.#visit(place);
+	}
+
 	go(place: Place): void {
+		if (this.#present && (place.view !== this.#current || Object.keys(place).length > 1)) {
+			this.#past.push(this.#place);
+			if (this.#past.length > 100) this.#past.shift();
+			this.#future.length = 0;
+		}
+		this.#visit(place);
+	}
+
+	#visit(place: Place): void {
+		this.#place = place;
 		this.#current = place.view;
 		this.view.go(place);
 		this.redraw();
@@ -351,6 +435,32 @@ export class App implements Host {
 				hint: principal.home !== null ? undefined : principal.online ? "online" : undefined,
 				group: principal.home !== null ? `On ${principal.handle.slice(principal.handle.lastIndexOf("@") + 1)}` : principal.kind === "user" ? "People" : "Agents",
 			}));
+	}
+
+	/** Keep the directory choices for forms, but also resolve typed addresses before choosing a recipient. */
+	recipients(want: "all" | "others" | "agents" | "optional" = "all") {
+		const options = (): Choice[] => {
+			const choices = this.principalChoices(want === "agents" ? "agents" : "all");
+			if (want === "others") return choices.filter(choice => choice.value !== this.me?.id);
+			if (want === "optional") choices.unshift({ value: "", label: "(nobody: open for anyone in scope to claim)" });
+			return choices;
+		};
+		const resolve = async (text: string): Promise<Choice[]> => {
+			const address = text.toLowerCase();
+			const matches = options().filter(choice => choice.label?.toLowerCase().includes(address) || choice.value.includes(address));
+			if (!/^@?[a-z0-9][a-z0-9._:@/-]*$/.test(address)) return matches;
+			try {
+				const { principal, person, address: canonical } = await this.request({ op: "address.resolve", address });
+				if ((want === "agents" && principal.kind !== "agent") || (want === "others" && principal.id === this.me?.id)) return matches;
+				const reached = person?.instances.filter(one => !one.revoked && (one.here || one.linked)).map(one => one.here ? "here" : one.name ?? one.instance.slice(0, 10));
+				const hint = reached ? `${canonical} · delivered to ${reached.join(", ") || "no linked instance"}` : canonical;
+				return [{ value: principal.id, label: principal.handle, group: "Address", hint }, ...matches.filter(choice => choice.value !== principal.id)];
+			} catch (error) {
+				if (!matches.length || address.startsWith("@")) throw error;
+				return matches;
+			}
+		};
+		return { options, resolve };
 	}
 
 	#push(push: ServerPush): void {
@@ -410,7 +520,8 @@ export class App implements Host {
 				help: "Close what is open, innermost first; then go back a pane.",
 				quiet: true,
 				run: () => {
-					if (!view.back()) move(-1);
+					if (this.#present) this.back();
+					else if (!view.back()) move(-1);
 				},
 			},
 			{
@@ -456,6 +567,13 @@ export class App implements Host {
 			doc.field("Ctrl-J   ", "A new line where Enter sends (Alt-Enter does too).");
 			doc.field("Ctrl-A/E ", "Start and end of the line; Ctrl-U, Ctrl-K and Ctrl-W delete to the start, to the end, and a word.");
 			doc.field("Esc      ", "Leave the field; in a form, cancel it.");
+			if (this.#present) {
+				doc.heading("Tern");
+				doc.field("Ctrl-K   ", "Search entries, tasks, channels, people and pages, or paste a Know page link.");
+				doc.field("Alt-←/→  ", "Back and forward through places visited.");
+				doc.field("Ctrl-C   ", "Quit from anywhere.");
+				return;
+			}
 			doc.heading("The terminal");
 			doc.field("Ctrl-L   ", "Draw the screen again.");
 			doc.field("Ctrl-Z   ", "Suspend to the shell; `fg` returns.");
@@ -486,7 +604,7 @@ export class App implements Host {
 				this.quit();
 				return;
 			case "ctrl-z":
-				this.#term.suspend();
+				if (!this.#present) this.#term.suspend();
 				return;
 			case "ctrl-l":
 				this.#screen.forget();

@@ -47,6 +47,7 @@ export interface Answers {
 	suggestions_min_similarity?: number;
 	starter_types?: boolean;
 	extension?: "link" | "remove";
+	tern_plugin?: "link" | "unlink";
 	link_service?: ServiceChoice;
 	curator_service?: ServiceChoice;
 	notify_service?: ServiceChoice;
@@ -136,6 +137,7 @@ export const ANSWERS: readonly AnswerDef[] = [
 	{ key: "suggestions_min_similarity", section: "suggestions", spec: config("suggest.min_similarity"), description: "How close an entry has to be to be suggested, 0 to 1." },
 	{ key: "starter_types", section: "types", spec: toggle, description: "Define the starter types knowd lacks." },
 	{ key: "extension", section: "extension", spec: choice("link", "remove"), description: "Link the omp extension of this checkout as a plugin, or remove it." },
+	{ key: "tern_plugin", section: "tern", spec: choice("link", "unlink"), description: "Link this checkout's Know commands into Tern's palette, or unlink them." },
 	{ key: "link_service", section: "services", spec: choice("install", "remove"), description: "The login service that runs `know-link run`." },
 	{ key: "curator_service", section: "services", spec: choice("install", "remove"), description: "The login service that runs `know curate --watch`." },
 	{ key: "notify_service", section: "services", spec: choice("install", "remove"), description: "The login service that runs `know notify`." },

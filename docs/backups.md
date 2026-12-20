@@ -89,6 +89,7 @@ What each step is for:
 - **The CLI** is a compiled binary. It is not updated by `git pull`; rebuild it, or `know version` will keep reporting the old one. Build with bun 1.4 or newer — see [troubleshooting.md](troubleshooting.md) for what an older bun does to `bun.lock`.
 - **`know-link`** is a separate binary too, and the login service keeps running the old one until it is restarted: `launchctl kickstart -k gui/$(id -u)/dev.know.link` on macOS with the plist from `link/macos/`, `systemctl --user restart dev.know.link` on Linux.
 - **The omp extension** is loaded from source, so a session that was already running still holds the old code: restart the session.
+- **Tern** reads linked palette commands from the checkout. Rebuilding the CLI updates what they launch. If the shortcuts themselves changed, `tern plugin reload know` refreshes them in an open Tern session without reinstalling.
 - **The web UI** is built into the knowd image, so `--build knowd` covers it.
 
 Afterwards, `know setup --check` reports the state of every section and changes nothing; it exits non-zero when something is broken.

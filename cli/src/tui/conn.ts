@@ -14,6 +14,7 @@ export interface LinkState {
 }
 
 export interface ConnectionHandlers {
+	identify?(): Promise<{ user: string; claim: boolean }>;
 	/** The state changed. With `fresh`, a connection was just made: whatever was pushed meanwhile was missed. */
 	changed(fresh: boolean): void;
 	push(push: ServerPush): void;
@@ -84,12 +85,16 @@ export class Connection {
 		let reason: string;
 		let made: Client | null = null;
 		try {
+			const identity = await this.#handlers.identify?.();
+			if (this.#stopped) return;
+			if (identity) this.#user = identity.user;
 			const client = await Client.connect({ url: this.url, user: this.#user, cwd: this.#cwd });
 			made = client;
 			if (this.#stopped) {
 				client.close();
 				return;
 			}
+			if (identity?.claim) await client.request({ op: "owner.set", name: this.#user });
 			client.onPush(push => this.#handlers.push(push));
 			client.onNotes(status => this.#handlers.notes(status));
 			// What a person's page asks for: everything committed and everyone who connects, as it happens.

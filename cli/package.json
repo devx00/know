@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "@know/config": "workspace:*",
-    "@know/protocol": "workspace:*"
+    "@know/protocol": "workspace:*",
+    "@stencil-hq/tern": "0.2.0",
+    "marked": "^18.4.1"
   }
 }

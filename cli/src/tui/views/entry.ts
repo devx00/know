@@ -1,9 +1,12 @@
 /** One entry, read in a pane: its data by its type's schema, what is known about it, and everything that can be done to it. */
 import type { EntryDetail, EntryResult, EntryStub, LinkedEntry, Note, TypeDef } from "@know/protocol";
-import { confidenceText, count, curatedMark, partyNames, sourceWriters, when, yaml } from "../../format.ts";
+import { type Children, type Node, span, toJson, ui } from "@stencil-hq/tern";
+import { confidenceText, count, curatedMark, elapsed, partyNames, sourceWriters, when, yaml } from "../../format.ts";
+import { banner, entryBadges, entryData, fact, heading, link, muted, scopeBadges } from "../../tern/knowledge.ts";
+import type { Native } from "../../tern/ui.ts";
 import { type App, docFor, SCOPE_HINT, scopeOf, scopeProblem } from "../app.ts";
 import type { Choice } from "../forms.ts";
-import { entryLabel, entryMarks, NOTE_TYPE } from "../show.ts";
+import { entryLabel, entryMarks, NOTE_TYPE, scoreText } from "../show.ts";
 import type { KeyEvent } from "../term/input.ts";
 import type { Canvas } from "../term/screen.ts";
 import { oneLine } from "../term/text.ts";
@@ -19,6 +22,30 @@ export interface Open {
 /** The most `entry.links` returns. */
 const LINKS_MAX = 200;
 const SHARED_LIMIT = 50;
+
+/** The parts of an entry read beside a list on the native screen, one at a time. */
+const TABS = ["fields", "references", "notes", "assessments", "history"] as const;
+type Tab = (typeof TABS)[number];
+const TAB_LABELS: Record<Tab, string> = { fields: "Fields", references: "References", notes: "Notes", assessments: "Assessments", history: "History" };
+const OUTCOME_WORDS: Record<NonNullable<Note["resolution"]>["outcome"], string> = { promoted: "Promoted to", merged: "Merged into", discarded: "Discarded" };
+
+/** Something an entry names that the view around it can be narrowed by. */
+export interface NarrowBy {
+	topic?: string;
+	tags?: string[];
+	scope?: string[];
+}
+
+/** Items in their first-seen order of reference field. */
+function byField<T extends { via: string }>(items: readonly T[]): [string, T[]][] {
+	const fields = new Map<string, T[]>();
+	for (const item of items) {
+		const group = fields.get(item.via);
+		if (group !== undefined) group.push(item);
+		else fields.set(item.via, [item]);
+	}
+	return [...fields];
+}
 
 /** Entries found by their words, for a list to pick from; the newest while nothing is typed. */
 export function entrySearch(app: App): (text: string) => Promise<Choice[]> {
@@ -56,21 +83,61 @@ export class EntryPane extends Pane {
 	readonly #app: App;
 	/** Shows another entry in this pane's place: a reference was followed. */
 	readonly #navigate: (open: Open) => void;
+	/** Narrows the view around the pane by something the entry names: its topic, a tag, a scope. */
+	readonly #narrow: (by: NarrowBy) => void;
+	/** Which part of the entry the native screen shows beside a list. */
+	#tab: Tab = "fields";
 
-	constructor(app: App, navigate: (open: Open) => void) {
+	constructor(app: App, navigate: (open: Open) => void, narrow: (by: NarrowBy) => void) {
 		super();
 		this.#app = app;
 		this.#navigate = navigate;
+		this.#narrow = narrow;
 	}
 
 	show(open: Open | null): void {
 		const same = open !== null && this.open !== null && open.id === this.open.id && open.instance === this.open.instance && open.revision === this.open.revision;
+		// Another revision of the entry is read where the last one was; another entry from its start.
+		if (open?.id !== this.open?.id || open?.instance !== this.open?.instance) this.#tab = "fields";
 		this.open = open;
 		if (!same) this.#doc.toStart();
 	}
 
 	#where(): { instance?: string } {
 		return this.open?.instance === null || this.open === null ? {} : { instance: this.open.instance };
+	}
+
+	/** The entries `open` refers to (`out`) or that refer to it (`in`). */
+	#links(open: Open, direction: "in" | "out") {
+		return this.#app.use(`e|${direction}|${open.id}|${open.instance ?? ""}`, () => this.#app.request({ op: "entry.links", id: open.id, direction, limit: LINKS_MAX, ...this.#where() }));
+	}
+
+	#shared(id: string) {
+		return this.#app.use(`e|shared|${id}`, () => this.#app.request({ op: "entry.shared", id, limit: SHARED_LIMIT }));
+	}
+
+	#history(open: Open) {
+		return this.#app.use(`e|hist|${open.id}|${open.instance ?? ""}`, () => this.#app.request({ op: "entry.history", id: open.id, ...this.#where() }));
+	}
+
+	/** The notes an entry came from (`from`), or the unreviewed ones about it (`about`). */
+	#noteList(id: string, which: "from" | "about") {
+		return this.#app.use(`e|notes|${which}|${id}`, () => this.#app.request(which === "from" ? { op: "note.list", status: "resolved", entry: id } : { op: "note.list", status: "pending", about: id }));
+	}
+
+	#noteOf(id: string) {
+		return this.#app.use(`e|note|${id}`, () => this.#app.request({ op: "note.get", id }));
+	}
+
+	/** A type of another instance is known here only if it is defined here too; without it the data is shown as it is stored. */
+	#type(entry: EntryDetail): TypeDef | undefined {
+		return this.#app.use(`types|get|${entry.type}|${entry.version}`, () => this.#app.request({ op: "type.get", name: entry.type, version: entry.version })).data;
+	}
+
+	/** What this instance holds under the id of an entry that is read on another: a copy of it, as a rule. Undefined when it holds none. */
+	#copy(): EntryDetail | EntryStub | undefined {
+		const open = this.open;
+		return open === null || open.instance === null ? undefined : this.#app.use(`e|get|${open.id}||`, () => this.#app.request({ op: "entry.get", id: open.id })).data;
 	}
 
 	#detail() {
@@ -151,11 +218,10 @@ export class EntryPane extends Pane {
 			doc.text(`This is revision ${entry.revision}; the current one is ${entry.latest_revision}.`, st.warn);
 			doc.link("Show the current revision", () => this.#navigate({ ...open, revision: null }), "current");
 		}
-		const out = app.use(`e|out|${open.id}|${open.instance ?? ""}`, () => app.request({ op: "entry.links", id: open.id, direction: "out", limit: LINKS_MAX, ...this.#where() })).data ?? [];
+		const out = this.#links(open, "out").data ?? [];
 		if (entry.type === NOTE_TYPE && !remote) this.#note(doc, entry, out);
 		else {
-			// A type of another instance is known here only if it is defined here too; without it the data is shown as it is stored.
-			const type = app.use(`types|get|${entry.type}|${entry.version}`, () => app.request({ op: "type.get", name: entry.type, version: entry.version })).data;
+			const type = this.#type(entry);
 			doc.blank();
 			this.#data(doc, entry, type, out);
 		}
@@ -172,14 +238,14 @@ export class EntryPane extends Pane {
 			}
 		}
 
-		const referrers = app.use(`e|in|${open.id}|${open.instance ?? ""}`, () => app.request({ op: "entry.links", id: open.id, direction: "in", limit: LINKS_MAX, ...this.#where() }));
+		const referrers = this.#links(open, "in");
 		doc.heading(`Referenced by (${referrers.data?.length ?? "…"})`);
 		if (referrers.data?.length === 0) doc.note("No entry refers to this one.");
 		for (const link of referrers.data ?? []) this.#linkLine(doc, `${link.via}: `, link.entry);
 		if (referrers.error !== null) doc.text(referrers.error, st.bad);
 		if (remote) return;
 
-		const shared = app.use(`e|shared|${open.id}`, () => app.request({ op: "entry.shared", id: open.id, limit: SHARED_LIMIT })).data;
+		const shared = this.#shared(open.id).data;
 		doc.heading(`Shared in channels (${shared === undefined ? "…" : count(shared.total, "message")})`);
 		for (const message of shared?.messages ?? []) {
 			doc.link(
@@ -193,7 +259,7 @@ export class EntryPane extends Pane {
 
 		if (entry.type !== NOTE_TYPE) this.#notes(doc, entry);
 
-		const history = app.use(`e|hist|${open.id}`, () => app.request({ op: "entry.history", id: open.id })).data ?? [];
+		const history = this.#history(open).data ?? [];
 		doc.heading(`History (${count(history.length, "revision")})`);
 		for (const revision of history) {
 			const shown = revision.revision === entry.revision;
@@ -246,7 +312,7 @@ export class EntryPane extends Pane {
 	/** A note's page: its text, what it is about, and what became of it. */
 	#note(doc: DocBuilder, entry: EntryDetail, out: readonly LinkedEntry[]): void {
 		const app = this.#app;
-		const note: Note | undefined = app.use(`e|note|${entry.id}`, () => app.request({ op: "note.get", id: entry.id })).data;
+		const note: Note | undefined = this.#noteOf(entry.id).data;
 		const text = note?.text ?? (typeof entry.data.text === "string" ? entry.data.text : "");
 		doc.blank().text(text);
 		const about = out.filter(link => link.via === "about");
@@ -272,9 +338,8 @@ export class EntryPane extends Pane {
 
 	/** The notes an entry came from, the unreviewed ones about it, and how to leave one. */
 	#notes(doc: DocBuilder, entry: EntryDetail): void {
-		const app = this.#app;
-		const from = app.use(`e|notes|from|${entry.id}`, () => app.request({ op: "note.list", status: "resolved", entry: entry.id })).data ?? [];
-		const about = app.use(`e|notes|about|${entry.id}`, () => app.request({ op: "note.list", status: "pending", about: entry.id })).data ?? [];
+		const from = this.#noteList(entry.id, "from").data ?? [];
+		const about = this.#noteList(entry.id, "about").data ?? [];
 		doc.heading(`Notes (${about.length} unreviewed about it, ${from.length} it came from)`);
 		const line = (note: Note, mark: string): void => {
 			doc.link(
@@ -335,13 +400,15 @@ export class EntryPane extends Pane {
 
 	#assess(entry: EntryDetail): void {
 		const app = this.#app;
+		// One assessment per person and revision: the form starts from the one there is.
+		const mine = entry.assessments.find(assessment => assessment.by.id === app.me?.id);
 		app.form({
-			title: "Assess this revision",
+			title: mine === undefined ? "Assess this revision" : "Replace your assessment",
 			intro: `Record that you checked revision ${entry.revision} of “${entry.title}” yourself. One assessment per person and revision; a later one replaces it.`,
 			fields: [
-				{ kind: "choice", id: "verdict", label: "Verdict", options: [{ value: "verified", label: "verified: it holds" }, { value: "refuted", label: "refuted: it does not" }] },
-				{ kind: "text", id: "confidence", label: "Confidence", value: "0.8", hint: "How sure you are of the verdict: above 0, up to 1." },
-				{ kind: "area", id: "evidence", label: "Evidence", hint: "What you checked and what you observed; at least 20 characters." },
+				{ kind: "choice", id: "verdict", label: "Verdict", value: mine?.verdict ?? "verified", options: [{ value: "verified", label: "verified: it holds" }, { value: "refuted", label: "refuted: it does not" }] },
+				{ kind: "text", id: "confidence", label: "Confidence", value: String(mine?.confidence ?? 0.8), hint: "How sure you are of the verdict: above 0, up to 1." },
+				{ kind: "area", id: "evidence", label: "Evidence", value: mine?.evidence ?? "", hint: "What you checked and what you observed; at least 20 characters." },
 			],
 			submit: "Record the assessment",
 			check: values => {
@@ -528,9 +595,437 @@ export class EntryPane extends Pane {
 			}
 		} else {
 			const instance = open.instance;
-			if (instance !== null) actions.push({ key: "i", label: "import", help: "Import a copy of the entry into this instance.", run: () => this.#import(entry, instance, false) });
+			if (instance !== null) {
+				// With a copy here already, importing again brings that copy up to date.
+				const update = (this.#copy()?.imported ?? null) !== null;
+				actions.push({ key: "i", label: update ? "update copy" : "import", help: update ? "Update the copy here from this original." : "Import a copy of the entry into this instance.", run: () => this.#import(entry, instance, update) });
+			}
 		}
 		actions.push(copy);
 		return actions;
+	}
+
+	/**
+	 * The entry on the native screen. `pane`: beside a list, its parts one at a time. `page`: a wiki
+	 * page, read from top to bottom with what is seldom wanted folded at its foot. `close`: the way
+	 * out of the entry, where the view around it has one.
+	 */
+	native(ctx: Native, layout: "pane" | "page" = "pane", close: { label: string; run(): void } | null = null): Node {
+		const app = this.#app;
+		const open = this.open;
+		const detail = this.#detail();
+		if (open === null || detail === null) return ui.empty({ variant: "inline", title: "No entry is open", text: "Select an entry to read it here." });
+		const leave = close === null ? null : ctx.button(close.label, () => close.run(), "quiet");
+		const entry = detail.data;
+		if (entry === undefined) return ui.col({ gap: "sm" }, leave, detail.error === null ? ui.shimmer("Loading the entry") : banner("error", "error", detail.error));
+		const note = entry.type === NOTE_TYPE;
+		return ui.col(
+			{ gap: "md" },
+			ui.col(
+				{ key: "head", gap: "xs" },
+				ui.text(span(entry.restricted ? "Restricted entry" : entry.title, "title")),
+				ui.row({ gap: "xs", align: "center", wrap: true }, entryBadges(app, entry), muted(`${entry.type} · ${entry.topic} · revised ${elapsed(entry.revised_at)} ago by ${entry.revised_by.handle}`), entry.restricted || note ? null : muted(scoreText(entry))),
+			),
+			ui.row({ key: "do", gap: "sm", align: "center", wrap: true }, ctx.actions(this.actions(), { primary: entry.restricted ? "A" : open.instance !== null ? "i" : note ? "r" : "u" }), leave),
+			detail.error === null ? null : banner("stale", "error", `Could not be read again: ${detail.error}`),
+			this.#banners(ctx, entry),
+			entry.summary === null ? null : ui.text({ key: "summary" }, entry.summary),
+			ui.col({ key: "body", gap: "md" }, entry.restricted ? this.#facts(ctx, entry) : note && open.instance === null ? this.#noteBody(ctx, entry, open) : layout === "pane" ? this.#tabbed(ctx, entry, open) : this.#document(ctx, entry, open)),
+		);
+	}
+
+	/** What has to be known before the entry is read: where it is kept, that it is a copy, an earlier revision, retired, or from a branch. */
+	#banners(ctx: Native, entry: EntryDetail | EntryStub): Node[] {
+		const app = this.#app;
+		const out: Node[] = [];
+		const to = (instance: string | null): (() => void) => () => this.#navigate({ id: entry.id, instance, revision: null });
+		if (entry.home !== null) {
+			const name = app.peerName(entry.home);
+			if (entry.restricted) out.push(banner("home", "warning", `${name} does not let you read it: its owner decides what this instance may read there. Access to it is asked for there, not from here.`));
+			else {
+				const copy = this.#copy();
+				const copied = copy?.imported ?? null;
+				out.push(
+					banner(
+						"home",
+						"accent",
+						ui.text(span(`On ${name}. `, "strong"), `This entry is kept on the linked instance ${name} and is read there each time it is shown. An upvote or an assessment made here is recorded there, under your name. Its scope, the notes about it and where it was shared are that instance's.`),
+						copy === undefined ? null : `${copied !== null ? `A copy is here, taken from revision ${copied.revision} on ${when(copied.at)}` : "An entry with the same id is here"}${entry.revision === entry.latest_revision && copied !== null && copied.revision !== entry.latest_revision ? `; the original is at revision ${entry.latest_revision} now.` : "."}`,
+						copy === undefined ? null : link(ctx, "Open it", to(null)),
+					),
+				);
+			}
+		} else if (entry.restricted) {
+			out.push(
+				banner(
+					"scope",
+					"warning",
+					"The title and data of this entry are outside your scope. Its creator is told of a request for access by direct message; they or a person can grant it, which adds you to the entry's scope.",
+					link(ctx, "Access requests", () => app.go({ view: "config", section: "access" })),
+				),
+			);
+		}
+		const imported = entry.imported;
+		if (imported !== null) {
+			const from = app.peerName(imported.instance);
+			const writers = sourceWriters(imported, from);
+			out.push(
+				banner(
+					"imported",
+					"neutral",
+					// Neutral on purpose: a copy may be kept in step by a subscription or be one imported once.
+					ui.text(span("A local copy. ", "strong"), `Its source is the linked instance ${from}; it was last copied at revision ${imported.revision} of the original, on ${when(imported.at)}.`),
+					writers === null ? null : muted(`On ${from}: ${writers}.`),
+					imported.stopped === null ? null : ui.text(span(`Nothing keeps it in step any more: ${imported.stopped}`, "warning")),
+					app.peers().some(peer => peer.id === imported.instance) ? link(ctx, "Open the original", to(imported.instance)) : muted("That instance is no longer linked."),
+				),
+			);
+		}
+		if (!entry.restricted && entry.revision !== entry.latest_revision) {
+			out.push(
+				banner(
+					"revision",
+					"warning",
+					`This is revision ${entry.revision}, as it was before it was replaced. The current one is revision ${entry.latest_revision}.`,
+					link(ctx, "Show the current revision", () => this.#navigate({ id: entry.id, instance: this.open?.instance ?? null, revision: null })),
+				),
+			);
+		} else if (entry.retired && entry.type !== NOTE_TYPE) {
+			out.push(banner("retired", "warning", "This entry is retired: what it describes no longer exists or holds. It is left out of queries unless they include retired entries; an agent updating it brings it back."));
+		}
+		const branch = entry.branch;
+		if (branch !== null) {
+			out.push(
+				banner(
+					"branch",
+					"pending",
+					`Written on branch ${branch.branch} of ${branch.project}, which has not been merged: it may describe code the main line does not have yet. The mark goes when the branch is merged; if the branch is abandoned, the entry is retired.`,
+					link(ctx, `Branches of ${branch.project}`, () => app.go({ view: "config", section: "branches" })),
+				),
+			);
+		}
+		return out;
+	}
+
+	/** What every reader may know about an entry, and who may read the rest. What it names narrows the view, for an entry of this instance. */
+	#facts(ctx: Native, entry: EntryDetail | EntryStub): Node {
+		const app = this.#app;
+		const remote = entry.home !== null;
+		const { curated_by: curator, note: source } = entry;
+		const narrowing = (label: string, by: NarrowBy, title: string): Node =>
+			ui.badge(
+				{
+					tone: "neutral",
+					title,
+					onClick: () => {
+						this.#narrow(by);
+						app.redraw();
+					},
+				},
+				label,
+			);
+		return ui.col(
+			{ gap: "xs" },
+			entry.home === null ? null : fact("Instance", ui.badge({ tone: "accent" }, app.peerName(entry.home))),
+			fact("Topic", remote ? ui.text(span(entry.topic, "mono")) : link(ctx, entry.topic, () => this.#narrow({ topic: entry.topic }), "Narrow to this topic and everything below it")),
+			fact("Type", remote ? `${entry.type} v${entry.version}` : [link(ctx, entry.type, () => app.go({ view: "config", section: "types", item: entry.type }), "Read the type's definition"), `v${entry.version}`]),
+			fact("Tags", entry.tags.length === 0 ? muted("none") : entry.tags.map(tag => (remote ? ui.badge({ tone: "neutral" }, `#${tag}`) : narrowing(`#${tag}`, { tags: [tag] }, "Narrow to the entries that carry this tag")))),
+			fact("Recorded", `by ${entry.created_by.handle}, ${when(entry.created_at)}`),
+			fact("Revised", [`revision ${entry.revision} by ${entry.revised_by.handle}, ${when(entry.revised_at)}`, entry.retired ? ui.badge({ tone: "warning" }, "retired") : null]),
+			// Whose knowledge it is comes first; the curator that adopted it from a note is beside it.
+			curator === undefined || source === undefined ? null : fact("Curated", [`by ${curator.handle}`, link(ctx, "from a note", () => this.#navigate({ id: source, instance: this.open?.instance ?? null, revision: null }))]),
+			fact(remote ? "Scope there" : "Scope", scopeBadges(entry.scope, true)),
+			remote && entry.related_scopes.length === 0
+				? null
+				: fact(
+						"Related scopes",
+						entry.related_scopes.length === 0 ? muted("none") : entry.related_scopes.map(selector => (remote ? ui.badge({ tone: "info" }, selector) : narrowing(selector, { scope: [selector] }, `Look only in ${selector}`))),
+						"Other scopes that hold knowledge related to this entry. Naming a scope here gives nobody access to it.",
+					),
+			fact("Id", ui.text(span(entry.id, "mono"))),
+		);
+	}
+
+	/** Beside a list: the parts of the entry, one at a time. */
+	#tabbed(ctx: Native, entry: EntryDetail, open: Open): Children {
+		const local = open.instance === null;
+		// The notes about an entry and where it was shared are its instance's own.
+		const tabs = TABS.filter(tab => local || tab !== "notes");
+		const tab = tabs.includes(this.#tab) ? this.#tab : "fields";
+		const part = (): Children => {
+			switch (tab) {
+				case "fields":
+					return [this.#fields(ctx, entry, open, "facts"), ui.section({ head: "Raw data", collapsible: true, collapsed: true }, this.#raw(entry)), ui.rule(), this.#facts(ctx, entry)];
+				case "references":
+					return [heading("Refers to"), this.#outgoing(ctx, entry, open), heading("Referred to by"), this.#incoming(ctx, open)];
+				case "notes":
+					return [this.#notesAbout(ctx, entry), ui.rule(), this.#sharedIn(ctx, entry.id)];
+				case "assessments":
+					return this.#assessed(ctx, entry);
+				case "history":
+					return this.#revisions(ctx, entry, open);
+			}
+		};
+		return [
+			ui.tabs({
+				key: "tabs",
+				items: tabs.map(id => ({ id, label: id === "assessments" && entry.assessments.length > 0 ? `${TAB_LABELS[id]} ${entry.assessments.length}` : TAB_LABELS[id] })),
+				active: tab,
+				onSelect: ({ item }) => {
+					this.#tab = TABS.find(candidate => candidate === item) ?? "fields";
+					this.#app.redraw();
+				},
+			}),
+			ui.col({ key: tab, gap: "md" }, part()),
+			local ? null : ui.text({ key: "theirs" }, span("The notes about it and where it was shared are that instance's and are not shown here.", "muted")),
+		];
+	}
+
+	/** A wiki page: the data as a document, what leads to it, and at its foot what is seldom wanted, folded. */
+	#document(ctx: Native, entry: EntryDetail, open: Open): Children {
+		const local = open.instance === null;
+		const current = entry.revision === entry.latest_revision;
+		const history = this.#history(open).data;
+		const change = history?.find(revision => revision.revision === entry.revision)?.change ?? null;
+		const fold = (key: string, head: string, ...body: Children[]): Node => ui.section({ key, head, collapsible: true, collapsed: true }, ui.col({ gap: "md" }, ...body));
+		return [
+			ui.col({ key: "data" }, this.#fields(ctx, entry, open, "document")),
+			ui.col({ key: "referrers", gap: "xs" }, heading("Referenced by"), this.#incoming(ctx, open)),
+			local ? ui.col({ key: "notes", gap: "xs" }, heading("Notes"), this.#notesAbout(ctx, entry)) : null,
+			local ? ui.col({ key: "shared" }, this.#sharedIn(ctx, entry.id)) : null,
+			ui.text(
+				{ key: "revision" },
+				span(`Revision ${entry.revision}${current ? "" : ` of ${entry.latest_revision}`}, made by ${entry.revised_by.handle} on ${when(entry.revised_at)}${change !== null ? `: ${change}` : entry.revision === 1 && history !== undefined ? ". First recorded." : "."}`, "muted"),
+			),
+			fold("feedback", `Feedback · ${scoreText(entry)}`, this.#assessed(ctx, entry)),
+			fold("history", history === undefined ? "History" : `History, ${count(history.length, "revision")}`, this.#revisions(ctx, entry, open)),
+			fold("details", "Details, scope and raw data", this.#facts(ctx, entry), heading("Raw data"), this.#raw(entry)),
+		];
+	}
+
+	/** The data by the type's schema, references as links to the entries they name. */
+	#fields(ctx: Native, entry: EntryDetail, open: Open, layout: "facts" | "document"): Node {
+		return entryData(
+			ctx,
+			`${entry.id}:${entry.revision}`,
+			entry.data,
+			this.#type(entry)?.schema ?? null,
+			{
+				types: new Map<string, string>(entry.links.map(link => [`${link.via}\n${link.id.toLowerCase()}`, link.type])),
+				entries: new Map<string, EntryResult>((this.#links(open, "out").data ?? []).map(({ entry: target }) => [target.id.toLowerCase(), target])),
+				// What an entry of another instance refers to is on that instance too.
+				open: id => this.#navigate({ id, instance: open.instance, revision: null }),
+			},
+			layout,
+		);
+	}
+
+	/** The data exactly as it is stored. */
+	#raw(entry: EntryDetail): Node {
+		return ui.json({ value: toJson(entry.data) ?? null, open: 1 });
+	}
+
+	/** A link to another entry with what has to be known about it; its id while it is not known. */
+	#linked(ctx: Native, id: string, target: EntryResult | undefined, type = target?.type ?? ""): Node {
+		return ui.row(
+			{ gap: "xs", align: "center", wrap: true },
+			link(ctx, target === undefined ? id : entryLabel(target), () => this.#navigate({ id, instance: target?.home ?? this.open?.instance ?? null, revision: null })),
+			target === undefined ? null : entryBadges(this.#app, target),
+			type === "" ? null : muted(type),
+		);
+	}
+
+	/** What the shown revision refers to, by reference field; named once the referenced entries are known. */
+	#outgoing(ctx: Native, entry: EntryDetail, open: Open): Node {
+		if (entry.links.length === 0) return muted("This revision refers to no other entry.");
+		const known = new Map<string, EntryResult>((this.#links(open, "out").data ?? []).map(({ entry: target }) => [target.id, target]));
+		return ui.col(
+			{ gap: "xs" },
+			byField(entry.links).map(([field, links]) =>
+				fact(
+					field,
+					ui.col(
+						{ gap: "xs" },
+						links.map(link => this.#linked(ctx, link.id, known.get(link.id), link.type)),
+					),
+				),
+			),
+		);
+	}
+
+	/** The entries that refer to this one, by the field they do it through. */
+	#incoming(ctx: Native, open: Open): Node {
+		const referrers = this.#links(open, "in");
+		const incoming = referrers.data ?? [];
+		return ui.col(
+			{ gap: "xs" },
+			referrers.error === null ? null : ui.text(span(referrers.error, "error")),
+			referrers.data === undefined && referrers.error === null ? muted("Loading…") : null,
+			referrers.data?.length === 0 ? muted("No entry refers to this one.") : null,
+			byField(incoming).map(([field, links]) =>
+				fact(
+					`through ${field}`,
+					ui.col(
+						{ gap: "xs" },
+						links.map(({ entry: source }) => this.#linked(ctx, source.id, source)),
+					),
+				),
+			),
+			incoming.length >= LINKS_MAX ? muted(`Showing the first ${LINKS_MAX} references.`) : null,
+		);
+	}
+
+	/** The notes an entry was promoted or merged from, and the unreviewed notes about it. */
+	#notesAbout(ctx: Native, entry: EntryDetail): Node {
+		const sources = this.#noteList(entry.id, "from");
+		const pending = this.#noteList(entry.id, "about");
+		const from = sources.data ?? [];
+		const about = pending.data ?? [];
+		const item = (note: Note): Node =>
+			ui.row(
+				{ role: "result", gap: "xs", align: "center", wrap: true },
+				link(ctx, oneLine(note.text.trim().split("\n", 1)[0] ?? ""), () => this.#navigate({ id: note.id, instance: null, revision: null })),
+				muted(`${note.created_by.handle}, ${when(note.created_at)}`),
+				note.resolution === null ? ui.badge({ tone: "warning" }, "unreviewed") : ui.text({ title: note.resolution.reason }, span(`${note.resolution.outcome} by ${note.resolution.by.handle}`, "muted")),
+			);
+		return ui.col(
+			{ gap: "sm" },
+			sources.error === null ? null : ui.text(span(sources.error, "error")),
+			pending.error === null ? null : ui.text(span(pending.error, "error")),
+			sources.data !== undefined && pending.data !== undefined && from.length === 0 && about.length === 0 ? muted("No note led to this entry, and none about it waits for review.") : null,
+			from.length === 0 ? null : ui.col({ gap: "xs" }, muted(`It came from ${count(from.length, "note")}, promoted to it or merged into it:`), from.map(item)),
+			about.length === 0 ? null : ui.col({ gap: "xs" }, muted(`${count(about.length, "unreviewed note is", "unreviewed notes are")} about it. What they say is not part of the entry:`), about.map(item)),
+		);
+	}
+
+	/** The messages that shared the entry, each the way to where it was said. */
+	#sharedIn(ctx: Native, id: string): Node {
+		const app = this.#app;
+		const shared = this.#shared(id).data;
+		return ui.col(
+			{ gap: "xs" },
+			heading(`Shared in channels (${shared === undefined ? "…" : count(shared.total, "message")})`),
+			shared?.total === 0 ? muted("It has not been shared in a channel.") : null,
+			shared?.messages.map(message =>
+				ui.row(
+					{
+						role: "result",
+						gap: "xs",
+						align: "center",
+						wrap: true,
+						onClick: () => {
+							ctx.blur();
+							app.go({ view: "channels", channel: message.channel, seq: message.seq });
+						},
+					},
+					muted(when(message.created_at)),
+					ui.text(span(message.created_by.handle, "info")),
+					muted(`in ${message.channel}`),
+					message.body === "" ? null : ui.text({ lines: 1 }, oneLine(message.body)),
+				),
+			),
+			shared !== undefined && shared.total > shared.messages.length ? muted(`${shared.total - shared.messages.length} more, older or in channels you cannot read.`) : null,
+		);
+	}
+
+	/** What others made of the shown revision, and what that does to the entry's confidence. */
+	#assessed(ctx: Native, entry: EntryDetail): Node {
+		const me = this.#app.me?.id;
+		const current = entry.revision === entry.latest_revision;
+		return ui.col(
+			{ gap: "sm" },
+			ui.text(confidenceText(entry), span(` · ${count(entry.upvotes, "upvote")}`, "muted")),
+			current ? null : heading(`Assessments of revision ${entry.revision}`),
+			entry.assessments.length === 0 ? muted(current ? "Nobody has checked this revision yet." : "Nobody checked this revision.") : null,
+			entry.assessments.map(assessment =>
+				ui.card(
+					{ key: assessment.by.id },
+					ui.row(
+						{ gap: "xs", align: "center", wrap: true },
+						ui.badge({ tone: assessment.verdict === "verified" ? "success" : "error" }, assessment.verdict),
+						muted(`confidence ${assessment.confidence.toFixed(2)}`),
+						ui.text(span(`${assessment.by.handle}${assessment.by.id === me ? " (you)" : ""}`, "info")),
+						muted(when(assessment.at)),
+					),
+					ctx.markdown(assessment.evidence, `${entry.id}:${entry.revision}/evidence/${assessment.by.id}`),
+				),
+			),
+			muted(
+				current
+					? `Confidence starts from the ${entry.stated.toFixed(2)} the writer stated and is moved by each independent assessment of this revision${entry.verified + entry.refuted === 0 ? "; until there is one it is only the writer's word" : ""}.`
+					: "Assessments of an earlier revision do not count towards the entry's confidence.",
+			),
+		);
+	}
+
+	/** Every revision, newest first; only revisions titled differently from the shown one say so. */
+	#revisions(ctx: Native, entry: EntryDetail, open: Open): Node {
+		const history = this.#history(open);
+		const note = (id: string): Node => link(ctx, "a note", () => this.#navigate({ id, instance: open.instance, revision: null }));
+		return ui.col(
+			{ gap: "xs" },
+			history.error === null ? null : ui.text(span(history.error, "error")),
+			history.data === undefined && history.error === null ? muted("Loading…") : null,
+			history.data?.map(revision => {
+				const shown = revision.revision === entry.revision;
+				return ui.card(
+					{ key: `r${revision.revision}`, selected: shown },
+					ui.row(
+						{ gap: "xs", align: "center", wrap: true },
+						shown ? heading(`Revision ${revision.revision} (shown)`) : link(ctx, `Revision ${revision.revision}`, () => this.#navigate({ ...open, revision: revision.revision === entry.latest_revision ? null : revision.revision })),
+						revision.revision === entry.latest_revision ? ui.badge({ tone: "accent" }, "current") : null,
+						revision.retired ? ui.badge({ tone: "warning" }, "retired") : null,
+						ui.text(span(revision.revised_by.handle, "info")),
+						revision.curated_by === undefined || revision.note === undefined ? null : [muted(`curated by ${revision.curated_by.handle} from`), note(revision.note)],
+						muted(when(revision.revised_at)),
+						muted(`confidence ${revision.confidence.toFixed(2)}`),
+					),
+					ui.text(revision.change ?? "First recorded."),
+					revision.title !== null && revision.title !== entry.title ? muted(`Titled: ${revision.title}`) : null,
+				);
+			}),
+		);
+	}
+
+	/** A note's own page: what it says, what it is about, who wrote it doing what, and what became of it. */
+	#noteBody(ctx: Native, entry: EntryDetail, open: Open): Children {
+		const app = this.#app;
+		const note = this.#noteOf(entry.id).data;
+		const context = note?.context ?? (typeof entry.data.context === "string" && entry.data.context !== "" ? entry.data.context : null);
+		const about = (this.#links(open, "out").data ?? []).filter(link => link.via === "about");
+		const resolution = note?.resolution ?? null;
+		const fold = (key: string, head: string, body: Node): Node => ui.section({ key, head, collapsible: true, collapsed: true }, body);
+		return [
+			resolution !== null
+				? banner(
+						"resolved",
+						"neutral",
+						ui.text(span(`${OUTCOME_WORDS[resolution.outcome]}${resolution.entries.length > 0 ? ` ${count(resolution.entries.length, "entry", "entries")}` : ""}`, "strong"), ` by ${resolution.by.handle} on ${when(resolution.at)}. ${resolution.reason}`),
+						resolution.entries.map(id =>
+							this.#linked(
+								ctx,
+								id,
+								app.use(`e|get|${id}||`, () => app.request({ op: "entry.get", id })).data,
+							),
+						),
+					)
+				: entry.retired
+					? banner("resolved", "neutral", "This note is resolved.")
+					: banner("unreviewed", "warning", ui.text(span("A note, not reviewed. ", "strong"), `${entry.created_by.handle} thought this worth knowing and wrote it down as it is. Nobody has checked it or turned it into an entry yet.`)),
+			ui.col({ key: "text" }, ctx.markdown(note?.text ?? (typeof entry.data.text === "string" ? entry.data.text : ""), `${entry.id}/note`)),
+			ui.col({ key: "about", gap: "xs" }, heading("About"), about.length === 0 ? muted("It names no entry.") : about.map(link => this.#linked(ctx, link.entry.id, link.entry))),
+			ui.col(
+				{ key: "facts", gap: "xs" },
+				fact("Written by", entry.created_by.handle),
+				fact("Written", when(entry.created_at)),
+				fact("While", context ?? "not said"),
+				fact("Topic", ui.text(span(entry.topic, "mono"))),
+				fact("Scope", scopeBadges(entry.scope, true)),
+				fact("Id", ui.text(span(entry.id, "mono"))),
+			),
+			fold("referrers", "Referenced by", this.#incoming(ctx, open)),
+			fold("shared", "Shared in channels", this.#sharedIn(ctx, entry.id)),
+			fold("history", "History", this.#revisions(ctx, entry, open)),
+		];
 	}
 }

@@ -2,17 +2,22 @@
  * Knowledge: the entries four ways under one set of filters. List, Tree and Wiki are the web
  * UI's; its Graph is "References" here, which says in rows what the drawing says in shapes.
  */
-import type { EntryGraph, EntryResult, InstanceAnswer, RequestInput, SearchStatus, TopicCount } from "@know/protocol";
+import type { EntryGraph, EntryResult, InstanceAnswer, PeerInfo, RequestInput, SearchStatus, TopicCount } from "@know/protocol";
+import { type Children, type Node, span, ui } from "@stencil-hq/tern";
 import { count, elapsed } from "../../format.ts";
-import { type App, docFor, type Place, View } from "../app.ts";
+import { graph as drawGraph, graphKey } from "../../tern/graph.ts";
+import { answers, banner, entryRow, findTopic, heading, isWithin, keyFor, link, muted, Paged, pageItem, topicRail, topicTree, Typed } from "../../tern/knowledge.ts";
+import { appliedCount, narrowedBy, whoButtons } from "../../tern/tasks.ts";
+import type { Native } from "../../tern/ui.ts";
+import { type App, docFor, type Place, View, WAITING_POLL_MS } from "../app.ts";
 import type { Choice, Field } from "../forms.ts";
 import type { Res } from "../store.ts";
-import { entryLabel, entryMarks, narrowed, noWho, scoreText, type Who, weight, whoFields, whoFrom, whoParts, whoRequest } from "../show.ts";
+import { entryLabel, entryMarks, narrowed, NOTE_TYPE, noWho, scoreText, type Who, weight, whoFields, whoFrom, whoParts, whoRequest } from "../show.ts";
 import type { KeyEvent } from "../term/input.ts";
 import type { Canvas } from "../term/screen.ts";
 import type { Line } from "../term/text.ts";
 import { type Action, Doc, ListBox, Pane, seg, st } from "../ui.ts";
-import { EntryPane, leaveNote, type Open } from "./entry.ts";
+import { EntryPane, leaveNote, type NarrowBy, type Open } from "./entry.ts";
 
 type QueryRequest = Extract<RequestInput, { op: "entry.query" }>;
 type SearchRequest = Extract<RequestInput, { op: "entry.search" }>;
@@ -29,6 +34,25 @@ const NOTES_LABELS: Record<(typeof NOTES)[number], string> = { exclude: "hidden"
 const GRAPH_LIMITS = [100, 200, 500];
 const TEXT_MAX = 500;
 const SEMANTIC_MAX = 1000;
+/** The modes as the native screen names them: there References is the web UI's Graph, drawn. */
+const NATIVE_LABELS: Record<Mode, string> = { ...MODE_LABELS, refs: "Graph" };
+const NOTES_TABS: Record<(typeof NOTES)[number], string> = { exclude: "Notes hidden", include: "With notes", only: "Only notes" };
+const ORDERS = [
+	{ value: "default", label: "Best match, else newest" },
+	{ value: "newest", label: "Newest first" },
+	{ value: "top", label: "Highest weight first" },
+];
+/** The next looser closeness, or null from the loosest. */
+const LOOSER: Record<string, string | null> = { strict: "normal", normal: "loose", loose: null };
+/** The most `entry.search` returns: what the wiki asks for, to share out among its topics. */
+const QUERY_MAX = 100;
+/** How many pages a wiki index shows under each topic. */
+const SECTION_PAGES = 6;
+/** How many results or pages the native screen shows at a time. */
+const PAGE = 20;
+// `Topic` from @know/protocol, with the limit the field is cut to.
+const TOPIC = /^[a-z][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*$/;
+const TOPIC_MAX = 120;
 
 /** `defaults` with each flat field replaced by `kept`'s when that has the default's shape; nested objects are the caller's. */
 function overDefaults<T extends object>(defaults: T, kept: Record<string, unknown>): T {
@@ -57,6 +81,17 @@ interface Find {
 	notes: (typeof NOTES)[number];
 	/** Where the list searches: `here`, `mine` (the person's other instances), `all`, or instances by name. */
 	instances: string[];
+}
+
+/** The filters before anything is set: a search looks here and on the person's other instances. */
+function noFind(): Find {
+	return { who: noWho(), meaning: false, closeness: "normal", topic: "", type: [], tags: [], min: "", order: "default", limit: 50, retired: false, notes: "exclude", instances: ["here", "mine"] };
+}
+
+/** Which instances a search asks: whether this one, and which linked ones. */
+interface Where {
+	local: boolean;
+	instances: "mine" | "all" | string[];
 }
 
 interface TopicRow {
@@ -126,7 +161,50 @@ class TopicsPane extends Pane {
 	}
 
 	override actions(): Action[] {
-		return [{ key: "enter", label: "its entries", help: "Go to the entries of the topic and everything below it.", run: () => {} }];
+		return [{ key: "enter", label: "its entries", help: "Go to the entries of the topic and everything below it.", run: () => { } }];
+	}
+
+	/** The keys move through the topics that are counted, from the one that is open. */
+	#follow(counts: readonly TopicCount[]): void {
+		this.list.set(topicRows(counts));
+		this.list.select(this.view.find.topic);
+	}
+
+	/** The topic tree: of this instance under the Tree, of every instance the Wiki reads under the Wiki. */
+	native(ctx: Native): Node {
+		const view = this.view;
+		const pick = (topic: string): void => {
+			view.narrowBy({ topic });
+			view.focus = 1;
+		};
+		if (view.mode !== "wiki") {
+			const topics = view.topics();
+			const roots = topicTree(topics.data ?? []);
+			this.#follow(topics.data ?? []);
+			return ui.col(
+				{ gap: "xs" },
+				topics.error === null ? null : ui.text({ key: "error" }, span(topics.error, "error")),
+				topics.data === undefined && topics.error === null ? ui.text({ key: "loading" }, span("Loading the topics…", "muted")) : null,
+				topics.data !== undefined && roots.length === 0 ? ui.text({ key: "none" }, span("No entries match, so there are no topics.", "muted")) : null,
+				roots.length === 0 ? null : ui.col({ key: "tree" }, topicRail(ctx, roots, view.find.topic, view.toggled, pick)),
+			);
+		}
+		const wiki = view.wiki();
+		const roots = topicTree(wiki.counts);
+		this.#follow(wiki.counts);
+		// While a page is open its own topic is the one marked, wherever the reader came from.
+		const page = view.entry.open === null ? null : view.entry.entry;
+		const said: Node[] = [];
+		if (wiki.peers !== null) said.push(ui.text(span(`The linked instances could not be listed: ${wiki.peers}`, "error")));
+		if (wiki.ready && wiki.origins.length === 0) said.push(muted("No selected instance is linked. This instance is excluded."));
+		wiki.topics.forEach((answer, at) => {
+			const where = wiki.origins[at] ?? "this instance";
+			if (answer.error !== null) said.push(ui.text(span(`Topics on ${where}: ${answer.error}`, "error")));
+			else if (answer.data === undefined) said.push(muted(`Loading the topics on ${where}…`));
+		});
+		if (wiki.counted && !wiki.complete) said.push(ui.text(span("Topic counts are partial or out of date.", "warning")));
+		if (wiki.complete && wiki.origins.length > 0 && roots.length === 0) said.push(muted("No matching topics."));
+		return ui.col({ gap: "xs" }, ui.col({ key: "said", gap: "xs" }, said), roots.length === 0 ? null : ui.col({ key: "tree" }, topicRail(ctx, roots, page?.topic ?? view.find.topic, view.toggled, pick)));
 	}
 }
 
@@ -134,6 +212,7 @@ class ResultsPane extends Pane {
 	override min = 34;
 	override grow = 2;
 	readonly list = new ListBox<EntryResult>(2, entry => `${entry.id}@${entry.home ?? ""}`);
+	readonly #paged = new Paged(PAGE);
 	constructor(readonly view: KnowledgeView) {
 		super();
 	}
@@ -177,6 +256,31 @@ class ResultsPane extends Pane {
 	override actions(): Action[] {
 		return [{ key: "enter", label: "open", help: "Read the selected entry beside the list.", run: () => this.view.openSelected() }];
 	}
+
+	/** The entries the filters match, a page of them at a time; one that is clicked is read beside them. */
+	native(ctx: Native): Node {
+		const view = this.view;
+		const { find } = view;
+		const result = view.results();
+		const entries = result.entries;
+		this.list.set(entries);
+		const from = this.#paged.start(entries.length, this.list.index);
+		return ui.col(
+			{ gap: "sm" },
+			view.mode === "tree" ? view.topicHead() : null,
+			ui.col({ key: "said", gap: "xs" }, view.findings(ctx, result, "entry", true)),
+			ui.col(
+				{ key: "rows", gap: "xs" },
+				entries.slice(from, from + PAGE).map((entry, at) =>
+					entryRow(ctx, entry, from + at === this.list.index, () => {
+						this.list.index = from + at;
+						view.openEntry({ id: entry.id, instance: entry.home, revision: null });
+					}),
+				),
+			),
+			ui.col({ key: "foot", gap: "xs" }, entries.length >= find.limit ? muted(`Showing the first ${find.limit}. Narrow the filters or raise the limit to see more.`) : null, this.#paged.node(ctx, entries.length, find.notes === "only" ? "notes" : "entries")),
+		);
+	}
 }
 
 /** The wiki's page: the index of the open topic, or the entry that was opened from it. */
@@ -184,6 +288,7 @@ class WikiPane extends Pane {
 	override min = 50;
 	override grow = 4;
 	readonly #doc = new Doc();
+	readonly #paged = new Paged(PAGE);
 	constructor(readonly view: KnowledgeView) {
 		super();
 	}
@@ -237,19 +342,121 @@ class WikiPane extends Pane {
 	}
 
 	override actions(): Action[] {
-		if (this.view.entry.open === null) return [{ key: "enter", label: "follow", help: "Open the topic or page on the line marked ›.", run: () => {} }];
+		if (this.view.entry.open === null) return [{ key: "enter", label: "follow", help: "Open the topic or page on the line marked ›.", run: () => { } }];
 		return [{ key: "backspace", label: "index", help: "Back from the page to the index of its topic.", run: () => this.view.back() }, ...this.view.entry.actions()];
+	}
+
+	/** The trail from the index of everything to the open topic, and to the page read under it. */
+	#crumbs(topic: string, page: string | null): Node {
+		const view = this.view;
+		const segments = topic === "" ? [] : topic.split(".");
+		return ui.breadcrumb({
+			key: "crumbs",
+			max: 6,
+			items: [{ id: "#index", label: "Index" }, ...segments.map((name, at) => ({ id: segments.slice(0, at + 1).join("."), label: name })), ...(page === null ? [] : [{ id: "#page", label: page }])],
+			onSelect: ({ item }) => {
+				view.narrowBy({ topic: item === "#index" ? "" : item });
+				view.app.redraw();
+			},
+		});
+	}
+
+	/**
+	 * The page that is open, or the index of the open topic: the topics directly below it, each with
+	 * its first pages in the order asked for, then the pages filed under the topic itself. A search
+	 * by meaning gets its pages in one list instead, closest first: the topic counts know nothing of
+	 * closeness.
+	 */
+	native(ctx: Native): Node {
+		const view = this.view;
+		const { find } = view;
+		if (view.entry.open !== null) {
+			const page = view.entry.entry;
+			return ui.col({ gap: "sm" }, this.#crumbs(page?.topic ?? find.topic, page === null ? "…" : entryLabel(page)), view.entry.native(ctx, "page", { label: "Back to the index", run: () => void view.back() }));
+		}
+		const wiki = view.wiki();
+		const pages = wiki.pages;
+		const entries = pages.entries;
+		const topic = find.topic;
+		const roots = topicTree(wiki.counts);
+		const node = topic === "" ? null : findTopic(roots, topic);
+		const below = topic === "" ? roots : (node?.children ?? []);
+		const total = topic === "" ? roots.reduce((sum, root) => sum + root.total, 0) : (node?.total ?? 0);
+		const searched = find.meaning && find.who.q.trim() !== "";
+		const to = (next: string): (() => void) => () => view.narrowBy({ topic: next });
+		const open = (entry: EntryResult): void => view.openEntry({ id: entry.id, instance: entry.home, revision: null });
+		const title = ui.text({ key: "title" }, span(topic === "" ? "Knowledge" : topic, topic === "" ? "title" : "title mono"));
+		const said = ui.col(
+			{ key: "said", gap: "xs" },
+			view.findings(ctx, pages, "page", searched),
+			// A refused, missing or unreachable source is not an empty successful search.
+			pages.blocked === null && wiki.ready && !pages.loading && !wiki.searched ? ui.text(span("Search results are partial, out of date or unavailable.", "warning")) : null,
+		);
+		const paged = (list: readonly EntryResult[]): Children => {
+			const from = this.#paged.start(list.length);
+			return [list.slice(from, from + PAGE).map(entry => pageItem(ctx, entry, open)), this.#paged.node(ctx, list.length, "pages")];
+		};
+		if (searched) {
+			return ui.col(
+				{ gap: "md" },
+				this.#crumbs(topic, null),
+				title,
+				said,
+				ui.col({ key: "pages", gap: "xs" }, paged(entries)),
+				entries.length >= QUERY_MAX ? ui.text({ key: "cap" }, span(`These are the ${QUERY_MAX} closest. Tighten the closeness or the filters to see fewer.`, "muted")) : null,
+			);
+		}
+		const here = entries.filter(entry => entry.topic === topic);
+		const uncounted = entries.filter(entry => entry.topic !== topic && !below.some(child => isWithin(entry.topic, child.topic)));
+		const ranked = find.order === "top" ? "highest weight first" : find.order === "default" && find.who.q.trim() !== "" ? "best match first" : "most recent first";
+		return ui.col(
+			{ gap: "md" },
+			this.#crumbs(topic, null),
+			title,
+			wiki.counted ? ui.row({ key: "counts", gap: "md", align: "baseline", wrap: true }, muted(`${count(total, "page")}${wiki.complete ? "" : " (partial or out of date)"}`), below.length === 0 ? null : muted(`${count(below.length, "topic")} below`), muted(ranked)) : null,
+			said,
+			wiki.complete && wiki.searched && total === 0 && entries.length === 0 ? ui.empty({ key: "none", variant: "inline", title: topic === "" ? "No pages match" : "No pages match at or below this topic", text: "Change or clear the filters to see more." }) : null,
+			below.length === 0
+				? null
+				: ui.row(
+					{ key: "below", gap: "md", align: "stretch", wrap: true },
+					below.map(child => {
+						const first = entries.filter(entry => isWithin(entry.topic, child.topic)).slice(0, SECTION_PAGES);
+						return ui.card(
+							{ key: keyFor(child.topic), grow: 1, min: { w: "36ch" } },
+							ui.row({ gap: "xs", align: "baseline" }, link(ctx, child.name, to(child.topic), child.topic), muted(String(child.total))),
+							child.children.length === 0
+								? null
+								: ui.row(
+									{ gap: "sm", wrap: true },
+									child.children.map(grandchild => link(ctx, grandchild.name, to(grandchild.topic), grandchild.topic)),
+								),
+							first.map(entry => pageItem(ctx, entry, open)),
+							child.total > first.length ? link(ctx, `All ${count(child.total, "page")}`, to(child.topic)) : null,
+						);
+					}),
+				),
+			here.length === 0 ? null : ui.col({ key: "here", gap: "xs" }, heading(below.length > 0 ? "Pages filed under this topic itself" : "Pages"), paged(here)),
+			uncounted.length === 0
+				? null
+				: ui.col(
+					{ key: "uncounted", gap: "xs" },
+					heading("Pages with unavailable topic counts"),
+					uncounted.map(entry => pageItem(ctx, entry, open)),
+				),
+			entries.length >= QUERY_MAX ? ui.text({ key: "cap" }, span(`Only the first ${QUERY_MAX} matching pages are shared out here. Open a topic to see more of its own.`, "muted")) : null,
+		);
 	}
 }
 
-interface Node {
+interface RefNode {
 	entry: EntryResult;
 	/** How many of the shown entries refer to it: the size of its node in the web UI's graph. */
 	incoming: number;
 	outgoing: number;
 }
 
-type NodeRow = Node | { heading: string };
+type NodeRow = RefNode | { heading: string };
 
 /** How solid a node is drawn in the web UI, as a glyph: the more an entry weighs (upvotes and confidence), the fuller. */
 function solidity(entry: EntryResult): string {
@@ -270,7 +477,7 @@ class NodesPane extends Pane {
 		return `References, by ${this.view.groupBy}`;
 	}
 
-	get selected(): Node | null {
+	get selected(): RefNode | null {
 		const row = this.list.selected;
 		return row === undefined || "heading" in row ? null : row;
 	}
@@ -281,8 +488,8 @@ class NodesPane extends Pane {
 		const data = graph.data;
 		const rows: NodeRow[] = [];
 		if (data !== undefined) {
-			const nodes = data.nodes.map((entry): Node => ({ entry, incoming: data.edges.filter(edge => edge.to === entry.id).length, outgoing: data.edges.filter(edge => edge.from === entry.id).length }));
-			const groupOf = (node: Node): string => (view.groupBy === "type" ? node.entry.type : (node.entry.topic.split(".")[0] ?? ""));
+			const nodes = data.nodes.map((entry): RefNode => ({ entry, incoming: data.edges.filter(edge => edge.to === entry.id).length, outgoing: data.edges.filter(edge => edge.from === entry.id).length }));
+			const groupOf = (node: RefNode): string => (view.groupBy === "type" ? node.entry.type : (node.entry.topic.split(".")[0] ?? ""));
 			for (const group of [...new Set(nodes.map(groupOf))].sort()) {
 				const members = nodes.filter(node => groupOf(node) === group).sort((a, b) => b.incoming - a.incoming || weight(b.entry) - weight(a.entry));
 				rows.push({ heading: `${group} (${members.length})` }, ...members);
@@ -309,7 +516,8 @@ class NodesPane extends Pane {
 	}
 
 	override key(event: KeyEvent): boolean {
-		return this.list.key(event);
+		// Where Tern draws the graph its keys are the canvas's: the arrows pan, + and - zoom, 0 fits. In the terminal there is no such graph.
+		return graphKey(this.view, event) || this.list.key(event);
 	}
 
 	override click(_x: number, y: number): void {
@@ -385,7 +593,7 @@ class AroundPane extends Pane {
 	}
 
 	override actions(): Action[] {
-		return [{ key: "enter", label: "follow", help: "Move to the entry a reference names, or open the entry.", run: () => {} }];
+		return [{ key: "enter", label: "follow", help: "Move to the entry a reference names, or open the entry.", run: () => { } }];
 	}
 }
 
@@ -394,27 +602,81 @@ interface Results {
 	entries: EntryResult[];
 	/** What each linked instance asked did; empty when only this one was asked. */
 	instances: InstanceAnswer[];
+	/** Whether this instance was asked too; null when no other was. */
+	local: boolean | null;
 	error: string | null;
 	loading: boolean;
 	/** Why nothing was asked: a search by meaning that cannot be made. */
 	blocked: string | null;
 }
 
+/** The wiki's sources and what they answered: the topics of each, and the pages of all of them together. */
+interface Wiki {
+	/** The instances read, by the name this one has for each; null is this instance. */
+	origins: (string | null)[];
+	/** The linked instances are known, or the sources need none of them named. */
+	ready: boolean;
+	/** Why the linked instances could not be listed, when the sources are named by them. */
+	peers: string | null;
+	/** What each of `origins` answered about its topics. */
+	topics: Res<TopicCount[]>[];
+	/** Exact-topic counts: shared topics add, while identical entry ids at different sources remain pages. */
+	counts: TopicCount[];
+	/** Every source's topics are in and current. */
+	complete: boolean;
+	/** At least one source's topics are in. */
+	counted: boolean;
+	pages: Results;
+	/** Every source answered the search, and that answer is the current one. */
+	searched: boolean;
+}
+
 export class KnowledgeView extends View {
-	find: Find = { who: noWho(), meaning: false, closeness: "normal", topic: "", type: [], tags: [], min: "", order: "default", limit: 50, retired: false, notes: "exclude", instances: ["here", "mine"] };
+	find: Find = noFind();
 	mode: Mode = "list";
 	groupBy: "type" | "topic" = "type";
 	graphLimit = 100;
 	readonly entry: EntryPane;
 	readonly nodes = new NodesPane(this);
+	/** The topics the reader opened (true) or closed (false) by hand on the native screen. */
+	readonly toggled = new Map<string, boolean>();
+	#filtersOpen = false;
 	readonly #topics = new TopicsPane(this);
 	readonly #results = new ResultsPane(this);
 	readonly #wiki = new WikiPane(this);
 	readonly #around = new AroundPane(this);
+	readonly #search = new Typed(
+		"kn-q",
+		"Search the knowledge base",
+		() => this.find.who.q,
+		text => {
+			this.find.who.q = text;
+		},
+	);
+	readonly #topic = new Typed(
+		"kn-topic",
+		"project.area and below",
+		() => this.find.topic,
+		topic => this.narrowBy({ topic }),
+		typed => (typed.length <= TOPIC_MAX && TOPIC.test(typed) ? null : "A topic is dot-separated lowercase segments, e.g. project.area."),
+	);
+	readonly #min = new Typed(
+		"kn-min",
+		"0 to 1",
+		() => this.find.min,
+		min => {
+			this.find.min = min;
+		},
+		typed => (Number(typed) >= 0 && Number(typed) <= 1 ? null : "A confidence is between 0 and 1."),
+	);
 
 	constructor(app: App) {
 		super(app);
-		this.entry = new EntryPane(app, open => this.openEntry(open));
+		this.entry = new EntryPane(
+			app,
+			open => this.openEntry(open),
+			by => this.narrowBy(by),
+		);
 	}
 
 	/**
@@ -445,23 +707,47 @@ export class KnowledgeView extends View {
 		if (typeof kept.graphLimit === "number" && GRAPH_LIMITS.includes(kept.graphLimit)) this.graphLimit = kept.graphLimit;
 	}
 
-	panes(): Pane[] {
+	/** The panes the native screen draws: every mode's but the graph's, which is drawn whole. */
+	#drawn(): (TopicsPane | ResultsPane | WikiPane | EntryPane)[] {
 		const reading = this.entry.open === null ? [] : [this.entry];
-		switch (this.mode) {
-			case "list":
-				return [this.#results, ...reading];
-			case "tree":
-				return [this.#topics, this.#results, ...reading];
-			case "wiki":
-				return [this.#topics, this.#wiki];
-			case "refs":
-				return [this.nodes, this.#around, ...reading];
-		}
+		return this.mode === "list" ? [this.#results, ...reading] : this.mode === "tree" ? [this.#topics, this.#results, ...reading] : [this.#topics, this.#wiki];
+	}
+
+	panes(): Pane[] {
+		return this.mode === "refs" ? [this.nodes, this.#around, ...(this.entry.open === null ? [] : [this.entry])] : this.#drawn();
+	}
+
+	setMode(mode: string | undefined): void {
+		this.mode = MODES.find(candidate => candidate === mode) ?? "list";
+		this.focus = 0;
+		if (this.mode === "wiki") this.entry.show(null);
 	}
 
 	setTopic(topic: string): void {
 		this.find.topic = topic;
 		if (this.mode === "wiki") this.entry.show(null);
+	}
+
+	/**
+	 * Narrows by what an entry or the topic tree names. The wiki leaves the open page for the
+	 * matching index, and goes on reading the instance that page is kept on.
+	 */
+	narrowBy(by: NarrowBy): void {
+		const find = this.find;
+		const home = this.entry.open?.instance ?? null;
+		if (this.mode === "wiki" && home !== null) {
+			const source = this.app.peers().find(peer => peer.id === home || peer.name === home)?.name ?? home;
+			if (!this.wiki().origins.includes(source)) find.instances = [...find.instances, source];
+		}
+		if (by.topic !== undefined) find.topic = by.topic;
+		if (by.tags !== undefined) find.tags = by.tags;
+		if (by.scope !== undefined) find.who.scope = by.scope;
+		if (this.mode === "wiki") this.entry.show(null);
+	}
+
+	/** Every filter as it is before anything is set; where the search looks stays as it is. */
+	clear(): void {
+		this.find = { ...this.find, who: noWho(), topic: "", type: [], tags: [], min: "", retired: false, notes: "exclude", meaning: false };
 	}
 
 	openEntry(open: Open): void {
@@ -484,8 +770,36 @@ export class KnowledgeView extends View {
 
 	override go(place: Place): void {
 		if (place.view !== "knowledge") return;
-		if (place.notes !== undefined) this.find.notes = place.notes;
-		if (place.entry !== undefined) this.openEntry({ ...place.entry, revision: null });
+		if (place.mode !== undefined) this.setMode(place.mode === "graph" ? "refs" : place.mode);
+		const given = place.find;
+		if (given === undefined) {
+			if (place.topic !== undefined) this.find.topic = place.topic;
+			if (place.notes !== undefined) this.find.notes = place.notes;
+		} else {
+			// A link says everything that narrows: what it leaves out is as it is before anything is set.
+			this.find = {
+				...noFind(),
+				who: { scope: given.scope ?? [], owner: given.owner ?? [], agent: given.agent ?? [], project: given.project ?? [], q: given.q ?? "" },
+				meaning: given.meaning ?? false,
+				closeness: given.close ?? "normal",
+				topic: place.topic ?? "",
+				type: given.type ?? [],
+				tags: given.tags ?? [],
+				min: given.min ?? "",
+				order: given.order ?? "default",
+				limit: given.limit ?? 50,
+				retired: given.retired ?? false,
+				notes: place.notes ?? "exclude",
+				// Nothing named would search nowhere, so that reads as this instance alone.
+				...(given.instances === undefined ? {} : { instances: given.instances.length === 0 ? ["here"] : given.instances }),
+			};
+		}
+		if (place.entry !== undefined) this.openEntry({ id: place.entry.id, instance: place.entry.instance, revision: place.entry.revision ?? null });
+		// A link to a mode or to what narrows it, and to no entry, is a link to the list or the index itself.
+		else if (given !== undefined || place.mode !== undefined) {
+			this.entry.show(null);
+			if (this.mode === "wiki") this.focus = 1;
+		}
 	}
 
 	/** `topic: false` leaves the topic out: what a topic tree is counted from. */
@@ -513,16 +827,18 @@ export class KnowledgeView extends View {
 		return this.find.meaning && text !== "" ? text.slice(0, SEMANTIC_MAX) : null;
 	}
 
-	searchStatus(): SearchStatus | undefined {
+	#status(): Res<SearchStatus> {
 		// While it is not ready or entries wait to be indexed, it is asked for again.
 		const known = this.app.store.peek<SearchStatus>("e|status");
-		return this.app.use("e|status", () => this.app.request({ op: "search.status" }), known === undefined || !known.available || known.pending > 0 ? 3000 : 0).data;
+		return this.app.use("e|status", () => this.app.request({ op: "search.status" }), known === undefined || !known.available || known.pending > 0 ? 3000 : 0);
 	}
 
-	/** Where the list searches besides this instance, or null when it stays here. Only the list can be put together from several instances. */
-	#where(): { local: boolean; instances: "mine" | "all" | string[] } | null {
-		if (this.mode !== "list") return null;
-		const linked = this.app.peers().filter(peer => peer.status === "accepted");
+	searchStatus(): SearchStatus | undefined {
+		return this.#status().data;
+	}
+
+	/** Where the filters send a search besides this instance, or null when it stays here. `linked`: the instances that are linked. */
+	#searchWhere(linked: readonly PeerInfo[]): Where | null {
 		if (linked.length === 0) return null;
 		const chosen = this.find.instances;
 		const local = chosen.includes("here");
@@ -535,33 +851,92 @@ export class KnowledgeView extends View {
 		return { local, instances: [...new Set([...own, ...named])] };
 	}
 
+	/** Where the list searches besides this instance, or null when it stays here. The Tree and the graph are of this instance alone. */
+	#where(): Where | null {
+		return this.mode === "list" ? this.#searchWhere(this.app.peers().filter(peer => peer.status === "accepted")) : null;
+	}
+
+	/** Why a search by meaning cannot be made, or null. One that cannot be made shows nothing rather than everything. */
+	#blocked(): string | null {
+		if (!this.find.meaning) return null;
+		const status = this.searchStatus();
+		if (this.#semantic() === null) return "Searching by meaning needs a text to go by: / sets it.";
+		return status !== undefined && !status.available ? `Search by meaning is unavailable${status.problem === null ? "" : ` (${status.problem})`}, so nothing is shown. m searches for the words instead.` : null;
+	}
+
+	/** By meaning the close ones, closest first; else in the order asked for. */
+	#ranking(): Pick<QueryRequest, "semantic" | "min_similarity" | "order"> {
+		const semantic = this.#semantic();
+		// Without a floor every entry comes back, merely reordered.
+		if (semantic !== null) return { semantic, min_similarity: CLOSENESS[this.find.closeness] ?? 0.55 };
+		return this.find.order === "default" ? {} : { order: this.find.order };
+	}
+
 	results(): Results {
 		const app = this.app;
 		const find = this.find;
-		const semantic = this.#semantic();
-		if (find.meaning) {
-			const status = this.searchStatus();
-			// A search by meaning that cannot be made shows nothing rather than everything.
-			if (semantic === null) return { entries: [], instances: [], error: null, loading: false, blocked: "Searching by meaning needs a text to go by: / sets it." };
-			if (status !== undefined && !status.available) {
-				return { entries: [], instances: [], error: null, loading: false, blocked: `Search by meaning is unavailable${status.problem === null ? "" : ` (${status.problem})`}, so nothing is shown. m searches for the words instead.` };
-			}
-		}
-		const ranking: Pick<QueryRequest, "semantic" | "min_similarity" | "order"> = {};
-		if (semantic !== null) {
-			ranking.semantic = semantic;
-			// Without a floor every entry comes back, merely reordered.
-			ranking.min_similarity = CLOSENESS[find.closeness] ?? 0.55;
-		} else if (find.order !== "default") ranking.order = find.order;
+		const blocked = this.#blocked();
+		if (blocked !== null) return { entries: [], instances: [], local: null, error: null, loading: false, blocked };
 		const where = this.#where();
 		if (where === null) {
-			const req: QueryRequest = { op: "entry.query", ...this.#narrowing(true), ...ranking, limit: find.limit };
+			const req: QueryRequest = { op: "entry.query", ...this.#narrowing(true), ...this.#ranking(), limit: find.limit };
 			const list = app.use(`e|query|${JSON.stringify(req)}`, () => app.request(req));
-			return { entries: list.data ?? [], instances: [], error: list.error, loading: list.loading, blocked: null };
+			return { entries: list.data ?? [], instances: [], local: null, error: list.error, loading: list.loading, blocked: null };
 		}
-		const req: SearchRequest = { op: "entry.search", ...this.#narrowing(true), ...ranking, limit: find.limit, ...where };
+		const req: SearchRequest = { op: "entry.search", ...this.#narrowing(true), ...this.#ranking(), limit: find.limit, ...where };
 		const found = app.use(`e|search|${JSON.stringify(req)}`, () => app.request(req));
-		return { entries: found.data?.entries ?? [], instances: found.data?.instances ?? [], error: found.error, loading: found.loading, blocked: null };
+		return { entries: found.data?.entries ?? [], instances: found.data?.instances ?? [], local: where.local, error: found.error, loading: found.loading, blocked: null };
+	}
+
+	/**
+	 * What the Wiki reads: the instances the filters name, the topics of each, and the first pages
+	 * of all of them in one search. A group (`mine`, `all`) stays a group in the search, which is not
+	 * capped at the instances a list of names may hold, and is resolved to names for the topics.
+	 */
+	wiki(): Wiki {
+		const app = this.app;
+		const find = this.find;
+		const needsPeers = find.instances.some(source => source !== "here");
+		// The key and the fetch of `App.peers`, read here with what went wrong.
+		const peers = app.use("inst|peers", () => app.request({ op: "peer.list" }), WAITING_POLL_MS);
+		const ready = !needsPeers || peers.data !== undefined;
+		const linked = (peers.data ?? []).filter(peer => peer.status === "accepted");
+		const where = this.#searchWhere(linked);
+		// No linked instance never means "search here": nothing ticked but instances that are gone reads none.
+		const named = where === null ? (find.instances.includes("all") ? [] : find.instances.filter(source => source !== "here" && source !== "mine")) : typeof where.instances === "string" ? linked.filter(peer => where.instances === "all" || peer.tier === "mine").map(peer => peer.name) : where.instances;
+		const instances = [...new Set(named.map(source => linked.find(peer => peer.id === source || peer.name === source)?.name ?? source))];
+		const local = find.instances.length === 0 || find.instances.includes("here");
+		const origins: (string | null)[] = [...(local ? [null] : []), ...instances];
+		const sound = app.conn.state.status === "online" && ready && (!needsPeers || peers.error === null);
+		const topics: Res<TopicCount[]>[] = !ready
+			? []
+			: origins.map(instance => {
+				const req = { op: "entry.topics" as const, ...this.#narrowing(false), ...(instance === null ? {} : { instance }) };
+				return app.use(`e|topics|${JSON.stringify(req)}`, () => app.request(req));
+			});
+		const counts = new Map<string, number>();
+		for (const answer of topics) for (const { topic, entries } of answer.data ?? []) counts.set(topic, (counts.get(topic) ?? 0) + entries);
+		const blocked = this.#blocked();
+		let pages: Results = { entries: [], instances: [], local, error: ready ? null : peers.error, loading: !ready && peers.error === null, blocked };
+		let searched = false;
+		if (blocked === null && ready) {
+			const req: SearchRequest = { op: "entry.search", ...this.#narrowing(true), ...this.#ranking(), limit: QUERY_MAX, ...(where ?? { local, instances }) };
+			const found = app.use(`e|search|${JSON.stringify(req)}`, () => app.request(req));
+			const answered = found.data?.instances ?? [];
+			pages = { entries: found.data?.entries ?? [], instances: answered, local, error: found.error, loading: found.loading, blocked: null };
+			searched = sound && found.data !== undefined && found.error === null && !found.loading && origins.length > 0 && answered.every(answer => answer.status === "answered") && instances.every(source => answered.some(answer => answer.name === source || answer.instance === source));
+		}
+		return {
+			origins,
+			ready,
+			peers: needsPeers ? peers.error : null,
+			topics,
+			counts: [...counts].map(([topic, entries]) => ({ topic, entries })),
+			complete: sound && topics.every(answer => answer.data !== undefined && answer.error === null && !answer.loading),
+			counted: topics.some(answer => answer.data !== undefined),
+			pages,
+			searched,
+		};
 	}
 
 	topics(): Res<TopicCount[]> {
@@ -574,12 +949,26 @@ export class KnowledgeView extends View {
 		return this.app.use(`e|graph|${JSON.stringify(req)}`, () => this.app.request(req));
 	}
 
+	/** How many pending notes the filters also match while notes are left out; none is hidden while they are shown. */
+	hiddenNotes(result: Results): number {
+		if (this.find.notes !== "exclude" || result.blocked !== null) return 0;
+		const semantic = this.#semantic();
+		const req = { op: "note.matching" as const, ...this.#narrowing(true), ...(semantic === null ? {} : { semantic, min_similarity: CLOSENESS[this.find.closeness] ?? 0.55 }) };
+		return this.app.use(`e|matching|${JSON.stringify(req)}`, () => this.app.request(req)).data?.count ?? 0;
+	}
+
+	/** The order a result list is in, in words. */
+	#order(): string {
+		const find = this.find;
+		return find.meaning ? "closest in meaning first" : find.order === "top" ? "highest weight first" : find.order === "newest" || find.who.q.trim() === "" ? "newest first" : "best match first";
+	}
+
 	/** The lines above a result list: what the search could and could not see. */
 	header(result: Results): Line[] {
 		const app = this.app;
 		const find = this.find;
 		const lines: Line[] = [];
-		const order = find.meaning ? "closest in meaning first" : find.order === "top" ? "highest weight first" : find.order === "newest" || find.who.q.trim() === "" ? "newest first" : "best match first";
+		const order = this.#order();
 		const found = find.notes === "only" ? count(result.entries.length, "note") : count(result.entries.length, "entry", "entries");
 		lines.push([seg(`${found}${result.entries.length >= find.limit ? "+" : ""}, ${order}${find.retired ? ", retired too" : ""}${result.loading ? " …" : ""}`, st.dim)]);
 		if (find.meaning && result.blocked === null) {
@@ -587,12 +976,8 @@ export class KnowledgeView extends View {
 			const covers = status === undefined ? "" : ` · ${count(status.embedded, "entry", "entries")} indexed${status.pending > 0 ? `, ${status.pending} still being indexed and not findable yet` : ""}`;
 			lines.push([seg(`By meaning, ${find.closeness} (similarity ≥ ${(CLOSENESS[find.closeness] ?? 0.55).toFixed(2)})${covers}`, st.accent)]);
 		}
-		if (find.notes === "exclude" && result.blocked === null) {
-			const semantic = this.#semantic();
-			const req = { op: "note.matching" as const, ...this.#narrowing(true), ...(semantic === null ? {} : { semantic, min_similarity: CLOSENESS[find.closeness] ?? 0.55 }) };
-			const hidden = app.use(`e|matching|${JSON.stringify(req)}`, () => app.request(req)).data?.count ?? 0;
-			if (hidden > 0) lines.push([seg(`${count(hidden, "note")} not shown also ${hidden === 1 ? "matches" : "match"}`, st.warn), seg(" · n shows them", st.dim)]);
-		}
+		const hidden = this.hiddenNotes(result);
+		if (hidden > 0) lines.push([seg(`${count(hidden, "note")} not shown also ${hidden === 1 ? "matches" : "match"}`, st.warn), seg(" · n shows them", st.dim)]);
 		if (this.mode !== "list" && app.peers().some(peer => peer.status === "accepted")) lines.push([seg("This instance only: a list is the one thing several instances can put together.", st.dim)]);
 		for (const answer of result.instances) {
 			const did = answer.status === "answered" ? count(answer.entries, "entry", "entries") : answer.status === "refused" ? `refused${answer.error === null ? "" : `: ${answer.error}`}` : answer.status === "skipped" ? "skipped: it could not be reached a moment ago" : answer.status === "timeout" ? "did not answer in time" : "could not be reached";
@@ -602,9 +987,10 @@ export class KnowledgeView extends View {
 		return lines;
 	}
 
-	override status(): Line | null {
+	/** What narrows the view besides the shared filters, in words. */
+	#words(): string[] {
 		const find = this.find;
-		const parts = whoParts(this.app, find.who);
+		const parts: string[] = [];
 		if (find.topic !== "" && (this.mode === "list" || this.mode === "refs")) parts.push(`topic ${find.topic}`);
 		if (find.type.length > 0) parts.push(`type ${find.type.join(", ")}`);
 		if (find.tags.length > 0) parts.push(`tags ${find.tags.map(tag => `#${tag}`).join(" ")}`);
@@ -612,20 +998,29 @@ export class KnowledgeView extends View {
 		if (find.notes !== "exclude") parts.push(`notes ${NOTES_LABELS[find.notes]}`);
 		if (find.retired) parts.push("retired too");
 		if (find.meaning) parts.push("by meaning");
+		return parts;
+	}
+
+	override status(): Line | null {
 		const pending = this.app.notes.pending;
-		return narrowed(parts) ?? (pending > 0 ? [seg(`${count(pending, "note")} ${pending === 1 ? "waits" : "wait"} for review`, st.warn), seg(" · n shows notes", st.dim)] : null);
+		return narrowed([...whoParts(this.app, this.find.who), ...this.#words()]) ?? (pending > 0 ? [seg(`${count(pending, "note")} ${pending === 1 ? "waits" : "wait"} for review`, st.warn), seg(" · n shows notes", st.dim)] : null);
+	}
+
+	/** Where a search can be sent: this instance, the groups of linked ones, and each of them by name. */
+	#instanceChoices(linked: readonly PeerInfo[]): Choice[] {
+		return [
+			{ value: "here", label: "This instance" },
+			{ value: "mine", label: "My other instances", hint: "those linked as your own" },
+			{ value: "all", label: "Every linked instance", hint: "each answers as far as it lets you read" },
+			...linked.map(peer => ({ value: peer.name, label: peer.name, hint: peer.tier === "mine" ? "yours" : "a peer", group: "One instance" })),
+		];
 	}
 
 	#filters(): void {
 		const app = this.app;
 		const find = this.find;
 		const linked = app.peers().filter(peer => peer.status === "accepted");
-		const where: Choice[] = [
-			{ value: "here", label: "This instance" },
-			{ value: "mine", label: "My other instances", hint: "those linked as your own" },
-			{ value: "all", label: "Every linked instance", hint: "each answers as far as it lets you read" },
-			...linked.map(peer => ({ value: peer.name, label: peer.name, hint: peer.tier === "mine" ? "yours" : "a peer", group: "One instance" })),
-		];
+		const where = this.#instanceChoices(linked);
 		const fields: Field[] = [
 			...whoFields(app, find.who),
 			{ kind: "toggle", id: "meaning", label: "By meaning", value: find.meaning, hint: "Search for entries close in meaning to the search text instead of matching its words." },
@@ -709,11 +1104,7 @@ export class KnowledgeView extends View {
 								{ value: "refs", label: "References", hint: "the graph: which entries refer to which" },
 							],
 						},
-						done: ([mode]) => {
-							this.mode = MODES.find(candidate => candidate === mode) ?? "list";
-							this.focus = 0;
-							if (this.mode === "wiki") this.entry.show(null);
-						},
+						done: ([mode]) => this.setMode(mode),
 					}),
 			},
 			{ key: "N", label: "leave a note", help: "Leave a note about nothing in particular.", run: () => leaveNote(app, null) },
@@ -721,10 +1112,364 @@ export class KnowledgeView extends View {
 				key: "X",
 				label: "clear filters",
 				quiet: true,
-				run: () => {
-					this.find = { ...this.find, who: noWho(), topic: "", type: [], tags: [], min: "", retired: false, notes: "exclude", meaning: false };
-				},
+				run: () => this.clear(),
 			},
+		];
+	}
+
+	/**
+	 * The page as Tern draws it: the modes and the search, every filter as a control of its own, what
+	 * narrows the view, and under them the mode: its panes side by side, or the graph drawn whole.
+	 */
+	native(ctx: Native): Node {
+		const close = { label: "Close", run: () => void this.back() };
+		const words = this.#words();
+		return ui.col(
+			{ gap: "md" },
+			this.#bar(ctx),
+			!ctx.compact || this.#filtersOpen ? this.#controls(ctx) : null,
+			narrowedBy(ctx, this.find.who, words, appliedCount(this.find.who) + words.length, () => this.clear()),
+			this.#meaning(ctx),
+			ui.col({ key: "body", gap: "sm" }, this.mode === "refs" ? this.#graph(ctx) : ctx.panes(this.#drawn().map(pane => ({ title: pane.title(), grow: pane.grow, body: pane instanceof EntryPane ? pane.native(ctx, "pane", close) : pane.native(ctx) })), this)),
+		);
+	}
+
+	/** The modes, the search text and what it is: words to match, or an idea to be close to. */
+	#bar(ctx: Native): Node {
+		const app = this.app;
+		return ui.row(
+			{ key: "bar", gap: "sm", align: "center", wrap: true },
+			ui.tabs({
+				variant: "segmented",
+				items: MODES.map(mode => ({ id: mode, label: NATIVE_LABELS[mode] })),
+				active: this.mode,
+				onSelect: ({ item }) => {
+					ctx.blur();
+					this.setMode(item);
+				},
+			}),
+			ui.col({ grow: 1, min: { w: "24ch" } }, this.#search.node(ctx)),
+			ui.switch({
+				variant: "compact",
+				label: "By meaning",
+				title: "Search for entries close in meaning to the search text instead of matching its words",
+				on: this.find.meaning,
+				onChange: ({ value }) => {
+					this.find.meaning = value === true;
+					app.redraw();
+				},
+			}),
+			ctx.compact && ctx.button(this.#filtersOpen ? "Hide filters" : "Filters", () => { this.#filtersOpen = !this.#filtersOpen; }),
+			ctx.button("Leave a note", () => leaveNote(app, null), "default", "Leave a note about nothing in particular"),
+		);
+	}
+
+	/** Every filter: the ticked lists behind their buttons, what is typed, and the few choices of one. */
+	#controls(ctx: Native): Node {
+		const app = this.app;
+		const find = this.find;
+		const mode = this.mode;
+		const linked = app.peers().filter(peer => peer.status === "accepted");
+		const waiting = app.notes.pending;
+		// A ticked list behind a button: what is ticked there is applied when the list closes.
+		const many = (key: string, label: string, title: string, chosen: () => readonly string[], options: () => readonly Choice[], set: (values: string[]) => void): Node =>
+			ui.button(
+				{
+					key,
+					size: "sm",
+					on: chosen().length > 0,
+					title,
+					onClick: () =>
+						app.pick({
+							title: label,
+							multi: true,
+							chosen: chosen(),
+							source: { options },
+							done: values => {
+								set(values);
+								app.redraw();
+							},
+						}),
+				},
+				chosen().length === 0 ? label : `${label} · ${chosen().length}`,
+			);
+		const one = (key: string, label: string, value: string, options: readonly (string | { value: string; label: string })[], set: (value: string) => void): Node =>
+			ui.select({
+				key,
+				label,
+				size: "sm",
+				value,
+				options,
+				onChange: event => {
+					if (typeof event.value === "string") set(event.value);
+					app.redraw();
+				},
+			});
+		// The fields first: what is typed in them is taken in before their problems are read.
+		const topic = this.#topic.node(ctx);
+		const min = this.#min.node(ctx);
+		return ui.col(
+			{ key: "controls", gap: "sm" },
+			ui.row(
+				{ gap: "xs", align: "center", wrap: true },
+				whoButtons(
+					ctx,
+					() => this.find.who,
+					who => {
+						this.find.who = who;
+					},
+				),
+				many(
+					"type",
+					"Type",
+					"Entries of any of the types ticked",
+					() => this.find.type,
+					// Notes are asked for with the control beside this, not as a type: without it the daemon refuses the type.
+					() => app.types().flatMap(type => (type.name === NOTE_TYPE ? [] : [{ value: type.name, hint: type.description }])),
+					type => {
+						this.find.type = type;
+					},
+				),
+				many(
+					"tags",
+					"Tags",
+					"Entries that carry all of the tags ticked",
+					() => this.find.tags,
+					() => (app.use("e|tags", () => app.request({ op: "entry.tags" })).data ?? []).map(tag => ({ value: tag.tag, hint: count(tag.entries, "entry", "entries") })),
+					tags => {
+						this.find.tags = tags;
+					},
+				),
+				linked.length === 0 && mode !== "wiki"
+					? null
+					: mode === "list" || mode === "wiki"
+						? many(
+							"instances",
+							"Instances",
+							"Where to search: this instance, and the linked instances ticked. Each answers from what it holds, as far as it lets you read.",
+							() => this.find.instances,
+							() => this.#instanceChoices(app.peers().filter(peer => peer.status === "accepted")),
+							// Nothing ticked would search nowhere.
+							next => {
+								this.find.instances = next.length === 0 ? ["here"] : next;
+							},
+						)
+						: ui.text({ key: "here", title: "The wiki and the list also search linked instances" }, span("This instance only", "muted")),
+				ui.switch({
+					key: "retired",
+					variant: "compact",
+					label: "Retired too",
+					title: "Entries whose subject no longer exists or holds, and resolved notes",
+					on: find.retired,
+					onChange: ({ value }) => {
+						this.find.retired = value === true;
+						app.redraw();
+					},
+				}),
+				ui.tabs({
+					key: "notes",
+					variant: "segmented",
+					title: "A note is what someone thought worth knowing, in their own words, before anyone reviewed it. Notes are left out unless asked for.",
+					items: NOTES.map(id => ({ id, label: NOTES_TABS[id] })),
+					active: find.notes,
+					onSelect: ({ item }) => {
+						this.find.notes = NOTES.find(candidate => candidate === item) ?? "exclude";
+						app.redraw();
+					},
+				}),
+				waiting === 0 ? null : ui.badge({ key: "waiting", tone: "warning", title: `${count(waiting, "note waits", "notes wait")} for review` }, String(waiting)),
+			),
+			ui.row(
+				{ gap: "md", align: "end", wrap: true },
+				ui.field({ key: "topic", label: "Topic", hint: "A topic, with everything below it", error: this.#topic.wrong ?? false, min: { w: "28ch" } }, topic),
+				ui.field({ key: "min", label: "Minimum confidence", hint: "An unchecked entry counts by what its writer stated", error: this.#min.wrong ?? false, min: { w: "24ch" } }, min),
+				find.meaning
+					? one(
+						"closeness",
+						"Closeness",
+						find.closeness,
+						Object.entries(CLOSENESS).map(([value, floor]) => ({ value, label: `${value} (at least ${floor.toFixed(2)})` })),
+						value => {
+							this.find.closeness = value;
+						},
+					)
+					: null,
+				// A search by meaning lists the closest first, whatever order was picked before.
+				mode === "refs" || this.#semantic() !== null
+					? null
+					: one("order", "Order", find.order, ORDERS, value => {
+						this.find.order = value === "newest" || value === "top" ? value : "default";
+					}),
+				mode === "list" || mode === "tree"
+					? one("limit", "Limit", String(find.limit), ["20", "50", "100"], value => {
+						this.find.limit = Number(value) || 50;
+					})
+					: null,
+				mode !== "refs"
+					? null
+					: [
+						one(
+							"group",
+							"Group by",
+							this.groupBy,
+							[
+								{ value: "type", label: "Type" },
+								{ value: "topic", label: "Topic" },
+							],
+							value => {
+								this.groupBy = value === "topic" ? "topic" : "type";
+							},
+						),
+						one("nodes", "Nodes", String(this.graphLimit), GRAPH_LIMITS.map(String), value => {
+							this.graphLimit = GRAPH_LIMITS.find(limit => String(limit) === value) ?? 100;
+						}),
+					],
+			),
+		);
+	}
+
+	/**
+	 * Under the search box while it searches by meaning: whether the daemon can do that right now,
+	 * how much of the knowledge base it covers, and what this mode does with it. A search by meaning
+	 * never looks as if nothing happened.
+	 */
+	#meaning(ctx: Native): Node | null {
+		if (!this.find.meaning) return null;
+		const status = this.#status();
+		const data = status.data;
+		const said =
+			data === undefined
+				? status.error === null
+					? "Checking whether search by meaning is ready."
+					: `Whether search by meaning is ready could not be asked: ${status.error}`
+				: !data.available
+					? `Search by meaning is not available right now: ${data.problem ?? "the daemon gave no reason"}. Nothing is listed rather than everything; searching for words still works.`
+					: data.pending > 0
+						? `${count(data.pending, "entry is", "entries are")} still being indexed and cannot be found by meaning yet; ${data.embedded} can.`
+						: `Search by meaning is ready: ${count(data.embedded, "entry", "entries")} can be found by it.`;
+		return banner(
+			"meaning",
+			status.error !== null || (data !== undefined && (!data.available || data.pending > 0)) ? "warning" : "neutral",
+			ui.row(
+				{ gap: "sm", align: "center", wrap: true },
+				ui.text({ grow: 1 }, said),
+				ctx.button(
+					"Search for words instead",
+					() => {
+						this.find.meaning = false;
+					},
+					"quiet",
+				),
+			),
+			data !== undefined && data.available && data.excluded > 0 ? ui.text({ title: "Types can turn embedding off, e.g. for bulk inventory data. Such entries are found by words, type, topic and tags." }, span(`${count(data.excluded, "entry is", "entries are")} of types left out of it.`, "muted")) : null,
+			this.mode === "refs"
+				? muted('The graph cannot be narrowed by meaning, so the search text is ignored here. Turn "By meaning" off to match its words.')
+				: this.#semantic() === null
+					? heading("Type what you are looking for in the search box: by meaning needs text to go by. Until then nothing is listed.")
+					: this.mode === "list"
+						? null
+						: muted("The topic counts ignore the search text: only the entries listed are narrowed by meaning."),
+		);
+	}
+
+	/** The heading over the entries of the Tree's open topic: how many it holds, itself and below. */
+	topicHead(): Node {
+		const topic = this.find.topic;
+		const topics = this.topics().data;
+		const roots = topicTree(topics ?? []);
+		const node = topic === "" ? null : findTopic(roots, topic);
+		const total = topic === "" ? roots.reduce((sum, root) => sum + root.total, 0) : (node?.total ?? 0);
+		return ui.row(
+			{ key: "topic", gap: "sm", align: "baseline", wrap: true },
+			ui.text(span(topic === "" ? "All topics" : topic, topic === "" ? "strong" : "strong mono")),
+			topics === undefined ? null : muted(`${count(total, "entry", "entries")}${node !== null && node.children.length > 0 ? `, ${node.own} here and ${node.total - node.own} below` : ""}`),
+		);
+	}
+
+	/**
+	 * What a result list says above itself on the native screen: what each instance asked did, why
+	 * nothing is listed when a search by meaning cannot be made or found nothing, and which notes
+	 * were left out. `counted`: also how many were found and in which order, where nothing else says.
+	 */
+	findings(ctx: Native, result: Results, what: "entry" | "page", counted: boolean): Children {
+		const find = this.find;
+		const found = result.entries.length;
+		const text = this.#semantic();
+		const many = what === "entry" ? "entries" : "pages";
+		const said: Children[] = [];
+		if (result.local !== null) said.push(answers(ctx, result.instances, result.local));
+		if (result.error !== null) said.push(ui.text(span(result.error, "error")));
+		if (result.blocked !== null) said.push(muted(`No ${what} is listed while the search by meaning cannot be made.`));
+		else if (text !== null) {
+			if (result.loading) said.push(muted(`Searching by meaning for “${text}”.`));
+			else if (found > 0) said.push(muted(`${count(found, what, many)} close in meaning to “${text}”, closest first.`));
+			else if (result.error === null) {
+				const looser = LOOSER[find.closeness] ?? null;
+				said.push(
+					ui.text(`Nothing is close enough in meaning to “${text}”.`),
+					ui.row(
+						{ gap: "sm", wrap: true },
+						looser === null
+							? null
+							: ctx.button(
+								"Loosen",
+								() => {
+									this.find.closeness = looser;
+								},
+								"default",
+								`Also list what is at least ${(CLOSENESS[looser] ?? 0.5).toFixed(2)} close instead of ${(CLOSENESS[find.closeness] ?? 0.55).toFixed(2)}`,
+							),
+						ctx.button("Search for these words instead", () => {
+							this.find.meaning = false;
+						}),
+					),
+				);
+			}
+		} else if (found === 0 && result.error === null) {
+			if (result.loading) said.push(muted("Loading…"));
+			else if (counted) said.push(ui.empty({ variant: "inline", title: `No ${many} match`, text: "Change or clear the filters to see more." }));
+		} else if (counted && found > 0) {
+			said.push(muted(`${find.notes === "only" ? count(found, "note") : count(found, what, many)}${found >= find.limit ? "+" : ""}, ${this.#order()}${find.retired ? ", retired too" : ""}${result.loading ? " · updating…" : ""}`));
+		}
+		const hidden = this.hiddenNotes(result);
+		if (hidden > 0) {
+			said.push(
+				ui.row(
+					{ gap: "sm", align: "center", wrap: true },
+					ui.text(span(`${count(hidden, "note")} not shown also ${hidden === 1 ? "matches" : "match"}.`, "warning")),
+					ctx.button(
+						"Show them",
+						() => {
+							this.find.notes = "include";
+						},
+						"quiet",
+						"List notes with the entries",
+					),
+				),
+			);
+		}
+		return said;
+	}
+
+	/** The graph of the newest matching entries, or the entry that was opened from it. What is drawn, and what a node is beside, is the graph's own. */
+	#graph(ctx: Native): Children {
+		if (this.entry.open !== null) return this.entry.native(ctx, "pane", { label: "Back to the graph", run: () => void this.back() });
+		// The drawn graph is one surface: the keys are its own, whichever of the terminal's panes had them.
+		this.focus = 0;
+		const answer = this.graph();
+		const data = answer.data;
+		return [
+			answer.error === null ? null : ui.text({ key: "error" }, span(answer.error, "error")),
+			data === undefined && answer.error === null ? ui.shimmer({ key: "loading" }, "Loading the graph") : null,
+			data?.truncated === true ? ui.text({ key: "more" }, span(`More entries match than the newest ${this.graphLimit} that are shown. Raise Nodes, or narrow the filters.`, "warning")) : null,
+			data === undefined
+				? null
+				: data.nodes.length === 0
+					? ui.empty({ key: "none", variant: "inline", title: "No entries match", text: "Change or clear the filters to see more." })
+					: ui.col(
+						{ key: "graph" },
+						drawGraph(ctx, data.nodes, entry => this.openEntry({ id: entry.id, instance: entry.home, revision: null })),
+					),
 		];
 	}
 }

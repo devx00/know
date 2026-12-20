@@ -6,8 +6,11 @@
  * `principal.list`, `person.list`, `contact.list`, `block.list`, `discovery.found` and
  * `instance.get` read together.
  */
-import { type Block, isKnowdAgent, type ContactRequest, type Found, type Grant, type Granted, type InstanceInfo, type PeerInfo, type PersonInfo, type PersonInstance, type PrincipalInfo, readsMessages, sessionRoleText } from "@know/protocol";
+import { type Node, ui } from "@stencil-hq/tern";
+import { type Block, isKnowdAgent, type ContactRequest, type Found, type Grant, type Granted, type InstanceInfo, type PeerInfo, type PeerLogEntry, type PersonInfo, type PersonInstance, type PrincipalInfo, readsMessages, sessionRoleText } from "@know/protocol";
 import { count, elapsed, stateText, when } from "../../format.ts";
+import { chip, INDENT, Sheet } from "../../tern/people.ts";
+import type { Native } from "../../tern/ui.ts";
 import { type App, type Place, View, WAITING_POLL_MS } from "../app.ts";
 import type { Pane } from "../ui.ts";
 import { narrowed } from "../show.ts";
@@ -15,9 +18,10 @@ import type { Line } from "../term/text.ts";
 import { oneLine } from "../term/text.ts";
 import { type Action, type DocBuilder, seg, st } from "../ui.ts";
 import { CAME_ABOUT, LASTS, policyFields, policyFrom, policyProblem, policyWords } from "./instances.ts";
-import { listPanes } from "./section.ts";
+import { type ItemsPane, listPanes } from "./section.ts";
 
 const SLUG = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+const INSTANCE_ID = /^[0-9a-f]{64}$/;
 const LOG_PAGE = 50;
 /** How long a block made from here lasts, as the form offers it. */
 const FOR: readonly { value: string; label: string }[] = [
@@ -30,6 +34,8 @@ const FOR: readonly { value: string; label: string }[] = [
 
 /** How the page is grouped: by the person, or by the instance they hold their key on. */
 type Grouping = "person" | "instance";
+/** What a tab of the native screen lists: the people and instances as grouped, what was found, or the blocks. */
+type Section = "people" | "found" | "blocks";
 
 /** A person as one row, whether they have a person key or are only a principal here. */
 /**
@@ -166,8 +172,12 @@ export class PeopleView extends View {
 	/** The instances asked what this one may do there, and for their agents: both only when the person says so. */
 	readonly #askedGranted = new Set<string>();
 	readonly #askedAgents = new Set<string>();
+	/** The tab the native screen is on; the TUI lists all three under headings. */
+	#section: Section = "people";
+	/** Whether the blocks that ended or were lifted are listed too. */
+	#allBlocks = false;
 	readonly #panes: Pane[];
-	readonly #items: { want: string | null; list: { selected: Row | undefined } };
+	readonly #items: ItemsPane<Row>;
 
 	constructor(app: App) {
 		super(app);
@@ -193,6 +203,7 @@ export class PeopleView extends View {
 
 	override go(place: Place): void {
 		if (place.view !== "people") return;
+		this.#section = "people";
 		if (place.text !== undefined) this.text = place.text;
 		if (place.instance !== undefined) {
 			this.grouping = "instance";
@@ -292,28 +303,35 @@ export class PeopleView extends View {
 		return this.#matchesText([person.name, person.id, person.key?.key, person.local?.handle]);
 	}
 
-	#load(): { data: readonly Row[] | undefined; error: string | null; loading: boolean } {
+	/** `only`: what one tab of the native screen lists. Left out, all of it under headings, as the TUI lists it. */
+	#load(only: Section | null = null): { data: readonly Row[] | undefined; error: string | null; loading: boolean } {
 		const app = this.app;
 		const peersRes = app.use("inst|peers", () => app.request({ op: "peer.list" }), WAITING_POLL_MS);
 		const peers = peersRes.data ?? [];
 		const rows: Row[] = [];
-		const requests = this.#contacts();
-		const pending = peers.filter(peer => peer.status === "pending");
-		if (requests.length > 0 || pending.length > 0) {
-			rows.push({ kind: "heading", text: "Waiting for your answer" });
-			for (const contact of requests) rows.push({ kind: "request", contact });
-			for (const peer of pending) rows.push({ kind: "instance", peer, depth: 0, owner: null });
+		if (only === null || only === "people") {
+			const requests = this.#contacts();
+			const pending = peers.filter(peer => peer.status === "pending");
+			if (requests.length > 0 || pending.length > 0) {
+				rows.push({ kind: "heading", text: "Waiting for your answer" });
+				for (const contact of requests) rows.push({ kind: "request", contact });
+				for (const peer of pending) rows.push({ kind: "instance", peer, depth: 0, owner: null });
+			}
+			if (this.grouping === "person") rows.push(...this.#byPerson());
+			else rows.push(...this.#byInstance(peers));
 		}
-		if (this.grouping === "person") rows.push(...this.#byPerson());
-		else rows.push(...this.#byInstance(peers));
-		const found = this.#found().filter(one => !one.linked && !this.waiting && !this.blocked && !this.outdated && this.tier !== "mine" && this.#matchesText([one.instance.name, one.instance.id, one.instance.owner?.name]));
-		if (found.length > 0) {
-			rows.push({ kind: "heading", text: "Found, not linked" });
+		// A tab of its own lists all there is of its kind: the filters are those of the people and the instances.
+		if (only === null || only === "found") {
+			const found = this.#found().filter(
+				one => !one.linked && (only !== null || (!this.waiting && !this.blocked && !this.outdated && this.tier !== "mine" && this.#matchesText([one.instance.name, one.instance.id, one.instance.owner?.name]))),
+			);
+			if (found.length > 0 && only === null) rows.push({ kind: "heading", text: "Found, not linked" });
 			for (const one of found) rows.push({ kind: "found", found: one });
 		}
-		const blocks = this.#blocks().filter(block => this.#matchesText([block.principal?.handle, block.person?.name, block.instance?.name]));
-		if (blocks.length > 0) {
-			rows.push({ kind: "heading", text: "Blocked" });
+		if (only === null || only === "blocks") {
+			const listed = this.#allBlocks ? (app.use("blocks|all", () => app.request({ op: "block.list", all: true })).data ?? []) : this.#blocks();
+			const blocks = listed.filter(block => only !== null || this.#matchesText([block.principal?.handle, block.person?.name, block.instance?.name]));
+			if (blocks.length > 0 && only === null) rows.push({ kind: "heading", text: "Blocked" });
 			for (const block of blocks) rows.push({ kind: "block", block });
 		}
 		return { data: peersRes.data === undefined ? undefined : rows, error: peersRes.error, loading: peersRes.loading };
@@ -376,7 +394,8 @@ export class PeopleView extends View {
 		return [[seg(line.length > width ? `${line.slice(0, Math.max(0, width - 1))}…` : line, info.linked ? st.dim : st.warn)]];
 	}
 
-	#row(row: Row): readonly Line[] {
+	/** `unit`: what a row is set in by for each level it is under. */
+	#row(row: Row, unit = "  "): readonly Line[] {
 		const app = this.app;
 		switch (row.kind) {
 			case "heading":
@@ -394,12 +413,17 @@ export class PeopleView extends View {
 				const here = person.instances.some(one => one.id === null);
 				const block = this.#blockOn({ person: person.key === null ? undefined : person.id, principal: person.local?.id });
 				return [
-					[seg(person.name, st.who | st.bold), seg(person.key === null ? "  no person key" : `  key ${person.key.key.slice(0, 12)}…`, st.dim), seg(block === undefined ? "" : "  blocked", st.bad)],
+					[
+						seg(person.name, st.who | st.bold),
+						seg(person.local !== null && person.local.id === app.me?.id ? " (you)" : "", st.accent),
+						seg(person.key === null ? "  no person key" : `  key ${person.key.key.slice(0, 12)}…`, st.dim),
+						seg(block === undefined ? "" : "  blocked", st.bad),
+					],
 					[seg(`  ${count(person.instances.length, "instance")}${here ? ", this one among them" : ""}${person.key?.holds_key === true ? " · this instance holds their secret key" : ""}`, st.dim)],
 				];
 			}
 			case "instance": {
-				const pad = "  ".repeat(row.depth);
+				const pad = unit.repeat(row.depth);
 				const { peer } = row;
 				if (peer === null) {
 					const info = this.#instance();
@@ -422,7 +446,7 @@ export class PeopleView extends View {
 			}
 			case "agent": {
 				const { principal } = row;
-				const pad = "  ".repeat(row.depth);
+				const pad = unit.repeat(row.depth);
 				const owner = app.handleOf(principal.owner);
 				const state = principal.presence === "unknown" ? "not known here" : principal.online ? "online" : "offline";
 				const block = this.#blockOn({ principal: principal.id });
@@ -447,7 +471,7 @@ export class PeopleView extends View {
 				const { block } = row;
 				return [
 					[seg(blockSubject(block), st.bold), seg(`  ${block.what === "instance" ? "the whole instance" : block.what === "person" ? "the person and their agents" : "that principal"}`, st.dim)],
-					[seg(`  ${block.expires === null ? "until it is lifted" : `until ${when(block.expires)}`} · by ${block.created_by.handle}${block.reason === null ? "" : ` · ${block.reason}`}`, st.warn)],
+					[seg(`  ${blockEnds(block)} · by ${block.created_by.handle}${block.reason === null ? "" : ` · ${block.reason}`}`, block.active ? st.warn : st.dim)],
 				];
 			}
 		}
@@ -644,7 +668,7 @@ export class PeopleView extends View {
 		for (const person of found.people) doc.text(`${person.name}${person.key === null ? "" : ` · key ${person.key.slice(0, 12)}…`}${person.description === null ? "" : ` · ${oneLine(person.description)}`}`, st.plain, 2);
 		if (found.agents.length > 0) doc.heading("The agents it shows");
 		for (const agent of found.agents) doc.text(`${agent.project}/${agent.name}${agent.description === null ? "" : ` · ${oneLine(agent.description)}`}`, st.plain, 2);
-		doc.blank().note("c asks to be linked with it; L asks it again what it shows. Nothing here is proven until it is dialled.");
+		doc.blank().note("a asks to be linked with it, c pairs with a code its owner gave you; L asks it again what it shows. Nothing here is proven until it is dialled.");
 	}
 
 	#blockDetail(doc: DocBuilder, block: Block): void {
@@ -652,7 +676,7 @@ export class PeopleView extends View {
 		doc.field("Covers", block.what === "instance" ? "everything that instance asks of this one" : block.what === "person" ? "that person, the agents that work for them, and all their instances" : "that principal alone");
 		if (block.person !== null) doc.field("Person", `${block.person.name} (${block.person.id.slice(0, 16)}…)${block.person.seen === false ? " — nothing of that key has arrived yet: the block waits for them" : ""}`);
 		if (block.instance !== null) doc.field("Instance", `${block.instance.name} (${block.instance.id.slice(0, 16)}…)`);
-		doc.field("In force", block.expires === null ? "yes, until lifted" : `yes, until ${when(block.expires)}`);
+		doc.field("In force", block.active ? `yes, ${blockEnds(block)}` : `no: ${blockEnds(block)}`);
 		doc.field("Made", `by ${block.created_by.handle}, ${when(block.created_at)}`);
 		if (block.reason !== null) doc.field("Reason", block.reason);
 		doc.blank().note("u lifts it. A refused sender is told nothing beyond a refusal; every attempt is in the request log (o).");
@@ -683,17 +707,18 @@ export class PeopleView extends View {
 		);
 	}
 
-	#connect(): void {
+	/** `found`: an instance that was found, whose id and addresses a pairing code is then for. */
+	#connect(found: Found | null = null): void {
 		const app = this.app;
 		app.form({
-			title: "Connect to an instance",
+			title: found === null ? "Connect to an instance" : `Pair with ${found.instance.name}`,
 			intro: "A know:// address or invite link you were given, or a pairing code read out to you with the instance it is for. An invite or a code links the instances at once; an address asks, and that instance's owner decides. A link that carries a code (`?code=ABCD-EFGH`) goes in the address field: it names its instance itself, so there is nothing to type beside it.",
 			fields: [
-				{ kind: "choice", id: "by", label: "By", options: [{ value: "url", label: "an address or invite link" }, { value: "code", label: "a pairing code (ABCD-EFGH)" }] },
-				{ kind: "text", id: "url", label: "Address", placeholder: "know://…", when: values => values.text("by") === "url" },
-				{ kind: "text", id: "code", label: "Code", placeholder: "ABCD-EFGH", when: values => values.text("by") === "code" },
-				{ kind: "text", id: "instance", label: "Instance id", when: values => values.text("by") === "code", hint: "The id of the instance the code is for; a found instance's card has it." },
-				{ kind: "text", id: "hints", label: "Where to dial it", when: values => values.text("by") === "code", hint: "Optional, separated by spaces: host:port, as the other side reports it." },
+				{ kind: "choice", id: "by", label: "By", value: found === null ? "url" : "code", options: [{ value: "url", label: "an address or invite link" }, { value: "code", label: "a pairing code (ABCD-EFGH)" }] },
+				{ kind: "text", secret: true, id: "url", label: "Address", placeholder: "know://…", when: values => values.text("by") === "url" },
+				{ kind: "text", secret: true, id: "code", label: "Code", placeholder: "ABCD-EFGH", when: values => values.text("by") === "code" },
+				{ kind: "text", id: "instance", label: "Instance id", value: found?.instance.id, when: values => values.text("by") === "code", hint: "The id of the instance the code is for; a found instance's card has it." },
+				{ kind: "text", id: "hints", label: "Where to dial it", value: found?.instance.hints.join(" "), when: values => values.text("by") === "code", hint: "Optional, separated by spaces: host:port, as the other side reports it." },
 				{ kind: "choice", id: "tier", label: "It is", options: [{ value: "peer", label: "someone else's instance: it gets only what it is granted" }, { value: "mine", label: "one of my own: trusted with everything, for good" }] },
 				{ kind: "text", id: "note", label: "Note", hint: "Shown to the other instance's owner with the request, when there is no invite or code." },
 			],
@@ -724,11 +749,14 @@ export class PeopleView extends View {
 		});
 	}
 
-	#answer(contact: ContactRequest, accept: boolean): void {
+	/** `ask`: declining is asked about first, where it is a click and not a key that declines. */
+	#answer(contact: ContactRequest, accept: boolean, ask = false): void {
 		const app = this.app;
 		const who = contact.from?.handle ?? contact.peer.name;
 		if (!accept) {
-			app.act(app.request({ op: "contact.resolve", id: contact.id, accept: false }).then(() => this.#changed(`${who} was declined.`)));
+			const decline = (): Promise<string> => app.request({ op: "contact.resolve", id: contact.id, accept: false }).then(() => this.#changed(`${who} was declined.`));
+			if (ask) app.confirm(`Decline ${who}`, "The request is dropped. They may ask again; block the instance to stop that.", "Decline", decline);
+			else app.act(decline());
 			return;
 		}
 		const digits = contact.confirmation;
@@ -849,11 +877,13 @@ export class PeopleView extends View {
 		});
 	}
 
-	/** What linked instances asked of this one, for one instance: the request log, read here. */
-	#log(peer: string | null, name: string): void {
+	/** What linked instances asked of this one, for one instance: the request log, read here. `shown`: the newer entries an older page is read after. */
+	#log(peer: string | null, name: string, shown: readonly PeerLogEntry[] = []): void {
 		const app = this.app;
+		const last = shown.at(-1);
 		app.act(
-			app.request({ op: "peer.log", limit: LOG_PAGE, ...(peer === null ? {} : { peer }) }).then(entries => {
+			app.request({ op: "peer.log", limit: LOG_PAGE, ...(peer === null ? {} : { peer }), ...(last === undefined ? {} : { before: last.seq }) }).then(page => {
+				const entries = [...shown, ...page];
 				app.read(`Request log: ${name}`, doc => {
 					if (entries.length === 0) {
 						doc.note("Nothing has been asked yet.");
@@ -865,6 +895,8 @@ export class PeopleView extends View {
 						if (why !== "") doc.text(why, st.dim, 2);
 					}
 					doc.blank().note(`The ${count(entries.length, "newest request")}; Config › Request log has all of them.`);
+					// A full page: there may be older ones behind it.
+					if (page.length === LOG_PAGE) doc.link("Load older", () => this.#log(peer, name, entries), "older");
 				});
 				return undefined;
 			}),
@@ -942,6 +974,15 @@ export class PeopleView extends View {
 					run: () => app.confirm(`Accept ${peer.name}`, `${peer.name} becomes a peer, granted nothing until you grant it something.`, "Accept", async () => this.#changed(`${(await app.request({ op: "peer.accept", peer: peer.id })).name} is linked.`, true)),
 				},
 				{
+					key: "M",
+					label: "accept as my own",
+					help: "Accept the instance as one of your own: trusted with everything, for good, without grants.",
+					run: () =>
+						app.confirm(`Accept ${peer.name} as one of your own`, `As one of your own instances ${peer.name} may do everything here, for good, without grants. Only for an instance you control.`, "Accept and trust it with everything", async () =>
+							this.#changed(`${(await app.request({ op: "peer.accept", peer: peer.id, tier: "mine" })).name} is linked, as one of your own.`, true),
+						),
+				},
+				{
 					key: "d",
 					label: "decline",
 					help: "Refuse the request to be linked.",
@@ -962,7 +1003,7 @@ export class PeopleView extends View {
 					app.form({
 						title: `Enter the digits ${peer.name} asks for`,
 						intro: `Whoever owns ${peer.name} gives you the digits by some other channel — never through an agent, and never over this link. Five wrong tries close the request and it has to be made again.`,
-						fields: [{ kind: "text", id: "code", label: "Their digits" }],
+						fields: [{ kind: "text", secret: true, id: "code", label: "Their digits" }],
 						submit: "Send them",
 						check: values => (values.text("code").trim().length < 4 ? "Enter the digits you were given." : null),
 						run: async values => {
@@ -1082,11 +1123,11 @@ export class PeopleView extends View {
 					...(local === null ? [] : [{ key: "m", label: "message", help: "Start, or open, the direct conversation with them.", run: () => this.#message(local.id) }]),
 					block === undefined
 						? {
-								key: "b",
-								label: "block",
-								help: "Refuse the person, the agents that work for them, and all their instances.",
-								run: () => this.#block("person", person.key?.key ?? local?.id ?? person.id, person.name),
-							}
+							key: "b",
+							label: "block",
+							help: "Refuse the person, the agents that work for them, and all their instances.",
+							run: () => this.#block("person", person.key?.key ?? local?.id ?? person.id, person.name),
+						}
 						: { key: "u", label: "unblock", help: "Lift the block on them.", run: () => this.#unblock(block) },
 					{ key: "y", label: "copy key", quiet: true, help: "Copy their person key, or their principal's id when they have none.", run: () => app.copy(person.key?.key ?? person.id, person.key === null ? "the principal's id" : "the person key") },
 					...always,
@@ -1097,6 +1138,7 @@ export class PeopleView extends View {
 					return [
 						{ key: "o", label: "request log", help: "What linked instances have asked of this one, newest first.", run: () => this.#log(null, this.#instance()?.name ?? "this instance") },
 						{ key: "y", label: "copy id", quiet: true, run: () => app.copy(this.#instance()?.id ?? "", "this instance's id") },
+						{ key: "Y", label: "copy address", quiet: true, help: "Copy this instance's know:// address, for whoever is to link with it. An address grants nothing: whoever uses it asks.", run: () => this.#address() },
 						...always,
 					];
 				}
@@ -1117,14 +1159,9 @@ export class PeopleView extends View {
 				];
 			}
 			case "found":
-				return [
-					{ key: "L", label: "look it up", help: "Dial it and ask again what it shows.", run: () => this.#look(row.found.instance.id, row.found.instance.hints, row.found.instance.name) },
-					{ key: "b", label: "block", help: "Refuse everything that instance asks of this one, at the door.", run: () => this.#block("instance", row.found.instance.id, row.found.instance.name) },
-					{ key: "y", label: "copy id", quiet: true, run: () => app.copy(row.found.instance.id, "the instance's id") },
-					...always,
-				];
+				return this.#foundActions(row.found);
 			case "block":
-				return [{ key: "u", label: "unblock", help: "Lift the block: what they ask is taken again.", run: () => this.#unblock(row.block) }, ...always];
+				return row.block.active ? [{ key: "u", label: "unblock", help: "Lift the block: what they ask is taken again.", run: () => this.#unblock(row.block) }, ...always] : always;
 		}
 	}
 
@@ -1180,26 +1217,319 @@ export class PeopleView extends View {
 						},
 					}),
 			},
+			{ key: "X", label: "clear filters", quiet: true, run: () => this.#clear() },
+			{ key: "I", label: "look up by id", quiet: true, help: "Ask an instance, by its id, what it shows to someone who has its address.", run: () => this.#lookUp() },
+			{ key: "B", label: "block someone", quiet: true, help: "Block a sender no row here shows: a principal or a person by address, or a linked instance.", run: () => this.#blockSomeone() },
 			{
-				key: "X",
-				label: "clear filters",
+				key: "E",
+				label: this.#allBlocks ? "only blocks in force" : "ended blocks too",
 				quiet: true,
+				help: "List the blocks that ended or were lifted too, or only those in force.",
 				run: () => {
-					this.text = "";
-					this.reachable = false;
-					this.tier = "all";
-					this.blocked = false;
-					this.waiting = false;
-					this.outdated = false;
+					this.#allBlocks = !this.#allBlocks;
 				},
 			},
 		];
+	}
+
+	#clear(): void {
+		this.text = "";
+		this.reachable = false;
+		this.tier = "all";
+		this.blocked = false;
+		this.waiting = false;
+		this.outdated = false;
+	}
+
+	#address(): void {
+		const app = this.app;
+		app.act(
+			app.request({ op: "peer.url" }).then(({ url }) => {
+				app.copy(url, "this instance's address");
+				return undefined;
+			}),
+		);
+	}
+
+	/** What is done with an instance that was found and is not linked: asking it, directly or through a hub, pairing with a code, and refusing it. */
+	#foundActions(found: Found): Action[] {
+		const app = this.app;
+		const { instance } = found;
+		// The hub that listed it, else any hub this instance asks: a request can go through one of them.
+		const through = found.hub ?? app.use("settings|discovery", () => app.request({ op: "discovery.settings" }), WAITING_POLL_MS).data?.hubs.find(hub => hub.query)?.peer.id;
+		const takes = instance.pairing.requests === "invite" ? "It links only with an invite or a pairing code, so without one this is turned away." : instance.pairing.requests === "auto" ? "It accepts whoever asks, at once." : "It records the request for a person there.";
+		const introduce: Action[] =
+			through === undefined
+				? []
+				: [
+					{
+						key: "i",
+						label: "ask a hub to introduce",
+						help: "A hub carries a request to it, so that its owner can accept without either side knowing where the other is.",
+						run: () =>
+							app.form({
+								title: `Ask ${app.peerName(through)} to introduce you`,
+								intro: `The hub hands this instance's card to ${instance.name}, whose owner then decides. Nothing is granted by it.`,
+								fields: [{ kind: "text", id: "note", label: "Note", hint: "Shown to its owner with the introduction." }],
+								submit: "Ask",
+								run: async values => {
+									const note = values.text("note");
+									const said = await app.request({ op: "hub.introduce", hub: through, instance: instance.id, ...(note === "" ? {} : { note }) });
+									return said.asked ? `Asked ${app.peerName(through)} to introduce you to ${instance.name}; its owner decides.` : `${app.peerName(through)} could not pass the request on.`;
+								},
+							}),
+					},
+				];
+		return [
+			{
+				key: "a",
+				label: "ask to be linked",
+				help: "Dial the instance and ask it to link with this one; its owner decides.",
+				run: () =>
+					app.confirm(
+						`Ask ${instance.name} to be linked`,
+						`${instance.name} is dialled now and asked to link with this instance. ${takes}${instance.pairing.confirm ? " It asks for digits its owner would give you by another way." : ""} Nothing of yours is granted either way until you grant it.`,
+						"Send the request",
+						async () => {
+							const linked = await app.request({ op: "peer.connect", instance: instance.id, hints: instance.hints });
+							return this.#changed(
+								linked.accepted ? `${linked.peer.name} accepted at once.` : linked.confirm ? `${linked.peer.name} asks for the digits its owner gives you by another way: enter them with K on its row.` : `Asked ${linked.peer.name}. Its owner has to accept.`,
+								true,
+							);
+						},
+					),
+			},
+			...introduce,
+			{ key: "c", label: "pair with a code", help: "Link with it at once by a pairing code its owner read out to you, or by its address.", run: () => this.#connect(found) },
+			{ key: "L", label: "look it up", help: "Dial it and ask again what it shows.", run: () => this.#look(instance.id, instance.hints, instance.name) },
+			{ key: "b", label: "block", help: "Refuse everything that instance asks of this one, at the door.", run: () => this.#block("instance", instance.id, instance.name) },
+			{ key: "y", label: "copy id", quiet: true, run: () => app.copy(instance.id, "the instance's id") },
+		];
+	}
+
+	/** Asks an instance nothing here lists, by its id, what it shows to someone who has its address. */
+	#lookUp(): void {
+		this.app.form({
+			title: "Look up an instance by its id",
+			intro: "Asks it what it shows to someone who has its address. It answers with its card, or refuses.",
+			fields: [
+				{ kind: "text", id: "instance", label: "Instance id", hint: "64 hexadecimal characters." },
+				{ kind: "text", id: "hints", label: "Where to dial it", hint: "Optional, separated by spaces: host:port, as the other side reports it." },
+			],
+			submit: "Look it up",
+			check: values => (INSTANCE_ID.test(values.text("instance")) ? null : "An instance id is 64 hexadecimal characters."),
+			run: async values => {
+				const id = values.text("instance");
+				this.#look(id, values.text("hints").split(/[\s,]+/).filter(part => part !== ""), `${id.slice(0, 10)}…`);
+				return undefined;
+			},
+		});
+	}
+
+	/** Blocks a sender no row of the page shows: a principal or a person, chosen or by address, or a linked instance. */
+	#blockSomeone(): void {
+		const app = this.app;
+		app.form({
+			title: "Block a sender",
+			intro: "What a blocked sender asks of this instance is refused at the door and logged; nothing reaches anyone here. Blocking a person covers the agents that work for them, and all their instances when they have a person key.",
+			fields: [
+				{ kind: "choice", id: "what", label: "Block", options: [{ value: "principal", label: "one principal" }, { value: "person", label: "a person and their agents" }, { value: "instance", label: "a whole instance" }] },
+				{ kind: "pick", id: "who", label: "Who", ...app.recipients(), when: values => values.text("what") !== "instance" && values.text("address") === "", hint: "A principal here or of a linked instance." },
+				{ kind: "text", id: "address", label: "Or address", when: values => values.text("what") !== "instance", hint: "A name knowd resolves: @pat, @pat:laptop, @pat:laptop/api, api/review." },
+				{ kind: "pick", id: "instance", label: "Instance", options: app.peers().map(peer => ({ value: peer.id, label: peer.name })), when: values => values.text("what") === "instance" },
+				{ kind: "choice", id: "for", label: "For", options: FOR },
+				{ kind: "text", id: "reason", label: "Reason", hint: "Kept with the block; not told to the sender." },
+			],
+			submit: "Block",
+			check: values =>
+				values.text("what") === "instance"
+					? values.text("instance") === ""
+						? "Choose the instance."
+						: null
+					: values.text("who") === "" && values.text("address") === ""
+						? "Choose who to block, or write an address."
+						: null,
+			run: async values => {
+				const seconds = Number(values.text("for"));
+				const reason = values.text("reason");
+				const what = values.text("what");
+				const who = values.text("address") === "" ? values.text("who") : values.text("address");
+				const block = await app.request({
+					op: "block.create",
+					...(what === "instance" ? { instance: values.text("instance") } : what === "person" ? { person: who } : { principal: who }),
+					...(seconds > 0 ? { for_seconds: seconds } : {}),
+					...(reason === "" ? {} : { reason }),
+				});
+				app.store.invalidate("blocks|");
+				return `Blocked ${blockSubject(block)}${block.expires === null ? "" : ` until ${when(block.expires)}`}.`;
+			},
+		});
+	}
+
+	// ── The native screen ──────────────────────────────────────────────────────────────────────
+
+	native(ctx: Native): Node {
+		const app = this.app;
+		const section = this.#section;
+		const loaded = this.#load(section);
+		const list = this.#items.list;
+		list.set(loaded.data ?? []);
+		if (this.#items.want !== null && list.select(this.#items.want)) this.#items.want = null;
+		const selected = list.selected;
+		const row = selected === undefined || selected.kind === "heading" ? undefined : selected;
+		const peers = app.peers();
+		const connected = peers.filter(peer => peer.connected === true).length;
+		const waiting = this.#contacts().length + peers.filter(peer => peer.status === "pending").length;
+		const found = this.#found().filter(one => !one.linked).length;
+		const blocks = this.#blocks().length;
+		const filtering = this.text.trim() !== "" || this.reachable || this.tier !== "all" || this.blocked || this.waiting || this.outdated;
+		const summary = `${count(this.#peopleRows().length, "person", "people")} on ${count(peers.length + 1, "instance")}${peers.length === 0 ? "" : connected === 0 ? ", none of the others connected now" : `, ${count(connected, "other instance")} connected now`}${waiting === 0 ? "" : `, ${count(waiting, "request")} waiting for you`}.`;
+
+		// What is done to the selected row. Connecting needs no row and is above the tabs; what an
+		// instance is asked is a line of what is read about it until it was asked once.
+		const omit: string[] = row?.kind === "found" ? [] : ["c"];
+		if (row?.kind === "instance" && row.peer !== null) {
+			if (!this.#askedGranted.has(row.peer.id)) omit.push("w");
+			if (!this.#askedAgents.has(row.peer.id)) omit.push("A");
+		}
+		const primary = row === undefined || row.kind === "block" ? undefined : row.kind === "person" || row.kind === "agent" ? "m" : row.kind === "instance" && row.peer?.status !== "pending" ? undefined : "a";
+		const actions = row?.kind !== "request" ? this.#actions(row) : this.#actions(row).map(action => (action.key === "d" ? { ...action, run: () => this.#answer(row.contact, false, true) } : action));
+		// The buttons above are what these lines of it do.
+		const sheet = new Sheet(ctx, ["message", "activity", "tasks"]);
+		if (row === undefined) sheet.note(loaded.data === undefined ? "Loading…" : "Nothing is selected.");
+		else this.#detail(sheet, row);
+
+		const empty =
+			loaded.error ??
+			(loaded.data === undefined
+				? "Loading…"
+				: section === "found"
+					? "Nothing was found that is not already linked. Looking on the local network and asking a hub are both off unless turned on under Config › Discovery."
+					: section === "blocks"
+						? this.#allBlocks
+							? "Nobody was ever blocked here."
+							: "Nobody is blocked."
+						: filtering
+							? "Nobody and no instance matches these filters."
+							: "Nobody and nothing is known yet. Link with an instance from a know:// address or an invite link.");
+		return ui.col(
+			{ gap: "sm" },
+			ui.row(
+				{ key: "head", gap: "sm", align: "center", wrap: true },
+				ui.col(
+					{ key: "about", grow: 1, gap: "none" },
+					ui.text({ spans: [{ t: summary, s: "muted" }] }),
+					this.#header(10_000).map(line => ctx.line(line)),
+				),
+				ctx.button("Link with an address…", () => this.#connect(), "default", "Connect to an instance from a know:// address or invite link, or a pairing code."),
+				ctx.button("Copy my address", () => this.#address(), "quiet", "Copy this instance's know:// address. An address grants nothing: whoever uses it asks."),
+			),
+			ui.row(
+				{ key: "tabs", gap: "sm", align: "center", wrap: true },
+				ui.tabs({
+					key: "which",
+					variant: "segmented",
+					active: section === "people" ? this.grouping : section,
+					items: [
+						{ id: "person", label: "By person" },
+						{ id: "instance", label: "By instance" },
+						{ id: "found", label: found === 0 ? "Found, not linked" : `Found, not linked (${found})` },
+						{ id: "blocks", label: blocks === 0 ? "Blocked" : `Blocked (${blocks})` },
+					],
+					onSelect: ({ item }) => {
+						if (item === "found" || item === "blocks") this.#section = item;
+						else if (item === "person" || item === "instance") {
+							this.#section = "people";
+							this.grouping = item;
+						}
+						ctx.blur();
+					},
+				}),
+				section === "found" ? ctx.button("Look up by id…", () => this.#lookUp(), "default", "Ask an instance, by its id, what it shows to someone who has its address.") : null,
+				section === "blocks" ? ctx.button("Block someone not listed…", () => this.#blockSomeone(), "default", "Block a principal or a person by address, or a linked instance.") : null,
+				section === "blocks"
+					? chip(
+						ctx,
+						"ended",
+						"Also those that ended or were lifted",
+						this.#allBlocks,
+						() => {
+							this.#allBlocks = !this.#allBlocks;
+						},
+						"List the blocks no longer in force too",
+					)
+					: null,
+			),
+			section === "people"
+				? ui.row(
+					{ key: "filters", gap: "xs", align: "center", wrap: true },
+					ui.col(
+						{ key: "search", grow: 1, min: { w: "28ch" } },
+						ctx.input(
+							"people-search",
+							this.text,
+							next => {
+								this.text = next;
+							},
+							{ placeholder: "A name, a handle or an instance" },
+						),
+					),
+					chip(ctx, "reachable", "Reachable now", this.reachable, () => (this.reachable = !this.reachable), "Connected instances, and agents that are online"),
+					chip(ctx, "mine", "Mine", this.tier === "mine", () => (this.tier = this.tier === "mine" ? "all" : "mine"), "This instance and the ones trusted as your own"),
+					chip(ctx, "others", "Others", this.tier === "others", () => (this.tier = this.tier === "others" ? "all" : "others"), "Instances of someone else"),
+					chip(ctx, "blocked", "Blocked", this.blocked, () => (this.blocked = !this.blocked), "Instances, people and agents this instance refuses"),
+					chip(ctx, "waiting", "Waiting for me", this.waiting, () => (this.waiting = !this.waiting), "Requests to be linked or to be contacted that wait for your answer"),
+					chip(ctx, "outdated", "Out of date", this.outdated, () => (this.outdated = !this.outdated), "Instances outside this one's protocol range, or lacking what it can do"),
+					filtering ? ctx.button("Clear", () => this.#clear(), "quiet", "Show everyone and every instance again.") : null,
+				)
+				: ui.text({
+					key: "what",
+					spans: [
+						{
+							t:
+								section === "found"
+									? "What this instance found on the local network and through its hubs. Nothing here is proven: a name is what the instance says of itself until the two are linked, and finding one grants nothing."
+									: "What a blocked sender sends to this instance is refused before it reaches anyone, and logged. A block is the instance's, whoever made it: it holds for everyone here, until its time is up or someone lifts it.",
+							s: "muted",
+						},
+					],
+				}),
+			ctx.panes(
+				[
+					{
+						title: section === "found" ? "Found, not linked" : section === "blocks" ? "Blocked" : this.grouping === "person" ? "People" : "Instances",
+						grow: 2,
+						body: ui.col(
+							{ gap: "sm" },
+							ctx.list(
+								list,
+								item => this.#row(item, INDENT.repeat(2)),
+								empty,
+								() => {
+									// Narrow, what is read about the row takes the list's place.
+									this.focus = ctx.compact ? 1 : 0;
+								},
+							),
+							loaded.error !== null && list.items.length > 0 ? ctx.line([seg(loaded.error, st.bad)]) : null,
+						),
+					},
+					{ title: "Who and where", grow: 3, body: ui.col({ gap: "sm" }, ctx.actions(actions, { omit, primary }), sheet.node()) },
+				],
+				this,
+			),
+		);
 	}
 }
 
 /** The person's name may be a stranger's own wording: quoted when nobody of that key is known here. */
 function blockSubject(block: Block): string {
 	return block.principal?.handle ?? (block.person === null ? (block.instance?.name ?? "someone") : block.person.known === true ? block.person.name : JSON.stringify(block.person.name));
+}
+
+/** Until when a block holds, or how it stopped holding. */
+function blockEnds(block: Block): string {
+	if (block.active) return block.expires === null ? "until it is lifted" : `until ${when(block.expires)}`;
+	return block.lifted_at !== null ? `lifted ${when(block.lifted_at)}` : block.expires === null ? "ended" : `ended ${when(block.expires)}`;
 }
 
 function grantedWords(doc: DocBuilder, granted: Granted | null): void {

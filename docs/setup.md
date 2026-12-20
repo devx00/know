@@ -106,6 +106,7 @@ curation_min_notes: 8
 inference_provider: omp
 starter_types: on
 extension: link
+# tern_plugin: link        # if Tern is on PATH
 link_service: install
 curator_service: install
 ```
@@ -239,6 +240,14 @@ Answers: `starter_types`.
 Whether omp loads the Know extension in every session: `omp plugin link <checkout>/extension`, or `omp plugin uninstall @know/extension` to remove it.
 
 Answers: `extension` (`link` or `remove`).
+
+### `tern`: Tern command palette
+
+`know setup tern` offers to link this checkout's `tern/` directory into Tern. Choose **Open Know** or a page in the Know group to run `know tern` in a new tab. Both `know` and `tern` must be on PATH. This is independent of the omp extension and hand-off settings.
+
+Use `know setup tern --yes --tern-plugin link` unattended, or `know setup tern --check` to check the link. A linked plugin follows the checkout; keep it in place. If you previously installed a copy, setup leaves it alone. To switch, review the copy, run `tern plugin remove know`, then link the plugin.
+
+Answers: `tern_plugin` (`link` or `unlink`). Unlinking removes only the palette shortcuts.
 
 ### `services`: login services
 

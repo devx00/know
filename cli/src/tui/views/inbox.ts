@@ -4,9 +4,13 @@
  * with an instruction.
  */
 import { asksPerson, type InboxItem, isKnowdPrincipal, type Message, noticeTitle } from "@know/protocol";
+import { type Node, span, ui } from "@stencil-hq/tern";
 import { count, elapsed, removedLine, when } from "../../format.ts";
-import { type App, type Committed, docFor, type Place, View } from "../app.ts";
+import { avatarOf, chain, roleOf } from "../../tern/messaging.ts";
+import type { Native } from "../../tern/ui.ts";
+import { type App, type Committed, docFor, type Place, View, WAITING_POLL_MS } from "../app.ts";
 import { clock, day } from "../show.ts";
+import type { Res } from "../store.ts";
 import type { KeyEvent } from "../term/input.ts";
 import type { Canvas } from "../term/screen.ts";
 import { type Line, oneLine } from "../term/text.ts";
@@ -15,6 +19,8 @@ import { type Action, Doc, ListBox, Pane, seg, st, TextInput } from "../ui.ts";
 /** How long a conversation an item gathers is read back. */
 const HISTORY = 50;
 const REPLY_ROWS = 4;
+/** The answer box of the native screen, by the key it is focused by. */
+const REPLY = "inbox-reply";
 const BLOCK_FOR = [
 	{ value: "3600", label: "an hour" },
 	{ value: "86400", label: "a day" },
@@ -44,9 +50,19 @@ function isNotice(item: InboxItem): boolean {
 	return isKnowdPrincipal(item.from);
 }
 
+/** Whether an answer is still taken: nothing reads one to a notice, and an item set aside or handed on is closed. */
+function answerable(item: InboxItem): boolean {
+	return !isNotice(item) && (item.state === "new" || item.state === "answered");
+}
+
 /** The items the person has not dealt with: what the Inbox tab counts. */
 export function openInbox(app: App): InboxItem[] {
 	return app.use("inbox|open", () => app.request({ op: "inbox.list", state: "open" })).data ?? [];
+}
+
+/** How many conversations wait for the person's answer: what is shown, not waiting, is not counted. */
+export function waitingInbox(app: App): number {
+	return openInbox(app).filter(waits).length;
 }
 
 class ItemsPane extends Pane {
@@ -61,17 +77,55 @@ class ItemsPane extends Pane {
 		return this.view.state === "open" ? "Waiting for you" : "Everything that arrived";
 	}
 
-	render(c: Canvas, focused: boolean): void {
+	/** Takes what knowd lists into the list, and says what an empty list means. */
+	#load(): string {
 		const loaded = this.view.items();
 		this.list.set(loaded.data ?? []);
-		this.list.render(
-			c,
-			focused,
-			(item): Line[] => [
-				[seg(waits(item) ? "● " : "  ", st.warn), seg(isNotice(item) ? noticeTitle(item.last.body) : item.from.handle, st.who | st.bold), seg(`  ${elapsed(item.last.created_at)} ago`, st.dim)],
-				[seg(`  ${item.last.removed != null ? removedLine(item.last) : oneLine(item.last.body) || "(shared an entry)"}`, waits(item) ? st.plain : st.dim)],
-			],
-			loaded.error ?? (loaded.loading ? "Loading…" : this.view.state === "open" ? "Nothing waits for you. t shows what was answered, set aside or handed on." : "Nothing has arrived for you yet."),
+		return loaded.error ?? (loaded.loading ? "Loading…" : this.view.state === "open" ? "Nothing waits for you. t shows what was answered, set aside or handed on." : "Nothing has arrived for you yet.");
+	}
+
+	#lines(item: InboxItem): Line[] {
+		return [
+			[seg(waits(item) ? "● " : "  ", st.warn), seg(isNotice(item) ? noticeTitle(item.last.body) : item.from.handle, st.who | st.bold), seg(`  ${elapsed(item.last.created_at)} ago`, st.dim)],
+			[seg(`  ${item.last.removed != null ? removedLine(item.last) : oneLine(item.last.body) || "(shared an entry)"}`, waits(item) ? st.plain : st.dim)],
+		];
+	}
+
+	render(c: Canvas, focused: boolean): void {
+		const empty = this.#load();
+		this.list.render(c, focused, item => this.#lines(item), empty);
+	}
+
+	/** The items as Tern draws them: which of them are listed, what the inbox is, and the list; choosing one shows it beside. */
+	native(ctx: Native): Node {
+		const view = this.view;
+		const empty = this.#load();
+		return ui.col(
+			{ gap: "sm" },
+			ui.tabs({
+				variant: "segmented",
+				items: [
+					{ id: "open", label: "Waiting" },
+					{ id: "all", label: "All" },
+				],
+				active: view.state,
+				onSelect: ({ item }) => {
+					view.state = item === "all" ? "all" : "open";
+					view.app.redraw();
+				},
+			}),
+			ui.text(
+				span(
+					"When someone writes to you directly, the conversation waits here until you answer it, set it aside or hand it to an agent. A message sent to you as a person arrives on every instance of yours; what you do with it on one is done on all of them.",
+					"muted",
+				),
+			),
+			ctx.list(
+				this.list,
+				item => this.#lines(item),
+				empty,
+				() => (view.focus = 1),
+			),
 		);
 	}
 
@@ -92,7 +146,22 @@ class ItemPane extends Pane {
 	override min = 46;
 	override grow = 3;
 	readonly #doc = new Doc();
-	readonly #reply = new TextInput(true);
+	readonly #drafts = new Map<string, TextInput>();
+	#current = "";
+	#buffer = new TextInput(true);
+
+	/** A reply and its undo history must never move to the next sender on a live refresh. */
+	get #reply(): TextInput {
+		const id = this.item?.id ?? "";
+		if (id !== this.#current) {
+			if (this.#buffer.value) this.#drafts.set(this.#current, this.#buffer);
+			this.#buffer = this.#drafts.get(id) ?? new TextInput(true);
+			this.#drafts.delete(id);
+			this.#current = id;
+		}
+		return this.#buffer;
+	}
+
 	#typing = false;
 	#sending = false;
 	constructor(readonly view: InboxView) {
@@ -118,6 +187,12 @@ class ItemPane extends Pane {
 		if (this.#typing) this.#reply.paste(text);
 	}
 
+	/** The end of the conversation the item gathers. */
+	#history(item: InboxItem): Res<Message[]> {
+		const app = this.view.app;
+		return app.use(`inbox|history|${item.channel}`, () => app.request({ op: "channel.history", channel: item.channel, limit: HISTORY }));
+	}
+
 	render(c: Canvas, focused: boolean): void {
 		const app = this.view.app;
 		const item = this.item;
@@ -125,9 +200,9 @@ class ItemPane extends Pane {
 			c.line(0, [seg("Select what arrived to read it here.", st.dim)], 0, 1);
 			return;
 		}
-		const messages = app.use(`inbox|history|${item.channel}`, () => app.request({ op: "channel.history", channel: item.channel, limit: HISTORY }));
+		const messages = this.#history(item);
 		// Nothing reads an answer to a notice, so no answer is asked for and the box is left out.
-		const box = !isNotice(item) && (item.state === "new" || item.state === "answered") ? Math.max(1, Math.min(REPLY_ROWS, this.#reply.rows(c.w - 4))) : 1;
+		const box = answerable(item) ? Math.max(1, Math.min(REPLY_ROWS, this.#reply.rows(c.w - 4))) : 1;
 		const body = c.sub(0, 0, c.w, c.h - box - 1);
 		this.#doc.set(
 			docFor(body.w - 2, doc => {
@@ -176,17 +251,100 @@ class ItemPane extends Pane {
 		this.#reply.render(c.sub(3, y, c.w - 4, box), focused && this.#typing, this.#typing ? "Type your answer" : "r answers; d sets aside; h hands it to an agent");
 	}
 
+	/**
+	 * The item as Tern draws it: who wrote and how it stands, the conversation it gathers in a
+	 * scroller that keeps to its end, the box to answer in, and what else can be done about it.
+	 */
+	native(ctx: Native): Node {
+		const view = this.view;
+		const app = view.app;
+		const item = this.item;
+		if (item === undefined) return ui.empty({ icon: "inbox", title: "Nothing selected", text: "Select what arrived to read it here." });
+		const key = `${REPLY}-${item.id}`;
+		const reply = this.#reply;
+		if (this.#typing) {
+			// A key asked for the box: here that is the field itself taking the keys.
+			this.#typing = false;
+			ctx.focus(key);
+		}
+		const notice = isNotice(item);
+		const open = answerable(item);
+		const messages = this.#history(item);
+		// Where a handed item went, and for a new session what became of starting it.
+		const handoff = item.state !== "handed" || item.handoff === null ? undefined : app.use("handoff|all", () => app.request({ op: "handoff.list", status: "all" }), WAITING_POLL_MS).data?.find(known => known.id === item.handoff);
+		const handed =
+			item.handed_to !== null
+				? `Handed to ${item.handed_to.handle}.`
+				: handoff === undefined || handoff.status === "pending"
+					? "Handed to a new session, which no host has started yet. A component on your machine that starts sessions has to be running for that."
+					: handoff.status === "claimed"
+						? `Handed to a new session, which ${handoff.host ?? "a host"} is starting.`
+						: handoff.status === "failed"
+							? `The new session could not be started: ${handoff.error ?? "no reason was given"}.`
+							: "Handed to a new session, which was started.";
+		return ui.col(
+			{ gap: "sm" },
+			ui.row(
+				{ gap: "sm", align: "center", wrap: true },
+				avatarOf(item.from),
+				ui.text(span(notice ? noticeTitle(item.last.body) : item.from.handle, "strong")),
+				ui.text(span(`${notice ? "this instance" : roleOf(app, item.from)}${item.for.id === app.me?.id ? "" : ` · to ${item.for.handle}`} · ${count(item.messages, "message")} · ${when(item.updated_at)}`, "muted")),
+				ui.badge(
+					{ tone: waits(item) ? "warning" : item.state === "answered" || item.state === "handed" ? "success" : "muted" },
+					item.state === "new" && !asksPerson(item) ? "shown, not waiting" : STATE_WORDS[item.state],
+				),
+			),
+			item.state !== "handed" ? null : ui.text(span(`${handed}${item.prompt === null ? "" : ` Your instruction: ${item.prompt}`}`, item.handed_to === null && handoff?.status === "failed" ? "error" : "muted")),
+			ui.scroll(
+				{ key: `chain-${item.id}`, stick: "end", max: { h: `${Math.max(8, ctx.rows - 20)}lines` } },
+				chain(ctx, messages.data ?? []),
+				messages.data !== undefined ? null : ui.text(span(messages.error ?? "Loading the conversation…", messages.error === null ? "muted" : "error")),
+			),
+			open
+				? ui.row(
+					{ gap: "sm", align: "end" },
+					ui.col(
+						{ grow: 1, basis: 0 },
+						ctx.input(key, reply.value, next => (reply.value = next), {
+							placeholder: "Your answer, posted in the conversation as you. Enter sends, Shift+Enter starts a new line.",
+							submit: () => this.#respond(),
+							multiline: true,
+						}),
+					),
+					ctx.button(
+						this.#sending ? "Sending" : "Send",
+						() => {
+							this.#respond();
+							ctx.focus(key);
+						},
+						"primary",
+					),
+				)
+				: ui.text(span(notice ? "This instance wrote it; nothing reads an answer." : `${STATE_WORDS[item.state]}: nothing more is asked of you.`, "muted")),
+			ui.row(
+				{ gap: "sm", align: "center", wrap: true },
+				ctx.actions(view.itemActions(item), { omit: ["t"] }),
+				open ? ctx.button("Block the sender", () => view.block(item), "danger", "Set it aside and refuse what the sender asks of this instance from now on. It asks first for whom and for how long.") : null,
+			),
+		);
+	}
+
 	#respond(): void {
 		const app = this.view.app;
 		const item = this.item;
-		const body = this.#reply.value.trim();
+		const reply = this.#reply;
+		const sent = reply.value;
+		const body = sent.trim();
 		if (item === undefined || body === "" || this.#sending) return;
 		this.#sending = true;
 		app.request({ op: "inbox.respond", id: item.id, body }).then(
 			() => {
 				this.#sending = false;
-				this.#typing = false;
-				this.#reply.value = "";
+				if (item.id === this.item?.id) this.#typing = false;
+				if (reply.value === sent) {
+					reply.value = "";
+					this.#drafts.delete(item.id);
+				}
 				app.store.invalidate("inbox|");
 				app.store.invalidate("ch|");
 				app.say("Answered.");
@@ -218,9 +376,8 @@ class ItemPane extends Pane {
 	override actions(): Action[] {
 		const item = this.item;
 		if (item === undefined) return [];
-		const answerable = !isNotice(item) && (item.state === "new" || item.state === "answered");
 		return [
-			...(answerable ? [{ key: "r", label: "answer", help: "Write an answer: Enter sends it into the conversation, Esc leaves the box.", run: () => (this.#typing = true) }] : []),
+			...(answerable(item) ? [{ key: "r", label: "answer", help: "Write an answer: Enter sends it into the conversation, Esc leaves the box.", run: () => (this.#typing = true) }] : []),
 			...this.view.itemActions(item),
 		];
 	}
@@ -233,6 +390,19 @@ export class InboxView extends View {
 
 	panes(): Pane[] {
 		return [this.#items, this.#item];
+	}
+
+	/** The page as Tern draws it: what arrived on the left, the one chosen beside it. */
+	native(ctx: Native): Node {
+		// The list first: what is selected in it is what the other pane shows.
+		const items = this.#items.native(ctx);
+		return ctx.panes(
+			[
+				{ title: this.#items.title(), body: items, grow: 2 },
+				{ title: this.#item.title(), body: this.#item.native(ctx), grow: 3 },
+			],
+			this,
+		);
 	}
 
 	get selected(): InboxItem | undefined {
@@ -253,7 +423,9 @@ export class InboxView extends View {
 	}
 
 	override go(place: Place): void {
-		if (place.view === "inbox" && place.item !== undefined) this.#items.list.select(place.item);
+		if (place.view !== "inbox") return;
+		if (place.all !== undefined) this.state = place.all ? "all" : "open";
+		if (place.item !== undefined) this.#items.list.select(place.item);
 	}
 
 	override status(): Line | null {
@@ -268,7 +440,8 @@ export class InboxView extends View {
 		return said;
 	}
 
-	#dismiss(item: InboxItem): void {
+	/** Sets an item aside. `block`: the form opens with blocking the sender already chosen. */
+	#dismiss(item: InboxItem, block = false): void {
 		const app = this.app;
 		// A notice is this instance's own word: there is no sender to refuse, so nothing is offered
 		// but setting it aside.
@@ -281,21 +454,21 @@ export class InboxView extends View {
 			fields: notice
 				? []
 				: [
-						{ kind: "toggle", id: "block", label: "Block the sender", value: false },
-						{
-							kind: "choice",
-							id: "what",
-							label: "Block",
-							options: [
-								{ value: "principal", label: `${item.from.handle} alone` },
-								{ value: "person", label: "the person, and the agents that work for them" },
-								{ value: "instance", label: "their whole instance" },
-							],
-							when: values => values.on("block"),
-						},
-						{ kind: "choice", id: "for", label: "For", options: BLOCK_FOR, when: values => values.on("block") },
-						{ kind: "text", id: "reason", label: "Reason", when: values => values.on("block"), hint: "Kept with the block; not told to the sender." },
-					],
+					{ kind: "toggle", id: "block", label: "Block the sender", value: block },
+					{
+						kind: "choice",
+						id: "what",
+						label: "Block",
+						options: [
+							{ value: "principal", label: `${item.from.handle} alone` },
+							{ value: "person", label: "the person, and the agents that work for them" },
+							{ value: "instance", label: "their whole instance" },
+						],
+						when: values => values.on("block"),
+					},
+					{ kind: "choice", id: "for", label: "For", options: BLOCK_FOR, when: values => values.on("block") },
+					{ kind: "text", id: "reason", label: "Reason", when: values => values.on("block"), hint: "Kept with the block; not told to the sender." },
+				],
 			submit: "Set aside",
 			check: values => (values.on("block") && item.from.home === null && values.text("what") === "instance" ? "That principal is of this instance: there is no instance to block." : null),
 			run: async values => {
@@ -315,6 +488,11 @@ export class InboxView extends View {
 		});
 	}
 
+	/** Sets an item aside and blocks who wrote, having asked whom exactly and for how long. */
+	block(item: InboxItem): void {
+		this.#dismiss(item, true);
+	}
+
 	#hand(item: InboxItem): void {
 		const app = this.app;
 		app.form({
@@ -322,7 +500,7 @@ export class InboxView extends View {
 			intro: "An agent you name is sent the conversation and your instruction by direct message. A new session is started on the host instead, with the instruction as its first task.",
 			fields: [
 				{ kind: "choice", id: "where", label: "Hand to", options: [{ value: "agent", label: "an agent that is running or known" }, { value: "session", label: "a new session" }] },
-				{ kind: "pick", id: "to", label: "Agent", options: app.principalChoices("agents"), when: values => values.text("where") === "agent" },
+				{ kind: "pick", id: "to", label: "Agent", ...app.recipients("agents"), when: values => values.text("where") === "agent" },
 				{ kind: "text", id: "project", label: "Project", when: values => values.text("where") === "session", hint: "Which project the new session works in. Empty: the host decides." },
 				{ kind: "text", id: "cwd", label: "Directory", when: values => values.text("where") === "session", hint: "Where on the host to start it. Empty: the host decides." },
 				{ kind: "area", id: "prompt", label: "Instruction", hint: "What the agent is to do about it. Optional." },

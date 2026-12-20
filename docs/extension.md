@@ -266,6 +266,7 @@ What a subcommand shows is drawn in the transcript and saved with the session bu
 | `/know rename <name>\|<project>/<name>` | Give the session's agent another handle (a bare name stays in the current project). It stays the same principal: what it recorded, its direct channels, tasks and grants keep to it, and scopes and groups that named the old handle name the new one. A session that declares the old handle without having been this principal becomes a new one. |
 | `/know scope [<selector>...\|reset]` | Show, set or clear the scope given to whatever the session creates without one. It replaces `scope.entries`, `scope.tasks` and `scope.channels` for this session. |
 | `/know open` | Open the web UI in the browser. |
+| `/know tern [view]` | Open [Know in Tern](tui.md#inside-tern) in a new tab in this working directory. For example, `/know tern tasks` opens the board. Both `tern` and `know` must be on the path. |
 | `/know help` | The list of subcommands. |
 
 The identity and the scope you choose are recorded in the session and restored when it is resumed.

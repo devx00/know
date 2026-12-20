@@ -10,7 +10,7 @@ import { type App, scopeOf, scopeProblem, WAITING_POLL_MS } from "../app.ts";
 import { Feed } from "../feed.ts";
 import type { Choice, Field, Values } from "../forms.ts";
 import { oneLine } from "../term/text.ts";
-import { type Action, seg, st } from "../ui.ts";
+import { type Action, type DocBuilder, seg, st } from "../ui.ts";
 import { listPanes, type Section } from "./section.ts";
 
 /** How a link came about, as the People page reads it out; every way one can, so that none goes unworded. */
@@ -114,6 +114,30 @@ function inviteWords(invite: InviteInfo): string[] {
 	];
 }
 
+/** This instance as others reach it, which is what its invites and its log are about. */
+function aboutInstance(app: App, doc: DocBuilder): void {
+	const loaded = app.use("inst|instance", () => app.request({ op: "instance.get" }), WAITING_POLL_MS);
+	const info = loaded.data;
+	if (info === undefined) {
+		doc.note(loaded.error ?? "Loading…");
+		return;
+	}
+	const id = info.id;
+	if (id === null) {
+		doc.text(info.name ?? "This instance", st.bold);
+		doc.text("This instance has no link endpoint yet, so it has no id and cannot be linked with other instances. Everything else in Know works as before.");
+		doc.note("To enable it, run `know-link run` on the host and give knowd the secret it creates (KNOW_LINK_SECRET_FILE). The steps are in docs/collaboration.md, under “Running a linked instance”.");
+		return;
+	}
+	doc.line([seg(info.name ?? "This instance", st.bold), seg(info.linked ? "  link endpoint attached" : "  link endpoint detached", info.linked ? st.good : st.warn)]);
+	doc.field("Instance id", id);
+	doc.field("Dialled at", info.hints.length > 0 ? info.hints.join(", ") : "no direct address reported");
+	doc.field("Relays", info.relays.length > 0 ? info.relays.join(", ") : "none reported");
+	doc.link("Copy the instance id", () => app.copy(id, "this instance's id"), "copy-id");
+	doc.link("The instances it is linked with, what each may do here and the requests that wait are on People", () => app.go({ view: "people" }), "people");
+	if (!info.linked) doc.text("The link endpoint is not attached. Nothing reaches or leaves this instance until it is back (`know-link status` on the host says why). Everything below can still be set up in the meantime.", st.warn);
+}
+
 function invitesSection(app: App): Section {
 	const create = (): void =>
 		app.form({
@@ -174,6 +198,7 @@ function invitesSection(app: App): Section {
 		});
 	const { items, panes } = listPanes<InviteInfo>({
 		title: () => "Invites",
+		about: doc => aboutInstance(app, doc),
 		load: () => app.use("inst|invites", () => app.request({ op: "invite.list" }), WAITING_POLL_MS),
 		key: invite => invite.id,
 		row: invite => [
@@ -313,6 +338,8 @@ function logSection(app: App): Section {
 	let feed = make();
 	const { items, panes } = listPanes<PeerLogEntry>({
 		title: () => `Request log${peer === null ? "" : `: ${app.peerName(peer)}`}`,
+		about: doc => aboutInstance(app, doc),
+		retry: () => feed.refresh(),
 		load: () => {
 			// Nothing of it is pushed, so the latest page is asked for again while the log is on screen.
 			if (!feed.loading && Date.now() - asked > WAITING_POLL_MS) {
