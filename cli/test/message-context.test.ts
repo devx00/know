@@ -122,6 +122,38 @@ describe("trusted message context cadence", () => {
 		expect(host.sent).toEqual([]);
 	});
 
+	test("a native Anthropic compaction stays first, joined to the turn kept behind it and its tool results", async () => {
+		const summary = { role: "compactionSummary", content: "summary", providerPayload: { type: "anthropicCompaction", provider: "anthropic", content: "summary", signature: "sig" } };
+		const call = (id: string): Visible => ({ role: "assistant", content: `calls ${id}` });
+		const result = (id: string): Visible => ({ role: "toolResult", content: `result ${id}` });
+		const prompt: Visible = { role: "user", content: "continue" };
+		const cases: { before: Visible[]; after: Visible[] }[] = [
+			{ before: [summary], after: [] },
+			{ before: [summary], after: [prompt, call("a"), result("a")] },
+			{ before: [summary, call("a")], after: [prompt] },
+			{ before: [summary, call("a and b"), result("a"), result("b")], after: [call("c"), result("c"), incoming("one")] },
+			// The compacting response itself can hold the block.
+			{ before: [{ ...summary, role: "assistant" }, result("a")], after: [call("b"), result("b")] },
+		];
+		const host = harness();
+		registerMessageContext(host.pi);
+		for (const { before, after } of cases) {
+			const messages = await render(host, [...before, ...after]);
+			expect(messages.map(message => message.content)).toEqual([...before.map(message => message.content), guidance, ...after.map(message => message.content)]);
+			expect(await render(host, messages)).toEqual(messages);
+		}
+	});
+
+	test("a compaction that is sent as text keeps the notice first", async () => {
+		const host = harness();
+		registerMessageContext(host.pi);
+		const plain: Visible = { role: "compactionSummary", content: "summary" };
+		const other = { ...plain, providerPayload: { type: "openaiResponsesHistory" } };
+		for (const summary of [plain, other]) {
+			expect((await render(host, [summary, incoming("one")])).map(message => message.content)).toEqual([guidance, "summary", "from: api in one\n  payload"]);
+		}
+	});
+
 	test("a compaction saved while disconnected retains guidance on resume", async () => {
 		const host = harness();
 		registerMessageContext(host.pi);
