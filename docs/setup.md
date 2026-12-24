@@ -243,7 +243,16 @@ Answers: `extension` (`link` or `remove`).
 
 ### `tern`: Tern command palette
 
-`know setup tern` offers to link this checkout's `tern/` directory into Tern. Choose **Open Know** or a page in the Know group to run `know tern` in a new tab. Both `know` and `tern` must be on PATH. This is independent of the omp extension and hand-off settings.
+From a checkout on macOS or Linux, with the Tern CLI on PATH and the Know daemon configured:
+
+```sh
+bun install --frozen-lockfile
+bun run install:tern
+```
+
+This builds `dist/know`, links `~/.local/bin/know` to it without replacing an unrelated file there, and links and reloads this checkout's `tern/` directory through `know setup tern`. Keep the checkout, and run the command again to upgrade. If `know` is already on PATH, `know setup tern` alone links the plugin.
+
+Open Tern's command palette (Cmd-K on macOS, Ctrl-Shift-P elsewhere) and choose **Open New Know Block**. It opens a native Know block to the right of the focused block, or in a new tab if no block is focused. The page commands in the Know group still open new tabs. For a remote block the command runs on that host, which needs `know` installed. This is independent of the omp extension and hand-off settings.
 
 Use `know setup tern --yes --tern-plugin link` unattended, or `know setup tern --check` to check the link. A linked plugin follows the checkout; keep it in place. If you previously installed a copy, setup leaves it alone. To switch, review the copy, run `tern plugin remove know`, then link the plugin.
 

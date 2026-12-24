@@ -627,7 +627,7 @@ function tern(state: State, answers: Answers): Step[] {
 	if (plugin.source === null) throw new AnswerError("No Know checkout with the Tern plugin was found. Name one with --repo.");
 	if (!plugin.runnable) throw new AnswerError("Put a build of `know` with `know tern` on PATH for the palette to run.");
 	if (plugin.target === plugin.source && plugin.ready) return [];
-	return [{ kind: "run", argv: [state.tern, "plugin", "link", plugin.source], what: "open Know or one of its pages in a new tab from Tern's command palette" }];
+	return [{ kind: "run", argv: [state.tern, "plugin", "link", plugin.source], what: "add Open New Know Block and page shortcuts to Tern's command palette" }];
 }
 
 /**

@@ -45,8 +45,13 @@ drag the Zoom slider or use `+` and `-`, pan with the arrow keys, and press `0` 
 Click a node and choose **Focus** to center and enlarge it, or **Open** to read it.
 
 From omp, `/know tern` opens a new Tern tab; `/know tern tasks` goes straight to the board.
-For Tern's command palette, put `know` on PATH and run `know setup tern` to link this
-checkout's shortcuts. Choose **Open Know** or a page from the Know group.
+
+For Tern's command palette, run `bun run install:tern` from a checkout, or `know setup tern`
+if `know` is already on PATH ([setup](setup.md#tern-tern-command-palette)). Open the palette
+(Cmd-K on macOS, Ctrl-Shift-P elsewhere; not the workspace's own Ctrl-K search) and choose
+**Open New Know Block**. It opens a Know block to the right of the focused block, or in a new
+tab if no block is focused. The page commands in the Know group still open new tabs. For a
+remote block the command runs on that host, which needs `know` installed.
 `know setup tern --yes --tern-plugin unlink` removes the shortcuts without changing your data.
 
 The rest of this page covers the keyboard-driven `know tui` interface.

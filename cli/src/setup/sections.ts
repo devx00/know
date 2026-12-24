@@ -668,7 +668,7 @@ const EXTENSION: Section = {
 const TERN: Section = {
 	id: "tern",
 	title: "Tern command palette",
-	about: "Add Open Know and a shortcut for each page to Tern. These run `know tern` in a new tab only when chosen. A link follows this checkout as you upgrade.",
+	about: "Open New Know Block runs `know tern` beside the focused block. Page shortcuts open in new tabs. A link follows this checkout as you upgrade.",
 	check: state => {
 		const plugin = state.ternPlugin;
 		if (state.tern === null) return [off("Tern is not on PATH.")];

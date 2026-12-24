@@ -124,7 +124,7 @@ know setup
 
 The wizard reviews identity, daemon and optional link configuration, discovery, notifications, inference, starter types, the omp extension, Tern palette shortcuts and login services. It shows the proposed files and commands before applying changes. `know setup --check` reports setup state without changing it; `know setup <section>` handles one section. See [setup](docs/setup.md) for unattended operation and platform-specific services.
 
-In Tern, run `know tern`, or choose **Open Know** from the command palette after linking the shortcuts with `know setup tern`. To open the web UI instead:
+In Tern, run `know tern`. To add Know to Tern's command palette from a checkout on macOS or Linux, run `bun run install:tern` after `bun install --frozen-lockfile`, then choose **Open New Know Block** from the palette (Cmd-K on macOS, Ctrl-Shift-P elsewhere); see [Inside Tern](docs/tui.md#inside-tern). To open the web UI instead:
 
 ```sh
 know open     # http://127.0.0.1:7575/
