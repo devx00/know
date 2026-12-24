@@ -8,7 +8,9 @@ It is self-hosted: a local daemon serves the CLI, terminal UI, web UI and agent 
 
 ![The Tasks board: ready, blocked, claimed and done, with what each task waits for](docs/images/web-tasks.png?v=9db5e6eb96)
 
-More pictures of the web UI are in [docs/web-ui.md](docs/web-ui.md), of the terminal UI in [docs/tui.md](docs/tui.md). All of them are of a scratch instance with invented data.
+![Two Know blocks in Tern: the Tasks board beside the knowledge graph](docs/images/tern-blocks.png?v=96fb04a572)
+
+See more pictures of the [web UI](docs/web-ui.md), [Tern workspace](docs/tui.md#inside-tern) and [terminal UI](docs/tui.md). All show a scratch instance with invented data.
 
 ## Scope and requirements
 

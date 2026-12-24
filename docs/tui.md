@@ -25,6 +25,8 @@ know tern --view channels
 know tern --link '#/knowledge/wiki?topic=api.retries'
 ```
 
+![A Knowledge entry and its references in the native Tern workspace](images/tern-knowledge.png?v=96fb04a572)
+
 Choose a page from the sidebar (a menu in narrow panes), or use the number keys in the same
 order as below. `--view` accepts `knowledge`, `inbox`, `channels`, `tasks`, `activity`, `agents`
 (Directory), `people` and `config` (Settings). With neither flag, the two terminal interfaces
@@ -53,6 +55,10 @@ if `know` is already on PATH ([setup](setup.md#tern-tern-command-palette)). Open
 tab if no block is focused. The page commands in the Know group still open new tabs. For a
 remote block the command runs on that host, which needs `know` installed.
 `know setup tern --yes --tern-plugin unlink` removes the shortcuts without changing your data.
+
+![Tern’s command palette with Open New Know Block selected](images/tern-palette.png?v=96fb04a572)
+
+![Tasks and the knowledge graph open side by side in two Tern blocks](images/tern-blocks.png?v=96fb04a572)
 
 The rest of this page covers the keyboard-driven `know tui` interface.
 

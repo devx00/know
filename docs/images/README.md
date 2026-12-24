@@ -14,6 +14,9 @@ names, addresses and research.
 | `web-people.png` | People, by person, with Sam's local instance expanded to show its four agents; no linked peers |
 | `tui-knowledge.png` | `know tui`, the Knowledge page |
 | `tui-tasks.png` | `know tui`, the Tasks board |
+| `tern-palette.png` | Open New Know Block in Tern’s command palette |
+| `tern-blocks.png` | The Tasks board and knowledge graph in adjacent Tern blocks |
+| `tern-knowledge.png` | A Knowledge entry open in a zoomed Tern block |
 
 ## Retaking them
 
@@ -27,7 +30,7 @@ prevents browsers and image caches from continuing to show the previous capture.
 
 ### Isolated fixture
 
-One scratch daemon is enough for all seven images. Reuse installed dependencies and a cached Bun
+One scratch daemon is enough for all images. Reuse installed dependencies and a cached Bun
 runtime; no dependency installation, image build, model download or Rust build is needed. If
 resources are shared, obtain the fixture slot before starting it. The following example assumes
 an existing PostgreSQL container `know-db-1` on `know_default`, and a clean, dependency-equipped
@@ -109,6 +112,19 @@ including non-loopback hosts.
 With the supplied 15px Roboto Mono font, these terminal captures are 2764×1024 and 2764×864.
 Choose a terminal size before running the CLI rather than cropping its output afterwards.
 
+### Tern captures
+
+Run `tern serve` from a scratch directory and use `tern ctl` on its **own control socket**.
+In the headless shell’s temporary home, set `~/.know/config.yaml` to the scratch `daemon.url`
+and `user.name: sam`. Check `know config get daemon.url` there before opening any block:
+the shell may not inherit `KNOW_URL`. Load the current checkout with `plugins load /path/to/Know/tern`.
+
+Use `size 1600 1000 2`, `palette Open New Know Block` and `key Enter`. Zoom the new pane
+with `zoom`, open an entry and take `shot tern-knowledge`. Switch to `appearance dark`,
+open Tasks with `plugins run plugin.know.tasks` and take `shot tern-palette` after filtering
+the palette again. Press Enter, choose Graph in the new block, set `size 1680 860 2` and
+zoom the graph in once. Take `shot tern-blocks` and quit the headless window with `quit`.
+
 ### Review and cleanup
 
 Inspect **every image visually** for readable text, unclipped columns/labels, and any real name,
@@ -126,5 +142,5 @@ rm -f /tmp/know-shot-knowledge.html /tmp/know-shot-tasks.html
 ```
 
 Remove the disposable capture build only if this run created it. Verify that the fixture container
-and scratch database are absent, and report that evidence with the seven image dimensions/sizes.
+and scratch database are absent, and report that evidence with the image dimensions/sizes.
 Never stop live services or remove unrelated containers, caches, images or backups.
