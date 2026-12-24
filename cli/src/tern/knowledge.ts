@@ -218,63 +218,82 @@ export function isWithin(topic: string, ancestor: string): boolean {
 }
 
 /**
- * The topic hierarchy, each topic with the number of entries at and below it. A topic's name
- * goes to it (`pick`, with "" for all of them); its chevron opens and closes what lies below.
- * Topics on the way to the selected one are open; the rest is as the reader left it in `toggled`.
+ * The visible part of a topic rail changes only when its data, selection or expansion changes.
+ * Keeping it by the expansion map lets both rails for a view share the same traversal.
  */
-export function topicRail(ctx: Native, roots: readonly TopicNode[], selected: string, toggled: Map<string, boolean>, pick: (topic: string) => void): Node {
-	const rows: Node[] = [];
-	const row = (key: string, topic: string, name: string, total: number, depth: number, open: boolean | null, title?: string): void => {
-		rows.push(
-			ui.row(
-				{ key, role: topic === selected ? "selected" : "result", gap: "xs", align: "center" },
-				// Wide spaces, which are not collapsed: the indent of a level and the room of a chevron.
-				ui.text("\u2003".repeat(depth) + (open === null ? "\u2003\u2002" : "")),
-				open === null
-					? null
-					: ui.button({
-							size: "sm",
-							variant: "quiet",
-							icon: open ? "chev" : "chev-r",
-							aria: `${open ? "Close" : "Open"} ${topic}`,
-							onClick: () => {
-								toggled.set(topic, !open);
-								ctx.app.redraw();
-							},
-						}),
-				ui.text(
-					{
-						grow: 1,
-						truncate: "end",
-						title,
-						onClick: () => {
-							ctx.blur();
-							pick(topic);
-						},
-					},
-					span(name, topic === selected ? "strong" : undefined),
-				),
-				muted(String(total)),
-			),
-		);
-	};
-	row(
-		"#all",
-		"",
-		"All topics",
-		roots.reduce((sum, node) => sum + node.total, 0),
-		0,
-		null,
-	);
+interface VisibleTopics {
+	roots: readonly TopicNode[];
+	selected: string;
+	rows: TopicNode[];
+	selectedAt: number;
+	expanded(node: TopicNode, depth: number): boolean;
+}
+
+const visibleTopics = new WeakMap<Map<string, boolean>, VisibleTopics>();
+
+function topicsVisible(roots: readonly TopicNode[], selected: string, toggled: Map<string, boolean>): VisibleTopics {
+	const cached = visibleTopics.get(toggled);
+	if (cached?.roots === roots && cached.selected === selected) return cached;
+	const rows: TopicNode[] = [{ name: "All topics", topic: "", total: roots.reduce((sum, node) => sum + node.total, 0), own: 0, children: [] }];
+	let selectedAt = selected === "" ? 0 : -1;
+	const expanded = (node: TopicNode, depth: number): boolean =>
+		toggled.get(node.topic) ?? ((selected !== "" && isWithin(selected, node.topic)) || (depth === 0 && roots.length <= OPEN_ROOTS));
 	const level = (nodes: readonly TopicNode[], depth: number): void => {
 		for (const node of nodes) {
-			const open = node.children.length === 0 ? null : (toggled.get(node.topic) ?? ((selected !== "" && isWithin(selected, node.topic)) || (depth === 0 && roots.length <= OPEN_ROOTS)));
-			row(keyFor(node.topic), node.topic, node.name, node.total, depth, open, `${node.topic}: ${node.own} here, ${node.total - node.own} below`);
-			if (open === true) level(node.children, depth + 1);
+			if (node.topic === selected) selectedAt = rows.length;
+			rows.push(node);
+			if (node.children.length > 0 && expanded(node, depth)) level(node.children, depth + 1);
 		}
 	};
 	level(roots, 0);
-	return ui.col({ gap: "none" }, rows);
+	const result = { roots, selected, rows, selectedAt, expanded };
+	visibleTopics.set(toggled, result);
+	return result;
+}
+
+/**
+ * A topic hierarchy, with its visible rows paged so a broad tree does not mount one control per
+ * topic. The selected topic remains on screen, including when it is deep in the hierarchy.
+ */
+export function topicRail(ctx: Native, roots: readonly TopicNode[], selected: string, toggled: Map<string, boolean>, pick: (topic: string) => void, paged: Paged): Node {
+	const { rows: visible, selectedAt, expanded } = topicsVisible(roots, selected, toggled);
+	const from = paged.start(visible.length, selectedAt < 0 ? 0 : selectedAt);
+	const rows = visible.slice(from, from + paged.size).map(node => {
+		const { topic, name, total } = node;
+		const depth = topic === "" ? 0 : topic.split(".").length - 1;
+		const open = node.children.length === 0 ? null : expanded(node, depth);
+		return ui.row(
+			{ key: topic === "" ? "#all" : keyFor(topic), role: topic === selected ? "selected" : "result", gap: "xs", align: "center" },
+			ui.text("\u2003".repeat(depth) + (open === null ? "\u2003\u2002" : "")),
+			open === null
+				? null
+				: ui.button({
+					size: "sm",
+					variant: "quiet",
+					icon: open ? "chev" : "chev-r",
+					aria: `${open ? "Close" : "Open"} ${topic}`,
+					onClick: () => {
+						toggled.set(topic, !open);
+						visibleTopics.delete(toggled);
+						ctx.app.redraw();
+					},
+				}),
+			ui.text(
+				{
+					grow: 1,
+					truncate: "end",
+					title: topic === "" ? undefined : `${topic}: ${node.own} here, ${total - node.own} below`,
+					onClick: () => {
+						ctx.blur();
+						pick(topic);
+					},
+				},
+				span(name, topic === selected ? "strong" : undefined),
+			),
+			muted(String(total)),
+		);
+	});
+	return ui.col({ gap: "none" }, rows, paged.node(ctx, visible.length, "topics"));
 }
 
 /**
@@ -294,7 +313,7 @@ export class Typed {
 		readonly applied: () => string,
 		readonly apply: (text: string) => void,
 		readonly problem: (typed: string) => string | null = () => null,
-	) {}
+	) { }
 
 	/** Why what is typed is not applied, or null. Read after `node`, which takes in what was applied from elsewhere. */
 	get wrong(): string | null {
@@ -337,7 +356,7 @@ export class Paged {
 	#page = 0;
 	#index = -1;
 
-	constructor(readonly size: number) {}
+	constructor(readonly size: number) { }
 
 	/** Where the page starts among `total` items, of which the one at `index` is selected. */
 	start(total: number, index = 0): number {

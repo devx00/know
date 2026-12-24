@@ -68,6 +68,9 @@ export async function listActivity(sql: SQL, caller: Caller, req: Req<"activity.
 	const found = await all({ before: req.before }, limit + 1);
 	const last = found[limit - 1];
 	if (found.length <= limit || last === undefined) return found;
+	// Each share supplied one extra item. If none of those can be in the boundary
+	// millisecond, this page is already complete, including ties between kinds.
+	if (found[limit]?.at !== last.at) return found.slice(0, limit);
 	// More was found than fits. Of each kind, whatever is newer than the last item's millisecond is
 	// among the found; that millisecond itself may have been cut by the limit, so it is read again.
 	const newer = found.filter(item => item.at > last.at);

@@ -1,5 +1,5 @@
 /** One entry, read in a pane: its data by its type's schema, what is known about it, and everything that can be done to it. */
-import type { EntryDetail, EntryResult, EntryStub, LinkedEntry, Note, TypeDef } from "@know/protocol";
+import type { Entry, EntryDetail, EntryResult, EntryStub, LinkedEntry, Note, TypeDef } from "@know/protocol";
 import { type Children, type Node, span, toJson, ui } from "@stencil-hq/tern";
 import { confidenceText, count, curatedMark, elapsed, partyNames, sourceWriters, when, yaml } from "../../format.ts";
 import { banner, entryBadges, entryData, fact, heading, link, muted, scopeBadges } from "../../tern/knowledge.ts";
@@ -79,6 +79,7 @@ export class EntryPane extends Pane {
 	override min = 44;
 	override grow = 3;
 	open: Open | null = null;
+	#preview: EntryResult | null = null;
 	readonly #doc = new Doc();
 	readonly #app: App;
 	/** Shows another entry in this pane's place: a reference was followed. */
@@ -95,12 +96,17 @@ export class EntryPane extends Pane {
 		this.#narrow = narrow;
 	}
 
-	show(open: Open | null): void {
+	show(target: Open | EntryResult | null): void {
+		const open = target && "home" in target ? { id: target.id, instance: target.home, revision: null } : target;
+		this.#preview = target && "home" in target ? target : null;
 		const same = open !== null && this.open !== null && open.id === this.open.id && open.instance === this.open.instance && open.revision === this.open.revision;
 		// Another revision of the entry is read where the last one was; another entry from its start.
 		if (open?.id !== this.open?.id || open?.instance !== this.open?.instance) this.#tab = "fields";
 		this.open = open;
 		if (!same) this.#doc.toStart();
+		// Start the selected result's request before the next frame builds the surrounding
+		// list or wiki. The render reads the same store slot; it never issues a second get.
+		if (!same && this.#preview !== null) this.#detail();
 	}
 
 	#where(): { instance?: string } {
@@ -130,7 +136,7 @@ export class EntryPane extends Pane {
 	}
 
 	/** A type of another instance is known here only if it is defined here too; without it the data is shown as it is stored. */
-	#type(entry: EntryDetail): TypeDef | undefined {
+	#type(entry: Entry): TypeDef | undefined {
 		return this.#app.use(`types|get|${entry.type}|${entry.version}`, () => this.#app.request({ op: "type.get", name: entry.type, version: entry.version })).data;
 	}
 
@@ -617,7 +623,16 @@ export class EntryPane extends Pane {
 		if (open === null || detail === null) return ui.empty({ variant: "inline", title: "No entry is open", text: "Select an entry to read it here." });
 		const leave = close === null ? null : ctx.button(close.label, () => close.run(), "quiet");
 		const entry = detail.data;
-		if (entry === undefined) return ui.col({ gap: "sm" }, leave, detail.error === null ? ui.shimmer("Loading the entry") : banner("error", "error", detail.error));
+		if (entry === undefined) {
+			if (detail.error !== null) return ui.col({ gap: "sm" }, leave, banner("error", "error", detail.error));
+			// A clicked result already contains its readable fields. Show them on this frame;
+			// only the fresh detail response can supply actions, links and revision state.
+			const source = this.#preview;
+			if (!source || source.restricted || !detail.loading) return ui.col({ gap: "sm" }, leave, ui.shimmer("Loading the entry"));
+			return ui.col({ gap: "md" }, ui.text(span(source.title, "title")), leave, muted(`Loading details · ${source.topic}`),
+				this.#fields(ctx, source, open, layout === "pane" ? "facts" : "document"));
+		}
+		this.#preview = null;
 		const note = entry.type === NOTE_TYPE;
 		return ui.col(
 			{ gap: "md" },
@@ -738,10 +753,10 @@ export class EntryPane extends Pane {
 			remote && entry.related_scopes.length === 0
 				? null
 				: fact(
-						"Related scopes",
-						entry.related_scopes.length === 0 ? muted("none") : entry.related_scopes.map(selector => (remote ? ui.badge({ tone: "info" }, selector) : narrowing(selector, { scope: [selector] }, `Look only in ${selector}`))),
-						"Other scopes that hold knowledge related to this entry. Naming a scope here gives nobody access to it.",
-					),
+					"Related scopes",
+					entry.related_scopes.length === 0 ? muted("none") : entry.related_scopes.map(selector => (remote ? ui.badge({ tone: "info" }, selector) : narrowing(selector, { scope: [selector] }, `Look only in ${selector}`))),
+					"Other scopes that hold knowledge related to this entry. Naming a scope here gives nobody access to it.",
+				),
 			fact("Id", ui.text(span(entry.id, "mono"))),
 		);
 	}
@@ -804,15 +819,17 @@ export class EntryPane extends Pane {
 	}
 
 	/** The data by the type's schema, references as links to the entries they name. */
-	#fields(ctx: Native, entry: EntryDetail, open: Open, layout: "facts" | "document"): Node {
+	#fields(ctx: Native, entry: Entry | EntryDetail, open: Open, layout: "facts" | "document"): Node {
+		const refs = "links" in entry ? entry.links : [];
+		const links = refs.length === 0 ? [] : this.#links(open, "out").data ?? [];
 		return entryData(
 			ctx,
 			`${entry.id}:${entry.revision}`,
 			entry.data,
 			this.#type(entry)?.schema ?? null,
 			{
-				types: new Map<string, string>(entry.links.map(link => [`${link.via}\n${link.id.toLowerCase()}`, link.type])),
-				entries: new Map<string, EntryResult>((this.#links(open, "out").data ?? []).map(({ entry: target }) => [target.id.toLowerCase(), target])),
+				types: new Map<string, string>(refs.map(link => [`${link.via}\n${link.id.toLowerCase()}`, link.type])),
+				entries: new Map<string, EntryResult>(links.map(({ entry: target }) => [target.id.toLowerCase(), target])),
 				// What an entry of another instance refers to is on that instance too.
 				open: id => this.#navigate({ id, instance: open.instance, revision: null }),
 			},
@@ -992,23 +1009,23 @@ export class EntryPane extends Pane {
 		const app = this.#app;
 		const note = this.#noteOf(entry.id).data;
 		const context = note?.context ?? (typeof entry.data.context === "string" && entry.data.context !== "" ? entry.data.context : null);
-		const about = (this.#links(open, "out").data ?? []).filter(link => link.via === "about");
+		const about = entry.links.some(link => link.via === "about") ? (this.#links(open, "out").data ?? []).filter(link => link.via === "about") : [];
 		const resolution = note?.resolution ?? null;
 		const fold = (key: string, head: string, body: Node): Node => ui.section({ key, head, collapsible: true, collapsed: true }, body);
 		return [
 			resolution !== null
 				? banner(
-						"resolved",
-						"neutral",
-						ui.text(span(`${OUTCOME_WORDS[resolution.outcome]}${resolution.entries.length > 0 ? ` ${count(resolution.entries.length, "entry", "entries")}` : ""}`, "strong"), ` by ${resolution.by.handle} on ${when(resolution.at)}. ${resolution.reason}`),
-						resolution.entries.map(id =>
-							this.#linked(
-								ctx,
-								id,
-								app.use(`e|get|${id}||`, () => app.request({ op: "entry.get", id })).data,
-							),
+					"resolved",
+					"neutral",
+					ui.text(span(`${OUTCOME_WORDS[resolution.outcome]}${resolution.entries.length > 0 ? ` ${count(resolution.entries.length, "entry", "entries")}` : ""}`, "strong"), ` by ${resolution.by.handle} on ${when(resolution.at)}. ${resolution.reason}`),
+					resolution.entries.map(id =>
+						this.#linked(
+							ctx,
+							id,
+							app.use(`e|get|${id}||`, () => app.request({ op: "entry.get", id })).data,
 						),
-					)
+					),
+				)
 				: entry.retired
 					? banner("resolved", "neutral", "This note is resolved.")
 					: banner("unreviewed", "warning", ui.text(span("A note, not reviewed. ", "strong"), `${entry.created_by.handle} thought this worth knowing and wrote it down as it is. Nobody has checked it or turned it into an entry yet.`)),

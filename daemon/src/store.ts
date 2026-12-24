@@ -47,7 +47,7 @@ import { vocabularyHints } from "./vocabulary.ts";
 type Req<O extends Request["op"]> = Extract<Request, { op: O }>;
 
 /** An error whose message is safe and useful to return to the client. */
-export class KnowError extends Error {}
+export class KnowError extends Error { }
 
 /**
  * Compiled validators by `name@version`. Type versions are immutable, so entries never go stale.
@@ -827,17 +827,17 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 		// Left out rather than null: a revision nobody curated carries neither field.
 		...(r.curator_id !== null && r.curator_handle !== null && r.curator_kind !== null && r.curator_name !== null && r.note_id !== null
 			? {
-					curated_by: {
-						id: r.curator_id,
-						handle: r.curator_handle,
-						kind: r.curator_kind,
-						project: r.curator_project,
-						name: r.curator_name,
-						owner: r.curator_owner,
-						home: r.curator_home,
-					},
-					note: r.note_id,
-				}
+				curated_by: {
+					id: r.curator_id,
+					handle: r.curator_handle,
+					kind: r.curator_kind,
+					project: r.curator_project,
+					name: r.curator_name,
+					owner: r.curator_owner,
+					home: r.curator_home,
+				},
+				note: r.note_id,
+			}
 			: {}),
 		session: r.session_id,
 		retired: r.retired,
@@ -857,13 +857,13 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
 		imported:
 			r.imported_instance !== null && r.imported_revision !== null && r.imported_at !== null
 				? {
-						instance: r.imported_instance,
-						revision: r.imported_revision,
-						at: r.imported_at.toISOString(),
-						stopped: r.imported_stopped,
-						author: r.imported_author,
-						reviser: r.imported_reviser,
-					}
+					instance: r.imported_instance,
+					revision: r.imported_revision,
+					at: r.imported_at.toISOString(),
+					stopped: r.imported_stopped,
+					author: r.imported_author,
+					reviser: r.imported_reviser,
+				}
 				: null,
 	};
 }
@@ -873,9 +873,9 @@ export function toEntryHead(r: EntryHeadRow): EntryHead {
  * similarity is null unless the query is semantic and the revision has an embedding.
  */
 type EntryRow = EntryHeadRow & { similarity: number | null } & (
-		| { readable: true; title: string; data: Record<string, unknown> }
-		| { readable: false; title: null; data: null }
-	);
+	| { readable: true; title: string; data: Record<string, unknown> }
+	| { readable: false; title: null; data: null }
+);
 
 function toEntryResult(r: EntryRow): EntryResult {
 	const head = r.similarity === null ? toEntryHead(r) : { ...toEntryHead(r), similarity: r.similarity };
@@ -1038,11 +1038,17 @@ interface MatchMode {
 
 /**
  * An {@link EntryFilter} as SQL, to be put into a statement that reads `entry_revisions e`:
- * `walks` after `with recursive`, `where` as the condition.
+ * `walks` before the select (empty without link filters), `where` as the condition.
  */
 interface Matching {
 	walks: SQL.Query<unknown>;
 	where: SQL.Query<unknown>;
+}
+
+/** An uncorrelated subquery: PostgreSQL checks the reader once per statement, not per entry.
+ * A null key set is the database's marker for a person who can read every scope. */
+function readsAll(sql: SQL, reader: Principal): SQL.Query<unknown> {
+	return sql`(select know_reader_keys(${reader.id}::uuid) is null)`;
 }
 
 /**
@@ -1056,38 +1062,58 @@ interface Matching {
  * async function it would be run instead of handed over.
  */
 async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matching> {
-	const ids = q.ids ? sql.array(q.ids, "TEXT") : null;
-	const seqs = q.seqs ? sql.array(q.seqs.map(String), "TEXT") : null;
-	const revision = q.revision ?? null;
-	const types = q.types ? sql.array(q.types, "TEXT") : null;
-	const topic = q.topic ?? null;
-	const tags = q.tags ? sql.array(q.tags, "TEXT") : null;
-	const where = q.where ? JSON.stringify(q.where) : null;
-	const text = q.text ?? null;
-	const afterSeq = q.afterSeq ?? null;
-	const notSession = q.notSession ?? null;
-	const minConfidence = q.minConfidence ?? null;
-	const retiredOnly = q.retiredOnly ?? false;
-	const includeRetired = retiredOnly || (q.includeRetired ?? false);
-	const notes: NotesMode = q.notes ?? "include";
-	const creators = q.creators ? sql.array(q.creators, "TEXT") : null;
-	const everyRevision = mode.everyRevision;
-	const currentOnly = !everyRevision && q.seqs === undefined && q.revision === undefined;
-	const readableOnly = q.readableOnly ?? false;
-	const readableWalks = q.readableWalks ?? false;
-	const branchProject = q.onBranch?.project ?? null;
-	const branchName = q.onBranch?.name ?? null;
-	const writers = q.writers ? sql.array(q.writers, "TEXT") : null;
-	const revisers = q.revisers ? sql.array(q.revisers, "TEXT") : null;
-	const inScopes = q.inScopes ? sql.array(q.inScopes, "TEXT") : null;
-	const before = q.revised?.before ?? null;
-	const instant = q.revised?.instant ?? null;
+	// Emit just the filters in use. In particular a generic prepared plan must still see the
+	// current-revision predicate and the id lookup, not a series of nullable OR conditions.
+	const terms: SQL.Query<unknown>[] = [];
+	if (q.ids) terms.push(sql`e.entry_id = any(${sql.array(q.ids, "TEXT")}::text[]::uuid[])`);
+	if (q.seqs) terms.push(sql`e.seq = any(${sql.array(q.seqs.map(String), "TEXT")}::text[]::bigint[])`);
+	if (q.revision !== undefined) terms.push(sql`e.revision = ${q.revision}`);
+	if (!mode.everyRevision && q.seqs === undefined && q.revision === undefined) {
+		terms.push(sql`e.current`);
+		if (!q.includeRetired && !q.retiredOnly) terms.push(sql`not e.retired`);
+	}
+	if (q.retiredOnly) terms.push(sql`e.retired`);
+	if (q.notes === "exclude") terms.push(sql`e.type_name <> ${NOTE_TYPE}`);
+	if (q.notes === "only") terms.push(sql`e.type_name = ${NOTE_TYPE}`);
+	if (q.creators) terms.push(sql`exists (
+		select 1 from entries en where en.id = e.entry_id and en.created_by = any(${sql.array(q.creators, "TEXT")}::text[]::uuid[]))`);
+	if (mode.everyRevision) terms.push(sql`e.notify`);
+	if (q.types) terms.push(sql`e.type_name = any(${sql.array(q.types, "TEXT")}::text[])`);
+	if (q.topic !== undefined) terms.push(sql`(e.topic = ${q.topic} or starts_with(e.topic, ${q.topic + "."}))`);
+	if (q.tags) terms.push(sql`e.tags @> ${sql.array(q.tags, "TEXT")}::text[]`);
+	if (q.where) terms.push(sql`e.data @> ${JSON.stringify(q.where)}::text::jsonb`);
+	if (q.text !== undefined) terms.push(sql`e.search @@ websearch_to_tsquery('english', ${q.text})`);
+	if (q.afterSeq !== undefined) terms.push(sql`e.seq > ${q.afterSeq}`);
+	if (q.notSession !== undefined) terms.push(sql`e.session_id <> ${q.notSession}`);
+	if (mode.embedded) terms.push(sql`e.embedding is not null`);
+	if (q.onBranch) terms.push(sql`(e.branch_project is distinct from ${q.onBranch.project} or e.branch_name = ${q.onBranch.name})`);
+	if (q.revised?.before !== undefined) terms.push(sql`e.revised_at < ${q.revised.before}::text::timestamptz`);
+	if (q.revised?.instant !== undefined) terms.push(sql`(e.revised_at >= ${q.revised.instant}::text::timestamptz
+		and e.revised_at < ${q.revised.instant}::text::timestamptz + interval '1 millisecond')`);
+	if (q.revisers) terms.push(sql`e.revised_by = any(${sql.array(q.revisers, "TEXT")}::text[]::uuid[])`);
+	if (q.writers) {
+		const writers = sql.array(q.writers, "TEXT");
+		terms.push(sql`(e.revised_by = any(${writers}::text[]::uuid[]) or exists (
+			select 1 from entries en where en.id = e.entry_id and en.created_by = any(${writers}::text[]::uuid[])))`);
+	}
+	if (q.inScopes) terms.push(sql`exists (
+		select 1 from entries en where en.id = e.entry_id and en.scope && ${sql.array(q.inScopes, "TEXT")}::text[])`);
+	if (q.minConfidence !== undefined) terms.push(sql`e.confidence >= ${q.minConfidence}::float8`);
 	// Refused before anything is searched or embedded when it names a scope the reader may not search.
 	const searchIn = q.search ? await searchedScopes(sql, q.reader, q.search) : null;
-	const searched = searchIn ? sql.array(searchIn.scopes, "TEXT") : null;
-	const searchOwn = searchIn?.own ?? false;
-	const byScope = searched !== null || readableOnly;
-	// The far end of each link filter and the fields that lead there; `hops` null switches a filter off.
+	if (searchIn) {
+		terms.push(sql`exists (
+			select 1 from entries en where en.id = e.entry_id
+				and (en.scope && ${sql.array(searchIn.scopes, "TEXT")}::text[]
+					or (${searchIn.own}::boolean and en.created_by = ${q.reader.id})
+					or (en.type_name = ${NOTE_TYPE} and know_curator(${q.reader.id}))))`);
+	}
+	if (q.readableOnly) terms.push(sql`(${readsAll(sql, q.reader)} or exists (
+		select 1 from entries en where en.id = e.entry_id
+			and know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${q.reader.id})))`);
+	const condition = () => terms.reduce((a, b) => sql`${a} and ${b}`);
+	if (!q.linksTo && !q.linkedFrom) return { walks: sql``, where: condition() };
+	const readableWalks = q.readableWalks ?? false;
 	const to = q.linksTo;
 	const toHops = to ? to.via.length : null;
 	const toVia = to ? sql.array(to.via, "TEXT") : null;
@@ -1100,12 +1126,15 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 	const fromId = from?.source.id ?? null;
 	const fromType = from?.source.type ?? null;
 	const fromWhere = from?.source.where ? JSON.stringify(from.source.where) : null;
-	if (to || from) await checkVia(sql, [...(to?.via ?? []), ...(from?.via ?? [])]);
+	await checkVia(sql, [...(to?.via ?? []), ...(from?.via ?? [])]);
+	// Arrays let the walks drive the scan through the entry_id indexes.
+	if (to) terms.push(sql`e.entry_id = any(array(select w.id from to_walk w where w.hop = 0))`);
+	if (from) terms.push(sql`e.entry_id = any(array(select w.id from from_walk w where w.hop = ${fromHops}::int))`);
 	return {
 		// Each link filter is walked from its far end towards the entries asked for. hop counts the
 		// fields of via that still lie between an entry and the result (to_walk), or that were
 		// followed to reach it (from_walk). Only links of current revisions are followed.
-		walks: sql`
+		walks: sql`with recursive
 			to_walk (id, hop) as (
 				select r.entry_id, ${toHops}::int
 				from entry_revisions r
@@ -1138,56 +1167,14 @@ async function matching(sql: SQL, q: EntryFilter, mode: MatchMode): Promise<Matc
 				where w.hop < ${fromHops}::int
 					and (not ${readableWalks}::boolean or know_can_read_entry_id(l.target_id, ${q.reader.id}))
 			)`,
-		where: sql`
-			(${ids}::text[] is null or e.entry_id = any(${ids}::text[]::uuid[]))
-			and (${seqs}::text[] is null or e.seq = any(${seqs}::text[]::bigint[]))
-			and (${revision}::int is null or e.revision = ${revision})
-			and (not ${currentOnly}::boolean or (e.current and (${includeRetired}::boolean or not e.retired)))
-			and (not ${retiredOnly}::boolean or e.retired)
-			and (${notes}::text <> 'exclude' or e.type_name <> ${NOTE_TYPE})
-			and (${notes}::text <> 'only' or e.type_name = ${NOTE_TYPE})
-			and (${creators}::text[] is null or exists (
-				select 1 from entries en where en.id = e.entry_id and en.created_by = any(${creators}::text[]::uuid[])))
-			and (not ${everyRevision}::boolean or e.notify)
-			and (${types}::text[] is null or e.type_name = any(${types}::text[]))
-			and (${topic}::text is null or e.topic = ${topic} or starts_with(e.topic, ${topic} || '.'))
-			and (${tags}::text[] is null or e.tags @> ${tags})
-			and (${where}::text is null or e.data @> ${where}::text::jsonb)
-			and (${text}::text is null or e.search @@ websearch_to_tsquery('english', ${text}))
-			and (${afterSeq}::bigint is null or e.seq > ${afterSeq})
-			and (${notSession}::text is null or e.session_id <> ${notSession})
-			and (not ${mode.embedded}::boolean or e.embedding is not null)
-			and (${branchProject}::text is null or e.branch_project is distinct from ${branchProject}
-				or e.branch_name = ${branchName})
-			and (${before}::text is null or e.revised_at < ${before}::text::timestamptz)
-			and (${instant}::text is null or (e.revised_at >= ${instant}::text::timestamptz
-				and e.revised_at < ${instant}::text::timestamptz + interval '1 millisecond'))
-			and (${revisers}::text[] is null or e.revised_by = any(${revisers}::text[]::uuid[]))
-			and (${writers}::text[] is null or e.revised_by = any(${writers}::text[]::uuid[]) or exists (
-				select 1 from entries en
-				where en.id = e.entry_id and en.created_by = any(${writers}::text[]::uuid[])))
-			and (${inScopes}::text[] is null or exists (
-				select 1 from entries en where en.id = e.entry_id and en.scope && ${inScopes}::text[]))
-			-- The score is looked up only when it is asked about: it costs two aggregates a revision.
-			and (${minConfidence}::float8 is null or ${minConfidence}::float8 <= (
-				select s.confidence from entry_scores s where s.entry_id = e.entry_id and s.revision = e.revision))
-			-- Likewise the entry is visited here only when its scope decides whether it matches.
-			and (not ${byScope}::boolean or exists (
-				select 1 from entries en
-				where en.id = e.entry_id
-					-- A curator's search for notes is not held to its own scopes: curation is for all of them.
-					and (${searched}::text[] is null or en.scope && ${searched}::text[]
-						or (${searchOwn}::boolean and en.created_by = ${q.reader.id})
-						or (en.type_name = ${NOTE_TYPE} and know_curator(${q.reader.id})))
-					and (not ${readableOnly}::boolean
-						or know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${q.reader.id}))))
-			-- As arrays, so that the walks' results can drive the scan through the entry_id indexes;
-			-- an IN (subquery) under these ORs would only ever filter rows found some other way.
-			and (${toHops}::int is null
-				or e.entry_id = any(array(select w.id from to_walk w where w.hop = 0)))
-			and (${fromHops}::int is null
-				or e.entry_id = any(array(select w.id from from_walk w where w.hop = ${fromHops}::int)))`,
+		where: condition(),
 	};
+}
+
+/** Only scored filters and orders pay for feedback. The view supplies the revision itself
+ * so that the planner can apply selective predicates before joining the feedback totals. */
+function revisionSource(sql: SQL, q: EntryFilter, ranked = false): SQL.Query<unknown> {
+	return ranked || q.minConfidence !== undefined ? sql`scored_revisions` : sql`entry_revisions`;
 }
 
 /**
@@ -1214,14 +1201,51 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 	// A pgvector literal. The order below is exact: it scores every match, as text relevance does,
 	// so the HNSW index is not what serves it.
 	const vector = q.semantic === undefined ? null : await queryVector(q.semantic);
-	const semantic = vector !== null;
-	const minSimilarity = q.minSimilarity ?? null;
-	// When the order does not depend on the score, the page is cut inside the subquery, so replay
-	// and newest-first score only the rows they return. Otherwise the inner limit is null (none)
-	// and every match is scored before the outer sort.
-	const pageInside = byLog || byTime || q.order === "newest";
+	// Rank narrow rows first. Joining principals, origins and full documents before the limit
+	// makes a broad text match as expensive as opening every matching entry.
+	const ranked = byRank || byWeight;
+	const similarity = sql`1 - (e.embedding <=> ${vector}::text::vector)`;
+	// Weight only separates near ties for semantic search: cosine similarities are close together.
+	const score = byWeight ? sql`e.weight`
+		: !byRank ? sql`null::float8`
+			: vector !== null ? sql`${similarity} + 0.05 * ln(e.weight)`
+				: sql`ts_rank(e.search, websearch_to_tsquery('english', ${text})) * e.weight`;
+	const order = byLog ? sql`e.seq asc` : byTime ? sql`e.revised_at desc, e.seq desc`
+		: ranked ? sql`score desc nulls last, e.seq desc` : sql`e.seq desc`;
+	const candidates = sql`
+		select e.seq, e.revised_at, ${score} as score
+		from ${revisionSource(sql, q, ranked)} e
+		where (${m.where})
+			${q.minSimilarity === undefined ? sql`` : sql`and ${similarity} >= ${q.minSimilarity}::float8`}`;
+	// An ordered index scan with a small LIMIT assumes it can stop almost immediately.
+	// A rare confidence threshold can instead rescan the assessment totals for every row.
+	// Plan this filter independently of the limit; keep ordinary newest-first scans streaming.
+	const filtered = q.minConfidence !== undefined && !ranked
+		? sql`select * from (${candidates} offset 0) e`
+		: candidates;
+	const page = sql`
+		select e.*, page.score
+		from (
+			${filtered}
+			order by ${order}
+			limit ${q.limit}
+		) page
+		join entry_revisions e on e.seq = page.seq`;
 	const rows: EntryRow[] = await sql`
-		with recursive ${m.walks}
+		${m.walks}
+		${entryRows(sql, q.reader, page, { unrestricted, similarity: vector === null ? sql`null::float8` : similarity })}
+		order by case when ${byLog}::boolean then m.seq end asc,
+			case when ${byTime}::boolean then m.revised_at end desc, m.score desc nulls last, m.seq desc`;
+	return rows.map(toEntryResult);
+}
+
+/** One visibility check and projection for a page of results or a single named revision.
+ * Detail-only fields must be guarded by m.readable just like title and data. */
+function entryRows(
+	sql: SQL, reader: Principal, revisions: SQL.Query<unknown>,
+	options: { unrestricted?: boolean; similarity?: SQL.Query<unknown>; detail?: SQL.Query<unknown> },
+): SQL.Query<unknown> {
+	return sql`
 		select m.entry_id as id, m.seq, m.revision, m.type_name, m.type_version, m.topic, m.tags,
 			m.created_at, m.revised_at, m.session_id, m.retired, m.scope, m.related_scopes,
 			m.branch_project, m.branch_name, m.branch_commit, m.summary,
@@ -1236,9 +1260,12 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 			m.readable,
 			case when m.readable then m.title end as title,
 			case when m.readable then m.data end as data,
-			case when ${vector}::text is not null then 1 - (m.embedding <=> ${vector}::text::vector) end as similarity
+			m.similarity ${options.detail ?? sql``}
 		from (
-			select e.*, en.scope, en.related_scopes, en.created_at,
+			select e.entry_id, e.seq, e.revision, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data,
+				e.revised_at, e.note_id, e.session_id, e.retired, e.summary, e.branch_project, e.branch_name, e.branch_commit,
+				${options.similarity ?? sql`null::float8`} as similarity, e.score,
+				en.scope, en.related_scopes, en.created_at,
 				p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
 				p.home as principal_home,
 				p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
@@ -1250,45 +1277,21 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 				s.upvotes, s.verified, s.refuted, s.stated, s.confidence,
 				o.instance as imported_instance, o.revision as imported_revision, o.imported_at, o.stopped_reason as imported_stopped,
 				o.source_author as imported_author, o.source_reviser as imported_reviser,
-				-- Similarities of unrelated texts differ by little (often under 0.1), so multiplying by
-				-- weight, as for text rank, would let one upvote outrank a far better match. Weight
-				-- only separates near ties here.
-				case
-					when ${byRank}::boolean and ${semantic}::boolean then e.rank + 0.05 * ln(s.weight)
-					when ${byRank}::boolean then e.rank * s.weight
-					when ${byWeight}::boolean then s.weight
-				end as score,
-				(${unrestricted}::boolean
-					or know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${q.reader.id})) as readable
-			from (
-				select e.entry_id, e.seq, e.revision, e.type_name, e.type_version, e.topic, e.tags, e.title, e.data,
-					e.revised_by, e.revised_at, e.curated_by, e.note_id, e.session_id, e.retired, e.summary, e.embedding,
-					e.branch_project, e.branch_name, e.branch_commit,
-					case when ${byRank}::boolean then
-						case when ${vector}::text is null then ts_rank(e.search, websearch_to_tsquery('english', ${text}))
-							else 1 - (e.embedding <=> ${vector}::text::vector) end
-					end as rank
-				from entry_revisions e
-				where (${m.where})
-					and (${minSimilarity}::float8 is null
-						or 1 - (e.embedding <=> ${vector}::text::vector) >= ${minSimilarity}::float8)
-				order by case when ${byLog}::boolean then e.seq end asc,
-					case when ${byTime}::boolean then e.revised_at end desc, e.seq desc
-				limit case when ${pageInside}::boolean then ${q.limit}::bigint end
-			) e
+				(${options.unrestricted ?? false}::boolean or ${readsAll(sql, reader)}
+					or know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${reader.id})) as readable
+			from (${revisions}) e
 			join entries en on en.id = e.entry_id
-			join entry_scores s on s.entry_id = e.entry_id and s.revision = e.revision
+			-- Keep the feedback lookup local to this page, even with a large history of votes.
+			cross join lateral (
+				select * from entry_scores s where s.entry_id = e.entry_id and s.revision = e.revision limit 1
+			) s
 			join principals p on p.id = en.created_by
 			join principals rp on rp.id = e.revised_by
 			left join principals cp on cp.id = e.curated_by
 			left join entry_origins o on o.entry_id = e.entry_id
-			order by case when ${byLog}::boolean then e.seq end asc,
-				case when ${byTime}::boolean then e.revised_at end desc, score desc nulls last, e.seq desc
-			limit ${q.limit}
-		) m
-		order by case when ${byLog}::boolean then m.seq end asc,
-			case when ${byTime}::boolean then m.revised_at end desc, m.score desc nulls last, m.seq desc`;
-	return rows.map(toEntryResult);
+			-- Evaluate visibility once before projecting both title and data.
+			offset 0
+		) m`;
 }
 
 /**
@@ -1298,9 +1301,9 @@ export async function selectEntries(sql: SQL, q: EntrySelect): Promise<EntryResu
 export async function topicCounts(sql: SQL, q: EntryFilter): Promise<TopicCount[]> {
 	const m = await matching(sql, q, { everyRevision: false, embedded: false });
 	const rows: TopicCount[] = await sql`
-		with recursive ${m.walks}
+		${m.walks}
 		select e.topic, count(*)::int as entries
-		from entry_revisions e
+		from ${revisionSource(sql, q)} e
 		where ${m.where}
 		group by e.topic
 		order by e.topic collate "C"`;
@@ -1314,10 +1317,17 @@ export async function topicCounts(sql: SQL, q: EntryFilter): Promise<TopicCount[
 export async function tagCounts(sql: SQL, q: EntryFilter): Promise<TagCount[]> {
 	const m = await matching(sql, q, { everyRevision: false, embedded: false });
 	const rows: TagCount[] = await sql`
-		with recursive ${m.walks}
-		select t.tag, count(distinct e.entry_id)::int as entries
-		from entry_revisions e cross join lateral unnest(e.tags) as t (tag)
-		where ${m.where}
+		${m.walks}
+		-- Count identical tag lists once before expanding them. Deduplicating each list
+		-- avoids sorting every (tag, entry_id) pair, even when a tag is repeated.
+		select t.tag, sum(g.n)::int as entries
+		from (
+			select e.tags, count(*) as n
+			from ${revisionSource(sql, q)} e
+			where ${m.where}
+			group by e.tags
+		) g
+		cross join lateral (select distinct unnest(g.tags) as tag) t
 		group by t.tag
 		order by entries desc, t.tag collate "C"`;
 	return rows;
@@ -1352,9 +1362,9 @@ export async function countEntries(sql: SQL, q: EntryFilter & { semantic?: strin
 	const vector = q.semantic === undefined ? null : await queryVector(q.semantic);
 	const minSimilarity = q.minSimilarity ?? null;
 	const rows: { count: number }[] = await sql`
-		with recursive ${m.walks}
+		${m.walks}
 		select count(*)::int as count
-		from entry_revisions e
+		from ${revisionSource(sql, q)} e
 		where (${m.where})
 			and (${vector}::text is null or ${minSimilarity}::float8 is null
 				or 1 - (e.embedding <=> ${vector}::text::vector) >= ${minSimilarity}::float8)`;
@@ -1444,14 +1454,37 @@ async function queryVector(semantic: string): Promise<string> {
 export async function searchStatus(sql: SQL, reader: Principal): Promise<SearchStatus> {
 	// Started first so that the model is asked while the entries are counted.
 	const probing = embeddingProblem();
+	// Use the two small indexes for a reader the database admits everywhere. Keep both
+	// counts in one snapshot: embedding can finish while the page is open.
 	const rows: Pick<SearchStatus, "embedded" | "pending" | "excluded">[] = await sql`
-		select count(*) filter (where r.embed and r.embedding is not null)::int as embedded,
-			count(*) filter (where r.embed and r.embedding is null)::int as pending,
-			count(*) filter (where not r.embed)::int as excluded
-		from entry_revisions r
-		join entries en on en.id = r.entry_id
-		where r.current and not r.retired
-			and know_can_read_entry(en.scope, en.created_by, en.id, en.type_name, ${reader.id})`;
+		with access as (select know_reader_keys(${reader.id}::uuid) is null as unrestricted)
+		select (enabled - pending)::int as embedded, pending::int, excluded::int
+		from (
+			select count(*) filter (where embed) as enabled, count(*) filter (where not embed) as excluded,
+				(select count(*) from entry_revisions
+					where current and not retired and embed and embedding is null) as pending
+			from entry_revisions where current and not retired
+		) totals
+		where (select unrestricted from access)
+		union all
+		select * from (
+			select coalesce(sum(embedded), 0)::int, coalesce(sum(pending), 0)::int, coalesce(sum(excluded), 0)::int
+			from (
+				-- Only a curator can gain access through an individual entry's note links.
+				-- Otherwise check each distinct set of permission inputs once, not per document.
+				select en.scope, en.created_by, en.type_name,
+					case when (select know_curator(${reader.id})) then en.id end as curated_id,
+					count(*) filter (where r.embed and r.embedding is not null) as embedded,
+					count(*) filter (where r.embed and r.embedding is null) as pending,
+					count(*) filter (where not r.embed) as excluded
+				from entry_revisions r join entries en on en.id = r.entry_id
+				where r.current and not r.retired
+				group by en.scope, en.created_by, en.type_name, curated_id
+				offset 0
+			) g
+			where know_can_read_entry(g.scope, g.created_by, g.curated_id, g.type_name, ${reader.id})
+		) visible
+		where not (select unrestricted from access)`;
 	const counts = rows[0];
 	if (!counts) throw new Error("counting embeddings returned no row");
 	const problem = await probing;
@@ -1474,7 +1507,7 @@ interface AssessmentRow extends PrincipalColumns {
 	verdict: Assessment["verdict"];
 	confidence: number;
 	evidence: string;
-	at: Date;
+	at: string;
 }
 
 /** Row shape of current-revision lookups by entry id. */
@@ -1504,51 +1537,48 @@ export async function currentRevision(sql: SQL, id: string, reader: Principal): 
  * outgoing references; its stub when the caller is outside its scope.
  */
 export async function getEntry(sql: SQL, caller: Caller, id: string, revision?: number): Promise<EntryDetail | EntryStub> {
-	const [entry] = await selectEntries(sql, {
-		ids: [id],
-		revision,
-		includeRetired: true,
-		reader: caller.principal,
-		order: "newest",
-		limit: 1,
-	});
-	if (!entry) {
+	// Read the revision, references and assessments from one snapshot. No list ranking,
+	// separate round trips or join product between the two collections.
+	const revisions = sql`select e.*, null::float8 as score from entry_revisions e
+		where e.entry_id = ${id} and ${revision === undefined ? sql`e.current` : sql`e.revision = ${revision}`}`;
+	const detail = sql`,
+		case when m.readable then (
+			select json_agg(a order by a.at desc) from (
+				select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
+					p.home as principal_home, p.project as principal_project, p.name as principal_name,
+					p.owner as principal_owner, a.verdict, a.confidence, a.evidence, a.at
+				from entry_assessments a join principals p on p.id = a.principal_id
+				where a.entry_id = m.entry_id and a.revision = m.revision
+			) a
+		) end as assessments,
+		case when m.readable then (
+			select json_agg(json_build_object('via', l.field, 'id', l.target_id, 'type', en.type_name) order by l.field, l.target_id)
+			from entry_links l join entries en on en.id = l.target_id
+			where l.entry_id = m.entry_id and l.revision = m.revision
+		) end as links,
+		${revision === undefined ? sql`m.revision` : sql`(select revision from entry_revisions where entry_id = m.entry_id and current)`} as latest`;
+	type DetailRow = EntryRow & { assessments: AssessmentRow[] | null; links: EntryLink[] | null; latest: number };
+	const [row]: DetailRow[] = await sql`${entryRows(sql, caller.principal, revisions, { detail })}`;
+	if (!row) {
 		if (revision === undefined) throw unknownEntry(id);
 		const latest = await currentRevision(sql, id, caller.principal);
 		throw new KnowError(`entry ${id} has no revision ${revision}; its newest is revision ${latest.revision}`);
 	}
+	const entry = toEntryResult(row);
 	if (entry.restricted) return entry;
-	const [assessments, links, latest]: [AssessmentRow[], EntryLink[], number] = await Promise.all([
-		sql`
-			select p.id as principal_id, p.handle as principal_handle, p.kind as principal_kind,
-				p.home as principal_home,
-				p.project as principal_project, p.name as principal_name, p.owner as principal_owner,
-				a.verdict, a.confidence, a.evidence, a.at
-			from entry_assessments a join principals p on p.id = a.principal_id
-			where a.entry_id = ${id} and a.revision = ${entry.revision}
-			order by a.at desc`,
-		sql`
-			select l.field as via, l.target_id as id, en.type_name as type
-			from entry_links l join entries en on en.id = l.target_id
-			where l.entry_id = ${id} and l.revision = ${entry.revision}
-			order by l.field, l.target_id`,
-		revision === undefined
-			? entry.revision
-			: currentRevision(sql, id, caller.principal).then(current => current.revision),
-	]);
 	return {
 		...entry,
-		assessments: assessments.map(
+		assessments: (row.assessments ?? []).map(
 			(r): Assessment => ({
 				by: toPrincipal(r),
 				verdict: r.verdict,
 				confidence: r.confidence,
 				evidence: r.evidence,
-				at: r.at.toISOString(),
+				at: new Date(r.at).toISOString(),
 			}),
 		),
-		links,
-		latest_revision: latest,
+		links: row.links ?? [],
+		latest_revision: row.latest,
 	};
 }
 
@@ -1618,17 +1648,17 @@ export async function entryHistory(sql: SQL, caller: Caller, id: string, peer?: 
 		revised_at: r.revised_at.toISOString(),
 		...(r.curator_id !== null && r.curator_handle !== null && r.curator_kind !== null && r.curator_name !== null && r.note_id !== null
 			? {
-					curated_by: {
-						id: r.curator_id,
-						handle: r.curator_handle,
-						kind: r.curator_kind,
-						project: r.curator_project,
-						name: r.curator_name,
-						owner: r.curator_owner,
-						home: r.curator_home,
-					},
-					note: r.note_id,
-				}
+				curated_by: {
+					id: r.curator_id,
+					handle: r.curator_handle,
+					kind: r.curator_kind,
+					project: r.curator_project,
+					name: r.curator_name,
+					owner: r.curator_owner,
+					home: r.curator_home,
+				},
+				note: r.note_id,
+			}
 			: {}),
 		change: r.change,
 		retired: r.retired,

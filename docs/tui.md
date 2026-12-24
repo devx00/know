@@ -35,6 +35,10 @@ the configured daemon's web UI. A link opens a page, entry, topic, conversation 
 new connection. **Alt-Left** and **Alt-Right** revisit places. Use **?** for the current page's
 keys, **Esc** to back out, and **Ctrl-C** to quit from anywhere.
 
+In **Knowledge → Tree** and **Wiki**, use the arrows below the topic list to browse more
+topics. Large wiki indexes also have arrows above the topic cards. Open a card's topic to
+see all its subtopics, or type a topic in the filter to jump directly to it.
+
 In **Knowledge → Graph**, click the background to expand the picture in Tern's viewer.
 Pinch to zoom and drag to pan; Escape returns to the live graph. In the graph itself,
 drag the Zoom slider or use `+` and `-`, pan with the arrow keys, and press `0` to fit.

@@ -16,7 +16,13 @@ export const MESSAGE_LOCK = 75750003;
  */
 export function connect(url: string): SQL {
 	const pool = Number(process.env.KNOW_DB_POOL);
-	return Number.isInteger(pool) && pool > 0 ? new SQL({ url, max: pool }) : new SQL(url);
+	// Keep prepared statements, but plan with the actual filters and limit. A generic plan
+	// can estimate one match for `type_name <> $1` and rescan all feedback for every hit.
+	return new SQL({
+		url,
+		max: Number.isInteger(pool) && pool > 0 ? pool : undefined,
+		connection: { plan_cache_mode: "force_custom_plan" },
+	});
 }
 
 /** Applies `migrations/*.sql` in name order, once each, in a single transaction. */

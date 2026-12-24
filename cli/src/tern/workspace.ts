@@ -88,8 +88,11 @@ export const stylesheet = `
 
 function screen(ctx: Native): Node {
 	const { app } = ctx;
+	// knowd serves a socket in order. Queue the page itself before the inbox and
+	// conversation counts, which can take much longer than opening one entry.
+	const content = app.view.native(ctx);
 	const counts = VIEWS.map(view => view.badge?.(app) ?? 0);
-	const instance = app.use("inst|instance", () => app.request({ op: "instance.get" }), WAITING_POLL_MS).data;
+	const instance = ctx.sidebar ? app.use("inst|instance", () => app.request({ op: "instance.get" }), WAITING_POLL_MS).data : undefined;
 	const visit = (key: string): void => {
 		const page = VIEWS.find(view => view.id === key);
 		if (page) {
@@ -127,7 +130,7 @@ function screen(ctx: Native): Node {
 	);
 	return ui.row({ key: "frame", gap: "md", align: "stretch", grow: 1 }, sidebar,
 		ui.col({ key: "page", basis: 0, grow: 1, gap: "sm" }, header,
-			ui.scroll({ key: app.current, grow: 1 }, app.view.native(ctx)),
+			ui.scroll({ key: app.current, grow: 1 }, content),
 		),
 	);
 }

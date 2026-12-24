@@ -6,7 +6,7 @@ import type { EntryGraph, EntryResult, InstanceAnswer, PeerInfo, RequestInput, S
 import { type Children, type Node, span, ui } from "@stencil-hq/tern";
 import { count, elapsed } from "../../format.ts";
 import { graph as drawGraph, graphKey } from "../../tern/graph.ts";
-import { answers, banner, entryRow, findTopic, heading, isWithin, keyFor, link, muted, Paged, pageItem, topicRail, topicTree, Typed } from "../../tern/knowledge.ts";
+import { answers, banner, entryRow, findTopic, heading, isWithin, keyFor, link, muted, Paged, pageItem, topicRail, topicTree, type TopicNode, Typed } from "../../tern/knowledge.ts";
 import { appliedCount, narrowedBy, whoButtons } from "../../tern/tasks.ts";
 import type { Native } from "../../tern/ui.ts";
 import { type App, docFor, type Place, View, WAITING_POLL_MS } from "../app.ts";
@@ -102,36 +102,37 @@ interface TopicRow {
 	total: number;
 }
 
-function topicRows(counts: readonly TopicCount[]): TopicRow[] {
-	const totals = new Map<string, number>();
-	for (const { topic, entries } of counts) {
-		const segments = topic.split(".");
-		for (let depth = 1; depth <= segments.length; depth++) {
-			const path = segments.slice(0, depth).join(".");
-			totals.set(path, (totals.get(path) ?? 0) + entries);
+function topicRows(roots: readonly TopicNode[]): TopicRow[] {
+	const rows: TopicRow[] = [{ path: "", name: "All topics", depth: 0, total: roots.reduce((sum, node) => sum + node.total, 0) }];
+	const visit = (nodes: readonly TopicNode[], depth: number): void => {
+		for (const node of nodes) {
+			rows.push({ path: node.topic, name: node.name, depth, total: node.total });
+			if (node.children.length > 0) visit(node.children, depth + 1);
 		}
-	}
-	// Segment by segment, so that a topic is followed by the topics below it and by nothing else first.
-	const paths = [...totals.keys()].map(path => path.split(".")).sort((a, b) => {
-		for (let at = 0; at < Math.min(a.length, b.length); at++) {
-			const order = (a[at] ?? "").localeCompare(b[at] ?? "");
-			if (order !== 0) return order;
-		}
-		return a.length - b.length;
-	});
-	const all = counts.reduce((sum, topic) => sum + topic.entries, 0);
-	return [
-		{ path: "", name: "All topics", depth: 0, total: all },
-		...paths.map(segments => ({ path: segments.join("."), name: segments.at(-1) ?? "", depth: segments.length, total: totals.get(segments.join(".")) ?? 0 })),
-	];
+	};
+	visit(roots, 1);
+	return rows;
 }
 
 class TopicsPane extends Pane {
 	override min = 24;
 	override grow = 1;
 	readonly list = new ListBox<TopicRow>(1, row => row.path);
+	readonly #railPage = new Paged(24);
+	#cachedCounts: readonly TopicCount[] = [];
+	#cachedTree: TopicNode[] = [];
+	#rowRoots: readonly TopicNode[] | null = null;
+	#cachedRows: TopicRow[] = [];
 	constructor(readonly view: KnowledgeView) {
 		super();
+	}
+
+	#tree(counts: readonly TopicCount[]): TopicNode[] {
+		if (counts !== this.#cachedCounts) {
+			this.#cachedCounts = counts;
+			this.#cachedTree = topicTree(counts);
+		}
+		return this.#cachedTree;
 	}
 
 	title(): string {
@@ -140,8 +141,7 @@ class TopicsPane extends Pane {
 
 	render(c: Canvas, focused: boolean): void {
 		const topics = this.view.topics();
-		this.list.set(topicRows(topics.data ?? []));
-		this.list.select(this.view.find.topic);
+		this.#follow(this.#tree(topics.data ?? []));
 		this.list.render(c, focused, row => [[seg(`${"  ".repeat(Math.max(0, row.depth - 1))}${row.name}`, row.path === this.view.find.topic ? st.bold : st.plain), seg(`  ${row.total}`, st.dim)]], topics.error ?? "Loading…");
 	}
 
@@ -165,8 +165,12 @@ class TopicsPane extends Pane {
 	}
 
 	/** The keys move through the topics that are counted, from the one that is open. */
-	#follow(counts: readonly TopicCount[]): void {
-		this.list.set(topicRows(counts));
+	#follow(roots: readonly TopicNode[]): void {
+		if (this.#rowRoots !== roots) {
+			this.#rowRoots = roots;
+			this.#cachedRows = topicRows(roots);
+		}
+		this.list.set(this.#cachedRows);
 		this.list.select(this.view.find.topic);
 	}
 
@@ -179,19 +183,19 @@ class TopicsPane extends Pane {
 		};
 		if (view.mode !== "wiki") {
 			const topics = view.topics();
-			const roots = topicTree(topics.data ?? []);
-			this.#follow(topics.data ?? []);
+			const roots = this.#tree(topics.data ?? []);
+			this.#follow(roots);
 			return ui.col(
 				{ gap: "xs" },
 				topics.error === null ? null : ui.text({ key: "error" }, span(topics.error, "error")),
 				topics.data === undefined && topics.error === null ? ui.text({ key: "loading" }, span("Loading the topics…", "muted")) : null,
 				topics.data !== undefined && roots.length === 0 ? ui.text({ key: "none" }, span("No entries match, so there are no topics.", "muted")) : null,
-				roots.length === 0 ? null : ui.col({ key: "tree" }, topicRail(ctx, roots, view.find.topic, view.toggled, pick)),
+				roots.length === 0 ? null : ui.col({ key: "tree" }, topicRail(ctx, roots, view.find.topic, view.toggled, pick, this.#railPage)),
 			);
 		}
 		const wiki = view.wiki();
-		const roots = topicTree(wiki.counts);
-		this.#follow(wiki.counts);
+		const roots = wiki.roots;
+		this.#follow(roots);
 		// While a page is open its own topic is the one marked, wherever the reader came from.
 		const page = view.entry.open === null ? null : view.entry.entry;
 		const said: Node[] = [];
@@ -204,7 +208,7 @@ class TopicsPane extends Pane {
 		});
 		if (wiki.counted && !wiki.complete) said.push(ui.text(span("Topic counts are partial or out of date.", "warning")));
 		if (wiki.complete && wiki.origins.length > 0 && roots.length === 0) said.push(muted("No matching topics."));
-		return ui.col({ gap: "xs" }, ui.col({ key: "said", gap: "xs" }, said), roots.length === 0 ? null : ui.col({ key: "tree" }, topicRail(ctx, roots, page?.topic ?? view.find.topic, view.toggled, pick)));
+		return ui.col({ gap: "xs" }, ui.col({ key: "said", gap: "xs" }, said), roots.length === 0 ? null : ui.col({ key: "tree" }, topicRail(ctx, roots, page?.topic ?? view.find.topic, view.toggled, pick, this.#railPage)));
 	}
 }
 
@@ -274,7 +278,7 @@ class ResultsPane extends Pane {
 				entries.slice(from, from + PAGE).map((entry, at) =>
 					entryRow(ctx, entry, from + at === this.list.index, () => {
 						this.list.index = from + at;
-						view.openEntry({ id: entry.id, instance: entry.home, revision: null });
+						view.openEntry(entry);
 					}),
 				),
 			),
@@ -289,6 +293,14 @@ class WikiPane extends Pane {
 	override grow = 4;
 	readonly #doc = new Doc();
 	readonly #paged = new Paged(PAGE);
+	#cachedCounts: readonly TopicCount[] = [];
+	#sections = new Paged(PAGE);
+	#sectionTopic = "";
+	#children: readonly TopicNode[] = [];
+	#childTopics = new Set<string>();
+	#cachedRows: TopicRow[] = [];
+	#cachedTopic = "";
+	#cachedBelow: TopicRow[] = [];
 	constructor(readonly view: KnowledgeView) {
 		super();
 	}
@@ -307,10 +319,20 @@ class WikiPane extends Pane {
 			return;
 		}
 		const result = view.results();
-		const rows = topicRows(view.topics().data ?? []);
+		const counts = view.topics().data ?? [];
+		if (counts !== this.#cachedCounts) {
+			this.#cachedCounts = counts;
+			this.#cachedRows = topicRows(topicTree(counts));
+			this.#cachedTopic = "\0";
+		}
+		const rows = this.#cachedRows;
 		const here = view.find.topic;
-		const depth = here === "" ? 0 : here.split(".").length;
-		const below = rows.filter(row => row.depth === depth + 1 && (here === "" || row.path.startsWith(`${here}.`)));
+		if (here !== this.#cachedTopic) {
+			this.#cachedTopic = here;
+			const depth = here === "" ? 0 : here.split(".").length;
+			this.#cachedBelow = rows.filter(row => row.depth === depth + 1 && (here === "" || row.path.startsWith(`${here}.`)));
+		}
+		const below = this.#cachedBelow;
 		this.#doc.set(
 			docFor(c.w - 2, doc => {
 				doc.text(here === "" ? "All topics" : here, st.bold);
@@ -323,7 +345,7 @@ class WikiPane extends Pane {
 				for (const entry of result.entries) {
 					doc.link(
 						[...entryMarks(view.app, entry), seg(entryLabel(entry), st.link), seg(`  ${entry.type}${entry.topic === here ? "" : ` · ${entry.topic}`}`, st.dim)],
-						() => view.openEntry({ id: entry.id, instance: entry.home, revision: null }),
+						() => view.openEntry(entry),
 						`page:${entry.id}`,
 					);
 				}
@@ -378,13 +400,13 @@ class WikiPane extends Pane {
 		const pages = wiki.pages;
 		const entries = pages.entries;
 		const topic = find.topic;
-		const roots = topicTree(wiki.counts);
+		const roots = wiki.roots;
 		const node = topic === "" ? null : findTopic(roots, topic);
 		const below = topic === "" ? roots : (node?.children ?? []);
 		const total = topic === "" ? roots.reduce((sum, root) => sum + root.total, 0) : (node?.total ?? 0);
 		const searched = find.meaning && find.who.q.trim() !== "";
 		const to = (next: string): (() => void) => () => view.narrowBy({ topic: next });
-		const open = (entry: EntryResult): void => view.openEntry({ id: entry.id, instance: entry.home, revision: null });
+		const open = (entry: EntryResult): void => view.openEntry(entry);
 		const title = ui.text({ key: "title" }, span(topic === "" ? "Knowledge" : topic, topic === "" ? "title" : "title mono"));
 		const said = ui.col(
 			{ key: "said", gap: "xs" },
@@ -406,8 +428,34 @@ class WikiPane extends Pane {
 				entries.length >= QUERY_MAX ? ui.text({ key: "cap" }, span(`These are the ${QUERY_MAX} closest. Tighten the closeness or the filters to see fewer.`, "muted")) : null,
 			);
 		}
-		const here = entries.filter(entry => entry.topic === topic);
-		const uncounted = entries.filter(entry => entry.topic !== topic && !below.some(child => isWithin(entry.topic, child.topic)));
+		const here: EntryResult[] = [];
+		const uncounted: EntryResult[] = [];
+		if (this.#sectionTopic !== topic) {
+			this.#sectionTopic = topic;
+			this.#sections = new Paged(PAGE);
+		}
+		if (this.#children !== below) {
+			this.#children = below;
+			this.#childTopics = new Set(below.map(child => child.topic));
+		}
+		const from = this.#sections.start(below.length);
+		const sections = new Map<string, EntryResult[]>();
+		const prefix = topic === "" ? "" : `${topic}.`;
+		for (const entry of entries) {
+			if (entry.topic === topic) {
+				here.push(entry);
+				continue;
+			}
+			const childName = entry.topic.startsWith(prefix) ? entry.topic.slice(prefix.length).split(".")[0] : "";
+			const child = childName === undefined ? "" : `${prefix}${childName}`;
+			if (!this.#childTopics.has(child)) {
+				uncounted.push(entry);
+				continue;
+			}
+			const section = sections.get(child);
+			if (section === undefined) sections.set(child, [entry]);
+			else if (section.length < SECTION_PAGES) section.push(entry);
+		}
 		const ranked = find.order === "top" ? "highest weight first" : find.order === "default" && find.who.q.trim() !== "" ? "best match first" : "most recent first";
 		return ui.col(
 			{ gap: "md" },
@@ -416,21 +464,25 @@ class WikiPane extends Pane {
 			wiki.counted ? ui.row({ key: "counts", gap: "md", align: "baseline", wrap: true }, muted(`${count(total, "page")}${wiki.complete ? "" : " (partial or out of date)"}`), below.length === 0 ? null : muted(`${count(below.length, "topic")} below`), muted(ranked)) : null,
 			said,
 			wiki.complete && wiki.searched && total === 0 && entries.length === 0 ? ui.empty({ key: "none", variant: "inline", title: topic === "" ? "No pages match" : "No pages match at or below this topic", text: "Change or clear the filters to see more." }) : null,
+			this.#sections.node(ctx, below.length, "topics"),
 			below.length === 0
 				? null
 				: ui.row(
 					{ key: "below", gap: "md", align: "stretch", wrap: true },
-					below.map(child => {
-						const first = entries.filter(entry => isWithin(entry.topic, child.topic)).slice(0, SECTION_PAGES);
+					below.slice(from, from + this.#sections.size).map(child => {
+						const first = sections.get(child.topic) ?? [];
 						return ui.card(
 							{ key: keyFor(child.topic), grow: 1, min: { w: "36ch" } },
 							ui.row({ gap: "xs", align: "baseline" }, link(ctx, child.name, to(child.topic), child.topic), muted(String(child.total))),
 							child.children.length === 0
 								? null
-								: ui.row(
-									{ gap: "sm", wrap: true },
-									child.children.map(grandchild => link(ctx, grandchild.name, to(grandchild.topic), grandchild.topic)),
-								),
+								: ctx.compact
+									? link(ctx, count(child.children.length, "subtopic"), to(child.topic))
+									: ui.row(
+										{ gap: "sm", wrap: true },
+										child.children.slice(0, SECTION_PAGES).map(grandchild => link(ctx, grandchild.name, to(grandchild.topic), grandchild.topic)),
+										child.children.length > SECTION_PAGES ? link(ctx, `All ${count(child.children.length, "topic")}`, to(child.topic)) : null,
+									),
 							first.map(entry => pageItem(ctx, entry, open)),
 							child.total > first.length ? link(ctx, `All ${count(child.total, "page")}`, to(child.topic)) : null,
 						);
@@ -577,7 +629,7 @@ class AroundPane extends Pane {
 				};
 				side("Refers to", graph.edges.filter(edge => edge.from === entry.id).map(edge => ({ id: edge.to, via: edge.via })), "It refers to none of the shown entries.");
 				side("Referred to by", graph.edges.filter(edge => edge.to === entry.id).map(edge => ({ id: edge.from, via: edge.via })), "None of the shown entries refers to it.");
-				doc.blank().link("Open the entry", () => view.openEntry({ id: entry.id, instance: null, revision: null }), "open");
+				doc.blank().link("Open the entry", () => view.openEntry(entry), "open");
 				doc.note("Enter on a reference moves to that entry in the list: that is how the graph is walked.");
 			}),
 		);
@@ -621,7 +673,7 @@ interface Wiki {
 	/** What each of `origins` answered about its topics. */
 	topics: Res<TopicCount[]>[];
 	/** Exact-topic counts: shared topics add, while identical entry ids at different sources remain pages. */
-	counts: TopicCount[];
+	roots: TopicNode[];
 	/** Every source's topics are in and current. */
 	complete: boolean;
 	/** At least one source's topics are in. */
@@ -644,6 +696,8 @@ export class KnowledgeView extends View {
 	readonly #topics = new TopicsPane(this);
 	readonly #results = new ResultsPane(this);
 	readonly #wiki = new WikiPane(this);
+	#wikiSources: (TopicCount[] | undefined)[] = [];
+	#wikiRoots: TopicNode[] = [];
 	readonly #around = new AroundPane(this);
 	readonly #search = new Typed(
 		"kn-q",
@@ -750,7 +804,7 @@ export class KnowledgeView extends View {
 		this.find = { ...this.find, who: noWho(), topic: "", type: [], tags: [], min: "", retired: false, notes: "exclude", meaning: false };
 	}
 
-	openEntry(open: Open): void {
+	openEntry(open: Open | EntryResult): void {
 		this.entry.show(open);
 		this.focus = this.mode === "wiki" ? 1 : this.panes().indexOf(this.entry);
 		this.app.redraw();
@@ -758,7 +812,7 @@ export class KnowledgeView extends View {
 
 	openSelected(): void {
 		const entry = this.mode === "refs" ? this.nodes.selected?.entry : this.#results.list.selected;
-		if (entry !== undefined) this.openEntry({ id: entry.id, instance: entry.home, revision: null });
+		if (entry !== undefined) this.openEntry(entry);
 	}
 
 	override back(): boolean {
@@ -914,8 +968,12 @@ export class KnowledgeView extends View {
 				const req = { op: "entry.topics" as const, ...this.#narrowing(false), ...(instance === null ? {} : { instance }) };
 				return app.use(`e|topics|${JSON.stringify(req)}`, () => app.request(req));
 			});
-		const counts = new Map<string, number>();
-		for (const answer of topics) for (const { topic, entries } of answer.data ?? []) counts.set(topic, (counts.get(topic) ?? 0) + entries);
+		// The rail and the index share one hierarchy. Store responses are replaced, never
+		// edited in place, so unrelated redraws cost a comparison per source, not per topic.
+		if (topics.length !== this.#wikiSources.length || topics.some((answer, i) => answer.data !== this.#wikiSources[i])) {
+			this.#wikiSources = topics.map(answer => answer.data);
+			this.#wikiRoots = topicTree(topics.length === 1 ? topics[0]?.data ?? [] : topics.flatMap(answer => answer.data ?? []));
+		}
 		const blocked = this.#blocked();
 		let pages: Results = { entries: [], instances: [], local, error: ready ? null : peers.error, loading: !ready && peers.error === null, blocked };
 		let searched = false;
@@ -931,7 +989,7 @@ export class KnowledgeView extends View {
 			ready,
 			peers: needsPeers ? peers.error : null,
 			topics,
-			counts: [...counts].map(([topic, entries]) => ({ topic, entries })),
+			roots: this.#wikiRoots,
 			complete: sound && topics.every(answer => answer.data !== undefined && answer.error === null && !answer.loading),
 			counted: topics.some(answer => answer.data !== undefined),
 			pages,
@@ -1468,7 +1526,7 @@ export class KnowledgeView extends View {
 					? ui.empty({ key: "none", variant: "inline", title: "No entries match", text: "Change or clear the filters to see more." })
 					: ui.col(
 						{ key: "graph" },
-						drawGraph(ctx, data.nodes, entry => this.openEntry({ id: entry.id, instance: entry.home, revision: null })),
+						drawGraph(ctx, data.nodes, entry => this.openEntry(entry)),
 					),
 		];
 	}
