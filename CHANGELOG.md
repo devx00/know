@@ -39,6 +39,12 @@
 - A text the renderer cannot get through falls back to the words as they were written and takes nothing else down with it; before, one such message emptied the Inbox, Channels and Activity together and did so again after a reload.
 - The page no longer asks who you are: it asks knowd whose instance this is (`GET /owner`) and connects as them, with nothing in the header to switch. Where no owner is settled it says so and offers only what knowd will take — a name to become the owner on an instance nobody has used, a button for each of the people a database from before the rule holds — so that the choice is one click and cannot send the page round in a circle.
 
+### CLI releases and updates
+
+- A stable version tag pushed to devx00/know (`v0.2.0`) builds the CLI for Linux and macOS, x64 and arm64, each on a runner of its own platform, and publishes the binaries as a GitHub release with a manifest of their names, sizes and SHA-256 digests signed with Ed25519. The private key, the `know-release` environment that holds it and the tags are the maintainer's; a fork's run builds without the key and publishes nothing. [docs/releases.md](docs/releases.md) has the setup.
+- `know update` installs the latest release over a standalone binary at `~/.local/bin/know` once the manifest's signature and the binary's digest check out, and keeps the old one as `know.previous`; `know update --check` only looks. A symlink into a checkout, a path another user could write to and a build without the release key are refused, so a binary built from source is rebuilt as before. Two updates never run at once, and an update killed or cut off by a shutdown holds up no later one: the lock is one the system releases when an update's process ends.
+- `know update --enable-auto` lets an interactive command start an update in the background once it is done, at most once a day; nothing is updated in the background until it is turned on. `know update --status` says how the last update went, without asking GitHub.
+
 ## 0.1.0 — 2026-12-11
 
 The first tagged version: everything built between 2026-11-23 and 2026-12-11. It is also the baseline of the interface versions (`peer-protocol-1`, `client-protocol-1`): every interface is at version 1, and an instance or client that says nothing about its version is taken to speak 1.

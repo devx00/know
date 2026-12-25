@@ -31,11 +31,12 @@ A reading order, not a catalogue. Each page answers one question.
 ## Keep it running
 
 15. [backups.md](backups.md) — what to back up, how to restore it, and how to upgrade.
-16. [troubleshooting.md](troubleshooting.md) — failures with a known cause and a fix.
+16. [releases.md](releases.md) — signed releases of the CLI: installing one, `know update`, and how the maintainer publishes them.
+17. [troubleshooting.md](troubleshooting.md) — failures with a known cause and a fix.
 
 ## Extend it
 
-17. [architecture.md](architecture.md) — the wire protocol, the daemon's modules, migrations, feeds and pushes, and what to touch to add an operation.
-18. [../CONTRIBUTING.md](../CONTRIBUTING.md) — running it from source, the checks, and the style rules.
+18. [architecture.md](architecture.md) — the wire protocol, the daemon's modules, migrations, feeds and pushes, and what to touch to add an operation.
+19. [../CONTRIBUTING.md](../CONTRIBUTING.md) — running it from source, the checks, and the style rules.
 
 `know help` and `know <command> --help` are always current for the CLI; `protocol/index.ts` is the authority for the protocol.

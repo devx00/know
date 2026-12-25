@@ -21,7 +21,8 @@ import { TASKS } from "./tasks.ts";
 import { runTern } from "../tern/index.ts";
 import { runTui, VIEW_NAMES } from "../tui/index.ts";
 
-export const VERSION = "0.1.0";
+import { UPDATE } from "./update.ts";
+import { VERSION } from "../update/release.ts";
 
 async function open(ctx: Context, input: Input): Promise<void> {
 	const daemon = new URL(ctx.config.daemon.url);
@@ -78,6 +79,7 @@ const OTHER: readonly Command[] = [
 		],
 		run: runTui,
 	},
+	UPDATE,
 	{ path: ["version"], summary: "Print the version.", details: "`know --version` does the same.", run: version },
 	{
 		path: ["help"],
