@@ -18,7 +18,7 @@ import {
 	type SessionInfo,
 	sessionRoleText,
 } from "@know/protocol";
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { ContextEvent, ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { type Client, isPublic, PRINCIPAL_FORMS, readers, SCOPE_SELECTORS, text } from "./client.ts";
 import { DESK_GUIDE, registerDeskTools } from "./desk.ts";
 import {
@@ -209,6 +209,21 @@ export const MESSAGE_BREVITY =
 const MESSAGE_CONTEXT = "know.message-context";
 
 /**
+ * Where the notice goes in `messages`: first, unless they open with a compaction that Anthropic
+ * replays as its own block. The API refuses a request with anything before that block, and omp
+ * joins the block and an assistant turn kept from before the compaction into one message, whose
+ * tool results have to follow it. So the notice then comes after all of these.
+ */
+function noticeIndex(messages: ContextEvent["messages"]): number {
+	const [head] = messages;
+	if (head === undefined || !("providerPayload" in head) || head.providerPayload?.type !== "anthropicCompaction") return 0;
+	let index = 1;
+	if (head.role !== "assistant" && messages[index]?.role === "assistant") index++;
+	while (messages[index]?.role === "toolResult") index++;
+	return index;
+}
+
+/**
  * Retain one trusted notice in model context, separate from sender text. This does not append
  * history or start a turn, and it precedes aside/steer delivery even after context replacement.
  */
@@ -223,12 +238,11 @@ export function registerMessageContext(pi: ExtensionAPI): void {
 		timestamp: 0,
 	};
 	pi.on("context", event => {
-		const messages: typeof event.messages = [notice];
-		for (const message of event.messages) {
-			// Only our trusted synthetic notice is replaced; sender text cannot spend the guidance.
-			if (message.role === "custom" && message.customType === MESSAGE_CONTEXT && message.attribution === "user") continue;
-			messages.push(message);
-		}
+		// Only our trusted synthetic notice is replaced; sender text cannot spend the guidance.
+		const messages = event.messages.filter(
+			message => !(message.role === "custom" && message.customType === MESSAGE_CONTEXT && message.attribution === "user"),
+		);
+		messages.splice(noticeIndex(messages), 0, notice);
 		return { messages };
 	});
 }
