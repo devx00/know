@@ -161,10 +161,21 @@ export interface Nav {
 /** `home`: see `Nav.home`. */
 export function navFrom(spot: Spot, home: string | null = null): Nav {
 	return {
-		spot,
+		// Graph always searches words. Preserve the user's semantic preference in links
+		// so switching back to a list restores it, without silently dropping the query here.
+		spot: spot.mode === "graph" && spot.find.meaning ? { ...spot, find: { ...spot.find, meaning: false } } : spot,
 		home,
 		to: change => spotHref({ ...spot, ...change }),
-		narrowed: change => spot.mode === "wiki" ? indexHref(spot, change) : spotHref({ ...spot, find: { ...spot.find, ...change } }),
+		narrowed: change => {
+			if (spot.mode === "wiki") return indexHref(spot, change);
+			const find = { ...spot.find, ...change };
+			// Even Clear only changes filters available in this view.
+			if (spot.mode === "graph") {
+				find.meaning = spot.find.meaning;
+				find.closeness = spot.find.closeness;
+			}
+			return spotHref({ ...spot, find });
+		},
 		entry: (id, at = home) => spotHref({ ...spot, entry: id, revision: null, at }),
 	};
 }
