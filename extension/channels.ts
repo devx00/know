@@ -541,6 +541,13 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		},
 	});
 
+	async function post(channel: string, body?: string, entry?: string) {
+		const result = await client.request({ op: "channel.post", channel, body, entry: entry?.trim() ? entry : undefined });
+		// Replies in a direct channel are pushed without a membership: stay connected to receive them.
+		client.start();
+		return result;
+	}
+
 	const sharedEntry = z
 		.string()
 		.describe(
@@ -565,9 +572,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		parameters: postParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			const result = await client.request({ op: "channel.post", ...params });
-			// Replies in a direct channel are pushed without a membership: stay connected to receive them.
-			client.start();
+			const result = await post(params.channel, params.body, params.entry);
 			return { ...text(`Posted to #${params.channel} (seq=${result.seq}).${await undeliveredNote(client, result.undelivered)}${result.warning === undefined ? "" : ` ${result.warning}`}`), details: result };
 		},
 	});
@@ -777,9 +782,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
 			const channel = await client.request({ op: "channel.direct", with: params.to });
-			const result = await client.request({ op: "channel.post", channel: channel.name, body: params.body, entry: params.entry });
-			// The reply is pushed: stay connected to receive it.
-			client.start();
+			const result = await post(channel.name, params.body, params.entry);
 			const me = client.principal?.id;
 			const others = partyNames(channel.participants, me);
 			return {
