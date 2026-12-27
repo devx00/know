@@ -100,6 +100,7 @@ export interface AppOptions {
 	start: ViewId;
 	/** What the last run kept, per view id; see `remember.ts`. */
 	remembered?: Record<string, unknown>;
+	sidebarCollapsed?: boolean;
 	colors: boolean;
 	mouse: boolean;
 }
@@ -138,6 +139,7 @@ export function scopeProblem(text: string, empty: boolean): string | null {
 export class App implements Host {
 	readonly conn: Connection;
 	readonly store: Store;
+	sidebarCollapsed: boolean;
 	/** The pending notes the person may read, as knowd last said. */
 	notes: NoteStatus = { pending: 0, oldest: null };
 	readonly #term: Terminal;
@@ -166,6 +168,7 @@ export class App implements Host {
 		this.#current = options.start;
 		this.#place = { view: options.start };
 		this.#kept = options.remembered ?? {};
+		this.sidebarCollapsed = options.sidebarCollapsed === true;
 		this.#screen = new Screen(options.colors);
 		this.#term = new Terminal(options.mouse, {
 			input: event => this.#input(event),
@@ -229,7 +232,7 @@ export class App implements Host {
 			if (kept !== undefined) views[id] = kept;
 			else delete views[id];
 		}
-		writeRemembered({ view: this.#current, views });
+		writeRemembered({ view: this.#current, views, sidebarCollapsed: this.sidebarCollapsed });
 	}
 
 	get me(): Principal | null {
@@ -307,13 +310,13 @@ export class App implements Host {
 		this.open(new Picker(this, spec));
 	}
 
-	read(title: string, build: (doc: DocBuilder) => void): void {
+	read(title: string, build: (doc: DocBuilder) => void, popup = false): void {
 		this.open(
 			new Reader(this, title, columns => {
 				const doc = new DocBuilder(columns);
 				build(doc);
 				return doc.lines;
-			}),
+			}, popup),
 		);
 	}
 
@@ -342,6 +345,15 @@ export class App implements Host {
 
 	get modal(): Modal | undefined {
 		return this.#modals.at(-1);
+	}
+
+	/** A picker over a full-page form must keep the form, not the workspace, underneath. */
+	get dialog(): Modal | undefined {
+		return this.#modals.findLast(modal => !modal.popup);
+	}
+
+	get native(): boolean {
+		return this.#present !== undefined;
 	}
 
 	get notice(): { text: string; bad: boolean } | null {
@@ -579,7 +591,7 @@ export class App implements Host {
 			doc.field("Ctrl-Z   ", "Suspend to the shell; `fg` returns.");
 			doc.field("Ctrl-C   ", "Quit.");
 			doc.blank().note("The mouse is off unless `know tui --mouse` is given: click a tab, a pane or a row, and scroll with the wheel. Colours are left out when NO_COLOR is set.");
-		});
+		}, true);
 	}
 
 	#input(event: InputEvent): void {

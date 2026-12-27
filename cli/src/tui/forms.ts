@@ -1,5 +1,5 @@
 /** What opens over a view: a form to fill in, a list to pick from, and text to read. */
-import { type Node, span, ui } from "@stencil-hq/tern";
+import { node as build, type Node, span, ui } from "@stencil-hq/tern";
 import type { Native } from "../tern/ui.ts";
 import type { KeyEvent } from "./term/input.ts";
 import type { Canvas } from "./term/screen.ts";
@@ -22,10 +22,8 @@ export interface Modal {
 	/** The rows it would like when it is `width` columns wide. */
 	rows(width: number): number;
 	render(c: Canvas): void;
-	/**
-	 * The same modal as native content that stands in the view's place while it is open: no frame and
-	 * no title, which are the program's, but its own buttons to send, finish and cancel.
-	 */
+	/** In Tern, a popup supplies an overlay for the layer; other dialogs supply the page body. */
+	readonly popup?: boolean;
 	native(ctx: Native): Node;
 	key(event: KeyEvent): void;
 	paste(text: string): void;
@@ -57,6 +55,8 @@ type Source = { options: readonly Choice[] | (() => readonly Choice[]); resolve?
 interface Common {
 	id: string;
 	label: string;
+	/** Consecutive fields in a named section share a wrapping row in native forms. */
+	section?: string;
 	/** Shown under the field while it has the keys. */
 	hint?: string;
 	/** The field is offered only while this holds. */
@@ -113,9 +113,13 @@ export class Values {
 
 export interface FormSpec {
 	title: string;
+	/** Short actions open over the native view. Longer forms and secret fields get a page. */
+	popup?: boolean;
 	/** What the form is for and what follows from it. */
 	intro?: string;
 	fields: readonly Field[];
+	/** Reset the draft without submitting it. Unspecified fields are cleared. */
+	reset?: { label: string; values: Readonly<Record<string, Value>> };
 	/** The button's label. */
 	submit: string;
 	/** Why the form cannot be sent as it is, or null. */
@@ -142,9 +146,21 @@ const AREA_MIN = 3;
 const AREA_MAX = 6;
 /** The widest native forms and lists grow: fields that fill a whole pane are hard to read across. */
 const NATIVE_MAX = { w: "80ch" } as const;
+const SHORT_FORM_FIELDS = 3;
+
+/** The native sheet scrolls its body, keeping the actions in view. Only dismissible sheets
+ * register a backdrop action: pressing outside an editor must never discard its draft. */
+function overlay(key: string, head: string, body: Node, foot: Node, dismiss?: () => void, size: "md" | "lg" = "md"): Node {
+	// SDK 0.2 does not yet type actions.outside.
+	return build("overlay", {
+		key, anchor: "center", modal: true, size, head, foot,
+		...(dismiss && { actions: { outside: "cancel" }, onAction: { cancel: dismiss } }),
+	}, body);
+}
 
 export class Form implements Modal {
 	readonly wide = false;
+	readonly popup: boolean;
 	readonly #host: Host;
 	readonly #spec: FormSpec;
 	readonly #slots: Slot[];
@@ -161,6 +177,7 @@ export class Form implements Modal {
 	constructor(host: Host, spec: FormSpec) {
 		this.#host = host;
 		this.#spec = spec;
+		this.popup = spec.popup ?? (spec.fields.length <= SHORT_FORM_FIELDS && !spec.fields.some(field => field.kind === "text" && field.secret));
 		this.#slots = spec.fields.map(field => {
 			const labels = new Map("labels" in field ? field.labels : undefined);
 			const key = field.id.replace(/[^\w-]/g, "_");
@@ -332,6 +349,14 @@ export class Form implements Modal {
 				if ("options" in field && typeof field.options === "function" && chosen.some(one => !slot.labels.has(one))) {
 					for (const option of field.options()) slot.labels.set(option.value, labelOf(option));
 				}
+				if (field.section) {
+					const names = chosen.map(one => slot.labels.get(one) ?? one).join(", ");
+					return ui.button({
+						key: "choose", text: names ? `${field.label} · ${truncate(names, 24)}` : field.label,
+						title: names || field.hint, icon: "chev", on: chosen.length > 0, disabled: busy,
+						onClick: () => this.#pick(slot, field, field.kind === "multi"),
+					});
+				}
 				return ui.row(
 					{ key: "control", gap: "xs", align: "center", wrap: true },
 					chosen.length === 0 ? ui.text(span("None", "muted")) : chosen.map(one => ui.badge(slot.labels.get(one) ?? one)),
@@ -340,10 +365,7 @@ export class Form implements Modal {
 						size: "sm",
 						text: chosen.length === 0 ? "Choose…" : "Change…",
 						disabled: busy,
-						onClick: () => {
-							this.#focus = field.id;
-							this.#pick(slot, field, field.kind === "multi");
-						},
+						onClick: () => this.#pick(slot, field, field.kind === "multi"),
 					}),
 				);
 			}
@@ -359,73 +381,112 @@ export class Form implements Modal {
 		const visible = this.#visible();
 		const at = visible.find(slot => slot.field.id === this.#focus);
 		// Tern's keys follow the form's: into a text field, or out of one onto a control that takes none.
-		if (first) this.#synced = this.#focus;
-		else if (this.#synced !== this.#focus) {
-			this.#synced = this.#focus;
-			if (at !== undefined && at.input !== null) ctx.focus(`form-${at.key}`);
-			else ctx.blur();
+		// A page can remain mounted behind its child picker. Only the top dialog owns the keys.
+		if (ctx.app.modal === this) {
+			if (first) this.#synced = this.#focus;
+			else if (this.#synced !== this.#focus) {
+				this.#synced = this.#focus;
+				if (at !== undefined && at.input !== null) ctx.focus(`form-${at.key}`);
+				else ctx.blur();
+			}
 		}
-		const onButton = this.#focus === null;
-		return ui.col(
-			{ gap: "md", max: NATIVE_MAX },
+		const problem = this.#problem === null ? null : ui.text({ key: "problem" }, span(this.#problem, "error"));
+		const submit = ui.button({
+			key: "submit",
+			variant: "primary",
+			text: busy ? "Sending…" : this.#spec.submit,
+			busy,
+			keys: busy ? undefined : this.#focus === null ? ["enter"] : ["ctrl", "S"],
+			onClick: () => {
+				this.#focus = null;
+				this.#submit();
+				this.#host.redraw();
+			},
+		});
+		const cancel = ui.button({
+			key: "cancel",
+			variant: "quiet",
+			text: busy ? "Close" : "Cancel",
+			title: busy ? "What was sent is not taken back." : undefined,
+			keys: ["esc"],
+			onClick: () => this.#cancel(),
+		});
+		const fields: Node[] = [];
+		let section: string | undefined;
+		let row: Node[] = [];
+		const flush = (): void => {
+			if (section && row.length) fields.push(ui.col({ key: section, gap: "sm" },
+				ui.text(span(section, "strong accent")),
+				ui.row({ gap: "md", align: "end", wrap: true }, row),
+			));
+			row = [];
+		};
+		for (const slot of visible) {
+			const { field, input } = slot;
+			if (field.section !== section) {
+				flush();
+				section = field.section;
+			}
+			const here = slot === at;
+			const taken = (): void => {
+				this.#focus = this.#synced = field.id;
+			};
+			const control = input === null ? this.#control(slot) : ctx.input(
+				`form-${slot.key}`,
+				input.value,
+				next => {
+					if (this.#busy) return;
+					input.value = next;
+					this.#problem = null;
+					taken();
+				},
+				{
+					placeholder: "placeholder" in field ? field.placeholder : undefined,
+					secret: field.kind === "text" && field.secret,
+					multiline: input.multiline,
+					submit: input.multiline ? undefined : () => this.#enter(slot),
+					focus: first && here && ctx.app.modal === this,
+					onFocus: taken,
+				},
+			);
+			const active = here && input === null;
+			const label = active ? [span("▸ ", "accent"), field.label] : field.label;
+			const key = `f-${slot.key}`;
+			if (!section) fields.push(ui.field({ key, label, hint: field.hint }, control));
+			else if (field.kind === "multi" || field.kind === "pick") {
+				row.push(ui.row({ key, gap: "xs", align: "center" }, active && ui.text(span("▸", "accent")), control));
+			} else {
+				row.push(ui.field({ key, label, title: field.hint, grow: input ? 1 : undefined, min: input ? { w: "16ch" } : undefined }, control));
+			}
+		}
+		flush();
+		const reset = this.#spec.reset;
+		const body = ui.col(
+			{ gap: "md", max: reset ? undefined : NATIVE_MAX },
 			this.#spec.intro === undefined ? null : ui.text({ key: "intro", measure: "prose" }, this.#spec.intro),
-			visible.map(slot => {
-				const { field, input } = slot;
-				const here = slot === at;
-				const taken = (): void => {
-					this.#focus = this.#synced = field.id;
-				};
-				const control =
-					input === null
-						? this.#control(slot)
-						: ctx.input(
-							`form-${slot.key}`,
-							input.value,
-							next => {
-								// What is typed while the form is being sent is not kept: the field goes on showing what was sent.
-								if (this.#busy) return;
-								input.value = next;
-								this.#problem = null;
-								taken();
-							},
-							{
-								placeholder: "placeholder" in field ? field.placeholder : undefined,
-								secret: field.kind === "text" && field.secret,
-								multiline: input.multiline,
-								// Enter in several lines is a line break.
-								submit: input.multiline ? undefined : () => this.#enter(slot),
-								focus: first && here,
-								onFocus: taken,
-							},
-						);
-				// A text field shows the keys itself; any other control is marked as the one that has them.
-				const label = here && input === null ? [span("▸ ", "accent"), field.label] : field.label;
-				return ui.field({ key: `f-${slot.key}`, label, hint: field.hint }, control);
-			}),
-			this.#problem === null ? null : ui.text({ key: "problem" }, span(this.#problem, "error")),
-			ui.row(
-				{ key: "buttons", gap: "sm", align: "center" },
-				ui.button({
-					key: "submit",
-					variant: "primary",
-					text: busy ? "Sending…" : this.#spec.submit,
-					busy,
-					keys: busy ? undefined : onButton ? ["enter"] : ["ctrl", "S"],
-					onClick: () => {
-						this.#focus = null;
-						this.#submit();
-						this.#host.redraw();
-					},
-				}),
-				ui.button({
-					key: "cancel",
-					variant: "quiet",
-					text: busy ? "Close" : "Cancel",
-					title: busy ? "What was sent is not taken back." : undefined,
-					keys: ["esc"],
-					onClick: () => this.#cancel(),
-				}),
-			),
+			fields,
+			this.popup ? null : problem,
+			this.popup ? null : ui.row({ key: "buttons", gap: "sm", align: "center" }, submit, cancel),
+		);
+		if (!this.popup) return body;
+		const buttons = ui.row({ gap: "sm", align: "center", wrap: true, justify: "end" },
+			reset && ui.button({ key: "reset", text: reset.label, variant: "quiet", disabled: busy, onClick: () => {
+				for (const slot of this.#slots) {
+					const value = reset.values[slot.field.id];
+					if (slot.input) slot.input.value = typeof value === "string" ? value : "";
+					else slot.value = value ?? (slot.field.kind === "multi" ? [] : slot.field.kind === "toggle" ? false : "");
+				}
+				this.#problem = null;
+				this.#focus = this.#visible()[0]?.field.id ?? null;
+				this.#host.redraw();
+			} }),
+			reset && ui.spacer({ grow: 1 }), cancel, submit,
+		);
+		return overlay(
+			"form", this.title(), body,
+			problem ? ui.col({ gap: "sm" }, ui.scroll({ max: { h: "4lines" } }, problem), buttons) : buttons,
+			!busy && (reset || this.#slots.length === 0) ? () => this.#cancel() : undefined,
+			reset ? "lg" : "md",
 		);
 	}
 
@@ -547,6 +608,8 @@ export class Form implements Modal {
 
 export interface PickerSpec {
 	title: string;
+	/** In Tern, set false to give the picker its own page instead of an overlay. */
+	popup?: boolean;
 	/** Several can be ticked; otherwise choosing one closes the list. */
 	multi: boolean;
 	source: Source;
@@ -566,6 +629,7 @@ const FILTER = "picker-filter";
 
 export class Picker implements Modal {
 	readonly wide = false;
+	readonly popup: boolean;
 	readonly #host: Host;
 	readonly #spec: PickerSpec;
 	readonly #filter = new TextInput();
@@ -586,6 +650,7 @@ export class Picker implements Modal {
 	constructor(host: Host, spec: PickerSpec) {
 		this.#host = host;
 		this.#spec = spec;
+		this.popup = spec.popup ?? true;
 		this.#ticked = new Set(spec.chosen);
 		this.#labels = new Map(spec.labels);
 		this.#place = spec.multi ? undefined : spec.chosen[0];
@@ -695,7 +760,16 @@ export class Picker implements Modal {
 		const ticked = this.#ticked;
 		const listed = this.#list.items.length > 0;
 		const searching = this.#state === "searching";
-		return ui.col(
+		const done = (multi || this.popup) && ui.button({
+			key: "done", variant: "primary", text: multi ? "Done" : "Choose", keys: ["enter"],
+			disabled: !multi && this.#choice() === null, onClick: () => this.#enter(),
+		});
+		const cancel = ui.button({ key: "cancel", variant: "quiet", text: "Cancel", keys: ["esc"], onClick: () => this.#cancel() });
+		const busy = searching && listed && ui.spinner({ key: "busy", label: "Searching…" });
+		const buttons = this.popup
+			? ui.row({ gap: "sm", align: "center", wrap: true, justify: "end" }, busy, cancel, done)
+			: ui.row({ key: "buttons", gap: "sm", align: "center" }, done, cancel, busy);
+		const body = ui.col(
 			{ gap: "sm", max: NATIVE_MAX },
 			ctx.input(
 				FILTER,
@@ -706,13 +780,7 @@ export class Picker implements Modal {
 				},
 				{ placeholder: "search" in source ? source.placeholder ?? "Type to search" : "Type to narrow the list", submit: () => this.#enter(), focus: first },
 			),
-			// Above the list, where they stay put while it changes length.
-			ui.row(
-				{ key: "buttons", gap: "sm", align: "center" },
-				multi ? ui.button({ key: "done", variant: "primary", text: "Done", keys: ["enter"], onClick: () => this.#finish([...ticked]) }) : null,
-				ui.button({ key: "cancel", variant: "quiet", text: "Cancel", keys: ["esc"], onClick: () => this.#cancel() }),
-				searching && listed ? ui.spinner({ key: "busy", label: "Searching…" }) : null,
-			),
+			this.popup ? null : buttons,
 			// What is ticked shows whether or not the list has it just now: a search narrows the list, not the choice.
 			multi
 				? ui.row(
@@ -726,6 +794,7 @@ export class Picker implements Modal {
 							title: "Take it off",
 							onClick: () => {
 								ticked.delete(value);
+								this.#refocus = true;
 								this.#host.redraw();
 							},
 						}),
@@ -745,11 +814,15 @@ export class Picker implements Modal {
 				this.#empty(),
 				row => {
 					if ("heading" in row) return;
-					if (multi) this.#tick(row.value);
-					else this.#finish([row.value]);
+					if (multi) {
+						this.#tick(row.value);
+						this.#refocus = true;
+					} else this.#finish([row.value]);
 				},
 			),
 		);
+		if (!this.popup) return body;
+		return overlay("filter", this.title(), body, buttons, () => this.#cancel());
 	}
 
 	paste(text: string): void {
@@ -820,21 +893,28 @@ export class Picker implements Modal {
 const NATIVE_WIDTH = 10000;
 /** A text of more lines than this has a way out at its end as well as at its start. */
 const READER_LONG = 40;
+const READER_SCROLL: Readonly<Record<string, Parameters<Native["surface"]["scroll"]>[1]>> = {
+	up: "line-up", k: "line-up", down: "line-down", j: "line-down",
+	pgup: "page-up", "ctrl-b": "page-up", pgdn: "page-down", space: "page-down", "ctrl-f": "page-down",
+	home: "start", g: "start", end: "end", G: "end",
+};
 
 /** Text to read and move through; a line may act on Enter. Escape or `q` closes it. */
 export class Reader implements Modal {
 	readonly wide = true;
+	readonly popup: boolean;
 	readonly #host: Host;
 	readonly #title: string;
 	readonly #build: (width: number) => readonly DocLine[];
 	readonly #doc = new Doc();
 	/** Drawn natively: Tern scrolls the text and a line acts on a click, so there is no cursor to move. */
-	#native = false;
+	#native: Native | null = null;
 
-	constructor(host: Host, title: string, build: (width: number) => readonly DocLine[]) {
+	constructor(host: Host, title: string, build: (width: number) => readonly DocLine[], popup = false) {
 		this.#host = host;
 		this.#title = title;
 		this.#build = build;
+		this.popup = popup;
 	}
 
 	title(): string {
@@ -842,6 +922,7 @@ export class Reader implements Modal {
 	}
 
 	legend(): string {
+		if (this.#native && this.popup) return "↑↓ PgUp PgDn scroll · Esc close";
 		return "↑↓ PgUp PgDn move · Enter act on a › line · Esc close";
 	}
 
@@ -855,7 +936,7 @@ export class Reader implements Modal {
 	}
 
 	native(ctx: Native): Node {
-		this.#native = true;
+		this.#native = ctx;
 		const close = (): void => this.#host.close(this);
 		const lines = this.#build(NATIVE_WIDTH).map(line => {
 			const { action } = line;
@@ -869,9 +950,14 @@ export class Reader implements Modal {
 				},
 			};
 		});
+		const button = ui.button({ key: "close", text: "Close", keys: ["esc"], onClick: close });
+		if (this.popup) {
+			const body = ui.col({ key: "body" }, ctx.doc(lines));
+			return overlay("reader", this.title(), body, ui.row({ justify: "end" }, button), close, "lg");
+		}
 		return ui.col(
 			{ gap: "sm" },
-			ui.row({ key: "buttons", gap: "sm" }, ui.button({ key: "close", text: "Close", keys: ["esc"], onClick: close })),
+			ui.row({ key: "buttons", gap: "sm" }, button),
 			ctx.doc(lines),
 			lines.length > READER_LONG ? ui.row({ key: "end", gap: "sm" }, ui.button({ key: "close", text: "Close", onClick: close })) : null,
 		);
@@ -884,7 +970,11 @@ export class Reader implements Modal {
 			this.#host.close(this);
 			return;
 		}
-		if (this.#native) return;
+		if (this.#native) {
+			const to = READER_SCROLL[event.name];
+			if (this.popup && to && this.#native.session.caps.features.includes("scroll")) this.#native.surface.scroll("layer.reader.body", to);
+			return;
+		}
 		const acts = event.name === "enter" && this.#doc.lines[this.#doc.cursor]?.action !== undefined;
 		// What a line does may open something else in this one's place.
 		if (acts) this.#host.close(this);

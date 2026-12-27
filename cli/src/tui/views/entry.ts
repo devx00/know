@@ -103,13 +103,11 @@ export class EntryPane extends Pane {
 		if (!same) this.#doc.toStart();
 	}
 
-	#where(): { instance?: string } {
-		return this.open?.instance === null || this.open === null ? {} : { instance: this.open.instance };
-	}
-
 	/** The entries `open` refers to (`out`) or that refer to it (`in`). */
 	#links(open: Open, direction: "in" | "out") {
-		return this.#app.use(`e|${direction}|${open.id}|${open.instance ?? ""}`, () => this.#app.request({ op: "entry.links", id: open.id, direction, limit: LINKS_MAX, ...this.#where() }));
+		return this.#app.use(`e|${direction}|${open.id}|${open.instance ?? ""}`, () =>
+			this.#app.request({ op: "entry.links", id: open.id, direction, limit: LINKS_MAX, instance: open.instance ?? undefined }),
+		);
 	}
 
 	#shared(id: string) {
@@ -117,7 +115,9 @@ export class EntryPane extends Pane {
 	}
 
 	#history(open: Open) {
-		return this.#app.use(`e|hist|${open.id}|${open.instance ?? ""}`, () => this.#app.request({ op: "entry.history", id: open.id, ...this.#where() }));
+		return this.#app.use(`e|hist|${open.id}|${open.instance ?? ""}`, () =>
+			this.#app.request({ op: "entry.history", id: open.id, instance: open.instance ?? undefined }),
+		);
 	}
 
 	/** The notes an entry came from (`from`), or the unreviewed ones about it (`about`). */
@@ -144,7 +144,7 @@ export class EntryPane extends Pane {
 		const open = this.open;
 		if (open === null) return null;
 		return this.#app.use(`e|get|${open.id}|${open.revision ?? ""}|${open.instance ?? ""}`, () =>
-			this.#app.request({ op: "entry.get", id: open.id, ...(open.revision === null ? {} : { revision: open.revision }), ...this.#where() }),
+			this.#app.request({ op: "entry.get", id: open.id, revision: open.revision ?? undefined, instance: open.instance ?? undefined }),
 		);
 	}
 
@@ -387,11 +387,9 @@ export class EntryPane extends Pane {
 		});
 	}
 
-	#upvote(retract: boolean): void {
-		const open = this.open;
-		if (open === null) return;
+	#upvote(entry: EntryDetail, retract: boolean): void {
 		this.#app.act(
-			this.#app.request({ op: "entry.upvote", id: open.id, retract, ...this.#where() }).then(score => {
+			this.#app.request({ op: "entry.upvote", id: entry.id, retract, instance: entry.home ?? undefined }).then(score => {
 				this.#app.store.invalidate("e|");
 				return `${retract ? "Your upvote is retracted" : "Your upvote is recorded"}: ${count(score.upvotes, "upvote")} now.`;
 			}),
@@ -423,7 +421,7 @@ export class EntryPane extends Pane {
 					verdict: values.text("verdict") === "refuted" ? "refuted" : "verified",
 					confidence: Number(values.text("confidence")),
 					evidence: values.text("evidence"),
-					...this.#where(),
+					instance: entry.home ?? undefined,
 				});
 				app.store.invalidate("e|");
 				return `Assessment recorded: ${confidenceText(score)}.`;
@@ -570,8 +568,8 @@ export class EntryPane extends Pane {
 		const note = entry.type === NOTE_TYPE;
 		const current = entry.revision === entry.latest_revision;
 		const actions: Action[] = [
-			{ key: "u", label: "upvote", help: "Mark the entry as useful (one upvote per person; not on your own entries).", run: () => this.#upvote(false) },
-			{ key: "U", label: "retract", help: "Take your upvote back.", run: () => this.#upvote(true) },
+			{ key: "u", label: "upvote", help: "Mark the entry as useful (one upvote per person; not on your own entries).", run: () => this.#upvote(entry, false) },
+			{ key: "U", label: "retract", help: "Take your upvote back.", run: () => this.#upvote(entry, true) },
 		];
 		if (current) actions.push({ key: "a", label: "assess", help: "Record that you checked this revision: verdict, confidence, evidence.", run: () => this.#assess(entry) });
 		if (!current) actions.push({ key: "v", label: "current revision", help: "Show the current revision again.", run: () => this.#navigate({ ...open, revision: null }) });
@@ -626,7 +624,14 @@ export class EntryPane extends Pane {
 				ui.text(span(entry.restricted ? "Restricted entry" : entry.title, "title")),
 				ui.row({ gap: "xs", align: "center", wrap: true }, entryBadges(app, entry), muted(`${entry.type} · ${entry.topic} · revised ${elapsed(entry.revised_at)} ago by ${entry.revised_by.handle}`), entry.restricted || note ? null : muted(scoreText(entry))),
 			),
-			ui.row({ key: "do", gap: "sm", align: "center", wrap: true }, ctx.actions(this.actions(), { primary: entry.restricted ? "A" : open.instance !== null ? "i" : note ? "r" : "u" }), leave),
+			ui.row(
+				{ key: "do", gap: "sm", align: "center", wrap: true },
+				ctx.actions(this.actions(), {
+					primary: entry.restricted ? "A" : open.instance !== null ? "i" : note ? "r" : "u",
+					target: `${open.instance ?? ""}:${entry.id}:${entry.revision}`,
+				}),
+				leave,
+			),
 			detail.error === null ? null : banner("stale", "error", `Could not be read again: ${detail.error}`),
 			this.#banners(ctx, entry),
 			entry.summary === null ? null : ui.text({ key: "summary" }, entry.summary),

@@ -18,6 +18,8 @@ import { globalDir } from "@know/config";
 export interface Remembered {
 	/** The page it was on, as a view id; whatever is unknown now is ignored. */
 	view?: string;
+	/** The Tern navigation rail, also preserved when the text TUI writes this file. */
+	sidebarCollapsed?: boolean;
 	/** Per view, what that view asked to keep. Shapes are the views' own. */
 	views?: Record<string, unknown>;
 }

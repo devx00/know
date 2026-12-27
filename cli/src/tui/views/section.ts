@@ -28,6 +28,7 @@ export interface Part {
 	body: Node;
 	grow?: number;
 	actions?: readonly Action[];
+	target?: string;
 }
 
 /** The width a document is built for where Tern wraps it. */
@@ -129,8 +130,10 @@ export class ItemsPane<T> extends Pane {
 				: (failed ?? ui.spinner({ key: "loading", label: "Loading…" })),
 			list.items.length > 0 ? failed : null,
 		);
-		const items: Part = { title: this.title(), grow: this.grow, body, actions: detail === null ? actions : actions.filter(action => general.has(action.key)) };
-		return detail === null ? [items] : [items, detail.part(ctx, actions.filter(action => !general.has(action.key)))];
+		const target = list.selected === undefined ? key : `${key}:${spec.key(list.selected)}`;
+		const items: Part = { title: this.title(), grow: this.grow, body, target,
+			actions: detail === null ? actions : actions.filter(action => general.has(action.key)) };
+		return detail === null ? [items] : [items, detail.part(ctx, actions.filter(action => !general.has(action.key)), target)];
 	}
 
 	override key(event: KeyEvent): boolean {
@@ -175,8 +178,8 @@ class ItemPane<T> extends Pane {
 	}
 
 	/** What is read about the selected item as Tern draws it, with what is done to that item. */
-	part(ctx: Native, actions: readonly Action[]): Part {
-		return { title: this.title(), grow: this.grow, body: ctx.doc(this.#lines(UNWRAPPED)), actions };
+	part(ctx: Native, actions: readonly Action[], target: string): Part {
+		return { title: this.title(), grow: this.grow, body: ctx.doc(this.#lines(UNWRAPPED)), actions, target };
 	}
 
 	override key(event: KeyEvent): boolean {

@@ -23,6 +23,7 @@ async function identify(app: App): Promise<{ user: string; claim: boolean }> {
 	const people = "people" in body && Array.isArray(body.people) ? body.people.filter(valid) : [];
 	const user = await new Promise<string>(resolve => {
 		app.form({
+			popup: false,
 			title: "Choose the owner of this instance",
 			intro: `This instance (${url.host}) has no owner yet. Everything you post, record or assess here will be attributed to the person you choose.`,
 			fields: [people.length
@@ -68,7 +69,7 @@ export async function runTern(ctx: Context, input: Input): Promise<void> {
 		const app = new App({
 			connect: { url: ctx.config.daemon.url, user: ctx.config.user.name ?? "", cwd: ctx.cwd },
 			identify, views: VIEWS, start: VIEWS.find(page => page.id === wanted)?.id ?? "knowledge",
-			remembered: remembered.views, colors: true, mouse: false,
+			remembered: remembered.views, sidebarCollapsed: remembered.sidebarCollapsed, colors: true, mouse: false,
 		});
 		const native = new Native(app, session, surface);
 		try {

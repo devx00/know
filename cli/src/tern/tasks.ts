@@ -1,6 +1,5 @@
 /**
- * What the native Tasks and Activity screens share: the search box and the filters by who, which
- * the web UI shares between the same two pages (web/src/views/tasks/Filters.tsx).
+ * Search and filters shared by Knowledge, Tasks and Activity.
  */
 import { type Node, span, ui } from "@stencil-hq/tern";
 import type { App } from "../tui/app.ts";
@@ -52,6 +51,7 @@ export class Search {
 		/** The text that is applied now. */
 		readonly applied: () => string,
 		readonly apply: (text: string) => void,
+		readonly max = SEARCH_MAX,
 	) {}
 
 	/** Forgets what is typed and not yet applied: the filters were set from somewhere else. */
@@ -60,7 +60,8 @@ export class Search {
 		this.#draft = null;
 	}
 
-	#commit(): void {
+	/** Apply pending words before navigation, so the delayed search cannot undo it. */
+	commit(): void {
 		const text = this.#draft;
 		this.drop();
 		if (text !== null && text !== this.applied()) this.apply(text);
@@ -71,14 +72,14 @@ export class Search {
 			this.key,
 			this.#draft ?? this.applied(),
 			next => {
-				this.#draft = next.slice(0, SEARCH_MAX);
+				this.#draft = next.slice(0, this.max);
 				clearTimeout(this.#timer);
 				this.#timer = setTimeout(() => {
-					this.#commit();
+					this.commit();
 					ctx.app.redraw();
 				}, COMMIT_AFTER_MS);
 			},
-			{ placeholder: this.placeholder, submit: () => this.#commit() },
+			{ placeholder: this.placeholder, submit: () => this.commit() },
 		);
 	}
 }
