@@ -670,7 +670,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 		parameters: agentsParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			client.bind(ctx);
-			if (params.address !== undefined) {
+			if (params.address?.trim()) {
 				const resolved = await client.request({ op: "address.resolve", address: params.address });
 				const { principal, person } = resolved;
 				const listed = (await client.directory()).find(candidate => candidate.id === principal.id);
@@ -696,7 +696,7 @@ function registerTools(z: ExtensionAPI["zod"], client: Client, register: Registe
 				}
 				return { ...text(lines.join("\n")), details: { resolved } };
 			}
-			if (params.instance !== undefined) {
+			if (params.instance?.trim()) {
 				const { body, cards } = await remoteDirectory(client, params.instance, params.text);
 				return { ...text(body), details: { cards } };
 			}
