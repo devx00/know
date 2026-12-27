@@ -55,19 +55,29 @@ function Page() {
 	const { spot, to, narrowed } = useNav();
 	const { find, mode } = spot;
 	const [filtersOpen, setFiltersOpen] = useState(false);
+	const [readPage, setReadPage] = useState(false);
+	const wikiPage = mode === "wiki" && spot.entry !== null;
+	const reading = wikiPage && readPage;
 	const applied = appliedCount(find);
 	// The graph needs every pixel it can get: beside the rail and its own panel the canvas was 345px
 	// wide at 1280, where labels overlap and clip. There the filters live in the drawer alone.
-	const rail = mode !== "graph";
+	const rail = mode !== "graph" && !reading;
 	const narrow = (change: Partial<Find>) => go(narrowed(change), { replace: true });
 	return (
 		<Stack h="100%" gap="md" p="md" style={{ minHeight: 0 }}>
 			<Group justify="space-between" align="center" wrap="nowrap">
 				<Title order={2}>Knowledge</Title>
-				<LeaveNote />
+				<Group gap="sm">
+					{wikiPage && (
+						<Button variant="subtle" onClick={() => setReadPage(value => !value)}>
+							{reading ? "Exit reading mode" : "Reading mode"}
+						</Button>
+					)}
+					<LeaveNote />
+				</Group>
 			</Group>
 
-			<Group gap="sm" align="center" wrap="wrap" role="search">
+			<Group gap="sm" align="center" wrap="wrap" role="search" display={reading ? "none" : undefined}>
 				<Search who={find.who} onChange={who => narrow({ who })} byMeaning={find.meaning} />
 				<SegmentedControl
 					value={mode}
@@ -90,8 +100,8 @@ function Page() {
 				</Indicator>
 			</Group>
 
-			{find.meaning && <MeaningStatus />}
-			<NotesLine />
+			{!reading && find.meaning && <MeaningStatus />}
+			{!reading && <NotesLine />}
 
 			<Group align="flex-start" gap="lg" wrap="nowrap" style={{ flex: 1, minHeight: 0 }}>
 				{rail && (
@@ -104,7 +114,7 @@ function Page() {
 				<Box flex={1} miw={0} style={{ alignSelf: "stretch", minHeight: 0 }}>
 					{mode === "list" && <ListMode />}
 					{mode === "tree" && <TreeMode />}
-					{mode === "wiki" && <WikiMode />}
+					{mode === "wiki" && <WikiMode reading={reading} />}
 					{mode === "graph" && <GraphMode />}
 				</Box>
 			</Group>

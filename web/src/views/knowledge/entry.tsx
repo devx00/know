@@ -22,7 +22,7 @@ import { BranchMark, Confidence, isNote, Score, Time } from "../../ui.tsx";
 import { SendToChannel, SharedCount, SharedIn } from "../channels/share.tsx";
 import { instanceLabel, usePeerNames } from "../instances/queries.ts";
 import { Fault, Field, QueryState, ScopeBadges, ScopeInput } from "../tasks/parts.tsx";
-import { EntryData, RawData } from "./data.tsx";
+import { RawData, useEntryText } from "./data.tsx";
 import { ScopeChange } from "./rescope.tsx";
 import { HomeBanner, ImportedBanner } from "./elsewhere.tsx";
 import { EntryNotes, NoteBody } from "./notes.tsx";
@@ -83,6 +83,7 @@ function StubBody({ entry }: { entry: EntryStub }) {
 function EntryBody({ entry }: { entry: EntryDetail }) {
 	const current = entry.revision === entry.latest_revision;
 	const { home } = entry;
+	const text = useEntryText(entry, "facts");
 	return (
 		<Stack gap="md">
 			<Title order={3} lh={1.25}>
@@ -92,12 +93,13 @@ function EntryBody({ entry }: { entry: EntryDetail }) {
 			<ImportedBanner entry={entry} />
 			<RevisionBanner entry={entry} />
 			<BranchBanner entry={entry} />
-			{entry.summary !== null && <Prose text={entry.summary} />}
+			{text.summary}
 			<Group gap="md" wrap="wrap" align="center">
 				<Score score={entry} />
 				<Vote id={entry.id} home={home} />
 				{/* A message shares an entry by id, which names an entry of this instance. */}
 				{home === null && <SendToChannel key={entry.id} entry={entry.id} />}
+				{text.toggle}
 			</Group>
 
 			<Tabs defaultValue="fields" keepMounted={false}>
@@ -111,7 +113,7 @@ function EntryBody({ entry }: { entry: EntryDetail }) {
 
 				<Tabs.Panel value="fields" pt="md">
 					<Stack gap="md">
-						<EntryData entry={entry} layout="facts" />
+						{text.fields}
 						<RawData entry={entry} />
 						<Divider />
 						<EntryFacts entry={entry} />

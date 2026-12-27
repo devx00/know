@@ -718,6 +718,7 @@ export class KnowledgeView extends View {
 
 	setMode(mode: string | undefined): void {
 		this.mode = MODES.find(candidate => candidate === mode) ?? "list";
+		this.entry.reading = false;
 		this.focus = 0;
 		if (this.mode === "wiki") this.entry.show(null);
 	}
@@ -777,6 +778,10 @@ export class KnowledgeView extends View {
 	}
 
 	override back(): boolean {
+		if (this.entry.reading) {
+			this.entry.reading = false;
+			return true;
+		}
 		if (this.entry.open === null) return false;
 		this.entry.show(null);
 		this.focus = Math.max(0, this.panes().length - 1);
@@ -1162,6 +1167,10 @@ export class KnowledgeView extends View {
 
 	/** Applied filters and view-specific controls share one strip below the search. */
 	native(ctx: Native): Node {
+		if (this.entry.reading) {
+			this.focus = this.mode === "wiki" ? 1 : this.panes().indexOf(this.entry);
+			return this.entry.native(ctx, this.mode === "wiki" ? "page" : "pane");
+		}
 		const close = { label: "Close", run: () => void this.back() };
 		const chips = this.#chips(ctx);
 		const controls = this.#controls(ctx);

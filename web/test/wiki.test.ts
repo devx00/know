@@ -1,7 +1,10 @@
 /** Source identity, complete topic discovery and URL round-trips without a daemon or browser. */
 import { describe, expect, test } from "bun:test";
 import { Request, type EntryResult, type InstanceAnswer, type PeerInfo } from "@know/protocol";
+import { marked } from "marked";
+import { hasEntryProse } from "../src/views/knowledge/fields.ts";
 import { indexHref, navFrom, readSpot, spotHref, type Find, type Spot } from "../src/views/knowledge/place.ts";
+import { entryBlocks } from "../src/views/knowledge/snippets.ts";
 import { findTopic, topicTree } from "../src/views/knowledge/topics.ts";
 import { wikiCurrentAnswer, wikiEntryKey, wikiIndexHref, wikiSearchAnswered, wikiSearchWhere, wikiSources, wikiTopicCounts, wikiTopicRequest } from "../src/views/knowledge/wiki-queries.ts";
 
@@ -28,6 +31,46 @@ function spot(instances: string[] = ["here", "mine"]): Spot {
 function answer(status: InstanceAnswer["status"] = "answered"): InstanceAnswer {
 	return { instance: REMOTE, name: "laptop", status, entries: 0, error: status === "answered" ? null : "unavailable", ms: 1 };
 }
+
+describe("entry source control", () => {
+	test("short fields, bare URLs and empty collections need no switch", () => {
+		const data = { code: "one_two", links: [`https://example.org/${"x".repeat(100)}`], notes: [], more: {} };
+		expect(hasEntryProse({ summary: null, data })).toBe(false);
+		expect(hasEntryProse({ summary: "**Summary**", data })).toBe(true);
+	});
+
+	test("a nested list item can be the only Markdown on the page", () => {
+		const data = { steps: [{ code: "one_two" }, { lines: ["short", "**first**\nsecond"] }] };
+		expect(hasEntryProse({ summary: null, data })).toBe(true);
+	});
+});
+
+describe("code in an entry", () => {
+	test("long examples break out of the prose without losing short identifiers, links or the original source", () => {
+		const sample = "int sum(int a, int b) { return a + b; } int main(void) { return sum(12, 34); }".padEnd(80, " ");
+		const command = "cc -o sample -Wall -Wextra -Wpedantic -Werror -O2 -g -std=c17 -fwrapv sample.c && ./sample";
+		const input = `With \`sum\` use \`${sample}\` then \`${command}\` and [check the output](https://example.org/).`;
+		const tokens = marked.lexer(input);
+		expect(entryBlocks(tokens)).toMatchObject([
+			{ type: "paragraph", tokens: [{ text: "With " }, { type: "codespan", text: "sum" }, { text: " use " }] },
+			{ type: "code", lang: "c", text: sample },
+			{ type: "paragraph", tokens: [{ text: " then " }] },
+			{ type: "code", lang: "bash", text: command },
+			{ type: "paragraph", tokens: [{ text: " and " }, { type: "link", href: "https://example.org/" }, { text: "." }] },
+		]);
+		expect(tokens).toEqual(marked.lexer(input));
+		expect(hasEntryProse({ summary: null, data: { snippet: `\`${sample}\`` } })).toBe(true);
+	});
+
+	test("a multiline span keeps line breaks and literal backticks, and a linked span stays a link", () => {
+		const example = "first `value`\nsecond";
+		const link = "x".repeat(120);
+		expect(entryBlocks(marked.lexer(`\`\`${example}\`\` [\`${link}\`](https://example.org/)`))).toMatchObject([
+			{ type: "code", text: example },
+			{ type: "paragraph", tokens: [{ text: " " }, { type: "link", tokens: [{ type: "codespan", text: link }] }] },
+		]);
+	});
+});
 
 describe("wiki source selection", () => {
 	test("mine includes disconnected accepted peers, not pending pairings; overlaps name and id only once", () => {

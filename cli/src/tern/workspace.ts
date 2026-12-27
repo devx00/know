@@ -87,6 +87,9 @@ export const stylesheet = `
 [data-role="result"], [data-role="selected"] { align-self: stretch; padding: 5px 7px; border-radius: 6px; }
 [data-role="result"]:hover { background: var(--fill-2); }
 [data-role="selected"] { background: var(--fill-3); box-shadow: inset 2px 0 var(--accent); }
+[data-role="entry-meta"] .sf-text { font-size: 12px; line-height: 16px; }
+[data-role="entry-heading"] { font-size: 14px; padding-top: 6px; }
+[data-role="entry-code"] { padding: 6px 10px 10px; background: var(--fill-2); border: 1px solid var(--l2); border-radius: 6px; }
 [data-role="graph"] .sf-img-over, [data-role="graph"] .sf-img-over .sf { pointer-events: none; }
 [data-role="graph"] .sf-img-over .sf.sf-act { pointer-events: auto; }
 `;

@@ -14,7 +14,7 @@ import { BranchMark, isNote, NoteMark, Score, Time } from "../../ui.tsx";
 import { SendToChannel, SharedCount, SharedIn } from "../channels/share.tsx";
 import { instanceLabel, usePeerNames, usePeers } from "../instances/queries.ts";
 import { QueryState, ScopeBadges } from "../tasks/parts.tsx";
-import { EntryData, RawData } from "./data.tsx";
+import { RawData, useEntryText } from "./data.tsx";
 import { Answers, HomeBanner, ImportedBanner } from "./elsewhere.tsx";
 import {
 	AccessRequest,
@@ -46,7 +46,7 @@ const STALE = 0.55;
 /** The link to a topic's index, or with "" to the index of everything. */
 type TopicLink = (topic: string) => string;
 
-export function WikiMode() {
+export function WikiMode({ reading }: { reading: boolean }) {
 	const { spot } = useNav();
 	const { find } = spot;
 	const [toggled, setToggled] = useState<TopicToggles>(new Map());
@@ -56,7 +56,7 @@ export function WikiMode() {
 	const tree = { roots, href: topicLink, toggled, onToggle: setToggled };
 	return (
 		<Flex direction={{ base: "column", sm: "row" }} align={{ base: "stretch", sm: "flex-start" }} gap="lg" style={{ minHeight: 0 }}>
-			<Box component="nav" w={{ base: "100%", sm: RAIL }} style={{ flexShrink: 0 }} aria-label="Topics">
+			<Box component="nav" display={reading ? "none" : undefined} w={{ base: "100%", sm: RAIL }} style={{ flexShrink: 0 }} aria-label="Topics">
 				<ScrollArea.Autosize mah={{ base: "30vh", sm: "70vh" }} type="auto" offsetScrollbars="y">
 					<TopicStatus wiki={wiki} empty={roots.length === 0} />
 					{roots.length > 0 && (
@@ -66,7 +66,7 @@ export function WikiMode() {
 					)}
 				</ScrollArea.Autosize>
 			</Box>
-			<Box flex={1} miw={0} maw="80ch">
+			<Box flex={1} miw={0} maw={reading ? "108ch" : "80ch"} mx={reading ? "auto" : undefined}>
 				{spot.entry === null ? (
 					<WikiIndex roots={roots} wiki={wiki} topicLink={topicLink} />
 				) : (
@@ -363,6 +363,7 @@ function StubPage({ entry, topicLink }: { entry: EntryStub; topicLink: TopicLink
 
 function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }) {
 	const nav = useNav();
+	const text = useEntryText(entry, "document");
 	const history = useEntryHistory(entry.id, entry.home);
 	const peers = usePeers().data ?? [];
 	const current = entry.revision === entry.latest_revision;
@@ -398,15 +399,16 @@ function Page({ entry, topicLink }: { entry: EntryDetail; topicLink: TopicLink }
 				))}
 				{!isPublic(entry.scope) && <ScopeBadges scope={entry.scope} size="xs" />}
 				{entry.branch !== null && <BranchMark branch={entry.branch} />}
+				{text.toggle}
 			</Group>
 			{entry.home === null && <SendToChannel entry={entry.id} />}
 			{entry.home !== null && <HomeBanner entry={entry} home={entry.home} />}
 			<ImportedBanner entry={entry} />
 			<RevisionBanner entry={entry} />
 			<BranchBanner entry={entry} />
-			{entry.summary !== null && <Prose text={entry.summary} />}
+			{text.summary}
 
-			<EntryData entry={entry} layout="document" />
+			{text.fields}
 
 			<Stack gap="xs">
 				<Title order={3}>Referenced by</Title>

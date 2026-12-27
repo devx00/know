@@ -5,6 +5,7 @@
 import { isRecord } from "@know/config";
 import type { EntryResult, InstanceAnswer, TopicCount } from "@know/protocol";
 import { type Children, type Node, span, type Tone, ui } from "@stencil-hq/tern";
+import { isBlock, URL_ONLY } from "../../../web/src/views/knowledge/fields.ts";
 import { count, elapsed, when } from "../format.ts";
 import type { App } from "../tui/app.ts";
 import { entryLabel, NOTE_TYPE, scoreText } from "../tui/show.ts";
@@ -13,9 +14,6 @@ import type { Native } from "./ui.ts";
 
 /** With this many top-level topics or fewer, they start out open. */
 const OPEN_ROOTS = 8;
-/** Text longer than this gets lines of its own. */
-const LONG_TEXT = 90;
-const URL_ONLY = /^https?:\/\/\S+$/;
 
 /** A key is one level of a node's dotted id: a topic or a field path takes no dot along. */
 export function keyFor(text: string): string {
@@ -97,10 +95,10 @@ export function entryRow(ctx: Native, entry: EntryResult, selected: boolean, ope
 				open();
 			},
 		},
-		ui.row({ gap: "sm", align: "start", justify: "between" }, ui.text({ grow: 1 }, span(entry.restricted ? "Restricted entry" : entry.title, "strong")), ui.row({ gap: "xs", align: "center", shrink: 0 }, similarity(entry), muted(`${elapsed(entry.revised_at)} ago`))),
+		ui.row({ gap: "sm", align: "start", justify: "between" }, ui.text({ grow: 1 }, span(entry.restricted ? "Restricted entry" : entry.title, "strong")), ui.row({ role: "entry-meta", gap: "xs", align: "center", shrink: 0 }, similarity(entry), muted(`${elapsed(entry.revised_at)} ago`))),
 		entry.summary === null ? null : ui.text({ lines: 2 }, span(oneLine(entry.summary), "muted")),
 		ui.row(
-			{ gap: "xs", align: "center", wrap: true },
+			{ role: "entry-meta", gap: "xs", align: "center", wrap: true },
 			entryBadges(ctx.app, entry),
 			ui.text(span(entry.topic, "mono muted")),
 			note ? null : muted(entry.type),
@@ -108,7 +106,7 @@ export function entryRow(ctx: Native, entry: EntryResult, selected: boolean, ope
 			entry.tags.map(tag => ui.badge({ tone: "neutral" }, `#${tag}`)),
 		),
 		// A note's confidence is nobody's judgement yet.
-		ui.row({ gap: "xs", align: "center", wrap: true }, muted(entry.created_by.handle), scopeBadges(entry.scope), note ? null : muted(scoreText(entry))),
+		ui.row({ role: "entry-meta", gap: "sm", align: "center", wrap: true }, muted(entry.created_by.handle), scopeBadges(entry.scope), note ? null : muted(scoreText(entry))),
 	);
 }
 
@@ -124,7 +122,7 @@ export function pageItem(ctx: Native, entry: EntryResult, open: (entry: EntryRes
 				open(entry);
 			},
 		},
-		ui.row({ gap: "xs", align: "center", wrap: true }, ui.text(span(entry.restricted ? "Restricted entry" : entry.title, "link")), entryBadges(ctx.app, entry), entry.type === NOTE_TYPE ? null : muted(entry.type), similarity(entry), muted(`${elapsed(entry.revised_at)} ago`)),
+		ui.row({ gap: "xs", align: "center", wrap: true }, ui.text(span(entry.restricted ? "Restricted entry" : entry.title, "link")), entryBadges(ctx.app, entry), ui.row({ role: "entry-meta", gap: "xs", align: "center" }, entry.type === NOTE_TYPE ? null : muted(entry.type), similarity(entry), muted(`${elapsed(entry.revised_at)} ago`))),
 		entry.summary === null ? null : ui.text({ lines: 2 }, span(oneLine(entry.summary), "muted")),
 	);
 }
@@ -320,20 +318,14 @@ interface DataField {
 	schema: Schema | null;
 }
 
-/** What the references in an entry's data lead to. */
+/** The entry being read and the targets of its references. */
 export interface Refs {
+	sourceKey: string;
 	/** The type each reference of the shown revision must have, by `<field path>\n<entry id>`. */
 	types: ReadonlyMap<string, string>;
 	/** The referenced entries, as far as they are known. */
 	entries: ReadonlyMap<string, EntryResult>;
 	open(id: string): void;
-}
-
-/** Whether a value needs lines of its own: long or multi-line text, a list, or a nested object. */
-function isBlock(value: unknown): boolean {
-	if (typeof value === "string") return value.length > LONG_TEXT || value.includes("\n");
-	if (Array.isArray(value)) return value.length > 0;
-	return isRecord(value) && Object.keys(value).length > 0;
 }
 
 function labelOf(key: string, schema: Schema | null): string {
@@ -378,7 +370,7 @@ function valueNode(ctx: Native, value: unknown, schema: Schema | null, path: str
 		if (schema?.format === "date-time" && !Number.isNaN(Date.parse(value))) return ui.text(when(value));
 		// A short field is a value, not prose: an underscore or a star in it is part of the value, so it is shown as written.
 		if (!isBlock(value)) return value === "" ? none("empty") : ui.text(value);
-		return ctx.markdown(value, key);
+		return ctx.markdown(value, key, refs.sourceKey);
 	}
 	if (typeof value === "boolean") return ui.text(value ? "yes" : "no");
 	if (Array.isArray(value)) {
@@ -397,12 +389,21 @@ function valueNode(ctx: Native, value: unknown, schema: Schema | null, path: str
 	return ui.text(String(value));
 }
 
+function fieldSection(field: DataField, value: Node, showHint = false): Node {
+	return ui.col(
+		{ gap: "sm" },
+		ui.text({ role: "entry-heading", title: field.hint ?? undefined }, span(field.label, "strong accent")),
+		showHint && field.hint !== null && muted(field.hint),
+		value,
+	);
+}
+
 function fieldsNode(ctx: Native, fields: readonly DataField[], refs: Refs, key: string): Node {
 	return ui.col(
-		{ gap: "xs" },
+		{ gap: "md" },
 		fields.map(field => {
 			const value = valueNode(ctx, field.value, field.schema, field.path, refs, `${key}/${keyFor(field.path)}`);
-			return isBlock(field.value) ? ui.col({ gap: "xs" }, ui.text({ title: field.hint ?? undefined }, span(field.label, "muted strong")), value) : fact(field.label, value, field.hint ?? undefined);
+			return isBlock(field.value) ? fieldSection(field, value) : fact(field.label, value, field.hint ?? undefined);
 		}),
 	);
 }
@@ -412,16 +413,17 @@ function fieldsNode(ctx: Native, fields: readonly DataField[], refs: Refs, key: 
  * titles, long text as prose, lists as lists, nested objects as nested fields and references as
  * links to the entries they name. Without the schema the values alone decide. `facts`: every
  * field in one list, for a pane. `document`: the short fields first, then each long text, list or
- * nested object as a section of its own, for a page. `key`: names the entry and its revision.
+ * nested object as a section of its own, for a page.
  */
-export function entryData(ctx: Native, key: string, data: Record<string, unknown>, schema: Schema | null, refs: Refs, layout: "facts" | "document"): Node {
+export function entryData(ctx: Native, data: Record<string, unknown>, schema: Schema | null, refs: Refs, layout: "facts" | "document"): Node {
 	const fields = fieldsOf(data, schema, "");
 	if (fields.length === 0) return muted("This entry holds no data besides its title.");
+	const key = `${refs.sourceKey}/fields`;
 	const sections = layout === "document" ? fields.filter(field => isBlock(field.value)) : [];
 	const facts = layout === "document" ? fields.filter(field => !isBlock(field.value)) : fields;
 	return ui.col(
 		{ gap: "md" },
 		facts.length === 0 ? null : fieldsNode(ctx, facts, refs, key),
-		sections.map(field => ui.col({ gap: "xs" }, heading(field.label), field.hint === null ? null : muted(field.hint), valueNode(ctx, field.value, field.schema, field.path, refs, `${key}/${keyFor(field.path)}`))),
+		sections.map(field => fieldSection(field, valueNode(ctx, field.value, field.schema, field.path, refs, `${key}/${keyFor(field.path)}`), true)),
 	);
 }

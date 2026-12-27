@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Entries and wiki pages have a full-width **Reading mode**, one **View source** switch for the summary and fields, and separate, copyable blocks for long code examples.
 - A session whose conversation Anthropic compacted goes on working with the extension loaded. The notice about incoming messages was put in front of the compaction, which the API refuses with `compaction_block_misplaced`, so every later request failed; it now follows the compaction, the turn kept with it and that turn's tool results.
 - `know tern` opens a native Know workspace inside Tern. Search across pages with Ctrl-K, follow other instances' wiki pages, read conversations and manage tasks and settings without a browser. `/know tern [view]` opens a new tab from omp; `know setup tern` links the command-palette shortcuts so they follow checkout updates.
 - In Tern, Knowledge has one **Filters** dialog with **Apply**, **Reset filters** and removable chips. Collapse the sidebar to icons or use **More…** for actions beside an entry. Search, keyboard help, short forms and confirmations open over the current page.

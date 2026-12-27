@@ -6,19 +6,18 @@
  */
 import type { EntryDetail, EntryResult } from "@know/protocol";
 import { Anchor, Badge, Box, Group, Spoiler, Stack, Text, Title } from "@mantine/core";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { Prose } from "../../boundary.tsx";
 import { useType } from "../../data.ts";
 import { fullTime } from "../../format.ts";
+import { MarkdownSource } from "../../markdown.tsx";
 import { Fault } from "../tasks/parts.tsx";
+import { entryTextKey, hasEntryProse, isBlock, URL_ONLY } from "./fields.ts";
 import { useNav } from "./place.ts";
 import { entryLabel, useOutLinks } from "./queries.ts";
 
 type Schema = Record<string, unknown>;
 
-/** Text longer than this gets lines of its own. */
-const LONG_TEXT = 90;
-const URL_ONLY = /^https?:\/\/\S+$/;
 /** How much of the stored data is shown before it has to be unfolded. */
 const RAW_SHOWN = 140;
 
@@ -44,13 +43,6 @@ interface Refs {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Whether a value needs lines of its own: long or multi-line text, a list, or a nested object. */
-function isBlock(value: unknown): boolean {
-	if (typeof value === "string") return value.length > LONG_TEXT || value.includes("\n");
-	if (Array.isArray(value)) return value.length > 0;
-	return isRecord(value) && Object.keys(value).length > 0;
 }
 
 function labelOf(key: string, schema: Schema | null): string {
@@ -160,13 +152,13 @@ function Value({ value, schema, path, refs }: { value: unknown; schema: Schema |
 
 function Fields({ fields, refs }: { fields: readonly Field[]; refs: Refs }): ReactNode {
 	return (
-		<Stack gap="xs">
+		<Stack gap="sm">
 			{fields.map(field =>
 				isBlock(field.value) ? (
-					<Stack key={field.key} gap={4}>
-						<Text size="xs" c="dimmed" tt="uppercase" fw={600} lts={0.4} title={field.hint ?? undefined}>
+					<Stack key={field.key} gap={6} mt="xs">
+						<Title order={4} size="md" c="var(--mantine-color-anchor)" title={field.hint ?? undefined}>
 							{field.label}
-						</Text>
+						</Title>
 						<Value value={field.value} schema={field.schema} path={field.path} refs={refs} />
 					</Stack>
 				) : (
@@ -184,11 +176,36 @@ function Fields({ fields, refs }: { fields: readonly Field[]; refs: Refs }): Rea
 	);
 }
 
+/** The summary and fields share one switch without changing notes, history or other authors' assessments. */
+export function useEntryText(entry: EntryDetail, layout: "facts" | "document") {
+	const key = entryTextKey(entry);
+	const [shown, setShown] = useState<string | null>(null);
+	const source = shown === key;
+	const hasText = useMemo(() => hasEntryProse(entry), [entry]);
+	return {
+		toggle: hasText && (
+			<Anchor component="button" type="button" size="xs" onClick={() => setShown(source ? null : key)}>
+				{source ? "Rendered" : "View source"}
+			</Anchor>
+		),
+		summary: entry.summary !== null && (
+			<MarkdownSource key={`summary:${key}`} value={source}>
+				<Prose text={entry.summary} />
+			</MarkdownSource>
+		),
+		fields: (
+			<MarkdownSource key={`fields:${key}`} value={source}>
+				<EntryData entry={entry} layout={layout} />
+			</MarkdownSource>
+		),
+	};
+}
+
 /**
  * `facts`: every field in one list, for a pane. `document`: the short fields first as a table of
  * facts, then each long text, list or nested object as a section of its own, for a page.
  */
-export function EntryData({ entry, layout }: { entry: EntryDetail; layout: "facts" | "document" }) {
+function EntryData({ entry, layout }: { entry: EntryDetail; layout: "facts" | "document" }) {
 	const nav = useNav();
 	const type = useType(entry.type, entry.version, entry.home);
 	const linked = useOutLinks(entry.id, entry.home);
@@ -214,8 +231,8 @@ export function EntryData({ entry, layout }: { entry: EntryDetail; layout: "fact
 		<Stack gap="md">
 			{facts.length > 0 && <Fields fields={facts} refs={refs} />}
 			{sections.map(field => (
-				<Stack key={field.key} gap={6}>
-					<Title order={3}>{field.label}</Title>
+				<Stack key={field.key} gap="xs" mt="xs">
+					<Title order={3} size="lg" c="var(--mantine-color-anchor)">{field.label}</Title>
 					{field.hint !== null && (
 						<Text size="xs" c="dimmed">
 							{field.hint}

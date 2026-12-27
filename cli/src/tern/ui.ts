@@ -302,18 +302,30 @@ export class Native {
 		return ui.col({ gap: "sm" }, body);
 	}
 
-	/** The raw view and the rendered view have the same expansion state. */
-	markdown(text: string, key: string): Node {
+	sourceButton(key: string): Node {
 		const source = this.#source.has(key);
+		return this.button(source ? "Rendered" : "View source", () => {
+			if (source) this.#source.delete(key);
+			else this.#source.add(key);
+		}, "quiet");
+	}
+
+	/** An entry shares one source switch, but each block still expands independently. */
+	markdown(text: string, key: string, sourceKey?: string): Node {
+		const source = this.#source.has(sourceKey ?? key);
 		const long = text.length > 2000 || text.split("\n", 21).length > 20;
 		const expanded = this.#expanded.has(key);
-		const toggle = (set: Set<string>): void => { if (!set.delete(key)) set.add(key); };
-		const visible = long && !expanded ? text.slice(0, 2000).split("\n", 20).join("\n") + "…" : text;
+		const clipped = long && !expanded;
+		const visible = clipped ? text.slice(0, 2000).split("\n", 20).join("\n") : text;
 		return ui.col({ key, gap: "xs" },
-			source ? ui.text({ wrap: "char" }, span(visible, "mono")) : markdown(this.app, visible),
-			ui.row({ gap: "sm" },
-				long && this.button(expanded ? "Show less" : "Show more", () => toggle(this.#expanded), "quiet"),
-				this.button(source ? "Rendered" : "View source", () => toggle(this.#source), "quiet"),
+			source ? ui.text({ wrap: "char" }, span(visible, "mono")) : markdown(this.app, visible, { entry: sourceKey !== undefined, clipped }),
+			(long || sourceKey === undefined) && ui.row({ gap: "sm" },
+				clipped && ui.text(span("…", "muted")),
+				long && this.button(expanded ? "Show less" : "Show more", () => {
+					if (expanded) this.#expanded.delete(key);
+					else this.#expanded.add(key);
+				}, "quiet"),
+				sourceKey === undefined && this.sourceButton(key),
 			),
 		);
 	}

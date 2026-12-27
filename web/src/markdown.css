@@ -111,6 +111,56 @@
 	opacity: 1;
 }
 
+/* Entry prose has a reading measure; code can use the extra width in reading mode. */
+.md-entry {
+	--md-gap: 0.75rem;
+	line-height: 1.6;
+	min-width: 0;
+}
+
+.md-entry .md-body :is(p, ul, ol, blockquote) {
+	max-width: 80ch;
+	overflow-wrap: anywhere;
+}
+
+.md-entry .md-pre {
+	background: var(--md-code-bg);
+	border: 1px solid var(--md-line);
+	border-radius: var(--md-radius);
+	overflow: hidden;
+}
+
+.md-language {
+	display: block;
+	padding: 0.4rem 0.75rem;
+	font: 600 0.8rem/1.5 var(--md-mono);
+	color: var(--md-muted);
+	border-bottom: 1px solid var(--md-line);
+}
+
+.md-entry .md-copy {
+	top: 0.35rem;
+	right: 0.6rem;
+	color: var(--md-accent);
+	background: none;
+	border: 0;
+	cursor: pointer;
+	opacity: 1;
+}
+
+.md-entry .md-pre pre {
+	padding: 0.75rem;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	line-height: 1.55;
+}
+
+.md-entry .md-pre :is(.hljs-keyword, .hljs-type, .hljs-built_in, .hljs-meta) { color: var(--md-accent); }
+.md-entry .md-pre :is(.hljs-string, .hljs-attr, .hljs-addition) { color: var(--good); }
+.md-entry .md-pre :is(.hljs-number, .hljs-literal, .hljs-variable, .hljs-deletion) { color: var(--bad); }
+.md-entry .md-pre :is(.hljs-title, .hljs-symbol) { color: var(--warn); }
+.md-entry .md-pre .hljs-comment { color: var(--md-muted); font-style: italic; }
+
 .md-table {
 	overflow-x: auto;
 	margin: var(--md-gap) 0;

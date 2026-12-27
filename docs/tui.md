@@ -61,6 +61,12 @@ Pinch to zoom and drag to pan; Escape returns to the live graph. In the graph it
 drag the Zoom slider or use `+` and `-`, pan with the arrow keys, and press `0` to fit.
 Click a node and choose **Focus** to center and enlarge it, or **Open** to read it.
 
+In an entry or wiki page, **Reading mode** hides the list and filters. **Exit reading mode**
+or **Esc** brings them back. Long code examples get a block with **Copy**; short identifiers
+stay inline. If a preview cuts through a code block, use **Show more** to see the whole block
+before copying. **View source** switches the summary and Markdown fields together.
+**Show more** expands just one field. **Raw data** shows the stored fields as JSON.
+
 From omp, `/know tern` opens a new Tern tab; `/know tern tasks` goes straight to the board.
 For Tern's command palette, put `know` on PATH and run `know setup tern` to link this
 checkout's shortcuts. Choose **Open Know** or a page from the Know group.

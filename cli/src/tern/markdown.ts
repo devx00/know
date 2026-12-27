@@ -21,6 +21,7 @@
 import { type Node, type SpanData, ui } from "@stencil-hq/tern";
 import { marked, type Token, type Tokens } from "marked";
 import { destination, saysDestination, strip } from "../../../web/src/link-label.ts";
+import { entryBlocks } from "../../../web/src/views/knowledge/snippets.ts";
 import type { App } from "../tui/app.ts";
 
 /** Schemes a link may be followed for. Everything else is shown as text. */
@@ -117,6 +118,8 @@ function lex(head: string): readonly Token[] | null {
 /** What one block is rendered with. `own`: this instance's host. `ids`: what its text names, to open. */
 interface Block {
 	app: App;
+	entry: boolean;
+	complete: boolean;
 	own: string | null;
 	ids: Map<string, () => void>;
 }
@@ -254,7 +257,7 @@ function blocks(b: Block, tokens: readonly Token[], d: number): Node[] {
 	if (d > MAX_RENDER_DEPTH) return [written(tokens.map(token => token.raw).join("\n"))];
 	const prose = (inner: readonly Token[] | undefined, s = ""): SpanData[] => inline(b, inner, { s, linked: false }, d + 1, []);
 	const out: Node[] = [];
-	for (const token of tokens) {
+	for (const token of b.entry ? entryBlocks(tokens) : tokens) {
 		switch (token.type) {
 			case "space":
 			// A task-list item's tokens begin with its marker; the item draws its own box.
@@ -267,13 +270,22 @@ function blocks(b: Block, tokens: readonly Token[], d: number): Node[] {
 				break;
 			case "paragraph":
 			case "text":
-				out.push(ui.text({ spans: prose("tokens" in token && token.tokens !== undefined ? token.tokens : [token]) }));
+				out.push(ui.text({ measure: b.entry ? "prose" : undefined, spans: prose("tokens" in token && token.tokens !== undefined ? token.tokens : [token]) }));
 				break;
 			case "code": {
 				// Highlighted, never run. The language is the writer's word, so only a plain name is passed on.
 				const code = token as Tokens.Code;
 				const lang = /^[\w+#.-]{1,24}$/.test(code.lang ?? "") ? code.lang : undefined;
-				out.push(ui.code({ text: strip(code.text), ...(lang === undefined ? {} : { lang }) }));
+				const body = ui.code({ text: strip(code.text), lang, wrap: b.entry ? true : undefined });
+				out.push(b.entry ? ui.col(
+					{ gap: "xs", role: "entry-code" },
+					ui.row(
+						{ align: "center", justify: "between" },
+						ui.text({ spans: [{ t: lang ?? "Code", s: "mono muted" }] }),
+						b.complete && ui.button({ text: "Copy", title: "Copy code", size: "sm", variant: "quiet", onClick: () => b.app.copy(code.text, "code") }),
+					),
+					body,
+				) : body);
 				break;
 			}
 			case "blockquote":
@@ -327,10 +339,13 @@ function blocks(b: Block, tokens: readonly Token[], d: number): Node[] {
  * drawn: what is past the bounds as it was written. Clipping a long one and showing its source are
  * the caller's.
  */
-export function markdown(app: App, text: string): Node {
+export function markdown(app: App, text: string, { entry = false, clipped = false } = {}): Node {
 	const head = text.slice(0, headLength(text));
 	const rest = text.slice(head.length);
 	const tokens = lex(head);
+	// A blank line can still be inside indented code. Keep the preview marker out of
+	// the lexer and ignore trailing space tokens when locating the cut block.
+	const cut = clipped || rest !== "" ? tokens?.findLast(token => token.type !== "space") : undefined;
 	let own: string | null = null;
 	try {
 		own = new URL(app.conn.url).host;
@@ -340,7 +355,7 @@ export function markdown(app: App, text: string): Node {
 	const body: Node[] = [];
 	// Block by block, so that what opens an id sits under the block that names it.
 	for (const token of tokens ?? []) {
-		const block: Block = { app, own, ids: new Map() };
+		const block: Block = { app, own, entry, complete: token !== cut, ids: new Map() };
 		body.push(...blocks(block, [token], 0));
 		if (block.ids.size > 0) {
 			body.push(ui.row({ gap: "xs", wrap: true }, [...block.ids].slice(0, MAX_IDS).map(([label, open]) => ui.button({ text: `Open ${label}`, size: "sm", variant: "quiet", onClick: () => open() }))));
