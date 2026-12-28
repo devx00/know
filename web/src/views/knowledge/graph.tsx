@@ -107,9 +107,9 @@ function modelOf(graph: EntryGraph, grouping: Grouping): Model {
 	};
 }
 
-export function GraphMode({ embedded = false }: { embedded?: boolean }) {
+export function GraphMode() {
 	const nav = useNav();
-	const { spot } = nav;
+	const { spot, embedded } = nav;
 	const graph = useGraph(spot.find, spot.nodes);
 	const model = useMemo(() => (graph.data ? modelOf(graph.data, spot.group) : null), [graph.data, spot.group]);
 	// The group picked in the legend, by key: the others fade.

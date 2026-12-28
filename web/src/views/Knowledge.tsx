@@ -43,10 +43,10 @@ const MODE_ICONS: Record<(typeof MODES)[number], ReactNode> = {
 
 export function Knowledge({ graphOnly = false }: { graphOnly?: boolean }) {
 	const place = usePlace();
-	const nav = useMemo(() => navFrom(readSpot(place)), [place]);
+	const nav = useMemo(() => navFrom(readSpot(place), null, graphOnly), [place, graphOnly]);
 	return (
 		<NavContext.Provider value={nav}>
-			{graphOnly ? <GraphMode embedded /> : <Page />}
+			{graphOnly ? <GraphMode /> : <Page />}
 		</NavContext.Provider>
 	);
 }

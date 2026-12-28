@@ -44,7 +44,7 @@ export function EntryPane({ id, revision, at = null }: { id: string; revision: n
 	const nav = useNav();
 	const detail = useEntry(id, revision, at);
 	// What an entry of another instance refers to is on that instance too, so its links stay there.
-	const within = useMemo(() => (at === null ? nav : navFrom(nav.spot, at)), [nav, at]);
+	const within = useMemo(() => (at === null ? nav : navFrom(nav.spot, at, nav.embedded)), [nav, at]);
 	return (
 		<NavContext.Provider value={within}>
 			<Stack gap="md" component="article">
@@ -235,7 +235,7 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 					</Field>
 				)}
 				<Field label="Topic">
-					{remote ? (
+					{remote || nav.embedded ? (
 						<Text size="sm" ff="monospace">
 							{entry.topic}
 						</Text>
@@ -266,13 +266,7 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 						</Text>
 					) : (
 						<Group gap={4} wrap="wrap">
-							{entry.tags.map(tag => (
-								<Anchor key={tag} size="xs" href={nav.narrowed({ tags: [tag] })}>
-									<Badge size="xs" variant="light" color="gray" tt="none">
-										{tag}
-									</Badge>
-								</Anchor>
-							))}
+							{entry.tags.map(tag => <FilterBadge key={tag} kind="tag" value={tag} />)}
 						</Group>
 					)}
 				</Field>
@@ -334,24 +328,21 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 	);
 }
 
-/** The scopes an entry points to, each a link that narrows the view to it. */
-export function RelatedScopes({ scopes }: { scopes: readonly string[] }) {
+function FilterBadge({ kind, value }: { kind: "tag" | "scope"; value: string }) {
 	const nav = useNav();
+	const scope = kind === "scope";
+	const badge = <Badge size="xs" variant="light" color="gray" tt="none" ff={scope ? "monospace" : undefined}>{value}</Badge>;
+	if (nav.embedded) return badge;
+	const href = nav.narrowed(scope ? { who: { ...nav.spot.find.who, scope: [value] } } : { tags: [value] });
+	return <Anchor size="xs" title={scope ? `Look only in ${value}` : undefined} href={href}>{badge}</Anchor>;
+}
+
+/** The scopes an entry points to. */
+export function RelatedScopes({ scopes }: { scopes: readonly string[] }) {
 	if (scopes.length === 0) return <Text size="sm">none</Text>;
 	return (
 		<Group gap={4} wrap="wrap">
-			{scopes.map(selector => (
-				<Anchor
-					key={selector}
-					size="xs"
-					title={`Look only in ${selector}`}
-					href={nav.narrowed({ who: { ...nav.spot.find.who, scope: [selector] } })}
-				>
-					<Badge size="xs" variant="light" color="gray" style={{ fontFamily: "var(--mantine-font-family-monospace)", textTransform: "none" }}>
-						{selector}
-					</Badge>
-				</Anchor>
-			))}
+			{scopes.map(selector => <FilterBadge key={selector} kind="scope" value={selector} />)}
 		</Group>
 	);
 }

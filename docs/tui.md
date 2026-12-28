@@ -60,6 +60,8 @@ keys, **Esc** to back out, and **Ctrl-C** to quit from anywhere.
 Click inside it once so Tern sends it scroll events, then scroll vertically with two fingers
 to zoom at the pointer. Drag the background to pan or a node to move it. Click a node to
 read the entry. **Show legend** lists groups and the most connected entries.
+Use **Filters** above the graph to narrow it. Topics, tags and related scopes in the
+embedded entry are labels, so switching to the native graph keeps the same filters.
 
 If Tern reports that the embedded page failed, Know shows the native graph with the same
 filters. Choose **Retry** for a fresh web view, or **Keep native** to remember this choice.
