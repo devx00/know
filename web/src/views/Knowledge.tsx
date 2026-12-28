@@ -77,28 +77,31 @@ function Page() {
 				</Group>
 			</Group>
 
-			<Group gap="sm" align="center" wrap="wrap" role="search" display={reading ? "none" : undefined}>
-				<Search who={find.who} onChange={who => narrow({ who })} byMeaning={find.meaning} />
-				<SegmentedControl
-					value={mode}
-					onChange={value => go(to({ mode: MODES.find(option => option === value) ?? "list" }))}
-					aria-label="View of the knowledge base"
-					data={MODES.map(option => ({
-						value: option,
-						label: (
-							<Group gap={6} wrap="nowrap">
-								{MODE_ICONS[option]}
-								{MODE_LABELS[option]}
-							</Group>
-						),
-					}))}
-				/>
-				<Indicator label={applied} size={16} disabled={applied === 0} hiddenFrom={rail ? "lg" : undefined}>
-					<Button variant="default" leftSection={<IconFilter size={16} />} onClick={() => setFiltersOpen(true)}>
-						Filters
-					</Button>
-				</Indicator>
-			</Group>
+			{/* Unmount Search so its pending timer cannot send the reader back to the Wiki index. */}
+			{!reading && (
+				<Group gap="sm" align="center" wrap="wrap" role="search">
+					<Search who={find.who} onChange={who => narrow({ who })} byMeaning={find.meaning} />
+					<SegmentedControl
+						value={mode}
+						onChange={value => go(to({ mode: MODES.find(option => option === value) ?? "list" }))}
+						aria-label="View of the knowledge base"
+						data={MODES.map(option => ({
+							value: option,
+							label: (
+								<Group gap={6} wrap="nowrap">
+									{MODE_ICONS[option]}
+									{MODE_LABELS[option]}
+								</Group>
+							),
+						}))}
+					/>
+					<Indicator label={applied} size={16} disabled={applied === 0} hiddenFrom={rail ? "lg" : undefined}>
+						<Button variant="default" leftSection={<IconFilter size={16} />} onClick={() => setFiltersOpen(true)}>
+							Filters
+						</Button>
+					</Indicator>
+				</Group>
+			)}
 
 			{!reading && find.meaning && <MeaningStatus />}
 			{!reading && <NotesLine />}
