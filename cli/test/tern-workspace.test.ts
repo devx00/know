@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { PassThrough } from "node:stream";
 import type { EntryDetail, Message, PeerInfo, RequestInput, Results } from "@know/protocol";
-import { Session } from "@stencil-hq/tern";
+import { type Node, Session } from "@stencil-hq/tern";
 import { Native } from "../src/tern/ui.ts";
 import { App, type ViewId } from "../src/tui/app.ts";
 import { ChannelsView } from "../src/tui/views/channels.ts";
@@ -78,6 +78,51 @@ test("More survives refresh of the same target but cannot act on a replacement s
 	ctx.key(enter);
 	expect(chosen).toEqual(["first"]);
 });
+
+function pickerButton(node: Node): Node | undefined {
+	if (node.props.key === "choose") return node;
+	for (const child of node.children) {
+		const button = pickerButton(child);
+		if (button) return button;
+	}
+}
+
+for (const picker of [{ kind: "multi", section: "Content" }, { kind: "pick" }] as const) {
+	test(`after clicking a ${picker.kind} picker, typing leaves Topic alone and Tab advances to Tags`, async () => {
+		const app = new Workspace();
+		const ctx = surface(app);
+		const sent: string[] = [];
+		app.form({
+			title: "Filters", submit: "Apply",
+			fields: [
+				{ kind: "text", id: "topic", label: "Topic" },
+				{ ...picker, id: "type", label: "Type", options: [{ value: "finding" }] },
+				{ kind: "text", id: "tags", label: "Tags" },
+			],
+			run: async values => {
+				const type = picker.kind === "multi" ? values.list("type").join() : values.text("type");
+				sent.push(values.text("topic"), type, values.text("tags"));
+				return undefined;
+			},
+		});
+		const form = app.modal!;
+		ctx.begin(app.view);
+		const button = pickerButton(ctx.popup(form))!;
+		ctx.key({ kind: "key", name: "paste", text: "api" });
+		await button.handlers!.onClick!({ ev: "action", sf: ctx.surface.id, id: "choose", act: "click", raw: {} });
+		const key = (name: string) => app.input({ kind: "key", name, text: "" });
+		if (picker.kind === "multi") key("tab");
+		key("enter");
+		ctx.begin(app.view);
+		ctx.popup(form);
+		const typed = { kind: "key", name: "x", text: "x" } as const;
+		if (!ctx.key(typed)) app.input(typed);
+		key("tab");
+		app.modal!.paste("retry");
+		key("ctrl-s");
+		expect(sent).toEqual(["api", "finding", "retry"]);
+	});
+}
 
 test("opening a Wiki page takes precedence over unfinished typing without losing the search", () => {
 	const app = new Workspace();

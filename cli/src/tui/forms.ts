@@ -535,6 +535,7 @@ export class Form implements Modal {
 	}
 
 	#pick(slot: Slot, source: Source, multi: boolean): void {
+		this.#focus = slot.field.id;
 		this.#host.open(
 			new Picker(this.#host, {
 				title: slot.field.label,
