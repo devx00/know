@@ -22,7 +22,7 @@ import { BranchMark, Confidence, isNote, Score, Time } from "../../ui.tsx";
 import { SendToChannel, SharedCount, SharedIn } from "../channels/share.tsx";
 import { instanceLabel, usePeerNames } from "../instances/queries.ts";
 import { Fault, Field, QueryState, ScopeBadges, ScopeInput } from "../tasks/parts.tsx";
-import { EntryData, RawData } from "./data.tsx";
+import { RawData, useEntryText } from "./data.tsx";
 import { ScopeChange } from "./rescope.tsx";
 import { HomeBanner, ImportedBanner } from "./elsewhere.tsx";
 import { EntryNotes, NoteBody } from "./notes.tsx";
@@ -44,7 +44,7 @@ export function EntryPane({ id, revision, at = null }: { id: string; revision: n
 	const nav = useNav();
 	const detail = useEntry(id, revision, at);
 	// What an entry of another instance refers to is on that instance too, so its links stay there.
-	const within = useMemo(() => (at === null ? nav : navFrom(nav.spot, at)), [nav, at]);
+	const within = useMemo(() => (at === null ? nav : navFrom(nav.spot, at, nav.embedded)), [nav, at]);
 	return (
 		<NavContext.Provider value={within}>
 			<Stack gap="md" component="article">
@@ -83,6 +83,7 @@ function StubBody({ entry }: { entry: EntryStub }) {
 function EntryBody({ entry }: { entry: EntryDetail }) {
 	const current = entry.revision === entry.latest_revision;
 	const { home } = entry;
+	const text = useEntryText(entry, "facts");
 	return (
 		<Stack gap="md">
 			<Title order={3} lh={1.25}>
@@ -92,12 +93,13 @@ function EntryBody({ entry }: { entry: EntryDetail }) {
 			<ImportedBanner entry={entry} />
 			<RevisionBanner entry={entry} />
 			<BranchBanner entry={entry} />
-			{entry.summary !== null && <Prose text={entry.summary} />}
+			{text.summary}
 			<Group gap="md" wrap="wrap" align="center">
 				<Score score={entry} />
 				<Vote id={entry.id} home={home} />
 				{/* A message shares an entry by id, which names an entry of this instance. */}
 				{home === null && <SendToChannel key={entry.id} entry={entry.id} />}
+				{text.toggle}
 			</Group>
 
 			<Tabs defaultValue="fields" keepMounted={false}>
@@ -111,7 +113,7 @@ function EntryBody({ entry }: { entry: EntryDetail }) {
 
 				<Tabs.Panel value="fields" pt="md">
 					<Stack gap="md">
-						<EntryData entry={entry} layout="facts" />
+						{text.fields}
 						<RawData entry={entry} />
 						<Divider />
 						<EntryFacts entry={entry} />
@@ -233,7 +235,7 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 					</Field>
 				)}
 				<Field label="Topic">
-					{remote ? (
+					{remote || nav.embedded ? (
 						<Text size="sm" ff="monospace">
 							{entry.topic}
 						</Text>
@@ -264,13 +266,7 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 						</Text>
 					) : (
 						<Group gap={4} wrap="wrap">
-							{entry.tags.map(tag => (
-								<Anchor key={tag} size="xs" href={nav.narrowed({ tags: [tag] })}>
-									<Badge size="xs" variant="light" color="gray" tt="none">
-										{tag}
-									</Badge>
-								</Anchor>
-							))}
+							{entry.tags.map(tag => <FilterBadge key={tag} kind="tag" value={tag} />)}
 						</Group>
 					)}
 				</Field>
@@ -332,24 +328,21 @@ export function EntryFacts({ entry }: { entry: EntryHead }) {
 	);
 }
 
-/** The scopes an entry points to, each a link that narrows the view to it. */
-export function RelatedScopes({ scopes }: { scopes: readonly string[] }) {
+function FilterBadge({ kind, value }: { kind: "tag" | "scope"; value: string }) {
 	const nav = useNav();
+	const scope = kind === "scope";
+	const badge = <Badge size="xs" variant="light" color="gray" tt="none" ff={scope ? "monospace" : undefined}>{value}</Badge>;
+	if (nav.embedded) return badge;
+	const href = nav.narrowed(scope ? { who: { ...nav.spot.find.who, scope: [value] } } : { tags: [value] });
+	return <Anchor size="xs" title={scope ? `Look only in ${value}` : undefined} href={href}>{badge}</Anchor>;
+}
+
+/** The scopes an entry points to. */
+export function RelatedScopes({ scopes }: { scopes: readonly string[] }) {
 	if (scopes.length === 0) return <Text size="sm">none</Text>;
 	return (
 		<Group gap={4} wrap="wrap">
-			{scopes.map(selector => (
-				<Anchor
-					key={selector}
-					size="xs"
-					title={`Look only in ${selector}`}
-					href={nav.narrowed({ who: { ...nav.spot.find.who, scope: [selector] } })}
-				>
-					<Badge size="xs" variant="light" color="gray" style={{ fontFamily: "var(--mantine-font-family-monospace)", textTransform: "none" }}>
-						{selector}
-					</Badge>
-				</Anchor>
-			))}
+			{scopes.map(selector => <FilterBadge key={selector} kind="scope" value={selector} />)}
 		</Group>
 	);
 }

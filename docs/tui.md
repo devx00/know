@@ -16,7 +16,7 @@ recorded, posted or changed, and everyone who connects, appears without asking f
 ## Inside Tern
 
 Run `know tern` in a Tern pane. This opens a full-screen workspace with Tern's own controls,
-text selection and theme. It does not start a browser. As in the web UI, you connect as the
+text selection and theme. As in the web UI, you connect as the
 owner of the configured daemon. If the instance has no owner, choose one before connecting.
 
 ```sh
@@ -56,10 +56,26 @@ the configured daemon's web UI. A link opens a page, entry, topic, conversation 
 new connection. **Alt-Left** and **Alt-Right** revisit places. Use **?** for the current page's
 keys, **Esc** to back out, and **Ctrl-C** to quit from anywhere.
 
-In **Knowledge → Graph**, click the background to expand the picture in Tern's viewer.
-Pinch to zoom and drag to pan; Escape returns to the live graph. In the graph itself,
-drag the Zoom slider or use `+` and `-`, pan with the arrow keys, and press `0` to fit.
-Click a node and choose **Focus** to center and enlarge it, or **Open** to read it.
+**Knowledge → Graph** uses the interactive graph by default when Tern offers web surfaces.
+Click inside it once so Tern sends it scroll events, then scroll vertically with two fingers
+to zoom at the pointer. Drag the background to pan or a node to move it. Click a node to
+read the entry. **Show legend** lists groups and the most connected entries.
+Use **Filters** above the graph to narrow it. Topics, tags and related scopes in the
+embedded entry are labels, so switching to the native graph keeps the same filters.
+
+If Tern reports that the embedded page failed, Know shows the native graph with the same
+filters. Choose **Retry** for a fresh web view, or **Keep native** to remember this choice.
+You can also choose **Native graph** at any time. Click a node to select it, then **Focus**
+to center it or **Open** to read it. Click the background to
+deselect. Drag the Zoom slider or use `+` and `-`, pan with the arrow keys, and press `0`
+to fit. Right-click the background for **View as image**. **Interactive graph** switches
+back. Terminals without web surfaces start in the native view and offer **Open web graph**.
+
+In an entry or wiki page, **Reading mode** hides the list and filters. **Exit reading mode**
+or **Esc** brings them back. Long code examples get a block with **Copy**; short identifiers
+stay inline. If a preview cuts through a code block, use **Show more** to see the whole block
+before copying. **View source** switches the summary and Markdown fields together.
+**Show more** expands just one field. **Raw data** shows the stored fields as JSON.
 
 From omp, `/know tern` opens a new Tern tab; `/know tern tasks` goes straight to the board.
 For Tern's command palette, put `know` on PATH and run `know setup tern` to link this

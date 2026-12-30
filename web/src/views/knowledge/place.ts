@@ -145,6 +145,8 @@ export function spotHref(spot: Spot): string {
 /** Where the view is, and the links from there: everything not named in a change stays as it is. */
 export interface Nav {
 	spot: Spot;
+	/** Tern owns the filters around an embedded graph, including while an entry is open. */
+	embedded: boolean;
 	/** The link to this spot with `change` applied. */
 	to(change: Partial<Spot>): string;
 	/** The link with its filters changed; Wiki leaves the open page for matching results. */
@@ -159,12 +161,24 @@ export interface Nav {
 }
 
 /** `home`: see `Nav.home`. */
-export function navFrom(spot: Spot, home: string | null = null): Nav {
+export function navFrom(spot: Spot, home: string | null = null, embedded = false): Nav {
 	return {
-		spot,
+		// Graph always searches words. Preserve the user's semantic preference in links
+		// so switching back to a list restores it, without silently dropping the query here.
+		spot: spot.mode === "graph" && spot.find.meaning ? { ...spot, find: { ...spot.find, meaning: false } } : spot,
 		home,
+		embedded,
 		to: change => spotHref({ ...spot, ...change }),
-		narrowed: change => spot.mode === "wiki" ? indexHref(spot, change) : spotHref({ ...spot, find: { ...spot.find, ...change } }),
+		narrowed: change => {
+			if (spot.mode === "wiki") return indexHref(spot, change);
+			const find = { ...spot.find, ...change };
+			// Even Clear only changes filters available in this view.
+			if (spot.mode === "graph") {
+				find.meaning = spot.find.meaning;
+				find.closeness = spot.find.closeness;
+			}
+			return spotHref({ ...spot, find });
+		},
 		entry: (id, at = home) => spotHref({ ...spot, entry: id, revision: null, at }),
 	};
 }

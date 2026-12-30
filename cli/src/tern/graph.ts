@@ -16,9 +16,9 @@
  * prop takes, the lowercase hex SHA-256 of the bytes. The same bytes give the same id and are sent
  * once a session. It is called only when what the picture shows has changed, never per frame.
  *
- * Only nodes intercept clicks in the grid above the image. The background opens Tern's viewer,
- * where Tern handles drag, scroll and pinch itself. Inline the slider and keys change the camera
- * before drawing, keeping selection and hit testing in the same coordinate space.
+ * Nodes take their own clicks in the grid above the image. A background click clears selection;
+ * only the context menu opens the static image. TSP has no pointer-move or wheel events, so
+ * the interactive view uses the web canvas for direct manipulation.
  */
 import type { EntryEdge, EntryResult } from "@know/protocol";
 import { node as build, type Node, type Span, span, ui } from "@stencil-hq/tern";
@@ -287,6 +287,12 @@ class Graph {
 		this.#redraw = redraw;
 	}
 
+	deselect(): boolean {
+		if (this.#selected === null) return false;
+		this.#pick(null);
+		return true;
+	}
+
 	/** The web canvas's keys. False for a key that is not the graph's, and while there is no graph to look at. */
 	key(name: string): boolean {
 		if (this.#items.length === 0) return false;
@@ -320,9 +326,7 @@ class Graph {
 				this.#fitting = true;
 				return true;
 			case "esc":
-				if (this.#selected === null) return false;
-				this.#pick(null);
-				return true;
+				return this.deselect();
 			default:
 				return false;
 		}
@@ -348,12 +352,10 @@ class Graph {
 			ui.row(
 				{ gap: "md", wrap: true, align: "baseline" },
 				ui.text(span(`${count(nodes, "entry", "entries")}, ${count(edges, "reference")}`, "muted")),
-				edges === 0 && ui.text(span(`None of these entries refers to another one shown, so they are only gathered by ${grouping}.`, "muted")),
 				picture.skipped > 0 && ui.text(span(`${count(picture.skipped, "reference")} in view did not fit into the picture: zoom in or narrow the filters to see them.`, "warning")),
 				this.#layout.active && ui.text(span("Arranging…", "muted")),
 			),
 			this.#controls(),
-			ui.text(span("Click the background for pinch zoom and drag-to-pan. Arrow keys pan, + / − zoom, 0 fits.", "muted")),
 			// Twice the size it is drawn for, so that Tern always shrinks it to the width there is: the cells over it then cover it exactly.
 			build(
 				"image",
@@ -361,7 +363,9 @@ class Graph {
 					key: "picture",
 					role: "graph",
 					blob: picture.blob,
-					title: "Expand graph for pinch zoom and dragging",
+					title: "Select a node, or click the background to deselect. Arrows pan, + / − zoom, 0 fits.",
+					onClick: this.#tap(() => this.#pick(null)),
+					actions: { menu: [{ id: "zoom", label: "View as image" }] },
 					alt: `Graph of ${count(nodes, "entry", "entries")} and ${count(edges, "reference")}. The panel ${wide ? "beside" : "under"} it lists the groups and the most connected entries.`,
 					w: this.#width * 2,
 					h: this.#height * 2,
@@ -369,7 +373,7 @@ class Graph {
 				picture.hits,
 			),
 		);
-		const about = ui.col({ key: "about", gap: "md", ...(wide ? { basis: 0.3 } : {}) }, this.#chosen(ctx), this.#find(ctx), this.#legend(ctx, grouping), this.#connected(), ui.text(span(HELP, "muted")));
+		const about = ui.col({ key: "about", gap: "md", ...(wide ? { basis: 0.3 } : {}) }, this.#chosen(ctx), this.#find(ctx), this.#legend(ctx, grouping), this.#connected());
 		return wide ? ui.row({ gap: "lg", align: "start" }, drawing, about) : ui.col({ gap: "md" }, drawing, about);
 	}
 
@@ -745,7 +749,7 @@ class Graph {
 	/**
 	 * The cells drawn over the picture that take its clicks: a grid, each cell the node nearest to
 	 * it within that node's reach, and the cells of one node or of none in a row run together. A
-	 * click on a node selects it, on the selected one opens it. Leave the rest to Tern's viewer.
+	 * click on a node selects it, on the selected one opens it. Empty cells pass through to the image.
 	 */
 	#hits(): Node {
 		const cols = Math.max(8, Math.min(HIT_COLS, Math.round(this.#width / HIT)));
@@ -908,7 +912,7 @@ class Graph {
 		const focus = this.#focus();
 		return ui.col(
 			{ key: "legend", gap: "xs" },
-			ui.text(span(`Grouped by ${grouping}`, "strong")),
+			ui.text({ title: HELP }, span(`Grouped by ${grouping}`, "strong")),
 			(this.#legendAll ? this.#groups : this.#groups.slice(0, LEGEND)).map((group, index) => {
 				const pressed = index === focus;
 				const title = pressed ? "Show every group again" : "Fade the other groups";
@@ -966,6 +970,11 @@ export function graph(ctx: Native, entries: readonly EntryResult[], open: (entry
 	}
 	const source = isSource(view) ? view : null;
 	return state.render(ctx, entries, source?.graph().data?.edges ?? null, source?.groupBy ?? "type", open);
+}
+
+/** A hidden fallback must not let Enter open its previous selection. Keep its layout and camera. */
+export function deselectGraph(view: View): void {
+	graphs.get(view)?.deselect();
 }
 
 /**

@@ -74,11 +74,7 @@ export function MeaningStatus() {
 						)}
 					</>
 				)}
-				{mode === "graph" ? (
-					<Text size="xs" c="dimmed">
-						The graph cannot be narrowed by meaning, so the search text is ignored here. Untick "By meaning" to match its words.
-					</Text>
-				) : !searching ? (
+				{!searching ? (
 					<Text size="sm" fw={600}>
 						Type what you are looking for in the search box: by meaning needs text to go by. Until then every entry is listed.
 					</Text>

@@ -4,9 +4,9 @@
  * rather than built a second time.
  */
 import type { EntryResult } from "@know/protocol";
-import { ActionIcon, Anchor, Badge, Box, Card, Drawer, Group, ScrollArea, Stack, Text } from "@mantine/core";
+import { ActionIcon, Anchor, Badge, Box, Button, Card, Drawer, Group, ScrollArea, Stack, Text } from "@mantine/core";
 import { IconChevronRight } from "@tabler/icons-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { preview } from "../../boundary.tsx";
 import { useEntry } from "../../data.ts";
 import { go } from "../../route.ts";
@@ -42,7 +42,7 @@ function EntryRow({ entry, selected, to, where }: { entry: EntryResult; selected
 					<Text fw={600} lh={1.35} style={{ overflowWrap: "anywhere" }}>
 						{entry.restricted ? "Restricted entry" : entry.title}
 					</Text>
-					<Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
+					<Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }} fz="xs" c="dimmed">
 						{entry.similarity !== undefined && <Similarity value={entry.similarity} />}
 						<Time at={entry.revised_at} />
 					</Group>
@@ -90,7 +90,7 @@ function EntryRow({ entry, selected, to, where }: { entry: EntryResult; selected
 					))}
 					{entry.branch !== null && <BranchMark branch={entry.branch} />}
 				</Group>
-				<Group gap="xs" wrap="wrap" align="baseline">
+				<Group gap="xs" wrap="wrap" align="baseline" fz="xs" c="dimmed">
 					<Text size="xs" c="dimmed">
 						{entry.created_by.handle}
 					</Text>
@@ -152,21 +152,32 @@ export function Results({ find, federated = false }: { find: Find; federated?: b
 export function EntryDrawer({ extra }: { extra?: ReactNode }) {
 	const { spot, to } = useNav();
 	const closed = to({ entry: null, revision: null });
+	const [reading, setReading] = useState(false);
 	return (
 		<Drawer
 			opened={spot.entry !== null}
-			onClose={() => go(closed)}
+			onClose={() => {
+				setReading(false);
+				go(closed);
+			}}
 			position="right"
-			size="xl"
+			size={reading ? "100%" : "xl"}
 			padding="lg"
-			title={spot.entry === null ? <Text fw={700}>Entry</Text> : <PanelTitle id={spot.entry} revision={spot.revision} at={spot.at} />}
+			title={
+				<Group gap="md">
+					{spot.entry === null ? <Text fw={700}>Entry</Text> : <PanelTitle id={spot.entry} revision={spot.revision} at={spot.at} />}
+					<Button size="compact-xs" variant="subtle" onClick={() => setReading(value => !value)}>
+						{reading ? "Exit reading mode" : "Reading mode"}
+					</Button>
+				</Group>
+			}
 			scrollAreaComponent={ScrollArea.Autosize}
 			// A value with no break in it (an id, a hash, a URL) would otherwise widen the panel far
 			// past the drawer: one 258-character token made it 2,412px inside 780.
 			classNames={{ body: "knowledge-panel" }}
 		>
 			{spot.entry !== null && (
-				<Stack gap="md">
+				<Stack gap="md" maw={reading ? "108ch" : undefined} mx="auto">
 					{extra}
 					<EntryPane key={`${spot.at ?? ""} ${spot.entry}`} id={spot.entry} revision={spot.revision} at={spot.at} />
 				</Stack>

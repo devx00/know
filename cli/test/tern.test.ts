@@ -1,10 +1,30 @@
 import { describe, expect, test } from "bun:test";
 import { Field, keyEvent } from "../src/tern/input.ts";
-import { destination } from "../src/tern/route.ts";
+import { destination, graphUrl } from "../src/tern/route.ts";
 
 const daemon = "wss://know.example/ws";
 
 describe("opening a Know link in Tern", () => {
+	test("expanding a graph carries the applied filters, not the socket path or query", () => {
+		const url = graphUrl(`${daemon}?client=terminal`, {
+			op: "entry.graph", limit: 100, text: "C++ & #errors?", topic: "api.retries", type: ["fact", "decision"],
+			tags: ["slow", "queue"], scopes: ["api/*"], owner: ["sam"], by: ["api/main"], project: ["api"],
+			min_confidence: 0, include_retired: true, notes: "include",
+		}, "topic");
+		expect(url.href.split("#")[0]).toBe("https://know.example/");
+		expect(destination(url.href, daemon)).toMatchObject({
+			view: "knowledge", mode: "graph", group: "topic", nodes: 100, topic: "api.retries", notes: "include",
+			find: {
+				q: "C++ & #errors?", type: ["fact", "decision"], tags: ["slow", "queue"], min: "0", retired: true,
+				scope: ["api/*"], owner: ["sam"], agent: ["api/main"], project: ["api"],
+			},
+		});
+	});
+
+	test("graph links that omit the web defaults do not inherit a previous grouping or size", () => {
+		expect(destination("#/knowledge/graph?topic=api", daemon)).toMatchObject({ group: "type", nodes: 200 });
+	});
+
 	test("wiki links keep the remote revision separate from the set of instances being searched", () => {
 		const place = destination("https://know.example/#/knowledge/wiki?topic=api&entry=abc&rev=3&at=laptop&in=acme,laptop&q=cache+miss&meaning=1", daemon);
 		expect(place).toMatchObject({

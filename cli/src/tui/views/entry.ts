@@ -1,6 +1,7 @@
 /** One entry, read in a pane: its data by its type's schema, what is known about it, and everything that can be done to it. */
 import type { EntryDetail, EntryResult, EntryStub, LinkedEntry, Note, TypeDef } from "@know/protocol";
 import { type Children, type Node, span, toJson, ui } from "@stencil-hq/tern";
+import { entryTextKey, hasEntryProse } from "../../../../web/src/views/knowledge/fields.ts";
 import { confidenceText, count, curatedMark, elapsed, partyNames, sourceWriters, when, yaml } from "../../format.ts";
 import { banner, entryBadges, entryData, fact, heading, link, muted, scopeBadges } from "../../tern/knowledge.ts";
 import type { Native } from "../../tern/ui.ts";
@@ -79,6 +80,7 @@ export class EntryPane extends Pane {
 	override min = 44;
 	override grow = 3;
 	open: Open | null = null;
+	reading = false;
 	readonly #doc = new Doc();
 	readonly #app: App;
 	/** Shows another entry in this pane's place: a reference was followed. */
@@ -99,6 +101,7 @@ export class EntryPane extends Pane {
 		const same = open !== null && this.open !== null && open.id === this.open.id && open.instance === this.open.instance && open.revision === this.open.revision;
 		// Another revision of the entry is read where the last one was; another entry from its start.
 		if (open?.id !== this.open?.id || open?.instance !== this.open?.instance) this.#tab = "fields";
+		if (open === null) this.reading = false;
 		this.open = open;
 		if (!same) this.#doc.toStart();
 	}
@@ -617,12 +620,21 @@ export class EntryPane extends Pane {
 		const entry = detail.data;
 		if (entry === undefined) return ui.col({ gap: "sm" }, leave, detail.error === null ? ui.shimmer("Loading the entry") : banner("error", "error", detail.error));
 		const note = entry.type === NOTE_TYPE;
+		const sourceKey = !entry.restricted && (!note || open.instance !== null) && hasEntryProse(entry) ? entryTextKey(entry) : null;
 		return ui.col(
 			{ gap: "md" },
 			ui.col(
-				{ key: "head", gap: "xs" },
-				ui.text(span(entry.restricted ? "Restricted entry" : entry.title, "title")),
-				ui.row({ gap: "xs", align: "center", wrap: true }, entryBadges(app, entry), muted(`${entry.type} · ${entry.topic} · revised ${elapsed(entry.revised_at)} ago by ${entry.revised_by.handle}`), entry.restricted || note ? null : muted(scoreText(entry))),
+				{ key: "entry-head", gap: "sm" },
+				ui.row(
+					{ gap: "md", align: "start" },
+					ui.text({ grow: 1 }, span(entry.restricted ? "Restricted entry" : entry.title, "title")),
+					sourceKey !== null && ctx.sourceButton(sourceKey),
+					ctx.button(this.reading ? "Exit reading mode" : "Reading mode", () => {
+						this.reading = !this.reading;
+						ctx.reveal("entry-head");
+					}, "quiet"),
+				),
+				ui.row({ role: "entry-meta", gap: "sm", align: "center", wrap: true }, entryBadges(app, entry), muted(`${entry.type} · ${entry.topic} · revised ${elapsed(entry.revised_at)} ago by ${entry.revised_by.handle}`), entry.restricted || note ? null : muted(scoreText(entry))),
 			),
 			ui.row(
 				{ key: "do", gap: "sm", align: "center", wrap: true },
@@ -634,7 +646,7 @@ export class EntryPane extends Pane {
 			),
 			detail.error === null ? null : banner("stale", "error", `Could not be read again: ${detail.error}`),
 			this.#banners(ctx, entry),
-			entry.summary === null ? null : ui.text({ key: "summary" }, entry.summary),
+			entry.summary === null ? null : sourceKey === null ? ui.text({ key: "summary" }, entry.summary) : ctx.markdown(entry.summary, `${sourceKey}/summary`, sourceKey),
 			ui.col({ key: "body", gap: "md" }, entry.restricted ? this.#facts(ctx, entry) : note && open.instance === null ? this.#noteBody(ctx, entry, open) : layout === "pane" ? this.#tabbed(ctx, entry, open) : this.#document(ctx, entry, open)),
 		);
 	}
@@ -812,10 +824,10 @@ export class EntryPane extends Pane {
 	#fields(ctx: Native, entry: EntryDetail, open: Open, layout: "facts" | "document"): Node {
 		return entryData(
 			ctx,
-			`${entry.id}:${entry.revision}`,
 			entry.data,
 			this.#type(entry)?.schema ?? null,
 			{
+				sourceKey: entryTextKey(entry),
 				types: new Map<string, string>(entry.links.map(link => [`${link.via}\n${link.id.toLowerCase()}`, link.type])),
 				entries: new Map<string, EntryResult>((this.#links(open, "out").data ?? []).map(({ entry: target }) => [target.id.toLowerCase(), target])),
 				// What an entry of another instance refers to is on that instance too.

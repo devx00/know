@@ -1,4 +1,23 @@
+import type { RequestInput } from "@know/protocol";
 import type { Place } from "../tui/app.ts";
+
+/** The same graph, served by this daemon. Keep the filters in the fragment, not the HTTP request. */
+export function graphUrl(daemon: string, request: Extract<RequestInput, { op: "entry.graph" }>, group: "type" | "topic"): URL {
+	const { protocol, host } = new URL(daemon);
+	const url = new URL(`${protocol === "wss:" ? "https:" : "http:"}//${host}/`);
+	const params = new URLSearchParams({ group });
+	if (request.limit !== undefined) params.set("nodes", String(request.limit));
+	if (request.topic) params.set("topic", request.topic);
+	if (request.text) params.set("q", request.text);
+	if (request.min_confidence !== undefined) params.set("min", String(request.min_confidence));
+	if (request.include_retired) params.set("retired", "1");
+	if (request.notes) params.set("notes", request.notes);
+	// The web UI reads each set of alternatives as a comma-separated list.
+	const lists = { scope: request.scopes, owner: request.owner, agent: request.by, project: request.project, type: request.type, tags: request.tags };
+	for (const [name, values] of Object.entries(lists)) if (values !== undefined) params.set(name, String(values));
+	url.hash = `/knowledge/graph?${params}`;
+	return url;
+}
 
 /** A page link navigates this workspace. It must never choose the server or pair an instance. */
 export function destination(text: string, daemon: string): Place | null {
@@ -27,11 +46,15 @@ export function destination(text: string, daemon: string): Place | null {
 			const list = (name: string): string[] => [...new Set((params.get(name) ?? "").split(/[,\s]+/).filter(Boolean))];
 			const close = params.get("close");
 			const limit = Number(params.get("limit"));
+			const nodes = Number(params.get("nodes"));
 			const order = params.get("order");
 			const instances = list("in");
 			return {
 				view, mode: first === "wiki" || first === "tree" || first === "graph" ? first : "list",
 				topic: params.get("topic") ?? "",
+				// Canonical graph links omit the web defaults. They must not inherit an earlier graph's settings.
+				group: params.get("group") === "topic" ? "topic" : first === "graph" || params.get("group") === "type" ? "type" : undefined,
+				nodes: nodes === 100 || nodes === 200 || nodes === 500 ? nodes : first === "graph" ? 200 : undefined,
 				find: {
 					q: textFilter ?? "", meaning: params.get("meaning") === "1", min: params.get("min") ?? "",
 					close: close === "loose" || close === "strict" ? close : "normal",

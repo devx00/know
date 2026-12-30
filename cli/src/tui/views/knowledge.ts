@@ -3,10 +3,11 @@
  * UI's; its Graph is "References" here, which says in rows what the drawing says in shapes.
  */
 import type { EntryGraph, EntryResult, InstanceAnswer, PeerInfo, RequestInput, SearchStatus, TopicCount } from "@know/protocol";
-import { type Children, type Node, span, ui } from "@stencil-hq/tern";
+import { node as build, type Children, type Node, span, ui } from "@stencil-hq/tern";
 import { count, elapsed } from "../../format.ts";
-import { graph as drawGraph, graphKey } from "../../tern/graph.ts";
+import { deselectGraph, graph as drawGraph, graphKey } from "../../tern/graph.ts";
 import { answers, banner, entryRow, findTopic, heading, isWithin, keyFor, link, muted, Paged, pageItem, topicRail, topicTree, type TopicNode } from "../../tern/knowledge.ts";
+import { graphUrl } from "../../tern/route.ts";
 import { Search } from "../../tern/tasks.ts";
 import type { Native } from "../../tern/ui.ts";
 import { type App, docFor, type Place, View, WAITING_POLL_MS } from "../app.ts";
@@ -36,6 +37,11 @@ const TEXT_MAX = 500;
 const SEMANTIC_MAX = 1000;
 /** The modes as the native screen names them: there References is the web UI's Graph, drawn. */
 const NATIVE_LABELS: Record<Mode, string> = { ...MODE_LABELS, refs: "Graph" };
+
+function canEmbedGraph(ctx: Native): boolean {
+	return ctx.session.caps.kinds.includes("web") && ctx.session.caps.features.includes("styles");
+}
+
 const ORDERS = [
 	{ value: "default", label: "Auto", detail: "Best match for a search, otherwise newest" },
 	{ value: "newest", label: "Newest" },
@@ -532,7 +538,8 @@ class NodesPane extends Pane {
 	}
 
 	override key(event: KeyEvent): boolean {
-		// Where Tern draws the graph its keys are the canvas's: the arrows pan, + and - zoom, 0 fits. In the terminal there is no such graph.
+		// Tern sends a focused web page its own keys. Keys delivered here also serve the
+		// native fallback: the window can reveal it without sending us a failure event.
 		return graphKey(this.view, event) || this.list.key(event);
 	}
 
@@ -656,6 +663,8 @@ export class KnowledgeView extends View {
 	readonly nodes = new NodesPane(this);
 	/** The topics the reader opened (true) or closed (false) by hand on the native screen. */
 	readonly toggled = new Map<string, boolean>();
+	#preferNative = false;
+	#webKey = 0;
 	readonly #topics = new TopicsPane(this);
 	readonly #results = new ResultsPane(this);
 	readonly #wiki = new WikiPane(this);
@@ -686,12 +695,13 @@ export class KnowledgeView extends View {
 	 * sit in a file.
 	 */
 	override remember(): unknown {
-		return { find: { ...this.find, who: { ...this.find.who, q: "" } }, mode: this.mode, groupBy: this.groupBy, graphLimit: this.graphLimit };
+		return { find: { ...this.find, who: { ...this.find.who, q: "" } }, mode: this.mode, groupBy: this.groupBy, graphLimit: this.graphLimit, nativeGraph: this.#preferNative };
 	}
 
 	override restore(state: unknown): void {
 		if (typeof state !== "object" || state === null) return;
-		const kept = state as { find?: unknown; mode?: Mode; groupBy?: "type" | "topic"; graphLimit?: number };
+		const kept = state as { find?: unknown; mode?: Mode; groupBy?: "type" | "topic"; graphLimit?: number; nativeGraph?: boolean };
+		this.#preferNative = kept.nativeGraph === true;
 		// Field by field, over the defaults: a file from an older build is missing whatever has
 		// been added since, and a hand-edited one may hold anything. A value is taken only when it
 		// has the shape of the default it replaces, since the rest of the view reads these unchecked.
@@ -718,8 +728,10 @@ export class KnowledgeView extends View {
 
 	setMode(mode: string | undefined): void {
 		this.mode = MODES.find(candidate => candidate === mode) ?? "list";
+		this.entry.reading = false;
 		this.focus = 0;
-		if (this.mode === "wiki") this.entry.show(null);
+		if (this.mode === "wiki" || (this.app.native && this.mode === "refs")) this.entry.show(null);
+		if (this.mode === "refs" && !this.#preferNative) deselectGraph(this);
 	}
 
 	setTopic(topic: string): void {
@@ -777,6 +789,10 @@ export class KnowledgeView extends View {
 	}
 
 	override back(): boolean {
+		if (this.entry.reading) {
+			this.entry.reading = false;
+			return true;
+		}
 		if (this.entry.open === null) return false;
 		this.entry.show(null);
 		this.focus = Math.max(0, this.panes().length - 1);
@@ -786,6 +802,8 @@ export class KnowledgeView extends View {
 	override go(place: Place): void {
 		if (place.view !== "knowledge") return;
 		if (place.mode !== undefined) this.setMode(place.mode === "graph" ? "refs" : place.mode);
+		if (place.group !== undefined) this.groupBy = place.group;
+		if (place.nodes !== undefined) this.graphLimit = place.nodes;
 		const given = place.find;
 		if (given === undefined) {
 			if (place.topic !== undefined) this.find.topic = place.topic;
@@ -959,8 +977,12 @@ export class KnowledgeView extends View {
 		return this.app.use(`e|topics|${JSON.stringify(req)}`, () => this.app.request(req));
 	}
 
+	#graphRequest() {
+		return { op: "entry.graph" as const, ...this.#narrowing(true), limit: this.graphLimit };
+	}
+
 	graph(): Res<EntryGraph> {
-		const req = { op: "entry.graph" as const, ...this.#narrowing(true), limit: this.graphLimit };
+		const req = this.#graphRequest();
 		return this.app.use(`e|graph|${JSON.stringify(req)}`, () => this.app.request(req));
 	}
 
@@ -1162,6 +1184,10 @@ export class KnowledgeView extends View {
 
 	/** Applied filters and view-specific controls share one strip below the search. */
 	native(ctx: Native): Node {
+		if (this.entry.reading) {
+			this.focus = this.mode === "wiki" ? 1 : this.panes().indexOf(this.entry);
+			return this.entry.native(ctx, this.mode === "wiki" ? "page" : "pane");
+		}
 		const close = { label: "Close", run: () => void this.back() };
 		const chips = this.#chips(ctx);
 		const controls = this.#controls(ctx);
@@ -1260,6 +1286,7 @@ export class KnowledgeView extends View {
 				one("nodes", "Nodes", String(this.graphLimit), GRAPH_LIMITS.map(String), value => {
 					this.graphLimit = GRAPH_LIMITS.find(limit => String(limit) === value) ?? 100;
 				}),
+				this.#renderer(ctx),
 			];
 		}
 		const controls = [];
@@ -1390,13 +1417,53 @@ export class KnowledgeView extends View {
 		return said;
 	}
 
+	#startInteractive(): void {
+		deselectGraph(this);
+		this.#preferNative = false;
+		this.#webKey++;
+	}
+
+	#renderer(ctx: Native): Node {
+		if (!canEmbedGraph(ctx)) {
+			const url = graphUrl(this.app.conn.url, this.#graphRequest(), this.groupBy);
+			return ui.button({ text: "Open web graph", size: "sm", href: url.href, actions: { click: "open" } });
+		}
+		return ctx.button(this.#preferNative ? "Interactive graph" : "Native graph", () => {
+			if (this.#preferNative) this.#startInteractive();
+			else this.#preferNative = true;
+		}, "quiet", this.#preferNative ? "Switch to drag, pinch and trackpad zoom" : "Use the native graph without a web engine");
+	}
+
 	/** The graph of the newest matching entries, or the entry that was opened from it. What is drawn, and what a node is beside, is the graph's own. */
 	#graph(ctx: Native): Children {
-		if (this.entry.open !== null) return this.entry.native(ctx, "pane", { label: "Back to the graph", run: () => void this.back() });
+		if (this.entry.open !== null) {
+			if (!this.#preferNative && canEmbedGraph(ctx)) deselectGraph(this);
+			return this.entry.native(ctx, "pane", { label: "Back to the graph", run: () => void this.back() });
+		}
 		// The drawn graph is one surface: the keys are its own, whichever of the terminal's panes had them.
 		this.focus = 0;
+		if (this.#preferNative || !canEmbedGraph(ctx)) return this.#nativeGraph(ctx);
+		const url = graphUrl(this.app.conn.url, this.#graphRequest(), this.groupBy);
+		url.searchParams.set("embed", "graph");
+		// A Tern window can lose its web process without notifying the host. Keep the
+		// native rendering ready for the window that reports .sf-web.failed.
+		return [
+			build("web", { key: `web-graph-${this.#webKey}`, role: "graph-web", url: url.href, title: "Know graph", w: "100%", h: "60vh" }),
+			ui.col({ key: "fallback", role: "graph-fallback", gap: "sm" },
+				ui.row({ key: "recovery", gap: "md", align: "center", wrap: true },
+					ui.text(span("Interactive view unavailable. Showing the native graph.", "warning")),
+					ctx.button("Retry", () => this.#startInteractive(), "default", "Start a fresh interactive view"),
+					ctx.button("Keep native", () => { this.#preferNative = true; }, "quiet", "Use the native graph next time too"),
+				),
+				this.#nativeGraph(ctx),
+			),
+		];
+	}
+
+	#nativeGraph(ctx: Native): Children {
 		const answer = this.graph();
 		const data = answer.data;
+		if (!data?.nodes.length) deselectGraph(this);
 		return [
 			answer.error === null ? null : ui.text({ key: "error" }, span(answer.error, "error")),
 			data === undefined && answer.error === null ? ui.shimmer({ key: "loading" }, "Loading the graph") : null,

@@ -32,9 +32,10 @@
  * another component library.
  */
 import { marked, type Token, type Tokens } from "marked";
-import { type JSX, type ReactNode, useId, useMemo, useState } from "react";
+import { createContext, type JSX, lazy, type ReactNode, Suspense, useContext, useId, useMemo, useState } from "react";
 import { destination, saysDestination, strip } from "./link-label.ts";
 import { entryHref, taskHref } from "./route.ts";
+import { entryBlocks } from "./views/knowledge/snippets.ts";
 import "./markdown.css";
 
 /** Schemes a link may be followed for. Everything else is shown as text. */
@@ -330,14 +331,18 @@ function Inline({ tokens, k, d, linked }: { tokens: readonly Token[] | undefined
 
 /** `navigator.clipboard` is absent on a plain-http origin, which an instance on a LAN address is. */
 const CAN_COPY = typeof navigator !== "undefined" && "clipboard" in navigator;
+const Highlight = lazy(() => import("./views/knowledge/highlight.tsx"));
 
 function Code({ token }: { token: Tokens.Code }) {
 	const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+	const entry = useContext(MarkdownSource) !== undefined;
+	const lang = /^[\w+#.-]{1,24}$/.test(token.lang ?? "") ? token.lang : undefined;
 	// What is shown has the overrides taken out; what is copied is the code as it was written, since
 	// code that has been altered in the copying is worse than code that reads oddly on the page.
 	const shown = strip(token.text);
 	return (
 		<div className="md-pre">
+			{entry && <span className="md-language">{lang ?? "Code"}</span>}
 			{CAN_COPY && (
 				<button
 					type="button"
@@ -359,18 +364,19 @@ function Code({ token }: { token: Tokens.Code }) {
 				</button>
 			)}
 			<pre>
-				<code>{shown}</code>
+				<code>{entry ? <Suspense fallback={shown}><Highlight text={shown} lang={lang} /></Suspense> : shown}</code>
 			</pre>
 		</div>
 	);
 }
 
 function Blocks({ tokens, k, d }: { tokens: readonly Token[]; k: string; d: number }): JSX.Element {
+	const entry = useContext(MarkdownSource) !== undefined;
 	// Past here the rest is shown as it was written, rather than recursing to the bottom of the stack.
 	if (d > MAX_RENDER_DEPTH) return <pre className="md-source">{strip(tokens.map(token => token.raw).join("\n"))}</pre>;
 	return (
 		<>
-			{tokens.map((token, i) => {
+			{(entry ? entryBlocks(tokens) : tokens).map((token, i) => {
 				const key = `${k}-${i}`;
 				switch (token.type) {
 					case "space":
@@ -513,6 +519,9 @@ function render(text: string, id: string): Rendered {
 	return { body: <pre className="md-source">{strip(head)}</pre>, rest, lines };
 }
 
+/** A shared switch for related blocks. Outside a group each block has its own switch. */
+export const MarkdownSource = createContext<boolean | undefined>(undefined);
+
 /**
  * Markdown written by an agent, a person or another instance. Past a screenful the body is clipped
  * until the reader asks for the rest, counted in rendered lines: by characters, six hundred
@@ -521,13 +530,15 @@ function render(text: string, id: string): Rendered {
 export function Markdown({ text, className }: { text: string; className?: string }) {
 	const id = useId();
 	const [open, setOpen] = useState(false);
-	const [source, setSource] = useState(false);
+	const shared = useContext(MarkdownSource);
+	const [local, setLocal] = useState(false);
+	const source = shared ?? local;
 	// By text: a conversation redraws every bubble whenever anything in it changes.
 	const view = useMemo(() => render(text, id), [text, id]);
 	if (text.trim() === "") return null;
 	const long = view.rest !== "" || view.lines > LONG_LINES;
 	return (
-		<div className={className === undefined ? "md" : `md ${className}`}>
+		<div className={`md${shared === undefined ? "" : " md-entry"}${className ? ` ${className}` : ""}`}>
 			<div className={long && !open ? "md-body md-clipped" : "md-body"}>
 				{/* The source is the text as it arrived, byte for byte: agents quote it back and compare
 				    it, so nothing is taken out of it. `md-verbatim` keeps any overrides in it from
@@ -542,17 +553,20 @@ export function Markdown({ text, className }: { text: string; className?: string
 					</>
 				)}
 			</div>
-			<div className="md-tools">
-				{long && (
-					<button type="button" className="md-more" onClick={() => setOpen(current => !current)}>
-						{open ? "Show less" : "Show more"}
-					</button>
-				)}
-				{/* Agents quote the text back, so the words as they were written stay reachable. */}
-				<button type="button" className="md-more" onClick={() => setSource(current => !current)}>
-					{source ? "Rendered" : "View source"}
-				</button>
-			</div>
+			{(long || shared === undefined) && (
+				<div className="md-tools">
+					{long && (
+						<button type="button" className="md-more" onClick={() => setOpen(current => !current)}>
+							{open ? "Show less" : "Show more"}
+						</button>
+					)}
+					{shared === undefined && (
+						<button type="button" className="md-more" onClick={() => setLocal(current => !current)}>
+							{source ? "Rendered" : "View source"}
+						</button>
+					)}
+				</div>
+			)}
 		</div>
 	);
 }

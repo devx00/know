@@ -127,6 +127,11 @@ export function App() {
 		}
 	}, [place]);
 	if (owner.state !== "owner") return <Unowned owner={owner} />;
+	// The Tern workspace supplies navigation and filters around the live graph. Keep the embed
+	// flag outside the hash so opening and closing entries inside the graph keeps that frame.
+	if (place.view === "knowledge" && place.path[0] === "graph" && new URLSearchParams(location.search).get("embed") === "graph") {
+		return <Knowledge graphOnly />;
+	}
 	return (
 		<AppShell header={{ height: HEADER }} navbar={{ width: 248, breakpoint: "sm", collapsed: { mobile: !opened } }} padding="md">
 			<AppShell.Header>

@@ -41,12 +41,12 @@ const MODE_ICONS: Record<(typeof MODES)[number], ReactNode> = {
 	graph: <IconTopologyStar3 size={15} />,
 };
 
-export function Knowledge() {
+export function Knowledge({ graphOnly = false }: { graphOnly?: boolean }) {
 	const place = usePlace();
-	const nav = useMemo(() => navFrom(readSpot(place)), [place]);
+	const nav = useMemo(() => navFrom(readSpot(place), null, graphOnly), [place, graphOnly]);
 	return (
 		<NavContext.Provider value={nav}>
-			<Page />
+			{graphOnly ? <GraphMode /> : <Page />}
 		</NavContext.Provider>
 	);
 }
@@ -55,43 +55,56 @@ function Page() {
 	const { spot, to, narrowed } = useNav();
 	const { find, mode } = spot;
 	const [filtersOpen, setFiltersOpen] = useState(false);
+	const [readPage, setReadPage] = useState(false);
+	const wikiPage = mode === "wiki" && spot.entry !== null;
+	const reading = wikiPage && readPage;
 	const applied = appliedCount(find);
 	// The graph needs every pixel it can get: beside the rail and its own panel the canvas was 345px
 	// wide at 1280, where labels overlap and clip. There the filters live in the drawer alone.
-	const rail = mode !== "graph";
+	const rail = mode !== "graph" && !reading;
 	const narrow = (change: Partial<Find>) => go(narrowed(change), { replace: true });
 	return (
 		<Stack h="100%" gap="md" p="md" style={{ minHeight: 0 }}>
 			<Group justify="space-between" align="center" wrap="nowrap">
 				<Title order={2}>Knowledge</Title>
-				<LeaveNote />
+				<Group gap="sm">
+					{wikiPage && (
+						<Button variant="subtle" onClick={() => setReadPage(value => !value)}>
+							{reading ? "Exit reading mode" : "Reading mode"}
+						</Button>
+					)}
+					<LeaveNote />
+				</Group>
 			</Group>
 
-			<Group gap="sm" align="center" wrap="wrap" role="search">
-				<Search who={find.who} onChange={who => narrow({ who })} byMeaning={find.meaning} />
-				<SegmentedControl
-					value={mode}
-					onChange={value => go(to({ mode: MODES.find(option => option === value) ?? "list" }))}
-					aria-label="View of the knowledge base"
-					data={MODES.map(option => ({
-						value: option,
-						label: (
-							<Group gap={6} wrap="nowrap">
-								{MODE_ICONS[option]}
-								{MODE_LABELS[option]}
-							</Group>
-						),
-					}))}
-				/>
-				<Indicator label={applied} size={16} disabled={applied === 0} hiddenFrom={rail ? "lg" : undefined}>
-					<Button variant="default" leftSection={<IconFilter size={16} />} onClick={() => setFiltersOpen(true)}>
-						Filters
-					</Button>
-				</Indicator>
-			</Group>
+			{/* Unmount Search so its pending timer cannot send the reader back to the Wiki index. */}
+			{!reading && (
+				<Group gap="sm" align="center" wrap="wrap" role="search">
+					<Search who={find.who} onChange={who => narrow({ who })} byMeaning={find.meaning} />
+					<SegmentedControl
+						value={mode}
+						onChange={value => go(to({ mode: MODES.find(option => option === value) ?? "list" }))}
+						aria-label="View of the knowledge base"
+						data={MODES.map(option => ({
+							value: option,
+							label: (
+								<Group gap={6} wrap="nowrap">
+									{MODE_ICONS[option]}
+									{MODE_LABELS[option]}
+								</Group>
+							),
+						}))}
+					/>
+					<Indicator label={applied} size={16} disabled={applied === 0} hiddenFrom={rail ? "lg" : undefined}>
+						<Button variant="default" leftSection={<IconFilter size={16} />} onClick={() => setFiltersOpen(true)}>
+							Filters
+						</Button>
+					</Indicator>
+				</Group>
+			)}
 
-			{find.meaning && <MeaningStatus />}
-			<NotesLine />
+			{!reading && find.meaning && <MeaningStatus />}
+			{!reading && <NotesLine />}
 
 			<Group align="flex-start" gap="lg" wrap="nowrap" style={{ flex: 1, minHeight: 0 }}>
 				{rail && (
@@ -104,7 +117,7 @@ function Page() {
 				<Box flex={1} miw={0} style={{ alignSelf: "stretch", minHeight: 0 }}>
 					{mode === "list" && <ListMode />}
 					{mode === "tree" && <TreeMode />}
-					{mode === "wiki" && <WikiMode />}
+					{mode === "wiki" && <WikiMode reading={reading} />}
 					{mode === "graph" && <GraphMode />}
 				</Box>
 			</Group>
@@ -176,14 +189,16 @@ function Search({ who, onChange, byMeaning }: { who: Who; onChange(next: Who): v
 				autoCapitalize="off"
 				autoComplete="off"
 			/>
-			<Checkbox
-				size="sm"
-				checked={byMeaning}
-				onChange={() => go(narrowed({ meaning: !byMeaning }), { replace: true })}
-				label={spot.mode === "graph" ? "By meaning (lists only)" : "By meaning"}
-				title="Find the entries close in meaning to the search text, whatever words they use, closest first. Topic counts and the graph cannot be narrowed this way."
-				style={{ flexShrink: 0 }}
-			/>
+			{spot.mode !== "graph" && (
+				<Checkbox
+					size="sm"
+					checked={byMeaning}
+					onChange={() => go(narrowed({ meaning: !byMeaning }), { replace: true })}
+					label="By meaning"
+					title="Find entries close in meaning to the search text, closest first."
+					style={{ flexShrink: 0 }}
+				/>
+			)}
 		</Group>
 	);
 }
