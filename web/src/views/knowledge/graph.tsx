@@ -109,17 +109,18 @@ function modelOf(graph: EntryGraph, grouping: Grouping): Model {
 
 export function GraphMode() {
 	const nav = useNav();
-	const { spot } = nav;
+	const { spot, embedded } = nav;
 	const graph = useGraph(spot.find, spot.nodes);
 	const model = useMemo(() => (graph.data ? modelOf(graph.data, spot.group) : null), [graph.data, spot.group]);
 	// The group picked in the legend, by key: the others fade.
 	const [focused, setFocused] = useState<string | null>(null);
+	const [legend, setLegend] = useState(false);
 	const focus = model && focused !== null ? model.groups.findIndex(group => group.key === focused) : -1;
 	const nodes = graph.data?.nodes.length ?? 0;
 	const edges = graph.data?.edges.length ?? 0;
 	return (
 		<>
-			<Group align="stretch" gap="lg" wrap="nowrap" h="100%" style={{ minHeight: 0 }}>
+			<Group align="stretch" gap="lg" wrap="nowrap" h={embedded ? "100dvh" : "100%"} style={{ minHeight: 0 }}>
 				<Stack flex={1} miw={0} gap="xs" aria-label="Graph">
 					<QueryState query={graph} />
 					{graph.data && (
@@ -133,10 +134,15 @@ export function GraphMode() {
 									{spot.nodes < 500 && " or raise the number of nodes"} to see the rest.
 								</Text>
 							)}
-							{nodes > 0 && edges === 0 && (
+							{!embedded && nodes > 0 && edges === 0 && (
 								<Text size="xs" c="dimmed">
 									None of these entries refers to another one shown, so they are only gathered by {spot.group}.
 								</Text>
+							)}
+							{embedded && nodes > 0 && (
+								<Anchor component="button" type="button" size="xs" ml="auto" visibleFrom="md" aria-expanded={legend} onClick={() => setLegend(value => !value)}>
+									{legend ? "Hide legend" : "Show legend"}
+								</Anchor>
 							)}
 						</Group>
 					)}
@@ -146,21 +152,23 @@ export function GraphMode() {
 						</Text>
 					)}
 					{model && nodes > 0 && (
-						<Paper withBorder flex={1} mih={GRAPH_MIN} style={{ overflow: "hidden" }}>
+						<Paper withBorder flex={1} mih={embedded ? 0 : GRAPH_MIN} style={{ overflow: "hidden" }}>
 							<GraphCanvas
 								data={model.scene}
 								selected={spot.entry}
 								focus={focus < 0 ? null : focus}
-								label={`Graph of ${count(nodes, "entry", "entries")} and ${count(edges, "reference")}. The panel beside it lists the groups and the most connected entries.`}
+								label={`Graph of ${count(nodes, "entry", "entries")} and ${count(edges, "reference")}. Scroll to zoom, drag to pan, or select a node to read it.`}
 								refit={spot.group}
 								onSelect={id => go(nav.to({ entry: id, revision: null }))}
 							/>
 						</Paper>
 					)}
 				</Stack>
-				<Box w={PANEL} visibleFrom="md" style={{ flexShrink: 0 }} aria-label="About the graph">
-					{model && nodes > 0 && <Overview model={model} focused={focus < 0 ? null : focused} onFocus={setFocused} />}
-				</Box>
+				{(!embedded || legend) && (
+					<Box w={PANEL} visibleFrom="md" style={{ flexShrink: 0, overflowY: "auto" }} aria-label="About the graph">
+						{model && nodes > 0 && <Overview model={model} focused={focus < 0 ? null : focused} onFocus={setFocused} />}
+					</Box>
+				)}
 			</Group>
 			<EntryDrawer
 				extra={graph.data && model && spot.at === null && spot.entry !== null ? <Connections graph={graph.data} model={model} id={spot.entry} /> : undefined}
@@ -209,7 +217,7 @@ function GraphCanvas({
 		// `.knowledge-canvas` is what is left of the view's stylesheet: the canvas is taken out of
 		// the flow so that it takes its size from the pane and never the other way round.
 		<div className="knowledge-canvas">
-			<canvas ref={canvas} tabIndex={0} role="img" aria-label={label} />
+			<canvas ref={canvas} tabIndex={0} role="img" aria-label={label} title="Click to focus. Scroll to zoom, drag to pan or move a node." />
 			<Group gap={4} style={{ position: "absolute", right: 10, bottom: 10 }}>
 				<ActionIcon variant="default" title="Zoom in (+)" aria-label="Zoom in" onClick={() => scene.current?.zoomBy(ZOOM_STEP)}>
 					<IconPlus size={16} />

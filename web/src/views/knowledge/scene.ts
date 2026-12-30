@@ -240,8 +240,12 @@ export class Scene {
 		}
 		this.#width = clientWidth;
 		this.#height = clientHeight;
-		this.#canvas.width = Math.round(clientWidth * ratio);
-		this.#canvas.height = Math.round(clientHeight * ratio);
+		// Assigning even the same canvas dimensions discards the backing store. The first
+		// observer notification often repeats the initial size in an embedded web view.
+		const width = Math.round(clientWidth * ratio);
+		const height = Math.round(clientHeight * ratio);
+		if (this.#canvas.width !== width) this.#canvas.width = width;
+		if (this.#canvas.height !== height) this.#canvas.height = height;
 		this.#request();
 	}
 
@@ -597,9 +601,14 @@ export class Scene {
 	};
 
 	readonly #wheel = (event: WheelEvent): void => {
+		// Trackpads report small pixel deltas, some browsers report lines or pages. Read
+		// deltaMode first: browsers can change the units once they know we handle them.
+		const mode = event.deltaMode;
+		if (!event.deltaY) return;
 		event.preventDefault();
-		// A pinch on a trackpad arrives as a wheel with ctrl held, in much smaller steps.
-		this.#zoomAt(this.#local(event), Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015)));
+		const pixels = event.deltaY * (mode === WheelEvent.DOM_DELTA_LINE ? 16 : mode === WheelEvent.DOM_DELTA_PAGE ? this.#height : 1);
+		// Keep fractional two-finger scrolls smooth and the point under the cursor fixed.
+		this.#zoomAt(this.#local(event), Math.exp(-pixels * (event.ctrlKey ? 0.01 : 0.002)));
 	};
 
 	readonly #key = (event: KeyboardEvent): void => {

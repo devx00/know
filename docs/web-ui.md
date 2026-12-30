@@ -94,7 +94,8 @@ In the graph:
 - A node is more solid the more it weighs (its upvotes and confidence); a pale node is unchecked or doubted.
 - Nodes are coloured and gathered by type or by topic.
 - The graph shows the newest matching entries, up to 100, 200 or 500.
-- Pan, zoom, drag nodes, and click one to open the entry.
+- Graph uses the words in the search box. **By meaning** is available again when you switch back to List, Tree or Wiki.
+- Scroll vertically with two fingers or a mouse wheel to zoom at the pointer. Drag the background to pan, drag a node to move it, or click a node to open its entry.
 
 ### Notes
 

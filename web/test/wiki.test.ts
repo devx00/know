@@ -257,6 +257,21 @@ describe("filtering from an open page", () => {
 		});
 	});
 
+	test("graph searches words while preserving the semantic list preference", () => {
+		const graph = navFrom(fromUrl("#/knowledge/graph?meaning=1&q=queue&nodes=100&group=topic"));
+		expect(graph.spot.find.meaning).toBe(false);
+		const refined = navFrom(fromUrl(graph.narrowed({ type: ["finding"] })));
+		expect(refined.spot.find).toMatchObject({ meaning: false, who: { q: "queue" }, type: ["finding"] });
+		expect(fromUrl(refined.to({ mode: "list" })).find.meaning).toBe(true);
+	});
+
+	test("clearing graph filters leaves the list's semantic preference and threshold intact", () => {
+		const graph = navFrom(fromUrl("#/knowledge/graph?type=finding&meaning=1&close=strict"));
+		const cleared = navFrom(fromUrl(graph.narrowed({ type: [], meaning: false, closeness: "normal" })));
+		expect(cleared.spot.find).toMatchObject({ type: [], meaning: false });
+		expect(fromUrl(cleared.to({ mode: "list" })).find).toMatchObject({ meaning: true, closeness: "strict" });
+	});
+
 	test("list, tree and graph keep their open entry and revision when filters change", () => {
 		for (const mode of ["list", "tree", "graph"] as const) {
 			const page: Spot = { ...spot(["here", "laptop"]), mode, entry: ID, at: "laptop", revision: 3 };

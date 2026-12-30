@@ -26,6 +26,8 @@ export type Place =
 		entry?: { id: string; instance: string | null; revision?: number };
 		mode?: "list" | "tree" | "wiki" | "graph";
 		topic?: string;
+		group?: "type" | "topic";
+		nodes?: number;
 		find?: {
 			q?: string; meaning?: boolean; close?: "loose" | "normal" | "strict";
 			type?: string[]; tags?: string[]; scope?: string[]; owner?: string[]; agent?: string[]; project?: string[];

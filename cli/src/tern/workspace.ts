@@ -92,6 +92,9 @@ export const stylesheet = `
 [data-role="entry-code"] { padding: 6px 10px 10px; background: var(--fill-2); border: 1px solid var(--l2); border-radius: 6px; }
 [data-role="graph"] .sf-img-over, [data-role="graph"] .sf-img-over .sf { pointer-events: none; }
 [data-role="graph"] .sf-img-over .sf.sf-act { pointer-events: auto; }
+/* Failures belong to the window, not the host. Tern reports them with .failed, not an event. */
+.sf-web[data-role="graph-web"]:not(.failed) + [data-role="graph-fallback"] { display: none; }
+.sf-web.failed[data-role="graph-web"] { display: none; }
 `;
 
 function screen(ctx: Native): Node {

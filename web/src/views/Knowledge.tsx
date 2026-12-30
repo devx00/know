@@ -41,12 +41,12 @@ const MODE_ICONS: Record<(typeof MODES)[number], ReactNode> = {
 	graph: <IconTopologyStar3 size={15} />,
 };
 
-export function Knowledge() {
+export function Knowledge({ graphOnly = false }: { graphOnly?: boolean }) {
 	const place = usePlace();
-	const nav = useMemo(() => navFrom(readSpot(place)), [place]);
+	const nav = useMemo(() => navFrom(readSpot(place), null, graphOnly), [place, graphOnly]);
 	return (
 		<NavContext.Provider value={nav}>
-			<Page />
+			{graphOnly ? <GraphMode /> : <Page />}
 		</NavContext.Provider>
 	);
 }
@@ -189,14 +189,16 @@ function Search({ who, onChange, byMeaning }: { who: Who; onChange(next: Who): v
 				autoCapitalize="off"
 				autoComplete="off"
 			/>
-			<Checkbox
-				size="sm"
-				checked={byMeaning}
-				onChange={() => go(narrowed({ meaning: !byMeaning }), { replace: true })}
-				label={spot.mode === "graph" ? "By meaning (lists only)" : "By meaning"}
-				title="Find the entries close in meaning to the search text, whatever words they use, closest first. Topic counts and the graph cannot be narrowed this way."
-				style={{ flexShrink: 0 }}
-			/>
+			{spot.mode !== "graph" && (
+				<Checkbox
+					size="sm"
+					checked={byMeaning}
+					onChange={() => go(narrowed({ meaning: !byMeaning }), { replace: true })}
+					label="By meaning"
+					title="Find entries close in meaning to the search text, closest first."
+					style={{ flexShrink: 0 }}
+				/>
+			)}
 		</Group>
 	);
 }
