@@ -323,7 +323,7 @@ class ItemPane extends Pane {
 				: ui.text(span(notice ? "This instance wrote it; nothing reads an answer." : `${STATE_WORDS[item.state]}: nothing more is asked of you.`, "muted")),
 			ui.row(
 				{ gap: "sm", align: "center", wrap: true },
-				ctx.actions(view.itemActions(item), { omit: ["t"] }),
+				ctx.actions(view.itemActions(item), { omit: ["t"], target: item.id }),
 				open ? ctx.button("Block the sender", () => view.block(item), "danger", "Set it aside and refuse what the sender asks of this instance from now on. It asks first for whom and for how long.") : null,
 			),
 		);

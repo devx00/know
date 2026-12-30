@@ -90,8 +90,8 @@ function refusal(task: Task, to: TaskStatus): string | null {
  */
 function actsFor(task: Task): string {
 	if (task.home !== null) return task.status === "claimed" ? "ody" : "y";
-	if (task.status === "open") return "caoixweusy";
-	return task.status === "claimed" ? "raoidxweusy" : "sy";
+	if (task.status === "open") return "mcaoixweusy";
+	return task.status === "claimed" ? "mraoidxweusy" : "sy";
 }
 
 const MENUS = new Map<string, readonly MenuEntry[]>();
@@ -262,6 +262,7 @@ function taskActions(view: TasksView, task: Task | undefined): Action[] {
 			run: () =>
 				app.form({
 					title: "Rewrite the task",
+					popup: false,
 					intro: "What it asks for, as it should read now. Its history keeps the title and description as they stand, and its assignee is told that it says something else.",
 					fields: [
 						{ kind: "text", id: "title", label: "Title", value: task.title },
@@ -558,7 +559,7 @@ class DetailPane extends Pane {
 		const home = task.home === null ? null : app.peerName(task.home);
 		const tab = this.#tab.id === task.id ? this.#tab.tab : "task";
 		// One primary action: what this task most wants next. Rewriting and cancelling are a step away.
-		const main = pick("crdaoix").map(action => ({ ...action, label: action.key === "a" && task.assignee !== null ? "reassign" : action.label, quiet: action.key === "i" || action.key === "x" }));
+		const main = pick("mcrdaoix").map(action => ({ ...action, label: action.key === "a" && task.assignee !== null ? "reassign" : action.label, quiet: action.key === "i" || action.key === "x" }));
 		return ui.col(
 			{ gap: "md" },
 			ui.row(
@@ -587,7 +588,7 @@ class DetailPane extends Pane {
 				],
 			}),
 			main.length > 0
-				? ctx.actions(main, { primary: task.status === "open" ? "c" : "d" })
+				? ctx.actions(main, { primary: task.status === "open" ? "c" : "d", target: task.id })
 				: ui.text({ key: "inert" }, span(live ? `Nothing can be done to it from here: that is ${home ?? "its home"}'s to do.` : `This task is ${task.status}${home === null ? ": only its scope can still change" : ""}.`, "muted")),
 			ui.tabs({
 				key: "tabs",
@@ -821,6 +822,7 @@ export class TasksView extends View {
 		const app = this.app;
 		app.form({
 			title: "New task",
+			popup: true,
 			fields: [
 				{ kind: "text", id: "title", label: "Title" },
 				{ kind: "area", id: "description", label: "Description", hint: "What has to be done and how to tell it is done." },

@@ -1,7 +1,6 @@
 /**
  * What the native Knowledge screen is drawn with: the pieces its page and the entry beside it
- * share, after the web UI's (web/src/views/knowledge). Nothing here knows the page's state but
- * `Typed` and `Paged`, which hold what is typed and which page of a list shows.
+ * share, after the web UI's (web/src/views/knowledge). `Paged` remembers the visible page.
  */
 import { isRecord } from "@know/config";
 import type { EntryResult, InstanceAnswer, TopicCount } from "@know/protocol";
@@ -12,8 +11,6 @@ import { entryLabel, NOTE_TYPE, scoreText } from "../tui/show.ts";
 import { oneLine } from "../tui/term/text.ts";
 import type { Native } from "./ui.ts";
 
-/** How long after the last keystroke what is typed in a filter is applied. */
-const COMMIT_AFTER_MS = 350;
 /** With this many top-level topics or fewer, they start out open. */
 const OPEN_ROOTS = 8;
 /** Text longer than this gets lines of its own. */
@@ -275,61 +272,6 @@ export function topicRail(ctx: Native, roots: readonly TopicNode[], selected: st
 	};
 	level(roots, 0);
 	return ui.col({ gap: "none" }, rows);
-}
-
-/**
- * A filter that is typed: applied a moment after the typing stops and at once on Enter, and held
- * back while `problem` says it cannot be sent. A value applied from elsewhere (a topic that was
- * clicked, the filters cleared) replaces what is typed.
- */
-export class Typed {
-	#draft = "";
-	#seen: string | null = null;
-	#timer: Timer | undefined;
-
-	constructor(
-		readonly key: string,
-		readonly placeholder: string,
-		/** The text that is applied now. */
-		readonly applied: () => string,
-		readonly apply: (text: string) => void,
-		readonly problem: (typed: string) => string | null = () => null,
-	) {}
-
-	/** Why what is typed is not applied, or null. Read after `node`, which takes in what was applied from elsewhere. */
-	get wrong(): string | null {
-		const typed = this.#draft.trim();
-		return typed === "" ? null : this.problem(typed);
-	}
-
-	#commit(): void {
-		clearTimeout(this.#timer);
-		const typed = this.#draft.trim();
-		if (this.wrong !== null || typed === this.applied().trim()) return;
-		this.#seen = typed;
-		this.apply(typed);
-	}
-
-	node(ctx: Native): Node {
-		const applied = this.applied();
-		if (this.#seen !== applied) {
-			this.#seen = applied;
-			this.#draft = applied;
-		}
-		return ctx.input(
-			this.key,
-			this.#draft,
-			next => {
-				this.#draft = next;
-				clearTimeout(this.#timer);
-				this.#timer = setTimeout(() => {
-					this.#commit();
-					ctx.app.redraw();
-				}, COMMIT_AFTER_MS);
-			},
-			{ placeholder: this.placeholder, submit: () => this.#commit() },
-		);
-	}
 }
 
 /** A long list a page at a time: the page follows a selection that keys moved, and the pager turns it without selecting. */

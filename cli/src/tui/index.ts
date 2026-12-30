@@ -21,6 +21,7 @@ export async function runTui(ctx: Context, input: Input): Promise<void> {
 		views: VIEWS,
 		start,
 		remembered: remembered.views,
+		sidebarCollapsed: remembered.sidebarCollapsed,
 		// https://no-color.org: any non-empty value turns colour off. Bold, dim, underline and reverse stay: they are not colours.
 		colors: (process.env.NO_COLOR ?? "") === "" && process.env.TERM !== "dumb",
 		mouse: input.on("mouse"),

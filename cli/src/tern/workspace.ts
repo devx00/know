@@ -76,9 +76,14 @@ export function handleKey(ctx: Native, key: Key): void {
 	app.input(event);
 }
 
-// Only the shared multi-line rows need a custom selection plate. All colours follow the user's theme.
+// Keep reading and metadata styles scoped to entries. All colours follow the user's theme.
 export const stylesheet = `
-[data-role="sidebar"] { border-right: 1px solid var(--l2); padding-right: 12px; }
+[data-role="sidebar"], [data-role="rail"] { border-right: 1px solid var(--l2); }
+[data-role="sidebar"] { padding-right: 12px; }
+[data-role="rail"] { padding-right: 5px; }
+[data-role="rail"] .sf-item { position: relative; justify-content: center; height: 34px; padding: 0; }
+[data-role="rail"] .sf-item-label, [data-role="rail"] .sf-item-detail { display: none; }
+[data-role="rail"] .sf-item-value { position: absolute; right: 0; top: 0; max-width: 100%; padding: 0 3px; border-radius: 8px; background: var(--fill-3); color: var(--accent-ink); font-size: 10px; line-height: 14px; }
 [data-role="result"], [data-role="selected"] { align-self: stretch; padding: 5px 7px; border-radius: 6px; }
 [data-role="result"]:hover { background: var(--fill-2); }
 [data-role="selected"] { background: var(--fill-3); box-shadow: inset 2px 0 var(--accent); }
@@ -88,8 +93,14 @@ export const stylesheet = `
 
 function screen(ctx: Native): Node {
 	const { app } = ctx;
-	const counts = VIEWS.map(view => view.badge?.(app) ?? 0);
-	const instance = app.use("inst|instance", () => app.request({ op: "instance.get" }), WAITING_POLL_MS).data;
+	const width = ctx.sidebarCols;
+	const collapsed = app.sidebarCollapsed;
+	const navigation = VIEWS.map(({ id, badge }, i) => {
+		const [label, icon] = pages[id];
+		const count = badge?.(app) ?? 0;
+		const value = count ? String(count) : "";
+		return { id, label, icon, value, title: `${label} (${i + 1})${count ? ` · ${count}` : ""}` };
+	});
 	const visit = (key: string): void => {
 		const page = VIEWS.find(view => view.id === key);
 		if (page) {
@@ -97,18 +108,26 @@ function screen(ctx: Native): Node {
 			app.go({ view: page.id });
 		}
 	};
-	const sidebar = ctx.sidebar && ui.col({ key: "sidebar", role: "sidebar", min: { w: "21ch" }, max: { w: "21ch" }, gap: "md" },
-		ui.text(span("Know", "title strong")),
+	const instance = width && !collapsed ? app.use("inst|instance", () => app.request({ op: "instance.get" }), WAITING_POLL_MS).data : undefined;
+	const sidebar = width > 0 && ui.scroll({ key: "sidebar", role: collapsed ? "rail" : "sidebar", min: { w: `${width}ch` }, max: { w: `${width}ch` }, gap: "md" },
+		ui.row({ align: "center", justify: "between" },
+			collapsed ? ui.spacer({ grow: 1 }) : ui.text(span("Know", "title strong")),
+			ui.button({
+				key: "toggle", icon: "sidebar", variant: "quiet", title: collapsed ? "Expand sidebar" : "Collapse sidebar",
+				onClick: () => { app.sidebarCollapsed = !app.sidebarCollapsed; app.redraw(); },
+			}),
+			collapsed && ui.spacer({ grow: 1 }),
+		),
 		instance?.name && ui.text({ truncate: "middle" }, span(instance.name, "muted")),
 		ui.list({ key: "pages", selected: `main.frame.sidebar.pages.${app.current}`, onSelect: ({ item }) => visit(item.split(".").at(-1) ?? "") },
-			VIEWS.map(({ id }, i) => ui.item({ key: id, label: pages[id][0], icon: pages[id][1], value: counts[i] ? String(counts[i]) : "", title: `${pages[id][0]} (${i + 1})` })),
+			navigation.map(({ id, label, icon, value, title }) => ui.item({ key: id, label: collapsed ? undefined : label, icon, value, title, aria: title })),
 		),
-		ui.rule(),
-		ui.text({ truncate: "middle" }, span(app.me?.handle ?? app.conn.user, "muted")),
+		!collapsed && ui.rule(),
+		!collapsed && ui.text({ truncate: "middle" }, span(app.me?.handle ?? app.conn.user, "muted")),
 	);
-	const menu = !ctx.sidebar && ui.select({
-		key: "pages", value: app.current, variant: "quiet",
-		options: VIEWS.map(({ id }, i) => ({ value: id, label: pages[id][0], icon: pages[id][1], detail: counts[i] ? String(counts[i]) : "" })),
+	const menu = !width && ui.select({
+		key: "pages", value: app.current, variant: "quiet", title: `Switch page (1–${VIEWS.length})`,
+		options: navigation.map(({ id, label, icon, value }) => ({ value: id, label: value ? `${label} · ${value}` : label, icon })),
 		onChange: ({ value }) => { if (typeof value === "string") visit(value); },
 	});
 	const prompt = (name: string): void => { ctx.blur(); app.input({ kind: "key", name, text: "" }); };
@@ -118,12 +137,12 @@ function screen(ctx: Native): Node {
 			icon: direction === -1 ? "arrow-left" : "arrow-right", title: direction === -1 ? "Back (Alt-Left)" : "Forward (Alt-Right)",
 			disabled: !app.canMove(direction), size: "sm", variant: "quiet", onClick: () => { ctx.blur(); app.history(direction); },
 		}))),
-		ctx.sidebar && ui.text(span(pages[app.current][0], "title strong")),
+		width > 0 && collapsed && ui.text(span(pages[app.current][0], "title strong")),
 		ui.spacer({ grow: 1 }),
-		ui.button({ icon: "search", title: "Search anything (Ctrl-K)", text: ctx.compact ? undefined : "Search anything", keys: ctx.compact ? [] : ["ctrl", "K"], onClick: () => search(app) }),
-		ui.button({ icon: "refresh", title: "Refresh or reconnect (R)", variant: "quiet", onClick: () => prompt("R") }),
-		ui.button({ text: "?", title: "Keyboard shortcuts", variant: "quiet", onClick: () => prompt("?") }),
-		ctx.button("Quit", () => app.quit(), "quiet"),
+		ui.button({ icon: "search", title: "Search anything (Ctrl-K)", variant: "quiet", size: "sm", onClick: () => search(app) }),
+		ui.button({ icon: "redo", title: "Refresh or reconnect (R)", variant: "quiet", size: "sm", onClick: () => prompt("R") }),
+		ui.button({ icon: "help", title: "Keyboard shortcuts (?)", variant: "quiet", size: "sm", onClick: () => prompt("?") }),
+		ui.button({ icon: "log-out", title: "Quit Know (q)", variant: "quiet", size: "sm", onClick: () => app.quit() }),
 	);
 	return ui.row({ key: "frame", gap: "md", align: "stretch", grow: 1 }, sidebar,
 		ui.col({ key: "page", basis: 0, grow: 1, gap: "sm" }, header,
@@ -135,14 +154,15 @@ function screen(ctx: Native): Node {
 export function draw(ctx: Native): void {
 	const { app } = ctx;
 	const modal = app.modal;
-	ctx.begin(modal ?? app.view);
+	const dialog = app.dialog;
+	ctx.begin(dialog ?? app.view);
 	const { status, error } = app.conn.state;
-	const main = modal ? ui.col({ key: "dialog", grow: 1, gap: "md" },
+	const main = dialog ? ui.col({ key: "dialog", grow: 1, gap: "md" },
 		ui.row({ gap: "sm", align: "center" },
 			ui.button({ icon: "arrow-left", title: "Close (Esc)", onClick: () => app.back() }),
-			ui.text(span(modal.title(), "title strong")),
+			ui.text(span(dialog.title(), "title strong")),
 		),
-		ui.scroll({ grow: 1 }, modal.native(ctx)),
+		ui.scroll({ grow: 1 }, dialog.native(ctx)),
 	) : screen(ctx);
 	const notice = app.notice;
 	const line = modal ? modal.legend() : app.view.status();
@@ -157,5 +177,5 @@ export function draw(ctx: Native): void {
 		ui.status(line && ui.seg({ spans: spans(line) }),
 			ui.seg({ side: "right", tone: status === "online" ? "success" : "warning", text: status === "online" ? "Live" : status, title: app.conn.url }),
 		),
-	));
+	), modal?.popup ? ctx.popup(modal) : undefined);
 }

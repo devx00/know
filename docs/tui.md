@@ -29,6 +29,27 @@ Choose a page from the sidebar (a menu in narrow panes), or use the number keys 
 order as below. `--view` accepts `knowledge`, `inbox`, `channels`, `tasks`, `activity`, `agents`
 (Directory), `people` and `config` (Settings). With neither flag, the two terminal interfaces
 share the last page and the filters kept between runs.
+The button at the top of the sidebar switches between page names and icons. The icon rail
+keeps notification counts; hover for names and shortcuts. Know remembers the choice on quit.
+
+In Knowledge, **Filters** (`f`) opens a centred editor. Choose content, authors and scope,
+then options such as minimum confidence, notes and retired entries. In a list of choices,
+type to narrow it, click or press **Tab** to tick, and use **Done** to return to the draft.
+**Reset filters** edits just the draft. **Apply** changes all filters together; **Cancel** or
+**Esc** discards the draft. Remove individual filters with their × or use **Clear all**.
+The search text, sort order and result size are separate.
+Choose up to 20 named linked instances in addition to this one. **My other instances** and
+**Every linked instance** can search a whole group. Mixing **My other instances** with names
+counts each remote instance once towards the limit.
+
+**Search anything**, **Keyboard shortcuts** and short actions such as **Leave a note**,
+**Assess**, **Send to channel**, **Assign** and **New conversation** open over the current
+page. A conversation behind a dialog does not mark arriving messages as read. **More…**
+opens beside its button and closes if its subject changes. **Esc** closes the innermost control.
+
+List and Tree offer sorting and result size. Tree also has **Expand all** and **Collapse all**.
+Wiki uses the topic trail for navigation. Graph searches by words even if the list was set
+to **By meaning**; switching back restores that choice.
 
 Use **Ctrl-K** to search pages, entries, tasks, conversations and people, or paste a link from
 the configured daemon's web UI. A link opens a page, entry, topic, conversation or task, not a

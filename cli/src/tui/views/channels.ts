@@ -355,6 +355,8 @@ class ConversationPane extends Pane {
 	/** Shown is read: the read position follows what is on screen, as opening a conversation does in the web UI. */
 	#read(feed: Feed<Message>, summary: ChannelSummary | undefined): void {
 		const app = this.view.app;
+		// A conversation can be drawn behind a modal while the user is reading something else.
+		if (app.modal) return;
 		const channel = this.#channel;
 		const latest = feed.items.at(-1)?.seq ?? 0;
 		if (channel === null || summary === undefined || summary.restricted || latest <= Math.max(summary.read_seq, this.#acked)) return;
@@ -948,6 +950,7 @@ export class ChannelsView extends View {
 		const app = this.app;
 		app.form({
 			title: "New conversation",
+			popup: true,
 			fields: [
 				{ kind: "choice", id: "kind", label: "Kind", value: kind, options: [{ value: "direct", label: "direct: with principals you choose" }, { value: "topic", label: "topic channel: a name and a purpose" }] },
 				{ kind: "multi", id: "with", label: "With", ...app.recipients("others"), when: values => values.text("kind") === "direct", hint: "Up to 10. The person each agent works for takes part too. One of a linked instance is reached through that instance." },
