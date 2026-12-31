@@ -21,8 +21,26 @@ jobs:
       - run: bunx tsc --noEmit
       - run: bunx tsc --noEmit -p web
       - run: bun test cli/test web/test
+      - run: bun run test:updater
       - run: bun run build:web
       - run: bun run build:cli
+
+  updater-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run test:updater
 
   link:
     runs-on: ubuntu-latest

@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["protocol", "config", "daemon", "extension", "cli"]
+  "include": ["protocol", "config", "daemon", "extension", "cli", "scripts"]
 }
